@@ -1,0 +1,59 @@
+//! API error type -> `turnout_protocol::api::ApiError` JSON. OWNER: W2.
+
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use turnout_protocol::api::{ApiError, error_codes};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiErr {
+    #[error("unauthorized")]
+    Unauthorized,
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("node offline: {0}")]
+    NodeOffline(String),
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+impl From<sqlx::Error> for ApiErr {
+    fn from(e: sqlx::Error) -> Self {
+        match e {
+            sqlx::Error::RowNotFound => ApiErr::NotFound("row".into()),
+            other => ApiErr::Internal(other.into()),
+        }
+    }
+}
+
+impl IntoResponse for ApiErr {
+    fn into_response(self) -> Response {
+        let (status, code) = match &self {
+            ApiErr::Unauthorized => (StatusCode::UNAUTHORIZED, error_codes::UNAUTHORIZED),
+            ApiErr::NotFound(_) => (StatusCode::NOT_FOUND, error_codes::NOT_FOUND),
+            ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
+            ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
+            ApiErr::NodeOffline(_) => (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE),
+            ApiErr::Internal(e) => {
+                tracing::error!(error = ?e, "internal API error");
+                (StatusCode::INTERNAL_SERVER_ERROR, error_codes::INTERNAL)
+            }
+        };
+        (
+            status,
+            Json(ApiError {
+                code: code.into(),
+                message: self.to_string(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiErr>;

@@ -1,0 +1,182 @@
+# Turnout Code V1 — developer entrypoint. `make help` lists targets.
+# Stack: Rust workspace (crates/*) + React/Vite/Tailwind (apps/web, pnpm) + Tauri v2 + SQLite.
+
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+# Load .env (gitignored) and export every variable to recipes.
+-include .env
+export
+
+ROOT        := $(CURDIR)
+WEB_DIR     := apps/web
+PNPM        ?= pnpm
+CARGO       ?= cargo
+SQLX        ?= sqlx
+
+# sqlx compile-time macros need an absolute path (rustc's cwd differs per crate).
+DATABASE_URL := sqlite:$(ROOT)/.dev/hub/hub.db
+export DATABASE_URL
+
+.PHONY: help
+help: ## Show this help
+	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z0-9_.-]+:.*## /{printf "  \033[36m%-16s\033[0m %s\n",$$1,$$2}' $(MAKEFILE_LIST)
+
+# ---------------------------------------------------------------------------
+# Setup
+# ---------------------------------------------------------------------------
+
+.PHONY: setup
+setup: env doctor install db ## One-time setup: .env, tool check, deps, dev DB
+
+.PHONY: env
+env: ## Create .env from .env.example with random dev secrets (no-op if present)
+	@if [ -f .env ]; then echo ".env exists (leaving untouched)"; else \
+	  pw=$$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20); \
+	  tok="tok_dev_$$(openssl rand -hex 20)"; key=$$(openssl rand -hex 32); \
+	  sed -e "s|^TURNOUT_ADMIN_PASSWORD=.*|TURNOUT_ADMIN_PASSWORD=$$pw|" \
+	      -e "s|^TURNOUT_API_TOKEN=.*|TURNOUT_API_TOKEN=$$tok|" \
+	      -e "s|^TURNOUT_SECRET_KEY=.*|TURNOUT_SECRET_KEY=$$key|" .env.example > .env; \
+	  chmod 600 .env; echo "created .env (admin password + API token generated)"; fi
+
+.PHONY: doctor
+doctor: ## Verify required tools are installed
+	@ok=1; for t in cargo rustc git sqlite3 node $(PNPM) $(SQLX); do \
+	  if command -v $$t >/dev/null 2>&1; then printf "  ok   %-8s %s\n" $$t "$$($$t --version 2>&1 | head -1)"; \
+	  else printf "  MISSING %s\n" $$t; ok=0; fi; done; \
+	  [ $$ok = 1 ] || { echo "install missing tools (prefer: nix shell nixpkgs#<pkg>)"; exit 1; }
+
+.PHONY: install
+install: ## Install deps (pnpm into apps/web, cargo fetch)
+	cd $(WEB_DIR) && $(PNPM) install --frozen-lockfile
+	$(CARGO) fetch
+
+.PHONY: db
+db: ## Create + migrate the dev Hub DB (.dev/hub/hub.db)
+	@mkdir -p .dev/hub .dev/daemon .dev/code
+	@$(SQLX) database create
+	@$(SQLX) migrate run --source migrations/hub
+
+.PHONY: db-reset
+db-reset: ## Drop and recreate the dev Hub DB
+	rm -f .dev/hub/hub.db .dev/hub/hub.db-shm .dev/hub/hub.db-wal
+	$(MAKE) db
+
+.PHONY: sqlx-prepare
+sqlx-prepare: db ## Refresh .sqlx offline query cache (commit it)
+	$(CARGO) sqlx prepare --workspace -- --all-targets
+
+# ---------------------------------------------------------------------------
+# Codegen
+# ---------------------------------------------------------------------------
+
+.PHONY: bindings
+bindings: ## Regenerate apps/web/src/bindings.ts from crates/protocol (specta)
+	$(CARGO) run -q -p turnout-protocol --example export_bindings
+
+.PHONY: check-bindings
+check-bindings: bindings ## Fail if bindings.ts is stale
+	@git diff --exit-code -- $(WEB_DIR)/src/bindings.ts || \
+	  { echo "bindings.ts is stale: run 'make bindings' and commit"; exit 1; }
+
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
+
+.PHONY: build
+build: build-rust build-web ## Build Rust workspace (default members) + web UI
+
+.PHONY: build-rust
+build-rust: db ## cargo build (hub, daemon, cli, protocol, cas)
+	$(CARGO) build
+
+.PHONY: build-web
+build-web: ## Type-check + bundle apps/web -> apps/web/dist
+	cd $(WEB_DIR) && $(PNPM) run build
+
+.PHONY: build-desktop
+build-desktop: build-web ## Build Tauri desktop binary (release; bundling needs tauri-cli)
+	$(CARGO) build -p turnout-desktop --release
+
+.PHONY: release
+release: db build-web ## Release build of hub/daemon/cli
+	$(CARGO) build --release
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+
+.PHONY: dev
+dev: db ## Run Hub (:7878) + Vite dev server (:5173) together
+	@$(MAKE) -j2 --no-print-directory dev-hub dev-web
+
+.PHONY: dev-hub
+dev-hub: db ## Run turnout-hub against .dev/hub
+	$(CARGO) run -p turnout-hub
+
+.PHONY: dev-daemon
+dev-daemon: ## Run turnoutd (TURNOUT_HOME=.dev/daemon) dialing the dev Hub
+	@mkdir -p .dev/daemon .dev/code
+	$(CARGO) run -p turnout-daemon --bin turnoutd
+
+.PHONY: dev-web
+dev-web: ## Run Vite dev server (proxies /api -> Hub)
+	cd $(WEB_DIR) && $(PNPM) run dev
+
+.PHONY: dev-desktop
+dev-desktop: ## Run Tauri desktop in dev (start `make dev-web` first)
+	$(CARGO) run -p turnout-desktop
+
+.PHONY: cli
+cli: ## Run the turnout CLI: make cli ARGS="status"
+	$(CARGO) run -q -p turnout-cli -- $(ARGS)
+
+# ---------------------------------------------------------------------------
+# Quality
+# ---------------------------------------------------------------------------
+
+.PHONY: test
+test: test-rust test-web ## Run all tests
+
+.PHONY: test-rust
+test-rust: db ## cargo test (default members)
+	$(CARGO) test
+
+.PHONY: test-web
+test-web: ## vitest (apps/web)
+	cd $(WEB_DIR) && $(PNPM) exec vitest run --passWithNoTests
+
+.PHONY: lint
+lint: fmt-check clippy typecheck check-bindings ## fmt --check + clippy -D warnings + tsc + bindings freshness
+
+.PHONY: check
+check: lint ## Alias for lint
+
+.PHONY: fmt
+fmt: ## Format Rust code
+	$(CARGO) fmt --all
+
+.PHONY: fmt-check
+fmt-check: ## Check Rust formatting
+	$(CARGO) fmt --all -- --check
+
+.PHONY: clippy
+clippy: db ## cargo clippy -D warnings (default members, all targets)
+	$(CARGO) clippy --all-targets -- -D warnings
+
+.PHONY: typecheck
+typecheck: ## TypeScript type-check apps/web
+	cd $(WEB_DIR) && $(PNPM) run typecheck
+
+# ---------------------------------------------------------------------------
+# Clean
+# ---------------------------------------------------------------------------
+
+.PHONY: clean
+clean: ## Remove build artifacts (target/, apps/web/dist)
+	$(CARGO) clean
+	rm -rf $(WEB_DIR)/dist $(WEB_DIR)/*.tsbuildinfo
+
+.PHONY: clean-dev
+clean-dev: ## Remove local dev state (.dev/: DBs, repos, vault, daemon home)
+	rm -rf .dev

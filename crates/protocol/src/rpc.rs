@@ -1,0 +1,435 @@
+//! Daemon <-> Hub RPC over `iroh` QUIC (blueprint §3, §4, §8).
+//!
+//! ## Connection model
+//! * `turnoutd` always dials **outbound** to the Hub `EndpointId` with ALPN [`ALPN`].
+//! * Every bi-stream (`open_bi()`, opened by *either* side) begins with exactly one
+//!   [`StreamHeader`] frame (see [`crate::framing`]). What follows depends on the header:
+//!   - [`StreamHeader::Control`] (opened by the daemon, exactly one per connection):
+//!     daemon sends [`DaemonToHub::Hello`], Hub answers [`HubToDaemon::Welcome`] or
+//!     [`HubToDaemon::Rejected`]; afterwards both sides exchange framed
+//!     [`DaemonToHub`] / [`HubToDaemon`] messages (requests carry a `req_id`, answered by
+//!     a `Response` with the same `req_id`; notifications have no reply).
+//!   - All other headers switch the stream to **raw bytes** after the header
+//!     (git stateless-rpc bodies, blob bytes, PTY/VNC/TCP/HTTP tunnels).
+//!
+//! ## Encoding caveat
+//! Frames are `postcard`, which cannot (de)serialize `serde_json::Value` or internally
+//! tagged enums. Such model types ([`SessionEvent`], [`HarnessProfileSecret`]) are
+//! carried inside [`Json<T>`], which encodes them as a JSON string.
+
+use crate::{
+    cas::{BlobHash, CasManifest},
+    config::RepoConfig,
+    ids::{BlockId, HarnessProfileId, NodeId, ProjectId},
+    model::{
+        Block, BlockStatus, BranchLease, HarnessKind, HarnessProfileSecret, IsolationTier,
+        NodeCapabilities, NodeStatus, Project, ProviderKind, SessionEvent, Workspace,
+    },
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// iroh ALPN for the Turnout daemon<->hub protocol.
+pub const ALPN: &[u8] = b"turnout/rpc/1";
+
+/// Wraps a value that must travel as a JSON string inside a postcard frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Json<T>(pub T);
+
+impl<T: Serialize> Serialize for Json<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let json = serde_json::to_string(&self.0).map_err(serde::ser::Error::custom)?;
+        s.serialize_str(&json)
+    }
+}
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Json<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        serde_json::from_str(&s)
+            .map(Json)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// First frame on every bi-stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StreamHeader {
+    /// Control channel (daemon -> hub, once per connection).
+    Control,
+    /// Git smart-HTTP over iroh (daemon -> hub). Daemon writes the request body then
+    /// finishes its send side; Hub pipes it into `git <service> --stateless-rpc
+    /// [--advertise-refs] <bare repo>` and streams stdout back.
+    Git {
+        project_id: ProjectId,
+        service: GitService,
+        advertise_refs: bool,
+    },
+    /// Upload blob bytes (daemon -> hub). Hub verifies the BLAKE3 hash, then replies with
+    /// one [`BlobAck`] frame.
+    BlobPut { hash: BlobHash, size: u64 },
+    /// Download blob bytes (daemon -> hub). Hub replies with one [`BlobAck`] frame, then the
+    /// raw bytes if `ok`.
+    BlobGet { hash: BlobHash },
+    /// Interactive PTY for a block's workspace (hub -> daemon). Raw duplex bytes; resizes are
+    /// sent on the control channel ([`HubRequest::PtyResize`]). On open, the daemon first
+    /// replays its 64KB ring buffer.
+    Pty {
+        block_id: BlockId,
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// VNC (RFB) byte stream from the workspace's headless WayVNC (hub -> daemon).
+    Vnc { block_id: BlockId },
+    /// Raw TCP forward to `127.0.0.1:<port>` on the node (hub -> daemon).
+    /// Used for `turnout forward` and HTTP web previews.
+    Tcp {
+        project_id: ProjectId,
+        branch: String,
+        port: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitService {
+    UploadPack,
+    ReceivePack,
+}
+
+impl GitService {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GitService::UploadPack => "git-upload-pack",
+            GitService::ReceivePack => "git-receive-pack",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlobAck {
+    pub ok: bool,
+    pub size: u64,
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Control channel
+// ---------------------------------------------------------------------------
+
+pub type ReqId = u64;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RpcError {
+    /// One of [`rpc_error_codes`].
+    pub code: String,
+    pub message: String,
+}
+
+pub mod rpc_error_codes {
+    /// Caller's `lease_epoch` is older than the Hub's (fenced after Force Unlock).
+    pub const STALE_EPOCH: &str = "stale_epoch";
+    pub const NOT_FOUND: &str = "not_found";
+    pub const NOT_LEASE_HOLDER: &str = "not_lease_holder";
+    pub const UNSUPPORTED: &str = "unsupported";
+    pub const INTERNAL: &str = "internal";
+}
+
+pub type RpcResult<T> = Result<T, RpcError>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_version: u32,
+    pub daemon_version: String,
+    /// Known node id (persisted in `~/.turnout/local_cache.db`). `None` on first join.
+    pub node_id: Option<NodeId>,
+    /// One-time join token (first connection of a new node / child VM).
+    pub join_token: Option<String>,
+    pub name: String,
+    pub isolation_tier: IsolationTier,
+    pub capabilities: NodeCapabilities,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub node_id: NodeId,
+    pub parent_node_id: Option<NodeId>,
+    pub hub_version: String,
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DaemonToHub {
+    Hello(Hello),
+    Notify(DaemonEvent),
+    Request {
+        req_id: ReqId,
+        body: DaemonRequest,
+    },
+    Response {
+        req_id: ReqId,
+        result: RpcResult<DaemonResponse>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HubToDaemon {
+    Welcome(Welcome),
+    Rejected {
+        reason: String,
+    },
+    Request {
+        req_id: ReqId,
+        body: HubRequest,
+    },
+    Response {
+        req_id: ReqId,
+        result: RpcResult<HubResponse>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DaemonEvent {
+    Heartbeat {
+        active_blocks: Vec<BlockId>,
+    },
+    BlockStatus {
+        block_id: BlockId,
+        status: BlockStatus,
+        detail: Option<String>,
+    },
+    /// Daemon assigns `id` (UUIDv7) and `seq`; Hub dedupes by `id`.
+    SessionEvent(Json<SessionEvent>),
+    DiffStats {
+        block_id: BlockId,
+        files_changed: i64,
+        lines_added: i64,
+        lines_deleted: i64,
+    },
+    WorkspaceReady(Workspace),
+    /// Provider role: lifecycle of a child node it manages.
+    ChildNodeStatus {
+        child_node_id: NodeId,
+        status: NodeStatus,
+        provider_instance: Option<String>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DaemonRequest {
+    /// Upload of all referenced blobs must be complete. Fenced by `lease_epoch`.
+    CommitCasSnapshot {
+        project_id: ProjectId,
+        lease_epoch: i64,
+        manifest: CasManifest,
+    },
+    LatestCasSnapshot {
+        project_id: ProjectId,
+        branch: String,
+    },
+    /// Returns the subset of `hashes` the Hub vault does not have yet.
+    MissingBlobs {
+        hashes: Vec<BlobHash>,
+    },
+    /// Increment `active_count` for a local parallel block on the current holder.
+    AcquireLease {
+        project_id: ProjectId,
+        branch: String,
+        block_id: BlockId,
+    },
+    ReleaseLease {
+        project_id: ProjectId,
+        branch: String,
+        block_id: BlockId,
+        lease_epoch: i64,
+    },
+    FetchHarnessProfile {
+        profile_id: HarnessProfileId,
+    },
+    /// Offline-mode reconnect reconciliation (blueprint §6).
+    ReconcileOffline {
+        project_id: ProjectId,
+        branch: String,
+        base_epoch: i64,
+        base_seq: i64,
+        head_commit: String,
+        manifest: Option<CasManifest>,
+    },
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HubResponse {
+    Ack,
+    CasCommitted { seq: i64 },
+    CasSnapshot(Option<CasManifest>),
+    MissingBlobs(Vec<BlobHash>),
+    Lease(BranchLease),
+    HarnessProfile(Json<HarnessProfileSecret>),
+    Reconciled(ReconcileOutcome),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ReconcileOutcome {
+    /// New offline branch pushed & merged cleanly.
+    Merged,
+    /// `base_epoch == current && base_seq == current` -> silent fast-forward.
+    FastForwarded,
+    /// Force Unlock happened: offline work moved to `<branch>-offline-<node>`, and an
+    /// Agent-Managed Merge block was created.
+    Quarantined {
+        branch: String,
+        merge_block_id: BlockId,
+    },
+}
+
+/// Everything a runner needs to start/resume a block.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartBlockSpec {
+    pub block: Block,
+    pub project: Project,
+    pub lease_epoch: i64,
+    /// Workspace port slot (see [`crate::ports`]).
+    pub slot_id: u16,
+    pub repo_config: RepoConfig,
+    /// Hydrate this snapshot before starting (moving compute between nodes).
+    pub restore_snapshot: Option<CasManifest>,
+    pub prompt: Option<String>,
+    /// Cross-harness handoff context to inject into the new ACP session.
+    pub handoff_context: Option<String>,
+    pub harness_profile_id: Option<HarnessProfileId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderOp {
+    Start,
+    Stop,
+    Destroy,
+    Status,
+}
+
+#[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HubRequest {
+    StartBlock(StartBlockSpec),
+    Prompt {
+        block_id: BlockId,
+        text: String,
+    },
+    /// Answer a pending ACP `session/request_permission`.
+    ResolvePermission {
+        block_id: BlockId,
+        request_id: String,
+        choice: String,
+    },
+    CancelBlock {
+        block_id: BlockId,
+    },
+    SwitchHarness {
+        block_id: BlockId,
+        to: HarnessKind,
+        context: String,
+    },
+    /// Run a Git + CAS snapshot now.
+    Snapshot {
+        project_id: ProjectId,
+        branch: String,
+    },
+    /// Lease transfer: flush final Git + CAS snapshot, then stop using the branch.
+    FlushAndRelease {
+        project_id: ProjectId,
+        branch: String,
+        lease_epoch: i64,
+    },
+    /// Force Unlock fencing: the node's epoch is no longer valid.
+    RevokeLease {
+        project_id: ProjectId,
+        branch: String,
+        new_epoch: i64,
+    },
+    /// Idle & clean worktree: fast-forward to `commit` (fetched from `turnout`).
+    FastForward {
+        project_id: ProjectId,
+        branch: String,
+        commit: String,
+    },
+    PtyResize {
+        block_id: BlockId,
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// Provider role: create a child VM/container whose guest `turnoutd` joins with
+    /// `join_token` and nests under this node.
+    Provision {
+        child_node_id: NodeId,
+        provider: ProviderKind,
+        name: String,
+        template: Option<String>,
+        join_token: String,
+        hub_endpoint_id: String,
+    },
+    ProviderOp {
+        child_node_id: NodeId,
+        provider_instance: String,
+        op: ProviderOp,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DaemonResponse {
+    Ack,
+    Snapshotted { seq: i64 },
+    Provisioned { provider_instance: String },
+    ProviderStatus { status: NodeStatus },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{SessionEventType, SessionPayload};
+
+    fn rt<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(v: &T) {
+        let bytes = postcard::to_stdvec(v).unwrap();
+        let back: T = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(&back, v);
+    }
+
+    #[test]
+    fn postcard_roundtrips() {
+        rt(&StreamHeader::Git {
+            project_id: ProjectId::new(),
+            service: GitService::UploadPack,
+            advertise_refs: true,
+        });
+        let ev = SessionEvent {
+            id: Default::default(),
+            block_id: BlockId::new(),
+            seq: 1,
+            event_type: SessionEventType::ToolCall,
+            payload: SessionPayload::ToolCall {
+                tool_call_id: "t1".into(),
+                title: "Edit".into(),
+                status: "completed".into(),
+                raw: serde_json::json!({"a": [1, 2]}),
+            },
+            created_at: 1,
+        };
+        rt(&DaemonToHub::Notify(DaemonEvent::SessionEvent(Json(ev))));
+        rt(&HubToDaemon::Response {
+            req_id: 7,
+            result: Ok(HubResponse::HarnessProfile(Json(HarnessProfileSecret {
+                mcp_servers: serde_json::json!({"mcpServers": {}}),
+                ..Default::default()
+            }))),
+        });
+        rt(&HubToDaemon::Response {
+            req_id: 8,
+            result: Err(RpcError {
+                code: rpc_error_codes::STALE_EPOCH.into(),
+                message: "x".into(),
+            }),
+        });
+    }
+}

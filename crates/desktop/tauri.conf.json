@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Turnout Code",
+  "version": "0.1.0",
+  "identifier": "dev.turnout.code",
+  "build": {
+    "frontendDist": "../../apps/web/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "",
+    "beforeBuildCommand": ""
+  },
+  "app": {
+    "windows": [
+      { "title": "Turnout Code", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

@@ -1,0 +1,92 @@
+//! # turnout-protocol
+//!
+//! The **shared contract crate** for Turnout Code V1. Every other crate (hub, daemon,
+//! cas, cli, desktop) and the web UI (via generated `apps/web/src/bindings.ts`) depends
+//! on the types defined here, so they are the single source of truth for:
+//!
+//! | Module      | Contract                                                                  |
+//! |-------------|---------------------------------------------------------------------------|
+//! | [`ids`]     | Strongly typed UUIDv7 identifiers (`ProjectId`, `NodeId`, `BlockId`, ...) |
+//! | [`model`]   | Domain enums + row structs mirroring `migrations/hub/*.sql`               |
+//! | [`cas`]     | BLAKE3 CAS manifest (`CasManifest`) + `BlobHash`                          |
+//! | [`config`]  | `.turnout.toml` repo config (`RepoConfig`)                                |
+//! | [`ports`]   | Deterministic port-slot assignment (`10000 + slot*100`)                   |
+//! | [`api`]     | Hub HTTP/JSON API DTOs + route path constants (`/api/v1/...`)             |
+//! | [`events`]  | Hub -> UI WebSocket `ServerEvent`                                         |
+//! | [`rpc`]     | Daemon <-> Hub iroh frames (ALPN, stream headers, control messages)       |
+//! | [`framing`] | Length-prefixed `postcard` framing helpers for iroh bi-streams            |
+//!
+//! Change policy (Phase 2): additive-only. See `AGENTS.md` -> "Shared contracts".
+
+pub mod api;
+pub mod cas;
+pub mod config;
+pub mod events;
+pub mod framing;
+pub mod ids;
+pub mod model;
+pub mod ports;
+pub mod rpc;
+
+/// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Current wall-clock time as Unix epoch **milliseconds** (the unit of every `*_at` column).
+pub fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// Collects every type exported to TypeScript (`apps/web/src/bindings.ts`).
+/// Add new UI-facing types here.
+pub fn specta_types() -> specta::Types {
+    let mut t = specta::Types::default();
+    // ids
+    t.register_mut::<ids::ProjectId>()
+        .register_mut::<ids::NodeId>()
+        .register_mut::<ids::BlockId>()
+        .register_mut::<ids::SessionEventId>()
+        .register_mut::<ids::HarnessProfileId>();
+    // model
+    t.register_mut::<model::Project>()
+        .register_mut::<model::Node>()
+        .register_mut::<model::NodeCapabilities>()
+        .register_mut::<model::BranchLease>()
+        .register_mut::<model::CasSnapshotMeta>()
+        .register_mut::<model::Block>()
+        .register_mut::<model::BlockDependency>()
+        .register_mut::<model::SessionEvent>()
+        .register_mut::<model::GithubPr>()
+        .register_mut::<model::HarnessProfileMeta>()
+        .register_mut::<model::Workspace>();
+    // cas / config
+    t.register_mut::<cas::CasManifest>()
+        .register_mut::<config::RepoConfig>();
+    // api
+    t.register_mut::<api::ApiError>()
+        .register_mut::<api::LoginRequest>()
+        .register_mut::<api::LoginResponse>()
+        .register_mut::<api::HealthResponse>()
+        .register_mut::<api::CreateProjectRequest>()
+        .register_mut::<api::CreateBlockRequest>()
+        .register_mut::<api::UpdateBlockRequest>()
+        .register_mut::<api::BlockAction>()
+        .register_mut::<api::BlockActionRequest>()
+        .register_mut::<api::PromptRequest>()
+        .register_mut::<api::CreateJoinTokenRequest>()
+        .register_mut::<api::JoinTokenResponse>()
+        .register_mut::<api::ForceUnlockRequest>()
+        .register_mut::<api::PrAction>()
+        .register_mut::<api::PrActionRequest>()
+        .register_mut::<api::BranchGraph>()
+        .register_mut::<api::BranchLane>()
+        .register_mut::<api::BlockDetail>()
+        .register_mut::<api::ProvisionRequest>()
+        .register_mut::<api::Page<model::Block>>();
+    // events
+    t.register_mut::<events::ServerEvent>();
+    t
+}

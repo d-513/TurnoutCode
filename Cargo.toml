@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/protocol",
+    "crates/cas",
+    "crates/hub",
+    "crates/daemon",
+    "crates/cli",
+    "crates/desktop",
+]
+# `crates/desktop` (Tauri v2) is excluded from default builds; use `make build-desktop`.
+default-members = [
+    "crates/protocol",
+    "crates/cas",
+    "crates/hub",
+    "crates/daemon",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# --- internal crates ---
+turnout-protocol = { path = "crates/protocol" }
+turnout-cas = { path = "crates/cas" }
+turnout-daemon = { path = "crates/daemon" }
+
+# --- async / runtime ---
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "codec"] }
+futures = "0.3"
+async-trait = "0.1"
+bytes = "1"
+
+# --- serialization / typing ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["use-std"] }
+toml = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1", "serde_json1"] }
+specta-typescript = { version = "=0.0.16", features = ["serde"] }
+specta-serde = "=0.0.16"
+uuid = { version = "1", features = ["v7", "serde"] }
+
+# --- errors / logging / config ---
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+dotenvy = "0.15"
+clap = { version = "4", features = ["derive", "env"] }
+
+# --- networking ---
+iroh = "1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+
+# --- storage ---
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "json"] }
+
+# --- domain integrations ---
+octocrab = "0.55"
+agent-client-protocol = { version = "5", features = ["process"] }  # `process` replaces the stale agent-client-protocol-tokio 0.11 adapter
+portable-pty = "0.9"
+notify = "9"
+blake3 = "1"
+incus-client = { version = "0.1", default-features = false, features = ["rustls"] }
+
+# --- crypto / misc ---
+chacha20poly1305 = "0.10"
+rand = "0.10"
+hex = "0.4"
+subtle = "2"
+tempfile = "3"
+
+[profile.dev.package."*"]
+# Keep dependency code reasonably fast in debug builds (iroh/blake3/sqlx).
+opt-level = 1

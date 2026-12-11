@@ -1,0 +1,49 @@
+[package]
+name = "turnout-daemon"
+description = "turnoutd: unified node daemon (runner + provider roles), library embeddable by the Tauri desktop app (Smart Attach)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "turnout_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "turnoutd"
+path = "src/main.rs"
+
+[dependencies]
+turnout-protocol = { workspace = true }
+turnout-cas = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+dotenvy = { workspace = true }
+clap = { workspace = true }
+uuid = { workspace = true }
+iroh = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+agent-client-protocol = { workspace = true }
+portable-pty = { workspace = true }
+notify = { workspace = true }
+blake3 = { workspace = true }
+incus-client = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

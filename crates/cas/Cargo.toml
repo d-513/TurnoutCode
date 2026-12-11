@@ -1,0 +1,18 @@
+[package]
+name = "turnout-cas"
+description = "BLAKE3 content-addressed blob store + git-status dirty-tree walker, manifest builder and hydrator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+turnout-protocol = { workspace = true }
+blake3 = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
