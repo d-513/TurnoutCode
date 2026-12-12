@@ -49,8 +49,8 @@ string_enum!(
     IsolationTier { Host = "host", Sandboxed = "sandboxed" }
 );
 string_enum!(
-    /// `nodes.status`
-    NodeStatus { Provisioning = "provisioning", Online = "online", Offline = "offline", Destroying = "destroying" }
+    /// `nodes.status`. `draining` = connected, but receives no new block placements.
+    NodeStatus { Provisioning = "provisioning", Online = "online", Offline = "offline", Destroying = "destroying", Draining = "draining" }
 );
 string_enum!(
     /// `blocks.kind`

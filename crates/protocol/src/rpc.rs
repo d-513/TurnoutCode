@@ -131,6 +131,10 @@ pub mod rpc_error_codes {
     pub const NOT_LEASE_HOLDER: &str = "not_lease_holder";
     pub const UNSUPPORTED: &str = "unsupported";
     pub const INTERNAL: &str = "internal";
+    /// Target node has no live connection to the Hub.
+    pub const NODE_OFFLINE: &str = "node_offline";
+    /// No response within the request deadline.
+    pub const TIMEOUT: &str = "timeout";
 }
 
 pub type RpcResult<T> = Result<T, RpcError>;

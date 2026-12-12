@@ -16,6 +16,8 @@
 //! | GET    | `/projects`                            | –                    | `Vec<Project>`          |
 //! | POST   | `/projects`                            | `CreateProjectRequest` | `Project`             |
 //! | GET    | `/projects/{project_id}`               | –                    | `Project`               |
+//! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a lease is held / block running) |
+//! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (GitHub PR sync + `git fetch origin` now) |
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
 //! | POST   | `/projects/{project_id}/blocks`        | `CreateBlockRequest` | `Block`                 |
@@ -31,18 +33,21 @@
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
 //! | POST   | `/nodes/{node_id}/provision`           | `ProvisionRequest`   | `Node` (child, provisioning) |
 //! | POST   | `/nodes/{node_id}/destroy`             | –                    | `Node`                  |
+//! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
+//! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //!
-//! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty` and
-//! `/api/v1/blocks/{block_id}/vnc` (binary frames, raw bytes). Web previews are served by host
+//! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
+//! `/api/v1/blocks/{block_id}/vnc` and `/api/v1/blocks/{block_id}/tcp/{port}` (binary
+//! frames, raw bytes; auth via `?token=`). Web previews are served by host
 //! `<branch>.<project>.turnout.local` (Hub reverse proxy, outside `/api/v1`).
 
 use crate::{
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        Block, BlockDependency, BlockKind, BranchLease, GithubPr, HarnessKind, Node,
-        PermissionMode, ProviderKind, SessionEvent, Workspace,
+        Block, BlockDependency, BlockKind, BranchLease, GithubPr, HarnessKind,
+        HarnessProfileSecret, Node, PermissionMode, ProviderKind, SessionEvent, Workspace,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -66,6 +71,12 @@ pub mod routes {
     pub const BLOCK_EVENTS: &str = "/blocks/{block_id}/events";
     pub const BLOCK_PTY: &str = "/blocks/{block_id}/pty";
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
+    /// Raw TCP forward WebSocket to a port inside the block's workspace.
+    pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
+    /// `POST`: run a GitHub sync + `git fetch origin` for one project now.
+    pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
+    /// `POST`: stop placing new blocks on a node (running blocks finish).
+    pub const NODE_DRAIN: &str = "/nodes/{node_id}/drain";
     pub const NODES: &str = "/nodes";
     pub const NODE_JOIN_TOKENS: &str = "/nodes/join-tokens";
     pub const NODE_PROVISION: &str = "/nodes/{node_id}/provision";
@@ -287,6 +298,28 @@ pub struct BranchLane {
     pub behind_origin: i64,
     #[specta(type = specta_typescript::Number)]
     pub ahead_origin: i64,
+}
+
+/// `POST /projects/{project_id}/sync` result.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ProjectSyncResponse {
+    /// `false` when no `GITHUB_TOKEN` / GitHub origin (only `git fetch origin` ran).
+    pub github_synced: bool,
+    /// PR rows that changed during this sync.
+    pub updated_prs: Vec<GithubPr>,
+    /// Branches whose `origin/<branch>` moved (`git fetch origin`).
+    pub updated_branches: Vec<String>,
+}
+
+/// `POST /harness-profiles`: create or replace (by `name`) an encrypted harness profile and
+/// optionally bind it as the default for some harnesses. Not exported to TypeScript (the
+/// secret body is not a specta type; the UI never handles decrypted profiles).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpsertHarnessProfileRequest {
+    pub name: String,
+    pub secret: HarnessProfileSecret,
+    #[serde(default)]
+    pub bind_harnesses: Vec<HarnessKind>,
 }
 
 /// Convenience: event list response alias.

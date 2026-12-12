@@ -85,6 +85,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::BranchLane>()
         .register_mut::<api::BlockDetail>()
         .register_mut::<api::ProvisionRequest>()
+        .register_mut::<api::ProjectSyncResponse>()
         .register_mut::<api::Page<model::Block>>();
     // events
     t.register_mut::<events::ServerEvent>();

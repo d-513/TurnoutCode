@@ -250,8 +250,8 @@ export type NodeCapabilities = {
 /**  `nodes.id` */
 export type NodeId = string;
 
-/**  `nodes.status` */
-export type NodeStatus = "provisioning" | "online" | "offline" | "destroying";
+/**  `nodes.status`. `draining` = connected, but receives no new block placements. */
+export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | "draining";
 
 export type NoticeLevel = "info" | "warn" | "error";
 
@@ -304,6 +304,16 @@ export type Project = {
 
 /**  `projects.id` */
 export type ProjectId = string;
+
+/**  `POST /projects/{project_id}/sync` result. */
+export type ProjectSyncResponse = {
+	/**  `false` when no `GITHUB_TOKEN` / GitHub origin (only `git fetch origin` ran). */
+	github_synced: boolean,
+	/**  PR rows that changed during this sync. */
+	updated_prs: GithubPr[],
+	/**  Branches whose `origin/<branch>` moved (`git fetch origin`). */
+	updated_branches: string[],
+};
 
 export type PromptRequest = {
 	text: string,
