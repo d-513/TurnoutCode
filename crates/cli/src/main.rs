@@ -1,44 +1,570 @@
 //! `turnout` CLI — thin client of the Hub API (`turnout_protocol::api`). OWNER: W1.
-//! Reads `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (from `.env` in dev).
-//! Planned commands: `status`, `projects`, `nodes`, `block new|list|show|prompt|approve`,
-//! `join-token`, `ssh <block>` (PTY WebSocket), `forward <branch> <port>`.
+//! Reads `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (from `.env` in dev; flags override).
+//!
+//! Commands: `status`, `projects list|create|get|delete|sync`, `nodes list|get|drain|delete`,
+//! `block list|create|get|approve|cancel|merge|logs`, `join-token create`. Every command
+//! accepts `--json` to print the raw API response.
 
-use clap::{Parser, Subcommand};
+mod args;
+mod client;
+mod output;
 
-#[derive(Parser)]
-#[command(name = "turnout", version, about = "Turnout Code CLI")]
-struct Cli {
-    #[arg(long, env = "TURNOUT_HUB_URL", default_value = "http://127.0.0.1:7878")]
-    hub_url: String,
-    #[arg(long, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
-    token: Option<String>,
-    #[command(subcommand)]
-    cmd: Cmd,
-}
-
-#[derive(Subcommand)]
-enum Cmd {
-    /// Check Hub health.
-    Status,
-}
+use anyhow::bail;
+use args::{BlockCmd, Cli, Cmd, CreateBlockArgs, JoinTokenCmd, NodesCmd, ProjectsCmd};
+use clap::Parser;
+use client::{HubClient, fill};
+use reqwest::Method;
+use serde::Serialize;
+use std::io::{IsTerminal, Write};
+use turnout_protocol::api::{
+    BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, CreateJoinTokenRequest,
+    CreateProjectRequest, DependsOn, HealthResponse, JoinTokenResponse, Page, routes,
+};
+use turnout_protocol::ids::{BlockId, NodeId};
+use turnout_protocol::model::{Block, BlockKind, HarnessKind, Node, Project, SessionEvent};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
     let _ = dotenvy::dotenv();
     let cli = Cli::parse();
+    if let Err(e) = run(cli).await {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+/// Print `v` as pretty JSON (`--json`) or via the human renderer.
+fn emit<T: Serialize>(json: bool, v: &T, human: impl FnOnce(&T) -> String) -> anyhow::Result<()> {
+    let s = if json {
+        serde_json::to_string_pretty(v)? + "\n"
+    } else {
+        human(v)
+    };
+    let mut out = std::io::stdout().lock();
+    out.write_all(s.as_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+
+fn confirm(what: &str, yes: bool) -> anyhow::Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("refusing to {what} without --yes (non-interactive)");
+    }
+    eprint!("{what}? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if matches!(line.trim(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        bail!("aborted")
+    }
+}
+
+pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
+    CreateBlockRequest {
+        title: a.title.clone(),
+        kind: a.kind,
+        branch: a.branch.clone(),
+        parent_branch: a.parent_branch.clone(),
+        harness: a.harness,
+        permission_mode: a.permission_mode,
+        target_node_id: a.node,
+        plan_mode: a.plan,
+        prompt: a.prompt.clone(),
+        depends_on: a
+            .depends_on
+            .iter()
+            .map(|(id, approve)| DependsOn {
+                block_id: *id,
+                require_approval: *approve,
+            })
+            .collect(),
+    }
+}
+
+/// Agent-Managed Merge block for `src`'s branch, gated on `src` completing.
+pub fn merge_request(src: &Block, harness: Option<HarnessKind>) -> CreateBlockRequest {
+    CreateBlockRequest {
+        title: format!("Merge {}", src.branch),
+        kind: BlockKind::Merge,
+        branch: src.branch.clone(),
+        parent_branch: src.parent_branch.clone(),
+        harness: harness.unwrap_or(src.harness),
+        permission_mode: None,
+        target_node_id: None,
+        plan_mode: false,
+        prompt: None,
+        depends_on: vec![DependsOn {
+            block_id: src.id,
+            require_approval: false,
+        }],
+    }
+}
+
+fn block_path(t: &str, id: BlockId) -> String {
+    fill(t, &[("block_id", &id.to_string())])
+}
+fn node_path(t: &str, id: NodeId) -> String {
+    fill(t, &[("node_id", &id.to_string())])
+}
+
+async fn block_action(c: &HubClient, id: BlockId, action: BlockAction) -> anyhow::Result<Block> {
+    c.post(
+        &block_path(routes::BLOCK_ACTIONS, id),
+        &BlockActionRequest { action },
+    )
+    .await
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    let c = HubClient::new(&cli.hub_url, cli.token.clone())?;
+    let json = cli.json;
+    let now = output::now_ms();
     match cli.cmd {
         Cmd::Status => {
-            let url = format!(
-                "{}{}{}",
-                cli.hub_url,
-                turnout_protocol::api::API_PREFIX,
-                turnout_protocol::api::routes::HEALTH
-            );
-            let h: turnout_protocol::api::HealthResponse =
-                reqwest::get(url).await?.error_for_status()?.json().await?;
-            println!("{}", serde_json::to_string_pretty(&h)?);
+            let h: HealthResponse = c.get(routes::HEALTH, &[]).await?;
+            emit(json, &h, |h| output::health(h, &cli.hub_url))?;
+            if !h.ok {
+                bail!("hub reports not ok");
+            }
+        }
+
+        Cmd::Projects(cmd) => match cmd {
+            ProjectsCmd::List => {
+                let ps: Vec<Project> = c.get(routes::PROJECTS, &[]).await?;
+                emit(json, &ps, |ps| output::projects(ps, now))?;
+            }
+            ProjectsCmd::Create {
+                name,
+                origin,
+                default_branch,
+            } => {
+                let req = CreateProjectRequest {
+                    name,
+                    origin_url: origin,
+                    default_branch,
+                };
+                let p: Project = c.post(routes::PROJECTS, &req).await?;
+                emit(json, &p, |p| output::project(p, now))?;
+            }
+            ProjectsCmd::Get { project } => {
+                let path = fill(routes::PROJECT, &[("project_id", &project.to_string())]);
+                let p: Project = c.get(&path, &[]).await?;
+                emit(json, &p, |p| output::project(p, now))?;
+            }
+            ProjectsCmd::Delete { project, yes } => {
+                confirm(&format!("delete project {project}"), yes)?;
+                let path = fill(routes::PROJECT, &[("project_id", &project.to_string())]);
+                let v = c.call_value(Method::DELETE, &path, None).await?;
+                emit(json, &v, |_| format!("Deleted project {project}\n"))?;
+            }
+            ProjectsCmd::Sync { project } => {
+                let path = fill(
+                    routes::PROJECT_SYNC,
+                    &[("project_id", &project.to_string())],
+                );
+                let v = c
+                    .call_value(Method::POST, &path, Some(&serde_json::json!({})))
+                    .await?;
+                emit(json, &v, |_| {
+                    format!("Sync requested for project {project}\n")
+                })?;
+            }
+        },
+
+        Cmd::Nodes(cmd) => match cmd {
+            NodesCmd::List => {
+                let ns: Vec<Node> = c.get(routes::NODES, &[]).await?;
+                emit(json, &ns, |ns| output::nodes(ns, now))?;
+            }
+            NodesCmd::Get { node } => {
+                // No single-node route: filter the list.
+                let ns: Vec<Node> = c.get(routes::NODES, &[]).await?;
+                let Some(n) = ns.into_iter().find(|n| n.id == node) else {
+                    bail!("node {node} not found");
+                };
+                emit(json, &n, |n| output::node(n, now))?;
+            }
+            NodesCmd::Drain { node } => {
+                let v = c
+                    .call_value(
+                        Method::POST,
+                        &node_path(routes::NODE_DRAIN, node),
+                        Some(&serde_json::json!({})),
+                    )
+                    .await?;
+                emit(json, &v, |_| format!("Node {node} draining\n"))?;
+            }
+            NodesCmd::Delete { node, yes } => {
+                confirm(&format!("destroy node {node}"), yes)?;
+                let n: Node = c
+                    .post(
+                        &node_path(routes::NODE_DESTROY, node),
+                        &serde_json::json!({}),
+                    )
+                    .await?;
+                emit(json, &n, |n| {
+                    format!("Node {} ({}) -> {}\n", n.name, n.id, n.status)
+                })?;
+            }
+        },
+
+        Cmd::Block(cmd) => match cmd {
+            BlockCmd::List {
+                project,
+                limit,
+                cursor,
+                all,
+            } => {
+                let path = fill(
+                    routes::PROJECT_BLOCKS,
+                    &[("project_id", &project.to_string())],
+                );
+                let mut cursor = cursor;
+                let mut items = Vec::new();
+                let next = loop {
+                    let mut q = Vec::new();
+                    if let Some(l) = limit {
+                        q.push(("limit", l.to_string()));
+                    }
+                    if let Some(cur) = &cursor {
+                        q.push(("cursor", cur.clone()));
+                    }
+                    let page: Page<Block> = c.get(&path, &q).await?;
+                    items.extend(page.items);
+                    match page.next_cursor {
+                        Some(n) if all => cursor = Some(n),
+                        other => break other,
+                    }
+                };
+                let page = Page {
+                    items,
+                    next_cursor: next,
+                };
+                emit(json, &page, |p| {
+                    let mut s = output::blocks(&p.items, now);
+                    if let Some(n) = &p.next_cursor {
+                        s.push_str(&format!("(more: --cursor {n})\n"));
+                    }
+                    s
+                })?;
+            }
+            BlockCmd::Create(a) => {
+                let path = fill(
+                    routes::PROJECT_BLOCKS,
+                    &[("project_id", &a.project.to_string())],
+                );
+                let b: Block = c.post(&path, &create_block_request(&a)).await?;
+                emit(json, &b, |b| output::block(b, now))?;
+            }
+            BlockCmd::Get { block } => {
+                let d: BlockDetail = c.get(&block_path(routes::BLOCK, block), &[]).await?;
+                emit(json, &d, |d| output::block_detail(d, now))?;
+            }
+            BlockCmd::Approve {
+                block,
+                request_id,
+                choice,
+            } => {
+                let b =
+                    block_action(&c, block, BlockAction::Approve { request_id, choice }).await?;
+                emit(json, &b, |b| {
+                    format!("Approved; block {} is {}\n", b.id, b.status)
+                })?;
+            }
+            BlockCmd::Cancel { block } => {
+                let b = block_action(&c, block, BlockAction::Cancel).await?;
+                emit(json, &b, |b| {
+                    format!("Cancelled; block {} is {}\n", b.id, b.status)
+                })?;
+            }
+            BlockCmd::Merge { block, harness } => {
+                let d: BlockDetail = c.get(&block_path(routes::BLOCK, block), &[]).await?;
+                let path = fill(
+                    routes::PROJECT_BLOCKS,
+                    &[("project_id", &d.block.project_id.to_string())],
+                );
+                let b: Block = c.post(&path, &merge_request(&d.block, harness)).await?;
+                emit(json, &b, |b| {
+                    format!("Created merge block {} on {}\n", b.id, b.branch)
+                })?;
+            }
+            BlockCmd::Logs {
+                block,
+                mut after_seq,
+                follow,
+            } => loop {
+                let evs: Vec<SessionEvent> = c
+                    .get(
+                        &block_path(routes::BLOCK_EVENTS, block),
+                        &[("after_seq", after_seq.to_string())],
+                    )
+                    .await?;
+                if let Some(last) = evs.last() {
+                    after_seq = last.seq;
+                }
+                if json {
+                    for e in &evs {
+                        println!("{}", serde_json::to_string(e)?);
+                    }
+                } else {
+                    let s: String = evs.iter().map(output::event).collect();
+                    print!("{s}");
+                }
+                std::io::stdout().flush()?;
+                if !follow {
+                    break;
+                }
+                if evs.is_empty() {
+                    let d: BlockDetail = c.get(&block_path(routes::BLOCK, block), &[]).await?;
+                    if d.block.status.is_terminal() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            },
+        },
+
+        Cmd::JoinToken(JoinTokenCmd::Create { name, parent }) => {
+            let req = CreateJoinTokenRequest {
+                name,
+                parent_node_id: parent,
+            };
+            let t: JoinTokenResponse = c.post(routes::NODE_JOIN_TOKENS, &req).await?;
+            emit(json, &t, output::join_token)?;
         }
     }
-    let _ = cli.token;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use turnout_protocol::ids::ProjectId;
+    use turnout_protocol::model::{BlockStatus, PermissionMode};
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("turnout").chain(args.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn clap_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn global_flags_anywhere() {
+        let c = parse(&["nodes", "list", "--json", "--hub-url", "http://x:1"]);
+        assert!(c.json);
+        assert_eq!(c.hub_url, "http://x:1");
+        assert!(matches!(c.cmd, Cmd::Nodes(NodesCmd::List)));
+        let c = parse(&["--token", "t", "status"]);
+        assert_eq!(c.token.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn projects_commands() {
+        let c = parse(&[
+            "projects",
+            "create",
+            "demo",
+            "--origin",
+            "https://github.com/o/r",
+        ]);
+        match c.cmd {
+            Cmd::Projects(ProjectsCmd::Create { name, origin, .. }) => {
+                assert_eq!(name, "demo");
+                assert_eq!(origin.as_deref(), Some("https://github.com/o/r"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let id = ProjectId::new();
+        let c = parse(&["project", "rm", &id.to_string(), "-y"]);
+        assert!(
+            matches!(c.cmd, Cmd::Projects(ProjectsCmd::Delete { project, yes: true }) if project == id)
+        );
+        assert!(Cli::try_parse_from(["turnout", "projects", "get", "not-a-uuid"]).is_err());
+    }
+
+    #[test]
+    fn block_create_builds_request() {
+        let p = ProjectId::new();
+        let dep1 = BlockId::new();
+        let dep2 = BlockId::new();
+        let c = parse(&[
+            "block",
+            "create",
+            &p.to_string(),
+            "--title",
+            "Add auth",
+            "--branch",
+            "feat/auth",
+            "--kind",
+            "plan",
+            "--harness",
+            "codex",
+            "--permission-mode",
+            "ask",
+            "--plan",
+            "-p",
+            "do it",
+            "--depends-on",
+            &dep1.to_string(),
+            "--depends-on",
+            &format!("{dep2}:approve"),
+        ]);
+        let Cmd::Block(BlockCmd::Create(a)) = c.cmd else {
+            panic!()
+        };
+        let r = create_block_request(&a);
+        assert_eq!(r.kind, BlockKind::Plan);
+        assert_eq!(r.harness, HarnessKind::Codex);
+        assert_eq!(r.permission_mode, Some(PermissionMode::Ask));
+        assert!(r.plan_mode);
+        assert_eq!(r.prompt.as_deref(), Some("do it"));
+        assert_eq!(r.depends_on.len(), 2);
+        assert!(!r.depends_on[0].require_approval);
+        assert!(r.depends_on[1].require_approval && r.depends_on[1].block_id == dep2);
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["kind"], "plan");
+        assert_eq!(v["harness"], "codex");
+
+        // defaults
+        let c = parse(&[
+            "block",
+            "new",
+            &p.to_string(),
+            "--title",
+            "t",
+            "--branch",
+            "b",
+        ]);
+        let Cmd::Block(BlockCmd::Create(a)) = c.cmd else {
+            panic!()
+        };
+        let r = create_block_request(&a);
+        assert_eq!(
+            (r.kind, r.harness),
+            (BlockKind::Task, HarnessKind::ClaudeCode)
+        );
+        assert!(r.depends_on.is_empty() && r.permission_mode.is_none());
+
+        assert!(args::parse_dep("x:approve").is_err());
+        assert!(args::parse_dep(&format!("{dep1}:maybe")).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "turnout",
+                "block",
+                "create",
+                &p.to_string(),
+                "--title",
+                "t",
+                "--branch",
+                "b",
+                "--harness",
+                "nope"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn block_actions_serialize() {
+        let id = BlockId::new();
+        let c = parse(&["block", "approve", &id.to_string(), "--choice", "allow"]);
+        let Cmd::Block(BlockCmd::Approve {
+            request_id, choice, ..
+        }) = c.cmd
+        else {
+            panic!()
+        };
+        let req = BlockActionRequest {
+            action: BlockAction::Approve { request_id, choice },
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"action":"approve","request_id":null,"choice":"allow"})
+        );
+        let v = serde_json::to_value(BlockActionRequest {
+            action: BlockAction::Cancel,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({"action":"cancel"}));
+        assert_eq!(
+            block_path(routes::BLOCK_ACTIONS, id),
+            format!("/blocks/{id}/actions")
+        );
+    }
+
+    #[test]
+    fn logs_and_merge() {
+        let id = BlockId::new();
+        let c = parse(&["block", "logs", &id.to_string(), "-f", "--after-seq", "5"]);
+        assert!(matches!(
+            c.cmd,
+            Cmd::Block(BlockCmd::Logs {
+                after_seq: 5,
+                follow: true,
+                ..
+            })
+        ));
+
+        let src = Block {
+            id,
+            project_id: ProjectId::new(),
+            branch: "feat/x".into(),
+            parent_branch: Some("main".into()),
+            title: "t".into(),
+            kind: BlockKind::Task,
+            status: BlockStatus::Completed,
+            harness: HarnessKind::Gemini,
+            permission_mode: PermissionMode::Auto,
+            target_node_id: None,
+            plan_mode: false,
+            files_changed: 0,
+            lines_added: 0,
+            lines_deleted: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let m = merge_request(&src, None);
+        assert_eq!(m.kind, BlockKind::Merge);
+        assert_eq!(m.branch, "feat/x");
+        assert_eq!(m.parent_branch.as_deref(), Some("main"));
+        assert_eq!(m.harness, HarnessKind::Gemini);
+        assert_eq!(m.depends_on[0].block_id, id);
+        assert_eq!(
+            merge_request(&src, Some(HarnessKind::Codex)).harness,
+            HarnessKind::Codex
+        );
+    }
+
+    #[test]
+    fn nodes_and_join_token() {
+        let n = NodeId::new();
+        let c = parse(&["node", "drain", &n.to_string()]);
+        assert!(matches!(c.cmd, Cmd::Nodes(NodesCmd::Drain { node }) if node == n));
+        assert_eq!(
+            node_path(routes::NODE_DRAIN, n),
+            format!("/nodes/{n}/drain")
+        );
+        let c = parse(&["join-token", "create", "vm1", "--parent", &n.to_string()]);
+        assert!(matches!(
+            c.cmd,
+            Cmd::JoinToken(JoinTokenCmd::Create { parent: Some(p), .. }) if p == n
+        ));
+    }
+
+    #[tokio::test]
+    async fn unreachable_hub_is_clean_error() {
+        let cli = parse(&["--hub-url", "http://127.0.0.1:1", "status"]);
+        let err = run(cli).await.unwrap_err();
+        assert!(format!("{err:#}").contains("cannot reach Hub"), "{err:#}");
+    }
 }
