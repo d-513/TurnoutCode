@@ -14,7 +14,8 @@
 //! | `hub_client`   | W4    | iroh dial, Hello/Welcome, control loop, reconnect, outbox    |
 //! | `ipc`          | W4    | `~/.turnout/daemon.sock` local control socket (Smart Attach) |
 //! | `capabilities` | W4    | detect harness CLIs, git, GUI stack                          |
-//! | `runner::*`    | W4    | workspace, acp, pty, git_proxy, cas_sync, tunnels            |
+//! | `node`         | W4    | routes HubRequests/streams to runner + provider; IPC status  |
+//! | `runner::*`    | W4    | workspace, acp, pty, git_proxy, cas_sync, tunnels, profile   |
 //! | `provider::*`  | W1    | `ComputeProvider` trait + incus / proxmox / firecracker      |
 
 pub mod capabilities;
@@ -23,6 +24,7 @@ pub mod hub_client;
 pub mod identity;
 pub mod ipc;
 pub mod local_cache;
+pub mod node;
 pub mod provider;
 pub mod runner;
 
@@ -30,13 +32,66 @@ use config::DaemonConfig;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
-/// Run the daemon until `shutdown` is cancelled.
+/// Run the daemon until `shutdown` is cancelled (or an IPC `shutdown` request).
+///
+/// Boot order: home dir -> IPC socket (fails fast if another daemon owns it) -> local cache
+/// -> `node.key` -> provider detection -> capabilities -> runner (git proxy, CAS, ACP,
+/// PTY) -> hub client reconnect loop.
 pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
+    use std::sync::Arc;
     tokio::fs::create_dir_all(&cfg.home).await?;
-    let _cache = local_cache::open(&cfg.local_cache_path()).await?;
-    tracing::info!(home = %cfg.home.display(), runner = !cfg.no_runner, provider = !cfg.no_provider, "turnoutd starting");
-    // TODO(W4): identity, capabilities, provider::detect, ipc::serve, hub_client::run loop.
+    let ipc_server = ipc::IpcServer::bind(&cfg.socket_path()).await?;
+    let cache = local_cache::LocalCache::open(&cfg.local_cache_path()).await?;
+    let secret_key = identity::load_or_create(&cfg.node_key_path()).await?;
+    let endpoint_id = secret_key.public().to_string();
+    let providers = provider::detect(&cfg).await;
+    let capabilities = capabilities::detect(&cfg, &providers).await;
+    let host = capabilities::host_info();
+    let name = cfg.display_name();
+    tracing::info!(
+        home = %cfg.home.display(),
+        %endpoint_id,
+        runner = !cfg.no_runner,
+        providers = providers.len(),
+        harnesses = ?capabilities.runner.as_ref().map(|r| &r.harnesses),
+        cpus = host.cpus,
+        "turnoutd starting"
+    );
+
+    let link = hub_client::HubLink::new(cache.clone());
+    let runner = if cfg.no_runner {
+        None
+    } else {
+        Some(runner::Runner::start(&cfg, link.clone(), cache.clone(), shutdown.clone()).await?)
+    };
+    let node = Arc::new(node::Node {
+        link: link.clone(),
+        cache,
+        runner,
+        providers,
+        endpoint_id,
+        name: name.clone(),
+        capabilities: capabilities.clone(),
+        host,
+    });
+
+    let ipc_task = tokio::spawn(ipc_server.serve(node.clone(), cfg.home.clone(), shutdown.clone()));
+    let params = hub_client::ClientParams {
+        cfg: cfg.clone(),
+        secret_key,
+        name,
+        capabilities,
+    };
+    let hub_task = tokio::spawn(hub_client::run(params, link, node, shutdown.clone()));
+
     shutdown.cancelled().await;
+    tracing::info!("turnoutd shutting down");
+    let _ = ipc_task.await;
+    match tokio::time::timeout(std::time::Duration::from_secs(5), hub_task).await {
+        Ok(Ok(Err(e))) => tracing::warn!(error = %e, "hub client exited with error"),
+        Err(_) => tracing::warn!("hub client did not stop in time"),
+        _ => {}
+    }
     Ok(())
 }
 
@@ -63,6 +118,9 @@ impl DaemonHandle {
 
 /// Desktop Smart Attach (blueprint §3): if `~/.turnout/daemon.sock` answers, attach to it;
 /// otherwise start the daemon in-process. Both use the same `~/.turnout/node.key`.
+///
+/// The in-process daemon binds `daemon.sock` itself, so a second Desktop instance (or a
+/// later standalone `turnoutd`) sees it as running.
 pub async fn smart_attach(cfg: DaemonConfig) -> anyhow::Result<Attach> {
     let socket = cfg.socket_path();
     if ipc::probe(&socket).await {
@@ -70,5 +128,56 @@ pub async fn smart_attach(cfg: DaemonConfig) -> anyhow::Result<Attach> {
     }
     let shutdown = CancellationToken::new();
     let join = tokio::spawn(run(cfg, shutdown.clone()));
+    // Wait until the embedded daemon answers (or fails to boot).
+    for _ in 0..100 {
+        if join.is_finished() || ipc::probe(&socket).await {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if join.is_finished() {
+        return match join.await? {
+            Ok(()) => anyhow::bail!("embedded daemon exited immediately"),
+            Err(e) => Err(e),
+        };
+    }
     Ok(Attach::InProcess(DaemonHandle { shutdown, join }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn smart_attach_embeds_then_attaches() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = DaemonConfig::for_home(home.path());
+        cfg.hub = None;
+        cfg.hub_endpoint_file = None;
+        cfg.no_provider = true;
+        cfg.code_root = home.path().join("code");
+
+        let first = smart_attach(cfg.clone()).await.unwrap();
+        let handle = match first {
+            Attach::InProcess(h) => h,
+            Attach::External { .. } => panic!("nothing was running"),
+        };
+        assert!(ipc::probe(&cfg.socket_path()).await);
+        assert!(cfg.node_key_path().exists());
+
+        // Second caller attaches to the running one.
+        match smart_attach(cfg.clone()).await.unwrap() {
+            Attach::External { socket } => assert_eq!(socket, cfg.socket_path()),
+            Attach::InProcess(_) => panic!("should attach"),
+        }
+        let st = ipc::request(&cfg.socket_path(), &ipc::IpcRequest::Status)
+            .await
+            .unwrap();
+        assert_eq!(st.result["hub_online"], false);
+        assert!(st.result["runner"]["git_proxy"].is_string());
+
+        handle.stop().await.unwrap();
+        assert!(!ipc::probe(&cfg.socket_path()).await);
+        assert!(!cfg.socket_path().exists());
+    }
 }

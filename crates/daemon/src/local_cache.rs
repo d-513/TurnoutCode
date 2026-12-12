@@ -1,16 +1,35 @@
-//! `~/.turnout/local_cache.db` + outbox (offline mode). OWNER: W4.
+//! `~/.turnout/local_cache.db` + outbox (offline mode, blueprint §6). OWNER: W4.
 //! Use runtime-checked `sqlx::query` / `query_as` (NOT the `query!` macros: `DATABASE_URL`
 //! points at the Hub schema).
+//!
+//! * `meta`: singleton key/value (`node_id`, `hub_endpoint_id`, `last_connected_at`, ...).
+//! * `outbox`: operations to deliver to the Hub, idempotent by `op_id`. Every
+//!   [`DaemonEvent`] (except heartbeats) is enqueued here first and drained by the
+//!   `hub_client` writer, which marks rows acked once they are on the wire. On reconnect,
+//!   pending rows are replayed in insertion order.
+//! * `cached_session_events`, `local_leases`, `local_workspaces`: state needed to keep
+//!   working offline and to reconcile on reconnect.
 
 use sqlx::{
-    SqlitePool,
+    Row, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use std::path::Path;
+use std::str::FromStr;
+use turnout_protocol::{
+    ids::{BlockId, NodeId, OpId, ProjectId},
+    model::{SessionEvent, WorkspaceKind},
+    now_ms,
+    rpc::DaemonEvent,
+};
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/daemon");
 
+/// Open (create + migrate) the local cache DB.
 pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
     let opts = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -22,4 +41,547 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .await?;
     MIGRATOR.run(&pool).await?;
     Ok(pool)
+}
+
+/// Outbox `kind` for a serialized [`DaemonEvent`] (sent as `DaemonToHub::Notify`).
+pub const OUTBOX_EVENT: &str = "event";
+
+pub mod meta_keys {
+    pub const NODE_ID: &str = "node_id";
+    pub const PARENT_NODE_ID: &str = "parent_node_id";
+    pub const HUB_ENDPOINT_ID: &str = "hub_endpoint_id";
+    pub const LAST_CONNECTED_AT: &str = "last_connected_at";
+    pub const JOINED: &str = "joined";
+}
+
+/// A pending outbox row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutboxEntry {
+    pub id: i64,
+    pub op_id: OpId,
+    pub kind: String,
+    pub payload_json: String,
+    pub attempts: i64,
+    pub created_at: i64,
+}
+
+impl OutboxEntry {
+    /// Decode an [`OUTBOX_EVENT`] payload.
+    pub fn event(&self) -> anyhow::Result<DaemonEvent> {
+        Ok(serde_json::from_str(&self.payload_json)?)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalLease {
+    pub project_id: ProjectId,
+    pub branch: String,
+    pub lease_epoch: i64,
+    pub base_epoch: i64,
+    pub base_seq: i64,
+    pub latest_seq: i64,
+    pub base_commit: Option<String>,
+    pub offline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalWorkspace {
+    pub project_id: ProjectId,
+    pub branch: String,
+    pub path: String,
+    pub slot_id: u16,
+    pub kind: WorkspaceKind,
+}
+
+/// Typed wrapper over the local cache pool. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct LocalCache {
+    pool: SqlitePool,
+}
+
+fn now() -> i64 {
+    now_ms()
+}
+
+impl LocalCache {
+    pub async fn open(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            pool: open(path).await?,
+        })
+    }
+
+    /// In-memory cache (tests).
+    pub async fn in_memory() -> anyhow::Result<Self> {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await?;
+        MIGRATOR.run(&pool).await?;
+        Ok(Self { pool })
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    // ---------------------------------------------------------------- meta
+
+    pub async fn meta_get(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(sqlx::query("SELECT value FROM meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?
+            .map(|r| r.get::<String, _>(0)))
+    }
+
+    pub async fn meta_set(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn meta_delete(&self, key: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM meta WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn node_id(&self) -> anyhow::Result<Option<NodeId>> {
+        Ok(self
+            .meta_get(meta_keys::NODE_ID)
+            .await?
+            .and_then(|s| s.parse().ok()))
+    }
+
+    pub async fn set_node_id(&self, id: NodeId) -> anyhow::Result<()> {
+        self.meta_set(meta_keys::NODE_ID, &id.to_string()).await
+    }
+
+    // ---------------------------------------------------------------- outbox
+
+    /// Enqueue an operation. Idempotent by `op_id` (re-enqueue is a no-op).
+    /// Returns `true` if a new row was inserted.
+    pub async fn outbox_enqueue(
+        &self,
+        op_id: OpId,
+        kind: &str,
+        payload_json: &str,
+    ) -> anyhow::Result<bool> {
+        let res = sqlx::query(
+            "INSERT INTO outbox (op_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(op_id) DO NOTHING",
+        )
+        .bind(op_id.to_string())
+        .bind(kind)
+        .bind(payload_json)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    /// Enqueue a [`DaemonEvent`] under a fresh `op_id`.
+    pub async fn outbox_enqueue_event(&self, ev: &DaemonEvent) -> anyhow::Result<OpId> {
+        let op_id = OpId::new();
+        self.outbox_enqueue(op_id, OUTBOX_EVENT, &serde_json::to_string(ev)?)
+            .await?;
+        Ok(op_id)
+    }
+
+    /// Unsent rows in insertion order (the replay order).
+    pub async fn outbox_pending(&self, limit: i64) -> anyhow::Result<Vec<OutboxEntry>> {
+        let rows = sqlx::query(
+            "SELECT id, op_id, kind, payload_json, attempts, created_at FROM outbox \
+             WHERE sent_at IS NULL ORDER BY id LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(OutboxEntry {
+                    id: r.get(0),
+                    op_id: r.get::<String, _>(1).parse()?,
+                    kind: r.get(2),
+                    payload_json: r.get(3),
+                    attempts: r.get(4),
+                    created_at: r.get(5),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn outbox_pending_count(&self) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")
+                .fetch_one(&self.pool)
+                .await?
+                .get(0),
+        )
+    }
+
+    /// Record a delivery attempt (before writing it to the wire).
+    pub async fn outbox_attempt(&self, id: i64) -> anyhow::Result<()> {
+        sqlx::query("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Mark delivered. Acked rows are never replayed.
+    pub async fn outbox_mark_acked(&self, id: i64) -> anyhow::Result<()> {
+        sqlx::query("UPDATE outbox SET sent_at = ? WHERE id = ? AND sent_at IS NULL")
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Delete acked rows older than `older_than_ms` (housekeeping).
+    pub async fn outbox_prune(&self, older_than_ms: i64) -> anyhow::Result<u64> {
+        Ok(
+            sqlx::query("DELETE FROM outbox WHERE sent_at IS NOT NULL AND sent_at < ?")
+                .bind(now() - older_than_ms)
+                .execute(&self.pool)
+                .await?
+                .rows_affected(),
+        )
+    }
+
+    // ---------------------------------------------------------------- session events
+
+    /// Cache a session event (idempotent by `id`).
+    pub async fn cache_session_event(&self, ev: &SessionEvent) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO cached_session_events \
+             (id, block_id, seq, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(ev.id.to_string())
+        .bind(ev.block_id.to_string())
+        .bind(ev.seq)
+        .bind(ev.event_type.as_str())
+        .bind(serde_json::to_string(&ev.payload)?)
+        .bind(ev.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Highest cached `seq` for a block (0 if none).
+    pub async fn max_event_seq(&self, block_id: BlockId) -> anyhow::Result<i64> {
+        Ok(sqlx::query(
+            "SELECT COALESCE(MAX(seq), 0) FROM cached_session_events WHERE block_id = ?",
+        )
+        .bind(block_id.to_string())
+        .fetch_one(&self.pool)
+        .await?
+        .get(0))
+    }
+
+    /// Recent cached events of a block (oldest first), for handoff context.
+    pub async fn recent_session_events(
+        &self,
+        block_id: BlockId,
+        limit: i64,
+    ) -> anyhow::Result<Vec<(i64, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT seq, event_type, payload_json FROM cached_session_events \
+             WHERE block_id = ? ORDER BY seq DESC LIMIT ?",
+        )
+        .bind(block_id.to_string())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut v: Vec<_> = rows
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+        v.reverse();
+        Ok(v)
+    }
+
+    // ---------------------------------------------------------------- leases
+
+    pub async fn upsert_lease(&self, l: &LocalLease) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO local_leases \
+             (project_id, branch, lease_epoch, base_epoch, base_seq, latest_seq, base_commit, offline, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(project_id, branch) DO UPDATE SET \
+               lease_epoch = excluded.lease_epoch, base_epoch = excluded.base_epoch, \
+               base_seq = excluded.base_seq, latest_seq = excluded.latest_seq, \
+               base_commit = excluded.base_commit, offline = excluded.offline, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(l.project_id.to_string())
+        .bind(&l.branch)
+        .bind(l.lease_epoch)
+        .bind(l.base_epoch)
+        .bind(l.base_seq)
+        .bind(l.latest_seq)
+        .bind(&l.base_commit)
+        .bind(l.offline)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn lease(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Option<LocalLease>> {
+        let row = sqlx::query(
+            "SELECT project_id, branch, lease_epoch, base_epoch, base_seq, latest_seq, base_commit, offline \
+             FROM local_leases WHERE project_id = ? AND branch = ?",
+        )
+        .bind(project_id.to_string())
+        .bind(branch)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_lease).transpose()
+    }
+
+    pub async fn offline_leases(&self) -> anyhow::Result<Vec<LocalLease>> {
+        let rows = sqlx::query(
+            "SELECT project_id, branch, lease_epoch, base_epoch, base_seq, latest_seq, base_commit, offline \
+             FROM local_leases WHERE offline = 1",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_lease).collect()
+    }
+
+    pub async fn delete_lease(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM local_leases WHERE project_id = ? AND branch = ?")
+            .bind(project_id.to_string())
+            .bind(branch)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- workspaces
+
+    pub async fn upsert_workspace(&self, w: &LocalWorkspace) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO local_workspaces (project_id, branch, path, slot_id, kind, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(project_id, branch) DO UPDATE SET \
+               path = excluded.path, slot_id = excluded.slot_id, kind = excluded.kind",
+        )
+        .bind(w.project_id.to_string())
+        .bind(&w.branch)
+        .bind(&w.path)
+        .bind(i64::from(w.slot_id))
+        .bind(w.kind.as_str())
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn workspace(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Option<LocalWorkspace>> {
+        let row = sqlx::query(
+            "SELECT project_id, branch, path, slot_id, kind FROM local_workspaces \
+             WHERE project_id = ? AND branch = ?",
+        )
+        .bind(project_id.to_string())
+        .bind(branch)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_workspace).transpose()
+    }
+
+    pub async fn workspaces(&self) -> anyhow::Result<Vec<LocalWorkspace>> {
+        let rows = sqlx::query(
+            "SELECT project_id, branch, path, slot_id, kind FROM local_workspaces ORDER BY slot_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_workspace).collect()
+    }
+
+    /// Slot already used by another workspace (slots are unique per node).
+    pub async fn slot_owner(&self, slot_id: u16) -> anyhow::Result<Option<(ProjectId, String)>> {
+        let row = sqlx::query("SELECT project_id, branch FROM local_workspaces WHERE slot_id = ?")
+            .bind(i64::from(slot_id))
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| Ok((r.get::<String, _>(0).parse()?, r.get(1))))
+            .transpose()
+    }
+
+    /// Lowest slot (>= 1) not used by any local workspace.
+    pub async fn free_slot(&self) -> anyhow::Result<u16> {
+        let used: Vec<i64> = sqlx::query("SELECT slot_id FROM local_workspaces ORDER BY slot_id")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut slot = 1i64;
+        for u in used {
+            if u == slot {
+                slot += 1;
+            } else if u > slot {
+                break;
+            }
+        }
+        u16::try_from(slot).map_err(|_| anyhow::anyhow!("no free port slot"))
+    }
+
+    pub async fn delete_workspace(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM local_workspaces WHERE project_id = ? AND branch = ?")
+            .bind(project_id.to_string())
+            .bind(branch)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+fn row_to_lease(r: sqlx::sqlite::SqliteRow) -> anyhow::Result<LocalLease> {
+    Ok(LocalLease {
+        project_id: r.get::<String, _>(0).parse()?,
+        branch: r.get(1),
+        lease_epoch: r.get(2),
+        base_epoch: r.get(3),
+        base_seq: r.get(4),
+        latest_seq: r.get(5),
+        base_commit: r.get(6),
+        offline: r.get(7),
+    })
+}
+
+fn row_to_workspace(r: sqlx::sqlite::SqliteRow) -> anyhow::Result<LocalWorkspace> {
+    Ok(LocalWorkspace {
+        project_id: r.get::<String, _>(0).parse()?,
+        branch: r.get(1),
+        path: r.get(2),
+        slot_id: u16::try_from(r.get::<i64, _>(3))?,
+        kind: r.get::<String, _>(4).parse()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turnout_protocol::model::{BlockStatus, SessionEventType, SessionPayload};
+
+    #[tokio::test]
+    async fn outbox_enqueue_replay_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local_cache.db");
+        let cache = LocalCache::open(&path).await.unwrap();
+
+        let b = BlockId::new();
+        let ev1 = DaemonEvent::BlockStatus {
+            block_id: b,
+            status: BlockStatus::Running,
+            detail: None,
+        };
+        let ev2 = DaemonEvent::BlockStatus {
+            block_id: b,
+            status: BlockStatus::Completed,
+            detail: Some("done".into()),
+        };
+        cache.outbox_enqueue_event(&ev1).await.unwrap();
+        let op2 = cache.outbox_enqueue_event(&ev2).await.unwrap();
+        // Idempotent by op_id.
+        assert!(!cache.outbox_enqueue(op2, OUTBOX_EVENT, "{}").await.unwrap());
+        drop(cache);
+
+        // Survives restart; replay order = insertion order.
+        let cache = LocalCache::open(&path).await.unwrap();
+        let pending = cache.outbox_pending(10).await.unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].event().unwrap(), ev1);
+        assert_eq!(pending[1].event().unwrap(), ev2);
+        assert_eq!(pending[1].op_id, op2);
+
+        cache.outbox_attempt(pending[0].id).await.unwrap();
+        cache.outbox_mark_acked(pending[0].id).await.unwrap();
+        let pending = cache.outbox_pending(10).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event().unwrap(), ev2);
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 1);
+        assert_eq!(cache.outbox_prune(-1_000).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn meta_leases_workspaces_events() {
+        let cache = LocalCache::in_memory().await.unwrap();
+        assert_eq!(cache.node_id().await.unwrap(), None);
+        let id = NodeId::new();
+        cache.set_node_id(id).await.unwrap();
+        assert_eq!(cache.node_id().await.unwrap(), Some(id));
+
+        let p = ProjectId::new();
+        let lease = LocalLease {
+            project_id: p,
+            branch: "main".into(),
+            lease_epoch: 3,
+            base_epoch: 3,
+            base_seq: 5,
+            latest_seq: 7,
+            base_commit: Some("abc".into()),
+            offline: true,
+        };
+        cache.upsert_lease(&lease).await.unwrap();
+        assert_eq!(cache.lease(p, "main").await.unwrap(), Some(lease.clone()));
+        assert_eq!(cache.offline_leases().await.unwrap(), vec![lease]);
+
+        assert_eq!(cache.free_slot().await.unwrap(), 1);
+        for (slot, br) in [(1u16, "a"), (3, "c")] {
+            cache
+                .upsert_workspace(&LocalWorkspace {
+                    project_id: p,
+                    branch: br.into(),
+                    path: format!("/tmp/{br}"),
+                    slot_id: slot,
+                    kind: WorkspaceKind::Worktree,
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(cache.free_slot().await.unwrap(), 2);
+        assert_eq!(cache.slot_owner(3).await.unwrap(), Some((p, "c".into())));
+        assert_eq!(cache.workspaces().await.unwrap().len(), 2);
+
+        let b = BlockId::new();
+        let ev = SessionEvent {
+            id: Default::default(),
+            block_id: b,
+            seq: 4,
+            event_type: SessionEventType::UserPrompt,
+            payload: SessionPayload::UserPrompt { text: "hi".into() },
+            created_at: 1,
+        };
+        cache.cache_session_event(&ev).await.unwrap();
+        cache.cache_session_event(&ev).await.unwrap();
+        assert_eq!(cache.max_event_seq(b).await.unwrap(), 4);
+        assert_eq!(cache.recent_session_events(b, 10).await.unwrap().len(), 1);
+    }
 }

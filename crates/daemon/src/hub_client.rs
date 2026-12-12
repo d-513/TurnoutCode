@@ -2,3 +2,941 @@
 //! Control stream: `StreamHeader::Control` -> `DaemonToHub::Hello` -> `Welcome`; then
 //! dispatch `HubRequest`s to runner/provider, send `DaemonEvent`s, replay outbox; accept
 //! hub-opened `Pty`/`Vnc`/`Tcp` streams. Exponential-backoff reconnect.
+//!
+//! * [`HubLink`]: cheap-to-clone handle used by the rest of the daemon: [`HubLink::emit`]
+//!   (events go through the persistent outbox, so they survive disconnects/restarts),
+//!   [`HubLink::request`] (`DaemonRequest` -> `HubResponse`, needs a live session),
+//!   [`HubLink::open_stream`] (raw iroh bi-streams for Git / BlobPut / BlobGet).
+//! * [`run_session`]: transport-agnostic control loop over any `AsyncRead`/`AsyncWrite`
+//!   (unit-tested against an in-memory fake Hub).
+//! * [`run`]: iroh endpoint + dial + reconnect loop around [`run_session`].
+
+use crate::local_cache::{LocalCache, meta_keys};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Notify, RwLock, mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+use turnout_protocol::{
+    framing::{read_frame, write_frame},
+    ids::BlockId,
+    now_ms,
+    rpc::{
+        ALPN, DaemonEvent, DaemonRequest, DaemonResponse, DaemonToHub, Hello, HubRequest,
+        HubResponse, HubToDaemon, ReqId, RpcError, RpcResult, StreamHeader, Welcome,
+        rpc_error_codes,
+    },
+};
+
+/// Wire protocol version sent in `Hello`.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Timeout for daemon -> hub requests.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Error returned by the Hub for a `DaemonRequest` (downcast from `anyhow::Error`).
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("hub rpc error {code}: {message}")]
+pub struct HubRpcError {
+    pub code: String,
+    pub message: String,
+}
+
+impl From<RpcError> for HubRpcError {
+    fn from(e: RpcError) -> Self {
+        Self {
+            code: e.code,
+            message: e.message,
+        }
+    }
+}
+
+/// `true` if `err` is a Hub `stale_epoch` fencing error.
+pub fn is_stale_epoch(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<HubRpcError>()
+        .is_some_and(|e| e.code == rpc_error_codes::STALE_EPOCH)
+}
+
+/// Not connected to the Hub.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("hub offline")]
+pub struct HubOffline;
+
+pub fn rpc_err(code: &str, e: impl std::fmt::Display) -> RpcError {
+    RpcError {
+        code: code.to_owned(),
+        message: format!("{e:#}"),
+    }
+}
+
+enum Outgoing {
+    Frame(DaemonToHub),
+    /// Outbox row: marked acked once written to the wire.
+    Outbox {
+        id: i64,
+        msg: DaemonToHub,
+    },
+}
+
+type Pending = Arc<std::sync::Mutex<HashMap<ReqId, oneshot::Sender<RpcResult<HubResponse>>>>>;
+
+#[derive(Clone)]
+struct LiveSession {
+    tx: mpsc::Sender<Outgoing>,
+    pending: Pending,
+    conn: Option<iroh::endpoint::Connection>,
+    welcome: Welcome,
+}
+
+struct LinkInner {
+    cache: LocalCache,
+    session: RwLock<Option<LiveSession>>,
+    outbox_wake: Notify,
+    next_req: AtomicU64,
+    online: watch::Sender<bool>,
+}
+
+/// Handle to the (possibly offline) Hub connection.
+#[derive(Clone)]
+pub struct HubLink {
+    inner: Arc<LinkInner>,
+}
+
+impl HubLink {
+    pub fn new(cache: LocalCache) -> Self {
+        Self {
+            inner: Arc::new(LinkInner {
+                cache,
+                session: RwLock::new(None),
+                outbox_wake: Notify::new(),
+                next_req: AtomicU64::new(1),
+                online: watch::channel(false).0,
+            }),
+        }
+    }
+
+    pub fn cache(&self) -> &LocalCache {
+        &self.inner.cache
+    }
+
+    pub fn is_online(&self) -> bool {
+        *self.inner.online.borrow()
+    }
+
+    pub fn watch_online(&self) -> watch::Receiver<bool> {
+        self.inner.online.subscribe()
+    }
+
+    pub async fn welcome(&self) -> Option<Welcome> {
+        self.inner
+            .session
+            .read()
+            .await
+            .as_ref()
+            .map(|s| s.welcome.clone())
+    }
+
+    /// Ship an event to the Hub. Heartbeats are sent only when online; everything else
+    /// is persisted in the outbox first (delivered now or replayed after reconnect).
+    pub async fn emit(&self, ev: DaemonEvent) {
+        if matches!(ev, DaemonEvent::Heartbeat { .. }) {
+            if let Some(s) = self.inner.session.read().await.clone() {
+                let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;
+            }
+            return;
+        }
+        match self.inner.cache.outbox_enqueue_event(&ev).await {
+            Ok(_) => self.inner.outbox_wake.notify_one(),
+            Err(e) => tracing::error!(error = %e, "outbox enqueue failed; event dropped"),
+        }
+    }
+
+    /// Send a request and await the Hub's answer. Fails fast with [`HubOffline`] when not
+    /// connected; Hub-side errors come back as [`HubRpcError`].
+    pub async fn request(&self, body: DaemonRequest) -> anyhow::Result<HubResponse> {
+        let session = self.inner.session.read().await.clone().ok_or(HubOffline)?;
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        session.pending.lock().unwrap().insert(req_id, tx);
+        if session
+            .tx
+            .send(Outgoing::Frame(DaemonToHub::Request { req_id, body }))
+            .await
+            .is_err()
+        {
+            session.pending.lock().unwrap().remove(&req_id);
+            return Err(HubOffline.into());
+        }
+        let res = tokio::time::timeout(REQUEST_TIMEOUT, rx).await;
+        session.pending.lock().unwrap().remove(&req_id);
+        match res {
+            Err(_) => anyhow::bail!("hub request {req_id} timed out"),
+            Ok(Err(_)) => Err(HubOffline.into()),
+            Ok(Ok(Ok(resp))) => Ok(resp),
+            Ok(Ok(Err(e))) => Err(HubRpcError::from(e).into()),
+        }
+    }
+
+    /// Open a daemon -> hub bi-stream and write its header frame.
+    pub async fn open_stream(
+        &self,
+        header: &StreamHeader,
+    ) -> anyhow::Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+        let conn = self
+            .inner
+            .session
+            .read()
+            .await
+            .as_ref()
+            .and_then(|s| s.conn.clone())
+            .ok_or(HubOffline)?;
+        let (mut send, recv) = conn.open_bi().await?;
+        write_frame(&mut send, header).await?;
+        Ok((send, recv))
+    }
+
+    /// Wake the outbox pump (e.g. after enqueueing rows directly in the cache).
+    pub fn wake_outbox(&self) {
+        self.inner.outbox_wake.notify_one();
+    }
+}
+
+/// Daemon-side handling of Hub-initiated traffic.
+#[async_trait::async_trait]
+pub trait HubHandler: Send + Sync + 'static {
+    async fn handle_request(&self, req: HubRequest) -> RpcResult<DaemonResponse>;
+    /// A Hub-opened bi-stream (`Pty`, `Vnc`, `Tcp`). Header already consumed.
+    async fn handle_stream(
+        &self,
+        header: StreamHeader,
+        send: iroh::endpoint::SendStream,
+        recv: iroh::endpoint::RecvStream,
+    );
+    async fn active_blocks(&self) -> Vec<BlockId>;
+    /// Called after every successful handshake (offline reconciliation etc.).
+    async fn on_connected(&self, _welcome: &Welcome) {}
+}
+
+/// How a control session ended.
+#[derive(Debug)]
+pub enum SessionEnd {
+    /// Hub refused us (bad/used join token, ...).
+    Rejected(String),
+    /// Connection lost after a successful handshake.
+    Disconnected {
+        welcomed_for: Duration,
+        error: Option<String>,
+    },
+    Shutdown,
+}
+
+/// Run one control session over an established control stream. Writes the
+/// `StreamHeader::Control` + `Hello`, awaits `Welcome`, then serves until the stream
+/// closes or `shutdown` fires.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session<R, W>(
+    link: &HubLink,
+    handler: Arc<dyn HubHandler>,
+    hello: Hello,
+    mut reader: R,
+    mut writer: W,
+    conn: Option<iroh::endpoint::Connection>,
+    heartbeat: Duration,
+    shutdown: CancellationToken,
+) -> anyhow::Result<SessionEnd>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    write_frame(&mut writer, &StreamHeader::Control).await?;
+    write_frame(&mut writer, &DaemonToHub::Hello(hello)).await?;
+    let first: HubToDaemon = tokio::select! {
+        _ = shutdown.cancelled() => return Ok(SessionEnd::Shutdown),
+        r = tokio::time::timeout(Duration::from_secs(30), read_frame(&mut reader)) => r
+            .map_err(|_| anyhow::anyhow!("handshake timed out"))??,
+    };
+    let welcome = match first {
+        HubToDaemon::Welcome(w) => w,
+        HubToDaemon::Rejected { reason } => return Ok(SessionEnd::Rejected(reason)),
+        other => anyhow::bail!("unexpected first frame from hub: {other:?}"),
+    };
+    let cache = link.cache().clone();
+    cache.set_node_id(welcome.node_id).await?;
+    match welcome.parent_node_id {
+        Some(p) => {
+            cache
+                .meta_set(meta_keys::PARENT_NODE_ID, &p.to_string())
+                .await?
+        }
+        None => cache.meta_delete(meta_keys::PARENT_NODE_ID).await?,
+    }
+    cache.meta_set(meta_keys::JOINED, "1").await?;
+    cache
+        .meta_set(meta_keys::LAST_CONNECTED_AT, &now_ms().to_string())
+        .await?;
+    tracing::info!(node_id = %welcome.node_id, hub_version = %welcome.hub_version, "connected to hub");
+
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(256);
+    let pending: Pending = Default::default();
+    let session_cancel = shutdown.child_token();
+    *link.inner.session.write().await = Some(LiveSession {
+        tx: tx.clone(),
+        pending: pending.clone(),
+        conn: conn.clone(),
+        welcome: welcome.clone(),
+    });
+    link.inner.online.send_replace(true);
+    let started = Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
+
+    // Writer: owns the send half; marks outbox rows acked once written.
+    {
+        let cache = cache.clone();
+        let cancel = session_cancel.clone();
+        tasks.spawn(async move {
+            while let Some(out) = rx.recv().await {
+                let res = match &out {
+                    Outgoing::Frame(m) => write_frame(&mut writer, m).await,
+                    Outgoing::Outbox { msg, .. } => write_frame(&mut writer, msg).await,
+                };
+                if let Err(e) = res {
+                    tracing::debug!(error = %e, "control write failed");
+                    break;
+                }
+                if let Outgoing::Outbox { id, .. } = out
+                    && let Err(e) = cache.outbox_mark_acked(id).await
+                {
+                    tracing::warn!(error = %e, "outbox ack failed");
+                }
+            }
+            cancel.cancel();
+        });
+    }
+
+    // Outbox pump: replay pending rows, then deliver new ones as they are enqueued.
+    {
+        let cache = cache.clone();
+        let tx = tx.clone();
+        let link = link.clone();
+        let cancel = session_cancel.clone();
+        tasks.spawn(async move {
+            let mut last_id = 0i64;
+            loop {
+                let rows = match cache.outbox_pending(200).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "outbox read failed");
+                        Vec::new()
+                    }
+                };
+                let rows: Vec<_> = rows.into_iter().filter(|r| r.id > last_id).collect();
+                if rows.is_empty() {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = link.inner.outbox_wake.notified() => continue,
+                        // Safety net in case a wake-up was lost or acks failed.
+                        _ = tokio::time::sleep(Duration::from_secs(30)) => { last_id = 0; continue }
+                    }
+                }
+                for row in rows {
+                    last_id = row.id;
+                    let msg = match row.kind.as_str() {
+                        crate::local_cache::OUTBOX_EVENT => match row.event() {
+                            Ok(ev) => DaemonToHub::Notify(ev),
+                            Err(e) => {
+                                tracing::error!(op_id = %row.op_id, error = %e, "undecodable outbox row; dropping");
+                                let _ = cache.outbox_mark_acked(row.id).await;
+                                continue;
+                            }
+                        },
+                        other => {
+                            tracing::error!(kind = other, "unknown outbox kind; dropping");
+                            let _ = cache.outbox_mark_acked(row.id).await;
+                            continue;
+                        }
+                    };
+                    let _ = cache.outbox_attempt(row.id).await;
+                    if tx.send(Outgoing::Outbox { id: row.id, msg }).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    // Heartbeats.
+    {
+        let tx = tx.clone();
+        let handler = handler.clone();
+        let cancel = session_cancel.clone();
+        tasks.spawn(async move {
+            let mut tick = tokio::time::interval(heartbeat);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tick.tick() => {
+                        let active_blocks = handler.active_blocks().await;
+                        let msg = DaemonToHub::Notify(DaemonEvent::Heartbeat { active_blocks });
+                        if tx.send(Outgoing::Frame(msg)).await.is_err() { break; }
+                    }
+                }
+            }
+        });
+    }
+
+    // Hub-opened streams.
+    if let Some(conn) = conn.clone() {
+        let handler = handler.clone();
+        let cancel = session_cancel.clone();
+        tasks.spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    a = conn.accept_bi() => a,
+                };
+                let (send, mut recv) = match accepted {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "accept_bi ended");
+                        cancel.cancel();
+                        break;
+                    }
+                };
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    match read_frame::<_, StreamHeader>(&mut recv).await {
+                        Ok(h) => handler.handle_stream(h, send, recv).await,
+                        Err(e) => tracing::warn!(error = %e, "bad stream header from hub"),
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let handler = handler.clone();
+        let welcome = welcome.clone();
+        tasks.spawn(async move { handler.on_connected(&welcome).await });
+    }
+
+    // Reader (this task).
+    let error = loop {
+        let frame = tokio::select! {
+            _ = session_cancel.cancelled() => break None,
+            f = read_frame::<_, HubToDaemon>(&mut reader) => f,
+        };
+        match frame {
+            Ok(HubToDaemon::Request { req_id, body }) => {
+                let handler = handler.clone();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = handler.handle_request(body).await;
+                    let _ = tx
+                        .send(Outgoing::Frame(DaemonToHub::Response { req_id, result }))
+                        .await;
+                });
+            }
+            Ok(HubToDaemon::Response { req_id, result }) => {
+                if let Some(waiter) = pending.lock().unwrap().remove(&req_id) {
+                    let _ = waiter.send(result);
+                }
+            }
+            Ok(other) => tracing::warn!(?other, "unexpected control frame"),
+            Err(e) => break Some(e.to_string()),
+        }
+    };
+
+    // Teardown.
+    *link.inner.session.write().await = None;
+    link.inner.online.send_replace(false);
+    session_cancel.cancel();
+    drop(tx);
+    pending.lock().unwrap().clear(); // waiters see HubOffline
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    if shutdown.is_cancelled() {
+        return Ok(SessionEnd::Shutdown);
+    }
+    Ok(SessionEnd::Disconnected {
+        welcomed_for: started.elapsed(),
+        error,
+    })
+}
+
+/// Exponential backoff with jitter: 1s, 2s, 4s ... capped at `max`.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    attempt: u32,
+    max: Duration,
+}
+
+impl Backoff {
+    pub fn new(max: Duration) -> Self {
+        Self { attempt: 0, max }
+    }
+    pub fn reset(&mut self) {
+        self.attempt = 0;
+    }
+    /// Next delay (without jitter) and advance.
+    pub fn next_base(&mut self) -> Duration {
+        let d = Duration::from_secs(1u64 << self.attempt.min(16)).min(self.max);
+        self.attempt = self.attempt.saturating_add(1);
+        d
+    }
+    /// Next delay with up to +25% jitter.
+    pub fn next_delay(&mut self) -> Duration {
+        let base = self.next_base();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        base + base.mul_f64(f64::from(nanos % 1000) / 4000.0)
+    }
+}
+
+/// Parameters for [`run`].
+pub struct ClientParams {
+    pub cfg: crate::config::DaemonConfig,
+    pub secret_key: iroh::SecretKey,
+    pub name: String,
+    pub capabilities: turnout_protocol::model::NodeCapabilities,
+}
+
+/// Dial the Hub forever (until `shutdown`), reconnecting with exponential backoff.
+pub async fn run(
+    params: ClientParams,
+    link: HubLink,
+    handler: Arc<dyn HubHandler>,
+    shutdown: CancellationToken,
+) -> anyhow::Result<()> {
+    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+        .secret_key(params.secret_key.clone())
+        .bind()
+        .await?;
+    tracing::info!(endpoint_id = %endpoint.id(), "daemon iroh endpoint bound");
+    let mut backoff = Backoff::new(Duration::from_secs(params.cfg.reconnect_max_secs.max(1)));
+    let heartbeat = Duration::from_secs(params.cfg.heartbeat_secs.max(1));
+
+    while !shutdown.is_cancelled() {
+        let hub = match params.cfg.resolve_hub_endpoint().await {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                tracing::debug!("no hub endpoint configured; running offline");
+                sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "reading hub endpoint failed");
+                sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
+                continue;
+            }
+        };
+        let hub_id: iroh::EndpointId = match hub.parse() {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::error!(hub = %hub, error = %e, "invalid hub endpoint id");
+                sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
+                continue;
+            }
+        };
+        let _ = link
+            .cache()
+            .meta_set(meta_keys::HUB_ENDPOINT_ID, &hub)
+            .await;
+
+        let attempt = async {
+            let conn =
+                tokio::time::timeout(Duration::from_secs(30), endpoint.connect(hub_id, ALPN))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("connect timed out"))??;
+            let (send, recv) = conn.open_bi().await?;
+            let node_id = link.cache().node_id().await?;
+            let hello = Hello {
+                protocol_version: PROTOCOL_VERSION,
+                daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                node_id,
+                join_token: params.cfg.join_token.clone(),
+                name: params.name.clone(),
+                isolation_tier: params.cfg.isolation_tier,
+                capabilities: params.capabilities.clone(),
+            };
+            let end = run_session(
+                &link,
+                handler.clone(),
+                hello,
+                recv,
+                send,
+                Some(conn.clone()),
+                heartbeat,
+                shutdown.clone(),
+            )
+            .await;
+            conn.close(0u32.into(), b"bye");
+            end
+        };
+        let end = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            e = attempt => e,
+        };
+        match end {
+            Ok(SessionEnd::Shutdown) => break,
+            Ok(SessionEnd::Rejected(reason)) => {
+                tracing::error!(%reason, "hub rejected this node");
+                // Rejections are not transient: back off hard.
+                for _ in 0..4 {
+                    backoff.next_base();
+                }
+            }
+            Ok(SessionEnd::Disconnected {
+                welcomed_for,
+                error,
+            }) => {
+                tracing::warn!(?error, "hub connection lost");
+                if welcomed_for > Duration::from_secs(10) {
+                    backoff.reset();
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, hub = %hub_id.fmt_short(), "hub connect failed"),
+        }
+        sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
+    }
+    endpoint.close().await;
+    Ok(())
+}
+
+async fn sleep_or_shutdown(d: Duration, shutdown: &CancellationToken) {
+    tokio::select! {
+        _ = shutdown.cancelled() => {}
+        _ = tokio::time::sleep(d) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turnout_protocol::ids::NodeId;
+    use turnout_protocol::model::{BlockStatus, IsolationTier, NodeCapabilities};
+
+    struct TestHandler;
+    #[async_trait::async_trait]
+    impl HubHandler for TestHandler {
+        async fn handle_request(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
+            match req {
+                HubRequest::Snapshot { .. } => Ok(DaemonResponse::Snapshotted { seq: 9 }),
+                _ => Err(rpc_err(rpc_error_codes::UNSUPPORTED, "nope")),
+            }
+        }
+        async fn handle_stream(
+            &self,
+            _h: StreamHeader,
+            _s: iroh::endpoint::SendStream,
+            _r: iroh::endpoint::RecvStream,
+        ) {
+        }
+        async fn active_blocks(&self) -> Vec<BlockId> {
+            Vec::new()
+        }
+    }
+
+    fn hello() -> Hello {
+        Hello {
+            protocol_version: PROTOCOL_VERSION,
+            daemon_version: "test".into(),
+            node_id: None,
+            join_token: Some("tok".into()),
+            name: "n".into(),
+            isolation_tier: IsolationTier::Host,
+            capabilities: NodeCapabilities::default(),
+        }
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        let mut b = Backoff::new(Duration::from_secs(10));
+        let v: Vec<u64> = (0..6).map(|_| b.next_base().as_secs()).collect();
+        assert_eq!(v, vec![1, 2, 4, 8, 10, 10]);
+        b.reset();
+        assert_eq!(b.next_base().as_secs(), 1);
+        let d = b.next_delay();
+        assert!(d >= Duration::from_secs(2) && d <= Duration::from_millis(2500));
+    }
+
+    /// Fake Hub over in-memory pipes: handshake, outbox replay + ack, live emit,
+    /// daemon->hub request, hub->daemon request, reconnect replays only unacked rows.
+    #[tokio::test]
+    async fn handshake_replay_requests() {
+        let cache = LocalCache::in_memory().await.unwrap();
+        let link = HubLink::new(cache.clone());
+        let b = BlockId::new();
+        // Queued while offline.
+        link.emit(DaemonEvent::BlockStatus {
+            block_id: b,
+            status: BlockStatus::Running,
+            detail: None,
+        })
+        .await;
+        link.emit(DaemonEvent::Heartbeat {
+            active_blocks: vec![],
+        })
+        .await; // dropped offline
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 1);
+        assert!(
+            link.request(DaemonRequest::MissingBlobs { hashes: vec![] })
+                .await
+                .unwrap_err()
+                .is::<HubOffline>()
+        );
+
+        let (daemon_io, hub_io) = tokio::io::duplex(1 << 16);
+        let (d_r, d_w) = tokio::io::split(daemon_io);
+        let (mut h_r, mut h_w) = tokio::io::split(hub_io);
+        let shutdown = CancellationToken::new();
+        let node_id = NodeId::new();
+
+        let session = {
+            let link = link.clone();
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                run_session(
+                    &link,
+                    Arc::new(TestHandler),
+                    hello(),
+                    d_r,
+                    d_w,
+                    None,
+                    Duration::from_secs(3600),
+                    shutdown,
+                )
+                .await
+            })
+        };
+
+        // Hub side: header + hello.
+        assert_eq!(
+            read_frame::<_, StreamHeader>(&mut h_r).await.unwrap(),
+            StreamHeader::Control
+        );
+        match read_frame::<_, DaemonToHub>(&mut h_r).await.unwrap() {
+            DaemonToHub::Hello(h) => assert_eq!(h.join_token.as_deref(), Some("tok")),
+            other => panic!("{other:?}"),
+        }
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Welcome(Welcome {
+                node_id,
+                parent_node_id: None,
+                hub_version: "t".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Collect frames until predicate; skip heartbeats.
+        async fn next<R: AsyncRead + Unpin>(r: &mut R) -> DaemonToHub {
+            loop {
+                let f: DaemonToHub = tokio::time::timeout(Duration::from_secs(5), read_frame(r))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if !matches!(f, DaemonToHub::Notify(DaemonEvent::Heartbeat { .. })) {
+                    return f;
+                }
+            }
+        }
+        // Outbox replay.
+        match next(&mut h_r).await {
+            DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
+                assert_eq!(status, BlockStatus::Running)
+            }
+            other => panic!("{other:?}"),
+        }
+        // Live emit goes out too.
+        link.emit(DaemonEvent::BlockStatus {
+            block_id: b,
+            status: BlockStatus::Completed,
+            detail: None,
+        })
+        .await;
+        match next(&mut h_r).await {
+            DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
+                assert_eq!(status, BlockStatus::Completed)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(link.is_online());
+        assert_eq!(cache.node_id().await.unwrap(), Some(node_id));
+
+        // Daemon -> Hub request.
+        let req = {
+            let link = link.clone();
+            tokio::spawn(async move {
+                link.request(DaemonRequest::MissingBlobs { hashes: vec![] })
+                    .await
+            })
+        };
+        let req_id = match next(&mut h_r).await {
+            DaemonToHub::Request {
+                req_id,
+                body: DaemonRequest::MissingBlobs { .. },
+            } => req_id,
+            other => panic!("{other:?}"),
+        };
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Response {
+                req_id,
+                result: Ok(HubResponse::MissingBlobs(vec![])),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            req.await.unwrap().unwrap(),
+            HubResponse::MissingBlobs(vec![])
+        );
+
+        // Stale epoch error surfaces as HubRpcError.
+        let req = {
+            let link = link.clone();
+            tokio::spawn(async move {
+                link.request(DaemonRequest::MissingBlobs { hashes: vec![] })
+                    .await
+            })
+        };
+        let req_id = match next(&mut h_r).await {
+            DaemonToHub::Request { req_id, .. } => req_id,
+            other => panic!("{other:?}"),
+        };
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Response {
+                req_id,
+                result: Err(rpc_err(rpc_error_codes::STALE_EPOCH, "old")),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(is_stale_epoch(&req.await.unwrap().unwrap_err()));
+
+        // Hub -> daemon request.
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Request {
+                req_id: 77,
+                body: HubRequest::Snapshot {
+                    project_id: Default::default(),
+                    branch: "main".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        match next(&mut h_r).await {
+            DaemonToHub::Response { req_id: 77, result } => {
+                assert_eq!(result, Ok(DaemonResponse::Snapshotted { seq: 9 }))
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Disconnect: everything delivered was acked. Drop *both* split halves: the duplex
+        // only closes (EOF on the daemon side) once the whole hub-side stream is gone.
+        drop(h_w);
+        drop(h_r);
+        let end = session.await.unwrap().unwrap();
+        assert!(matches!(end, SessionEnd::Disconnected { .. }), "{end:?}");
+        assert!(!link.is_online());
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 0);
+
+        // Event while offline is replayed on the next session (with known node id).
+        link.emit(DaemonEvent::BlockStatus {
+            block_id: b,
+            status: BlockStatus::Failed,
+            detail: None,
+        })
+        .await;
+        let (daemon_io, hub_io) = tokio::io::duplex(1 << 16);
+        let (d_r, d_w) = tokio::io::split(daemon_io);
+        let (mut h_r, mut h_w) = tokio::io::split(hub_io);
+        let mut hello2 = hello();
+        hello2.node_id = cache.node_id().await.unwrap();
+        let session = {
+            let link = link.clone();
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                run_session(
+                    &link,
+                    Arc::new(TestHandler),
+                    hello2,
+                    d_r,
+                    d_w,
+                    None,
+                    Duration::from_secs(3600),
+                    shutdown,
+                )
+                .await
+            })
+        };
+        let _: StreamHeader = read_frame(&mut h_r).await.unwrap();
+        match read_frame::<_, DaemonToHub>(&mut h_r).await.unwrap() {
+            DaemonToHub::Hello(h) => assert_eq!(h.node_id, Some(node_id)),
+            other => panic!("{other:?}"),
+        }
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Welcome(Welcome {
+                node_id,
+                parent_node_id: None,
+                hub_version: "t".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        match next(&mut h_r).await {
+            DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
+                assert_eq!(status, BlockStatus::Failed)
+            }
+            other => panic!("{other:?}"),
+        }
+        shutdown.cancel();
+        assert!(matches!(
+            session.await.unwrap().unwrap(),
+            SessionEnd::Shutdown
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejected_handshake() {
+        let link = HubLink::new(LocalCache::in_memory().await.unwrap());
+        let (daemon_io, hub_io) = tokio::io::duplex(1 << 16);
+        let (d_r, d_w) = tokio::io::split(daemon_io);
+        let (mut h_r, mut h_w) = tokio::io::split(hub_io);
+        let t = tokio::spawn({
+            let link = link.clone();
+            async move {
+                run_session(
+                    &link,
+                    Arc::new(TestHandler),
+                    hello(),
+                    d_r,
+                    d_w,
+                    None,
+                    Duration::from_secs(60),
+                    CancellationToken::new(),
+                )
+                .await
+            }
+        });
+        let _: StreamHeader = read_frame(&mut h_r).await.unwrap();
+        let _: DaemonToHub = read_frame(&mut h_r).await.unwrap();
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Rejected {
+                reason: "bad token".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(t.await.unwrap().unwrap(), SessionEnd::Rejected(r) if r == "bad token"));
+    }
+}

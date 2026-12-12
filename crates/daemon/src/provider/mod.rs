@@ -43,6 +43,23 @@ pub async fn detect(cfg: &DaemonConfig) -> Vec<Arc<dyn ComputeProvider>> {
     if cfg.no_provider {
         return Vec::new();
     }
-    // TODO(W1): probe incus / proxmox / firecracker.
-    Vec::new()
+    let mut out: Vec<Arc<dyn ComputeProvider>> = Vec::new();
+    let (incus, proxmox, fc) = tokio::join!(
+        incus::IncusProvider::detect(),
+        proxmox::ProxmoxProvider::detect(),
+        firecracker::FirecrackerProvider::detect(&cfg.home),
+    );
+    if let Some(p) = incus {
+        out.push(Arc::new(p));
+    }
+    if let Some(p) = proxmox {
+        out.push(Arc::new(p));
+    }
+    if let Some(p) = fc {
+        out.push(Arc::new(p));
+    }
+    for p in &out {
+        tracing::info!(kind = %p.kind(), detail = ?p.capability().detail, "compute provider detected");
+    }
+    out
 }

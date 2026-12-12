@@ -1,8 +1,547 @@
 //! `runner` role (blueprint §3–§8). OWNER: W4.
+//!
+//! [`Runner`] ties the subsystems together and implements the runner half of
+//! `HubRequest` handling (`StartBlock`, `Prompt`, `ResolvePermission`, `CancelBlock`,
+//! `SwitchHarness`, `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`,
+//! `PtyResize`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
 pub mod cas_sync;
+pub mod git;
 pub mod git_proxy;
+pub mod profile;
 pub mod pty;
 pub mod tunnels;
 pub mod workspace;
+
+use crate::{
+    config::DaemonConfig,
+    hub_client::{HubLink, rpc_err},
+    local_cache::LocalCache,
+};
+use acp::{AcpManager, AcpStart, SessionEmitter, TurnEnded};
+use cas_sync::{CasSync, LeaseRevoked};
+use git_proxy::GitProxy;
+use profile::{MaterializedProfile, ProfileMode};
+use pty::PtyManager;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use turnout_protocol::{
+    ids::{BlockId, ProjectId},
+    model::{BlockKind, IsolationTier, Project, SessionPayload},
+    rpc::{
+        DaemonEvent, DaemonRequest, DaemonResponse, HubRequest, HubResponse, RpcResult,
+        StartBlockSpec, StreamHeader, rpc_error_codes as codes,
+    },
+};
+use workspace::{WorkspaceInfo, WorkspaceManager};
+
+/// Runtime state of a block running on this node.
+#[derive(Clone)]
+pub struct BlockState {
+    pub project: Project,
+    pub branch: String,
+    pub kind: BlockKind,
+    pub workspace: WorkspaceInfo,
+    pub lease_epoch: i64,
+    pub acp: AcpStart,
+}
+
+pub struct Runner {
+    tier: IsolationTier,
+    profiles_dir: PathBuf,
+    link: HubLink,
+    cache: LocalCache,
+    pub workspaces: WorkspaceManager,
+    pub ptys: PtyManager,
+    pub acp: Arc<AcpManager>,
+    pub cas: Arc<CasSync>,
+    pub git_proxy: GitProxy,
+    blocks: Mutex<HashMap<BlockId, BlockState>>,
+}
+
+impl Runner {
+    pub async fn start(
+        cfg: &DaemonConfig,
+        link: HubLink,
+        cache: LocalCache,
+        shutdown: CancellationToken,
+    ) -> anyhow::Result<Arc<Self>> {
+        let store = turnout_cas::BlobStore::open(cfg.blob_dir()).await?;
+        let git_proxy = GitProxy::start(Arc::new(link.clone()), 0, shutdown.clone()).await?;
+        let (turn_tx, turn_rx) = mpsc::unbounded_channel();
+        let runner = Arc::new(Self {
+            tier: cfg.isolation_tier,
+            profiles_dir: cfg.profiles_dir(),
+            link: link.clone(),
+            cache: cache.clone(),
+            workspaces: WorkspaceManager::new(
+                cfg.code_root.clone(),
+                cfg.isolation_tier,
+                cache.clone(),
+            ),
+            ptys: PtyManager::new(cfg.pty_ring_bytes),
+            acp: Arc::new(AcpManager::new(link.clone(), cache.clone(), turn_tx)),
+            cas: Arc::new(CasSync::new(
+                store,
+                link,
+                cache,
+                Duration::from_millis(cfg.cas_debounce_ms),
+            )),
+            git_proxy,
+            blocks: Default::default(),
+        });
+        tokio::spawn(Self::turn_loop(Arc::downgrade(&runner), turn_rx));
+        Ok(runner)
+    }
+
+    pub fn active_blocks(&self) -> Vec<BlockId> {
+        self.acp.active_blocks()
+    }
+
+    pub fn block(&self, id: BlockId) -> Option<BlockState> {
+        self.blocks.lock().unwrap().get(&id).cloned()
+    }
+
+    fn blocks_on(&self, project_id: ProjectId, branch: &str) -> Vec<BlockId> {
+        self.blocks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, b)| b.project.id == project_id && b.branch == branch)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    fn worktree_of(&self, project_id: ProjectId, branch: &str) -> Option<PathBuf> {
+        self.blocks
+            .lock()
+            .unwrap()
+            .values()
+            .find(|b| b.project.id == project_id && b.branch == branch)
+            .map(|b| b.workspace.path.clone())
+    }
+
+    async fn worktree_path(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<PathBuf> {
+        if let Some(p) = self.worktree_of(project_id, branch) {
+            return Ok(p);
+        }
+        self.workspaces
+            .get(project_id, branch)
+            .await?
+            .map(|w| w.path)
+            .ok_or_else(|| anyhow::anyhow!("no workspace for {branch} on this node"))
+    }
+
+    /// After each ACP turn: diff stats + CAS sync.
+    async fn turn_loop(this: std::sync::Weak<Self>, mut rx: mpsc::UnboundedReceiver<TurnEnded>) {
+        while let Some(t) = rx.recv().await {
+            let Some(this) = this.upgrade() else { break };
+            let Some(b) = this.block(t.block_id) else {
+                continue;
+            };
+            if let Ok((files, add, del, stat)) = git::diff_stats(&b.workspace.path).await {
+                this.link
+                    .emit(DaemonEvent::DiffStats {
+                        block_id: t.block_id,
+                        files_changed: files,
+                        lines_added: add,
+                        lines_deleted: del,
+                    })
+                    .await;
+                if files > 0
+                    && let Ok(em) =
+                        SessionEmitter::new(t.block_id, this.link.clone(), this.cache.clone()).await
+                {
+                    em.emit(SessionPayload::Diff {
+                        files_changed: files,
+                        lines_added: add,
+                        lines_deleted: del,
+                        stat,
+                        patch: None,
+                    })
+                    .await;
+                }
+            }
+            if let Err(e) = this
+                .cas
+                .sync_now(b.project.id, &b.branch, &b.workspace.path)
+                .await
+            {
+                tracing::warn!(block = %t.block_id, error = %e, "post-turn cas sync failed");
+                if e.is::<LeaseRevoked>() {
+                    this.stop_branch(b.project.id, &b.branch);
+                }
+            }
+        }
+    }
+
+    async fn fetch_profile(
+        &self,
+        spec: &StartBlockSpec,
+    ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
+        let Some(profile_id) = spec.harness_profile_id else {
+            return Ok(None);
+        };
+        let secret = match self
+            .link
+            .request(DaemonRequest::FetchHarnessProfile { profile_id })
+            .await?
+        {
+            HubResponse::HarnessProfile(s) => s.0,
+            other => anyhow::bail!("unexpected FetchHarnessProfile response: {other:?}"),
+        };
+        let base = self.profiles_dir.clone();
+        let mode = ProfileMode::for_tier(self.tier);
+        let p =
+            tokio::task::spawn_blocking(move || profile::materialize(&secret, mode, &base, false))
+                .await??;
+        Ok(Some(Arc::new(p)))
+    }
+
+    /// `HubRequest::StartBlock`: workspace, lease, hydrate, profile, watcher, ACP.
+    pub async fn start_block(&self, spec: StartBlockSpec) -> anyhow::Result<()> {
+        let block = &spec.block;
+        let emitter = SessionEmitter::new(block.id, self.link.clone(), self.cache.clone()).await?;
+        let remote = self.git_proxy.url(spec.project.id);
+        let ws = self
+            .workspaces
+            .ensure(
+                &spec.project,
+                &block.branch,
+                block.parent_branch.as_deref(),
+                Some(spec.slot_id),
+                Some(&remote),
+                Some(&spec.repo_config),
+            )
+            .await?;
+        let latest = spec.restore_snapshot.as_ref().map(|m| m.seq).unwrap_or(0);
+        self.cas
+            .hold_lease(spec.project.id, &block.branch, spec.lease_epoch, latest)
+            .await?;
+        if let Some(m) = &spec.restore_snapshot {
+            self.cas.hydrate(&ws.path, m).await?;
+        }
+        if let Some(node_id) = self.cache.node_id().await? {
+            self.link
+                .emit(DaemonEvent::WorkspaceReady(ws.to_wire(node_id)))
+                .await;
+        }
+        let profile = self.fetch_profile(&spec).await?;
+        if let Err(e) = self.cas.watch(spec.project.id, &block.branch, &ws.path) {
+            tracing::warn!(error = %e, "cas watcher failed to start");
+        }
+        let acp_start = AcpStart {
+            block_id: block.id,
+            block_kind: block.kind,
+            harness: block.harness,
+            permission_mode: block.permission_mode,
+            plan_mode: block.plan_mode || block.kind == BlockKind::Plan,
+            cwd: ws.path.clone(),
+            env: ws.env(),
+            profile,
+            initial_prompt: spec.prompt.clone(),
+            handoff_context: spec.handoff_context.clone(),
+            command: None,
+        };
+        self.blocks.lock().unwrap().insert(
+            block.id,
+            BlockState {
+                project: spec.project.clone(),
+                branch: block.branch.clone(),
+                kind: block.kind,
+                workspace: ws,
+                lease_epoch: spec.lease_epoch,
+                acp: acp_start.clone(),
+            },
+        );
+        if let Err(e) = self.acp.start(acp_start).await {
+            emitter
+                .status(
+                    turnout_protocol::model::BlockStatus::Failed,
+                    Some(format!("{e:#}")),
+                )
+                .await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn stop_block(&self, block_id: BlockId) {
+        self.acp.stop(block_id);
+        self.ptys.close_block(block_id);
+        self.blocks.lock().unwrap().remove(&block_id);
+    }
+
+    fn stop_branch(&self, project_id: ProjectId, branch: &str) {
+        for b in self.blocks_on(project_id, branch) {
+            self.stop_block(b);
+        }
+    }
+
+    pub async fn handle(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
+        let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL, e);
+        let not_found = |e: anyhow::Error| rpc_err(codes::NOT_FOUND, e);
+        match req {
+            HubRequest::StartBlock(spec) => {
+                self.start_block(spec).await.map_err(internal)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::Prompt { block_id, text } => {
+                if !self.acp.is_running(block_id) {
+                    // Session ended (e.g. task finished): restart with this prompt.
+                    let b = self.block(block_id).ok_or_else(|| {
+                        rpc_err(codes::NOT_FOUND, format!("unknown block {block_id}"))
+                    })?;
+                    let mut start = b.acp.clone();
+                    start.initial_prompt = Some(text);
+                    start.handoff_context = None;
+                    self.acp.start(start).await.map_err(internal)?;
+                } else {
+                    self.acp.prompt(block_id, text).map_err(not_found)?;
+                }
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::ResolvePermission {
+                block_id,
+                request_id,
+                choice,
+            } => {
+                self.acp
+                    .resolve_permission(block_id, &request_id, choice)
+                    .map_err(not_found)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::CancelBlock { block_id } => {
+                let _ = self.acp.cancel(block_id);
+                if let Some(b) = self.block(block_id) {
+                    let _ = self
+                        .cas
+                        .sync_now(b.project.id, &b.branch, &b.workspace.path)
+                        .await;
+                }
+                self.stop_block(block_id);
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::SwitchHarness {
+                block_id,
+                to,
+                context,
+            } => {
+                let fallback = self.block(block_id).map(|b| b.acp);
+                self.acp
+                    .switch_harness(block_id, to, context, fallback)
+                    .await
+                    .map_err(internal)?;
+                if let Some(b) = self.blocks.lock().unwrap().get_mut(&block_id) {
+                    b.acp.harness = to;
+                }
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::Snapshot { project_id, branch } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                let out = self
+                    .cas
+                    .sync_now(project_id, &branch, &wt)
+                    .await
+                    .map_err(map_sync_err)?;
+                Ok(DaemonResponse::Snapshotted { seq: out.seq() })
+            }
+            HubRequest::FlushAndRelease {
+                project_id,
+                branch,
+                lease_epoch,
+            } => {
+                if let Some(l) = self
+                    .cache
+                    .lease(project_id, &branch)
+                    .await
+                    .map_err(internal)?
+                    && l.lease_epoch != lease_epoch
+                {
+                    return Err(rpc_err(
+                        codes::STALE_EPOCH,
+                        format!("local epoch {} != {lease_epoch}", l.lease_epoch),
+                    ));
+                }
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                self.stop_branch(project_id, &branch);
+                let out = self
+                    .cas
+                    .sync_now(project_id, &branch, &wt)
+                    .await
+                    .map_err(map_sync_err)?;
+                self.cas
+                    .push_branch(project_id, &branch, &wt)
+                    .await
+                    .map_err(internal)?;
+                self.cas
+                    .revoke(project_id, &branch)
+                    .await
+                    .map_err(internal)?;
+                Ok(DaemonResponse::Snapshotted { seq: out.seq() })
+            }
+            HubRequest::RevokeLease {
+                project_id,
+                branch,
+                new_epoch,
+            } => {
+                tracing::warn!(%branch, new_epoch, "lease revoked by hub (force unlock)");
+                self.stop_branch(project_id, &branch);
+                self.cas
+                    .revoke(project_id, &branch)
+                    .await
+                    .map_err(internal)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::FastForward {
+                project_id,
+                branch,
+                commit,
+            } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                if !self
+                    .blocks_on(project_id, &branch)
+                    .iter()
+                    .all(|b| !self.acp.is_running(*b))
+                {
+                    return Err(rpc_err(
+                        codes::UNSUPPORTED,
+                        "branch is active; not fast-forwarding",
+                    ));
+                }
+                if !git::is_clean(&wt).await.map_err(internal)? {
+                    return Err(rpc_err(
+                        codes::UNSUPPORTED,
+                        "worktree is dirty; not fast-forwarding",
+                    ));
+                }
+                let _ = git::git(&wt, &["fetch", "--quiet", workspace::TURNOUT_REMOTE]).await;
+                git::git(&wt, &["merge", "--ff-only", "--quiet", &commit])
+                    .await
+                    .map_err(internal)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::PtyResize {
+                block_id,
+                session,
+                cols,
+                rows,
+            } => {
+                self.ptys
+                    .resize(block_id, session, cols, rows)
+                    .map_err(not_found)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::Provision { .. } | HubRequest::ProviderOp { .. } => Err(rpc_err(
+                codes::UNSUPPORTED,
+                "provider request routed to runner",
+            )),
+        }
+    }
+
+    /// Hub-opened raw streams.
+    pub async fn handle_stream(
+        &self,
+        header: StreamHeader,
+        mut send: iroh::endpoint::SendStream,
+        recv: iroh::endpoint::RecvStream,
+    ) {
+        let res: anyhow::Result<()> = async {
+            match header {
+                StreamHeader::Pty {
+                    block_id,
+                    session,
+                    cols,
+                    rows,
+                } => {
+                    let b = self
+                        .block(block_id)
+                        .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
+                    let mut env = b.workspace.env();
+                    if let Some(p) = &b.acp.profile {
+                        env.extend(p.env.iter().cloned());
+                    }
+                    let s = self.ptys.get_or_spawn(
+                        block_id,
+                        session,
+                        &b.workspace.path,
+                        &env,
+                        cols,
+                        rows,
+                    )?;
+                    pty::bridge(s, recv, send).await
+                }
+                StreamHeader::Tcp {
+                    project_id,
+                    branch,
+                    port,
+                } => {
+                    if self.worktree_path(project_id, &branch).await.is_err() {
+                        tracing::debug!(%branch, "tcp forward for branch without local workspace");
+                    }
+                    tunnels::forward_tcp(port, recv, send).await
+                }
+                StreamHeader::Vnc { block_id } => {
+                    let b = self
+                        .block(block_id)
+                        .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
+                    let port = workspace::vnc_port(b.workspace.slot_id)
+                        .ok_or_else(|| anyhow::anyhow!("invalid slot"))?;
+                    tunnels::forward_tcp(port, recv, send).await
+                }
+                other => {
+                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut send).await;
+                    anyhow::bail!("unexpected hub-opened stream {other:?}")
+                }
+            }
+        }
+        .await;
+        if let Err(e) = res {
+            tracing::warn!(error = %e, "hub stream failed");
+        }
+    }
+
+    /// After (re)connecting: reconcile offline work.
+    pub async fn on_connected(&self) {
+        let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
+            Ok(ws) => ws
+                .into_iter()
+                .map(|w| ((w.project_id, w.branch), PathBuf::from(w.path)))
+                .collect(),
+            Err(_) => HashMap::new(),
+        };
+        self.cas
+            .reconcile_offline(|p, b| map.get(&(p, b.to_owned())).cloned())
+            .await;
+    }
+
+    pub fn status(&self) -> serde_json::Value {
+        serde_json::json!({
+            "git_proxy": self.git_proxy.addr().to_string(),
+            "active_blocks": self.active_blocks(),
+            "blocks": self.blocks.lock().unwrap().len(),
+        })
+    }
+}
+
+fn map_sync_err(e: anyhow::Error) -> turnout_protocol::rpc::RpcError {
+    if e.is::<LeaseRevoked>() || crate::hub_client::is_stale_epoch(&e) {
+        rpc_err(codes::STALE_EPOCH, e)
+    } else {
+        rpc_err(codes::INTERNAL, e)
+    }
+}
