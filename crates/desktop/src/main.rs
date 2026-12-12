@@ -3,35 +3,185 @@
 //! * Loads `apps/web` (devUrl in dev, `apps/web/dist` in release). The web UI talks to the
 //!   Hub over HTTP/WS; Tauri IPC is only for OS plumbing (tray, windows, daemon attach).
 //! * Smart Attach (blueprint §3): `turnout_daemon::smart_attach` attaches to a standalone
-//!   `turnoutd` via `~/.turnout/daemon.sock`, else runs the daemon in-process; closing the
-//!   window minimizes to the tray instead of quitting.
+//!   `turnoutd` via `~/.turnout/daemon.sock`, else runs the daemon in-process. The handle is
+//!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
+//! * Closing the window hides it to the system tray; the tray menu has Open / Status / Quit.
+//! * IPC command `daemon_status` → [`daemon::DaemonStatus`] JSON (`{ mode: ... }`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod daemon;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use clap::Parser;
+use daemon::{DaemonState, DaemonStatus};
+use tauri::{
+    AppHandle, Manager, RunEvent, WindowEvent, Wry,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+
+const MAIN_WINDOW: &str = "main";
+const TRAY_ID: &str = "turnout-tray";
+
+/// Set once a real quit starts so window-close stops meaning "hide to tray".
+#[derive(Default)]
+struct Quitting(AtomicBool);
+
+/// Tray "Status" item, retitled whenever the daemon state changes.
+struct StatusItem(MenuItem<Wry>);
+
+#[tauri::command]
+fn daemon_status(state: tauri::State<'_, DaemonState>) -> DaemonStatus {
+    state.status()
+}
+
+fn show_main(app: &AppHandle, hash: Option<&str>) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if let Some(h) = hash {
+            let _ = w.eval(format!(
+                "location.hash = {}",
+                serde_json::to_string(h).unwrap_or_default()
+            ));
+        }
+    }
+}
+
+fn refresh_status(app: &AppHandle) {
+    let status = app.state::<DaemonState>().status();
+    if let Some(item) = app.try_state::<StatusItem>() {
+        let _ = item.0.set_text(status.label());
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(format!("Turnout Code — {}", status.label())));
+    }
+}
+
+/// Stop the in-process daemon, then exit. Safe to call more than once.
+fn quit(app: &AppHandle) {
+    if app.state::<Quitting>().0.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        app.state::<DaemonState>().shutdown().await;
+        app.exit(0);
+    });
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Turnout", true, None::<&str>)?;
+    let status = MenuItem::with_id(
+        app,
+        "status",
+        DaemonStatus::Starting.label(),
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Turnout", true, Some("CmdOrCtrl+Q"))?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &status,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
+    app.manage(StatusItem(status));
+
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Turnout Code")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main(app, None),
+            "status" => show_main(app, Some("#/nodes")),
+            "quit" => quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle(), None);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
 
 fn main() {
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
     let daemon_cfg = turnout_daemon::config::DaemonConfig::parse_from(["turnout-desktop"]);
 
-    tauri::Builder::default()
-        .setup(move |_app| {
-            let cfg = daemon_cfg.clone();
+    let app = tauri::Builder::default()
+        .manage(DaemonState::default())
+        .manage(Quitting::default())
+        .invoke_handler(tauri::generate_handler![daemon_status])
+        .setup(move |app| {
+            build_tray(app.handle())?;
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                match turnout_daemon::smart_attach(cfg).await {
-                    Ok(turnout_daemon::Attach::External { socket }) => {
-                        tracing::info!(socket = %socket.display(), "attached to running turnoutd")
+                let result = turnout_daemon::smart_attach(daemon_cfg).await;
+                handle.state::<DaemonState>().set_attached(result);
+                refresh_status(&handle);
+                // Keep the tray label honest if the in-process daemon dies on its own.
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    if handle.state::<Quitting>().0.load(Ordering::SeqCst) {
+                        break;
                     }
-                    Ok(turnout_daemon::Attach::InProcess(_handle)) => {
-                        // TODO(W5): keep handle in app state; stop on real quit.
-                        tracing::info!("started in-process turnoutd")
-                    }
-                    Err(e) => tracing::error!(error = ?e, "smart attach failed"),
+                    refresh_status(&handle);
                 }
             });
-            // TODO(W5): tray icon + hide-on-close.
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Turnout Code desktop");
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == MAIN_WINDOW
+                && !window
+                    .app_handle()
+                    .state::<Quitting>()
+                    .0
+                    .load(Ordering::SeqCst)
+            {
+                // Hide to tray; the daemon keeps serving blocks in the background.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Turnout Code desktop");
+
+    app.run(|app, event| match event {
+        // Cmd+Q / OS logout etc.: route through the same graceful path.
+        RunEvent::ExitRequested { api, .. }
+            if !app.state::<Quitting>().0.load(Ordering::SeqCst) =>
+        {
+            api.prevent_exit();
+            quit(app);
+        }
+        RunEvent::Exit => {
+            // Last resort if exit bypassed `quit` (no-op when already stopped).
+            tauri::async_runtime::block_on(app.state::<DaemonState>().shutdown());
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main(app, None),
+        _ => {}
+    });
 }

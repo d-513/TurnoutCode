@@ -1,22 +1,44 @@
-// OWNER: W5 (web). Placeholder shell: replace with Branch Graph, Block view, Nodes, etc.
-import { useEffect, useState } from "react";
-import type { HealthResponse } from "./bindings";
-import { api } from "./api/client";
+// Root: auth gate → realtime stream → routed views. OWNER: W5.
+import { useEffect } from "react";
+import { startRealtime, useApp } from "./store/app";
+import { useRoute } from "./lib/router";
+import { Layout } from "./components/Layout";
+import { Toasts } from "./components/Toasts";
+import { Login } from "./features/auth/Login";
+import { ProjectsView } from "./features/projects/ProjectsView";
+import { ProjectView } from "./features/graph/ProjectView";
+import { BlockView } from "./features/blocks/BlockView";
+import { NodesView } from "./features/nodes/NodesView";
 
 export function App() {
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const token = useApp((s) => s.token);
+  return (
+    <>
+      {token ? <Authed /> : <Login />}
+      <Toasts />
+    </>
+  );
+}
 
-  useEffect(() => {
-    api.health().then(setHealth, (e: unknown) => setError(String(e)));
-  }, []);
+function Authed() {
+  const route = useRoute();
+  useEffect(() => startRealtime(), []);
+  const projectName = useApp((s) =>
+    route.name === "project" ? s.projects?.find((p) => p.id === route.projectId)?.name : undefined,
+  );
+  const blockTitle = useApp((s) => (route.name === "block" ? s.details[route.blockId]?.block.title : undefined));
 
   return (
-    <main className="min-h-dvh bg-neutral-950 p-6 font-mono text-sm text-neutral-200">
-      <h1 className="text-lg font-semibold">Turnout Code</h1>
-      <p className="mt-2 text-neutral-400">
-        Hub: {health ? `v${health.version} (${health.endpoint_id ?? "no endpoint"})` : (error ?? "connecting…")}
-      </p>
-    </main>
+    <Layout route={route} title={projectName ?? blockTitle ?? (route.name === "nodes" ? "Nodes" : undefined)}>
+      {route.name === "projects" ? (
+        <ProjectsView />
+      ) : route.name === "project" ? (
+        <ProjectView key={route.projectId} projectId={route.projectId} />
+      ) : route.name === "block" ? (
+        <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} />
+      ) : (
+        <NodesView />
+      )}
+    </Layout>
   );
 }
