@@ -32,10 +32,20 @@ pub mod state;
 pub mod transport;
 pub mod ws;
 
-use std::sync::Arc;
+use std::{future::IntoFuture, sync::Arc};
 
 /// Boot the Hub: DB + migrations, vault, repos, iroh transport, GitHub sync, HTTP server.
 pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
+    let key = crypto::SecretKey::from_hex(&cfg.secret_key)
+        .map_err(|e| anyhow::anyhow!("TURNOUT_SECRET_KEY: {e}"))?;
+    if key.is_placeholder() {
+        tracing::warn!(
+            "TURNOUT_SECRET_KEY is the all-zero placeholder; set a real key (`openssl rand -hex 32`)"
+        );
+    }
+    if cfg.admin_password.is_empty() {
+        tracing::warn!("TURNOUT_ADMIN_PASSWORD is empty; password login is disabled");
+    }
     let cfg = Arc::new(cfg);
     tokio::fs::create_dir_all(&cfg.data_dir).await?;
 
@@ -58,14 +68,72 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         vault,
     };
 
-    let handler: Arc<dyn state::DaemonHandler> = Arc::new(scheduler::Scheduler::new(state.clone()));
-    tokio::spawn(transport::serve(state.clone(), endpoint, handler));
+    let sched = Arc::new(scheduler::Scheduler::new(state.clone()));
+    let handler: Arc<dyn state::DaemonHandler> = sched.clone();
+    tokio::spawn(transport::serve(state.clone(), endpoint.clone(), handler));
     tokio::spawn(github::spawn_sync(state.clone()));
-    tokio::spawn(scheduler::spawn_background(state.clone()));
+    tokio::spawn(scheduler::run_background(sched.clone()));
 
-    let app = api::router(state.clone());
+    let app = api::router_with(state.clone(), sched);
     let listener = tokio::net::TcpListener::bind(&cfg.http_addr).await?;
     tracing::info!(addr = %cfg.http_addr, "turnout-hub HTTP listening");
-    axum::serve(listener, app).await?;
+
+    // Graceful shutdown on SIGINT/SIGTERM: stop accepting HTTP, give in-flight requests
+    // (and long-lived WebSockets) a short grace period, then close iroh + the DB pool.
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let mut server = {
+        let stop = stop.clone();
+        tokio::spawn(
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move { stop.notified().await })
+                .into_future(),
+        )
+    };
+    tokio::select! {
+        r = &mut server => {
+            r??;
+            return Ok(());
+        }
+        sig = shutdown_signal() => tracing::info!(signal = sig, "shutting down"),
+    }
+    stop.notify_one();
+    if tokio::time::timeout(SHUTDOWN_GRACE, &mut server)
+        .await
+        .is_err()
+    {
+        tracing::warn!("HTTP connections still open after grace period; closing them");
+        server.abort();
+    }
+    endpoint.close().await;
+    state.db.close().await;
+    tracing::info!("turnout-hub stopped");
     Ok(())
+}
+
+/// How long open HTTP/WebSocket connections may drain after a shutdown signal.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Resolves on Ctrl-C (SIGINT) or, on Unix, SIGTERM. Installing the handlers also overrides
+/// an inherited "ignore SIGINT" disposition (e.g. when started as a background job).
+async fn shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => tokio::select! {
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+                _ = term.recv() => "SIGTERM",
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot install SIGTERM handler");
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "Ctrl-C"
+    }
 }

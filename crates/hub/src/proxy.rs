@@ -1,16 +1,795 @@
 //! Tunnels exposed over HTTP (blueprint §8). OWNER: W3.
-//! * `api_routes()`: `/blocks/{block_id}/pty` and `/blocks/{block_id}/vnc` WebSockets bridged
-//!   to `StreamHeader::Pty` / `StreamHeader::Vnc` iroh streams.
-//! * `preview_routes()`: host-based reverse proxy `<branch>.<project>.<preview_domain>` ->
-//!   `StreamHeader::Tcp` to the workspace's `PORT`.
+//! * `api_routes()` (nested under `/api/v1`, **must sit behind W2's auth layer**, which
+//!   has to accept `?token=` because browsers can't set WS headers):
+//!   - `GET /blocks/{block_id}/pty?session=0&cols=80&rows=24` — xterm WebSocket bridged to
+//!     `StreamHeader::Pty`. Binary frames = raw bytes both ways. Text frames are raw input,
+//!     except JSON `{"type":"resize","cols":N,"rows":M}` -> `HubRequest::PtyResize`.
+//!   - `GET /blocks/{block_id}/vnc` — noVNC WebSocket (subprotocol `binary`) bridged to
+//!     `StreamHeader::Vnc`.
+//!   - `GET /blocks/{block_id}/tcp/{port}` — raw TCP forward (`turnout forward`).
+//! * `preview_routes()`: installs the **root fallback**: requests whose `Host` is
+//!   `<branch-slug>.<project-slug|project-id>.<preview_domain>` are reverse-proxied as
+//!   HTTP/1.1 over a `StreamHeader::Tcp` stream to the workspace's `PORT`
+//!   (`ports::port_offset(slot_id)`); every other request is served from
+//!   `config.web_dist` (SPA, `index.html` fallback). W2: don't add another fallback.
+//!   Preview WebSocket upgrades (HMR) are not tunnelled in V1.
+//!
+//! A block is routed to its branch lease holder, else its `target_node_id`, else any node
+//! with a workspace for its `(project, branch)` — whichever is online first.
 
-use crate::state::AppState;
-use axum::Router;
+use crate::{
+    error::{ApiErr, ApiResult},
+    git::slugify,
+    state::AppState,
+};
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::{
+        Path, Query, Request, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures::{SinkExt, StreamExt};
+use serde::Deserialize;
+use sqlx::Row;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use turnout_protocol::{
+    api::routes,
+    ids::{BlockId, NodeId, ProjectId},
+    ports::port_offset,
+    rpc::{HubRequest, StreamHeader},
+};
+
+/// Max proxied request body (previews are dev servers; uploads beyond this are refused).
+pub const MAX_PREVIEW_BODY: usize = 64 * 1024 * 1024;
+const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 
 pub fn api_routes() -> Router<AppState> {
     Router::new()
+        .route(routes::BLOCK_PTY, get(pty_ws))
+        .route(routes::BLOCK_VNC, get(vnc_ws))
+        .route(routes::BLOCK_TCP, get(tcp_ws))
 }
 
 pub fn preview_routes() -> Router<AppState> {
-    Router::new()
+    Router::new().fallback(preview_or_static)
+}
+
+// ---------------------------------------------------------------------------------------
+// Block -> node routing
+// ---------------------------------------------------------------------------------------
+
+struct BlockRoute {
+    project_id: ProjectId,
+    branch: String,
+    node_id: NodeId,
+}
+
+async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRoute> {
+    let row = sqlx::query(
+        "SELECT b.project_id, b.branch, b.target_node_id, l.holder_node_id
+         FROM blocks b LEFT JOIN branch_leases l
+           ON l.project_id = b.project_id AND l.branch = b.branch
+         WHERE b.id = ?",
+    )
+    .bind(block_id.to_string())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiErr::NotFound(format!("block {block_id}")))?;
+    let project_id: String = row.try_get("project_id").map_err(anyhow::Error::from)?;
+    let branch: String = row.try_get("branch").map_err(anyhow::Error::from)?;
+    let mut candidates: Vec<String> = [
+        row.try_get::<Option<String>, _>("holder_node_id")
+            .ok()
+            .flatten(),
+        row.try_get::<Option<String>, _>("target_node_id")
+            .ok()
+            .flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let ws_nodes =
+        sqlx::query("SELECT node_id FROM workspaces WHERE project_id = ? AND branch = ?")
+            .bind(&project_id)
+            .bind(&branch)
+            .fetch_all(&state.db)
+            .await?;
+    candidates.extend(ws_nodes.iter().filter_map(|r| r.try_get("node_id").ok()));
+    for c in candidates {
+        let Ok(node_id) = c.parse::<NodeId>() else {
+            continue;
+        };
+        if state.nodes.is_online(node_id).await {
+            return Ok(BlockRoute {
+                project_id: project_id.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
+                branch,
+                node_id,
+            });
+        }
+    }
+    Err(ApiErr::NodeOffline(format!(
+        "no online node for block {block_id}"
+    )))
+}
+
+// ---------------------------------------------------------------------------------------
+// WebSocket bridges
+// ---------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct PtyQuery {
+    #[serde(default)]
+    session: u32,
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+async fn pty_ws(
+    State(state): State<AppState>,
+    Path(block_id): Path<BlockId>,
+    Query(q): Query<PtyQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let route = resolve_block(&state, block_id).await?;
+    let header = StreamHeader::Pty {
+        block_id,
+        session: q.session,
+        cols: q.cols.unwrap_or(80),
+        rows: q.rows.unwrap_or(24),
+    };
+    let (send, recv) = open(&state, route.node_id, header).await?;
+    let resize = ResizeCtx {
+        state,
+        node_id: route.node_id,
+        block_id,
+        session: q.session,
+    };
+    Ok(ws.on_upgrade(move |socket| bridge(socket, send, recv, Some(resize))))
+}
+
+async fn vnc_ws(
+    State(state): State<AppState>,
+    Path(block_id): Path<BlockId>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let route = resolve_block(&state, block_id).await?;
+    let (send, recv) = open(&state, route.node_id, StreamHeader::Vnc { block_id }).await?;
+    Ok(ws
+        .protocols(["binary"])
+        .on_upgrade(move |socket| bridge(socket, send, recv, None)))
+}
+
+async fn tcp_ws(
+    State(state): State<AppState>,
+    Path((block_id, port)): Path<(BlockId, u16)>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let route = resolve_block(&state, block_id).await?;
+    let header = StreamHeader::Tcp {
+        project_id: route.project_id,
+        branch: route.branch,
+        port,
+    };
+    let (send, recv) = open(&state, route.node_id, header).await?;
+    Ok(ws.on_upgrade(move |socket| bridge(socket, send, recv, None)))
+}
+
+async fn open(
+    state: &AppState,
+    node_id: NodeId,
+    header: StreamHeader,
+) -> ApiResult<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+    state
+        .nodes
+        .open_stream(node_id, header)
+        .await
+        .map_err(|e| ApiErr::NodeOffline(e.to_string()))
+}
+
+struct ResizeCtx {
+    state: AppState,
+    node_id: NodeId,
+    block_id: BlockId,
+    session: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ControlMsg {
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Pump bytes between a WebSocket and an iroh bi-stream until either side closes.
+async fn bridge(
+    socket: WebSocket,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    resize: Option<ResizeCtx>,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let up = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            let bytes: Bytes = match msg {
+                Message::Binary(b) => b,
+                Message::Text(t) => {
+                    if let (Some(ctx), Ok(ControlMsg::Resize { cols, rows })) = (
+                        resize.as_ref(),
+                        serde_json::from_str::<ControlMsg>(t.as_str()),
+                    ) {
+                        let req = HubRequest::PtyResize {
+                            block_id: ctx.block_id,
+                            session: ctx.session,
+                            cols,
+                            rows,
+                        };
+                        let (nodes, node_id) = (ctx.state.nodes.clone(), ctx.node_id);
+                        tokio::spawn(async move {
+                            if let Err(e) = nodes.request(node_id, req).await {
+                                tracing::debug!(?e, "pty resize failed");
+                            }
+                        });
+                        continue;
+                    }
+                    Bytes::copy_from_slice(t.as_str().as_bytes())
+                }
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) => continue,
+            };
+            if AsyncWriteExt::write_all(&mut send, &bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = send.finish();
+    };
+    let down = async {
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            match AsyncReadExt::read(&mut recv, &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if ws_tx
+                        .send(Message::Binary(Bytes::copy_from_slice(&buf[..n])))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    // Either direction ending tears down the bridge.
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Web preview reverse proxy + static PWA
+// ---------------------------------------------------------------------------------------
+
+/// `<branch>.<project>.<domain>[:port]` -> `(branch_label, project_label)`.
+pub fn parse_preview_host(host: &str, domain: &str) -> Option<(String, String)> {
+    let host = host.trim().to_ascii_lowercase();
+    let host = host.rsplit_once(':').map_or(host.as_str(), |(h, p)| {
+        if p.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            host.as_str()
+        }
+    });
+    let prefix = host.strip_suffix(&format!(".{}", domain.to_ascii_lowercase()))?;
+    let (branch, project) = prefix.split_once('.')?;
+    (!branch.is_empty() && !project.is_empty() && !project.contains('.'))
+        .then(|| (branch.to_owned(), project.to_owned()))
+}
+
+async fn preview_or_static(State(state): State<AppState>, req: Request) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| req.uri().host().map(str::to_owned));
+    if let Some((branch, project)) = host
+        .as_deref()
+        .and_then(|h| parse_preview_host(h, &state.config.preview_domain))
+    {
+        return match proxy_preview(
+            &state,
+            &branch,
+            &project,
+            host.as_deref().unwrap_or_default(),
+            req,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => e.into_response(),
+        };
+    }
+    serve_static(&state, req.uri().path()).await
+}
+
+struct PreviewTarget {
+    node_id: NodeId,
+    project_id: ProjectId,
+    branch: String,
+    port: u16,
+}
+
+async fn resolve_preview(
+    state: &AppState,
+    branch_label: &str,
+    project_label: &str,
+) -> ApiResult<PreviewTarget> {
+    let projects = sqlx::query("SELECT id, name FROM projects")
+        .fetch_all(&state.db)
+        .await?;
+    let project_id = projects
+        .iter()
+        .find_map(|r| {
+            let id: String = r.try_get("id").ok()?;
+            let name: String = r.try_get("name").ok()?;
+            (id.eq_ignore_ascii_case(project_label) || slugify(&name) == project_label)
+                .then_some(id)
+        })
+        .ok_or_else(|| ApiErr::NotFound(format!("preview project {project_label}")))?;
+    let rows = sqlx::query("SELECT node_id, branch, slot_id FROM workspaces WHERE project_id = ?")
+        .bind(&project_id)
+        .fetch_all(&state.db)
+        .await?;
+    let mut found = false;
+    for r in rows {
+        let branch: String = r.try_get("branch").map_err(anyhow::Error::from)?;
+        if slugify(&branch) != branch_label {
+            continue;
+        }
+        found = true;
+        let node: String = r.try_get("node_id").map_err(anyhow::Error::from)?;
+        let slot: i64 = r.try_get("slot_id").map_err(anyhow::Error::from)?;
+        let Ok(node_id) = node.parse::<NodeId>() else {
+            continue;
+        };
+        if state.nodes.is_online(node_id).await {
+            let port = u16::try_from(slot)
+                .ok()
+                .and_then(port_offset)
+                .ok_or_else(|| anyhow::anyhow!("bad workspace slot {slot}"))?;
+            return Ok(PreviewTarget {
+                node_id,
+                project_id: project_id.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
+                branch,
+                port,
+            });
+        }
+    }
+    Err(if found {
+        ApiErr::NodeOffline(format!("workspace node for {branch_label} is offline"))
+    } else {
+        ApiErr::NotFound(format!("no workspace for branch {branch_label}"))
+    })
+}
+
+const HOP_BY_HOP: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+async fn proxy_preview(
+    state: &AppState,
+    branch_label: &str,
+    project_label: &str,
+    orig_host: &str,
+    req: Request,
+) -> ApiResult<Response> {
+    let target = resolve_preview(state, branch_label, project_label).await?;
+    let (parts, body) = req.into_parts();
+    let body = axum::body::to_bytes(body, MAX_PREVIEW_BODY)
+        .await
+        .map_err(|e| ApiErr::BadRequest(format!("request body: {e}")))?;
+    let (mut send, recv) = open(
+        state,
+        target.node_id,
+        StreamHeader::Tcp {
+            project_id: target.project_id,
+            branch: target.branch,
+            port: target.port,
+        },
+    )
+    .await?;
+
+    let head = build_request_head(
+        &parts.method,
+        &parts.uri,
+        &parts.headers,
+        target.port,
+        orig_host,
+        body.len(),
+    );
+    let io = async {
+        AsyncWriteExt::write_all(&mut send, head.as_bytes()).await?;
+        AsyncWriteExt::write_all(&mut send, &body).await?;
+        AsyncWriteExt::flush(&mut send).await
+    };
+    io.await
+        .map_err(|e| ApiErr::NodeOffline(format!("preview tunnel: {e}")))?;
+
+    let mut reader: Box<dyn AsyncBufRead + Send + Unpin> = Box::new(BufReader::new(recv));
+    let (status, headers) = loop {
+        let (status, headers) = read_response_head(&mut reader)
+            .await
+            .map_err(|e| ApiErr::Internal(anyhow::anyhow!("bad upstream response: {e}")))?;
+        // Skip interim 1xx (100 Continue etc.).
+        if !(100..200).contains(&status.as_u16()) {
+            break (status, headers);
+        }
+    };
+
+    let no_body = parts.method == Method::HEAD
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED;
+    let chunked = headers
+        .get(header::TRANSFER_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let mode = if no_body {
+        BodyMode::Done
+    } else if chunked {
+        BodyMode::Chunked { remaining: 0 }
+    } else if let Some(n) = length {
+        BodyMode::Length(n)
+    } else {
+        BodyMode::Eof
+    };
+
+    let mut builder = Response::builder().status(status);
+    for (k, v) in headers.iter() {
+        if HOP_BY_HOP.contains(&k.as_str()) || (chunked && k == header::CONTENT_LENGTH) {
+            continue;
+        }
+        builder = builder.header(k, v);
+    }
+    // Keep `send` alive until the response is fully read (the node may treat a half-close
+    // as an aborted request).
+    let stream = futures::stream::unfold(
+        (reader, mode, Some(send)),
+        |(mut reader, mut mode, send)| async move {
+            match next_body_chunk(&mut reader, &mut mode).await {
+                Ok(Some(b)) => Some((Ok::<_, std::io::Error>(b), (reader, mode, send))),
+                Ok(None) => {
+                    if let Some(mut s) = send {
+                        let _ = s.finish();
+                    }
+                    None
+                }
+                Err(e) => Some((Err(e), (reader, BodyMode::Done, None))),
+            }
+        },
+    );
+    builder
+        .body(Body::from_stream(stream))
+        .map_err(|e| ApiErr::Internal(e.into()))
+}
+
+fn build_request_head(
+    method: &Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    port: u16,
+    orig_host: &str,
+    body_len: usize,
+) -> String {
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (k, v) in headers.iter() {
+        if HOP_BY_HOP.contains(&k.as_str()) || k == header::HOST || k == header::CONTENT_LENGTH {
+            continue;
+        }
+        if let Ok(v) = v.to_str() {
+            head.push_str(&format!("{}: {v}\r\n", k.as_str()));
+        }
+    }
+    head.push_str(&format!(
+        "X-Forwarded-Host: {orig_host}\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n"
+    ));
+    if body_len > 0 || matches!(*method, Method::POST | Method::PUT | Method::PATCH) {
+        head.push_str(&format!("Content-Length: {body_len}\r\n"));
+    }
+    head.push_str("\r\n");
+    head
+}
+
+async fn read_line_limited<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    budget: &mut usize,
+) -> std::io::Result<String> {
+    let mut line = Vec::new();
+    let n = (&mut *r)
+        .take(*budget as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .await?;
+    if n == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    if n > *budget {
+        return Err(std::io::Error::other("response head too large"));
+    }
+    *budget -= n;
+    Ok(String::from_utf8_lossy(&line)
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
+}
+
+async fn read_response_head<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+) -> std::io::Result<(StatusCode, HeaderMap)> {
+    let mut budget = MAX_RESPONSE_HEAD;
+    let status_line = read_line_limited(r, &mut budget).await?;
+    let mut parts = status_line.splitn(3, ' ');
+    let (Some(ver), Some(code)) = (parts.next(), parts.next()) else {
+        return Err(std::io::Error::other(format!(
+            "bad status line {status_line:?}"
+        )));
+    };
+    if !ver.starts_with("HTTP/1.") {
+        return Err(std::io::Error::other(format!(
+            "bad status line {status_line:?}"
+        )));
+    }
+    let status = code
+        .parse::<u16>()
+        .ok()
+        .and_then(|c| StatusCode::from_u16(c).ok())
+        .ok_or_else(|| std::io::Error::other("bad status code"))?;
+    let mut headers = HeaderMap::new();
+    loop {
+        let line = read_line_limited(r, &mut budget).await?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && let (Ok(k), Ok(v)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_str(v.trim()),
+            )
+        {
+            headers.append(k, v);
+        }
+    }
+    Ok((status, headers))
+}
+
+enum BodyMode {
+    Length(u64),
+    Chunked { remaining: u64 },
+    Eof,
+    Done,
+}
+
+async fn next_body_chunk<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    mode: &mut BodyMode,
+) -> std::io::Result<Option<Bytes>> {
+    let mut buf = vec![0u8; 32 * 1024];
+    match mode {
+        BodyMode::Done => Ok(None),
+        BodyMode::Length(0) => {
+            *mode = BodyMode::Done;
+            Ok(None)
+        }
+        BodyMode::Length(rem) => {
+            let want = (*rem).min(buf.len() as u64) as usize;
+            let n = r.read(&mut buf[..want]).await?;
+            if n == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            *rem -= n as u64;
+            buf.truncate(n);
+            Ok(Some(buf.into()))
+        }
+        BodyMode::Eof => {
+            let n = r.read(&mut buf).await?;
+            if n == 0 {
+                *mode = BodyMode::Done;
+                return Ok(None);
+            }
+            buf.truncate(n);
+            Ok(Some(buf.into()))
+        }
+        BodyMode::Chunked { remaining } => {
+            if *remaining == 0 {
+                let mut budget = 4096;
+                let line = read_line_limited(r, &mut budget).await?;
+                let size_hex = line.split(';').next().unwrap_or_default().trim();
+                let size = u64::from_str_radix(size_hex, 16)
+                    .map_err(|_| std::io::Error::other(format!("bad chunk size {line:?}")))?;
+                if size == 0 {
+                    // Trailers until the empty line.
+                    loop {
+                        let mut budget = MAX_RESPONSE_HEAD;
+                        if read_line_limited(r, &mut budget).await?.is_empty() {
+                            break;
+                        }
+                    }
+                    *mode = BodyMode::Done;
+                    return Ok(None);
+                }
+                *remaining = size;
+            }
+            let want = (*remaining).min(buf.len() as u64) as usize;
+            let n = r.read(&mut buf[..want]).await?;
+            if n == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            *remaining -= n as u64;
+            if *remaining == 0 {
+                let mut budget = 2;
+                let crlf = read_line_limited(r, &mut budget).await?;
+                if !crlf.is_empty() {
+                    return Err(std::io::Error::other("missing chunk CRLF"));
+                }
+            }
+            buf.truncate(n);
+            Ok(Some(buf.into()))
+        }
+    }
+}
+
+fn content_type(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+    {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Static PWA from `config.web_dist` with SPA fallback to `index.html`.
+async fn serve_static(state: &AppState, path: &str) -> Response {
+    let Some(dist) = state.config.web_dist.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if path.starts_with(turnout_protocol::api::API_PREFIX) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let rel = path.trim_start_matches('/');
+    if rel.split('/').any(|seg| seg == ".." || seg.contains('\\')) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut file = dist.join(if rel.is_empty() { "index.html" } else { rel });
+    let is_file = tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file());
+    if !is_file {
+        // Asset-looking paths 404; routes fall back to the SPA shell.
+        if std::path::Path::new(rel).extension().is_some() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        file = dist.join("index.html");
+    }
+    match tokio::fs::read(&file).await {
+        Ok(bytes) => {
+            let cache = if file.ends_with("index.html") || file.ends_with("sw.js") {
+                "no-cache"
+            } else if rel.starts_with("assets/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "public, max-age=300"
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, content_type(&file)),
+                    (header::CACHE_CONTROL, cache),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_host_parsing() {
+        assert_eq!(
+            parse_preview_host("feat-auth.myproj.turnout.local:7878", "turnout.local"),
+            Some(("feat-auth".into(), "myproj".into()))
+        );
+        assert_eq!(
+            parse_preview_host("Main.MyProj.Turnout.Local", "turnout.local"),
+            Some(("main".into(), "myproj".into()))
+        );
+        assert_eq!(parse_preview_host("localhost:7878", "turnout.local"), None);
+        assert_eq!(
+            parse_preview_host("myproj.turnout.local", "turnout.local"),
+            None
+        );
+        assert_eq!(
+            parse_preview_host("a.b.c.turnout.local", "turnout.local"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn response_parsing_chunked_and_length() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n5;ext\r\nhello\r\n6\r\n world\r\n0\r\nTrailer: x\r\n\r\n";
+        let mut r = BufReader::new(&raw[..]);
+        let (status, headers) = read_response_head(&mut r).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["x-a"], "1");
+        let mut mode = BodyMode::Chunked { remaining: 0 };
+        let mut body = Vec::new();
+        while let Some(b) = next_body_chunk(&mut r, &mut mode).await.unwrap() {
+            body.extend_from_slice(&b);
+        }
+        assert_eq!(body, b"hello world");
+
+        let raw = b"HTTP/1.0 404 Not Found\r\nContent-Length: 3\r\n\r\nabcEXTRA";
+        let mut r = BufReader::new(&raw[..]);
+        let (status, _) = read_response_head(&mut r).await.unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let mut mode = BodyMode::Length(3);
+        let mut body = Vec::new();
+        while let Some(b) = next_body_chunk(&mut r, &mut mode).await.unwrap() {
+            body.extend_from_slice(&b);
+        }
+        assert_eq!(body, b"abc");
+    }
+
+    #[test]
+    fn request_head() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "x.y.turnout.local".parse().unwrap());
+        h.insert(header::CONNECTION, "keep-alive".parse().unwrap());
+        h.insert(header::ACCEPT, "text/html".parse().unwrap());
+        let head = build_request_head(
+            &Method::GET,
+            &"/a?b=1".parse().unwrap(),
+            &h,
+            10100,
+            "x.y.turnout.local",
+            0,
+        );
+        assert!(head.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: 127.0.0.1:10100\r\n"));
+        assert!(head.contains("accept: text/html\r\n"));
+        assert!(!head.contains("keep-alive"));
+        assert!(head.contains("Connection: close\r\n"));
+        assert!(head.ends_with("\r\n\r\n"));
+    }
 }

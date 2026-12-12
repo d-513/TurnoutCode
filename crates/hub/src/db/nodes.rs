@@ -1,0 +1,184 @@
+//! `nodes` table (node tree via `parent_node_id`).
+
+use super::{json_col, parse_col, parse_opt, to_json};
+use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
+use turnout_protocol::{
+    ids::NodeId,
+    model::{Node, NodeStatus},
+};
+
+const COLS: &str = "id, parent_node_id, name, endpoint_id, isolation_tier, capabilities_json, \
+                    provider_instance, status, last_seen_at";
+
+fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
+    Ok(Node {
+        id: parse_col("id", &r.try_get::<String, _>("id")?)?,
+        parent_node_id: parse_opt("parent_node_id", r.try_get("parent_node_id")?)?,
+        name: r.try_get("name")?,
+        endpoint_id: r.try_get("endpoint_id")?,
+        isolation_tier: parse_col("isolation_tier", &r.try_get::<String, _>("isolation_tier")?)?,
+        capabilities: json_col(
+            "capabilities_json",
+            &r.try_get::<String, _>("capabilities_json")?,
+        )?,
+        provider_instance: r.try_get("provider_instance")?,
+        status: parse_col("status", &r.try_get::<String, _>("status")?)?,
+        last_seen_at: r.try_get("last_seen_at")?,
+    })
+}
+
+/// Insert or fully overwrite a node row.
+pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO nodes (id, parent_node_id, name, endpoint_id, isolation_tier, \
+         capabilities_json, provider_instance, status, last_seen_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET parent_node_id = excluded.parent_node_id, \
+         name = excluded.name, endpoint_id = excluded.endpoint_id, \
+         isolation_tier = excluded.isolation_tier, capabilities_json = excluded.capabilities_json, \
+         provider_instance = excluded.provider_instance, status = excluded.status, \
+         last_seen_at = excluded.last_seen_at",
+    )
+    .bind(n.id.to_string())
+    .bind(n.parent_node_id.map(|p| p.to_string()))
+    .bind(&n.name)
+    .bind(&n.endpoint_id)
+    .bind(n.isolation_tier.as_str())
+    .bind(to_json(&n.capabilities)?)
+    .bind(&n.provider_instance)
+    .bind(n.status.as_str())
+    .bind(n.last_seen_at)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+pub async fn get(e: impl SqliteExecutor<'_>, id: NodeId) -> Result<Option<Node>, sqlx::Error> {
+    sqlx::query(&format!("SELECT {COLS} FROM nodes WHERE id = ?"))
+        .bind(id.to_string())
+        .fetch_optional(e)
+        .await?
+        .as_ref()
+        .map(from_row)
+        .transpose()
+}
+
+pub async fn get_by_endpoint(
+    e: impl SqliteExecutor<'_>,
+    endpoint_id: &str,
+) -> Result<Option<Node>, sqlx::Error> {
+    sqlx::query(&format!("SELECT {COLS} FROM nodes WHERE endpoint_id = ?"))
+        .bind(endpoint_id)
+        .fetch_optional(e)
+        .await?
+        .as_ref()
+        .map(from_row)
+        .transpose()
+}
+
+pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<Node>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM nodes ORDER BY COALESCE(parent_node_id, id), parent_node_id IS NOT NULL, id"
+    ))
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+pub async fn list_by_status(
+    e: impl SqliteExecutor<'_>,
+    status: NodeStatus,
+) -> Result<Vec<Node>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM nodes WHERE status = ? ORDER BY id"
+    ))
+    .bind(status.as_str())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+pub async fn set_status(
+    e: impl SqliteExecutor<'_>,
+    id: NodeId,
+    status: NodeStatus,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE nodes SET status = ?, last_seen_at = ? WHERE id = ?")
+            .bind(status.as_str())
+            .bind(now)
+            .bind(id.to_string())
+            .execute(e)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}
+
+pub async fn touch(e: impl SqliteExecutor<'_>, id: NodeId, now: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE nodes SET last_seen_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_provider_instance(
+    e: impl SqliteExecutor<'_>,
+    id: NodeId,
+    provider_instance: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE nodes SET provider_instance = ? WHERE id = ?")
+        .bind(provider_instance)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Release an iroh `EndpointId` held by another node row (machine re-joined with a new
+/// token), so the UNIQUE constraint does not reject the new node.
+pub async fn clear_endpoint_except(
+    e: impl SqliteExecutor<'_>,
+    endpoint_id: &str,
+    keep: NodeId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE nodes SET endpoint_id = NULL, status = 'offline' WHERE endpoint_id = ? AND id != ?",
+    )
+    .bind(endpoint_id)
+    .bind(keep.to_string())
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Mark `online` nodes whose last heartbeat is older than `cutoff` as `offline`.
+/// Returns affected node ids.
+pub async fn expire_stale(
+    e: impl SqliteExecutor<'_>,
+    cutoff: i64,
+) -> Result<Vec<NodeId>, sqlx::Error> {
+    sqlx::query("UPDATE nodes SET status = 'offline' WHERE status = 'online' AND last_seen_at < ? RETURNING id")
+        .bind(cutoff)
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(|r| parse_col("id", &r.try_get::<String, _>("id")?))
+        .collect()
+}
+
+pub async fn delete(e: impl SqliteExecutor<'_>, id: NodeId) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM nodes WHERE id = ?")
+        .bind(id.to_string())
+        .execute(e)
+        .await?
+        .rows_affected()
+        > 0)
+}

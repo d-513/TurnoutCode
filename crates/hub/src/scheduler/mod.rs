@@ -1,57 +1,240 @@
 //! Two-layer scheduler (blueprint §6) + `DaemonHandler` implementation. OWNER: W2.
 //!
-//! * Layer 1 — logical DAG over `block_dependencies` (`require_approval` gates).
-//! * Layer 2 — `(project_id, branch)` leases: same branch + same node -> parallel
-//!   (`active_count`); same branch + different node -> FIFO `lease_queue`; lease transfer
-//!   via `HubRequest::FlushAndRelease`; Force Unlock bumps `lease_epoch` and sends
-//!   `HubRequest::RevokeLease`.
-//! * Offline reconciliation (`DaemonRequest::ReconcileOffline`) incl. quarantine branches
-//!   `<branch>-offline-<node>` + Agent-Managed Merge block.
+//! * Layer 1 — logical DAG over `block_dependencies`. A child is `blocked` until every parent
+//!   is `completed`/`merged`. **Approval gates:** when a block that has a
+//!   `require_approval` child edge (or any `merge` block) reports `completed`, it is parked in
+//!   `needs_approval`; `BlockAction::Approve` completes it (unblocking children),
+//!   `Reject` fails it.
+//! * Layer 2 — `(project_id, branch)` leases ([`engine`]): same branch + same node ->
+//!   parallel (one `lease_holds` row per block, `active_count` = COUNT); same branch +
+//!   different node -> FIFO `lease_queue`; once `active_count == 0` the old holder gets
+//!   `HubRequest::FlushAndRelease` and the lease moves to the queue head (which receives the
+//!   latest CAS manifest as `restore_snapshot`).
+//! * Force Unlock ([`ops`]) bumps `lease_epoch`, drops all holds, sends
+//!   `HubRequest::RevokeLease` to the old holder and re-queues its blocks (directly on
+//!   `grant_to` if given). Stale epochs are rejected with `rpc_error_codes::STALE_EPOCH`.
+//! * Offline reconciliation (`DaemonRequest::ReconcileOffline`, [`daemon`]): new branch ->
+//!   `Merged`; same epoch & seq -> `FastForwarded`; otherwise quarantine into
+//!   `<branch>-offline-<node>` plus a `planned` Agent-Managed Merge block.
+//!
+//! Concurrency: one async mutex (`Scheduler::lock`) serializes every lease/state transition.
+//! RPCs to daemons are never awaited while holding it (a `FlushAndRelease` makes the daemon
+//! call back into `CommitCasSnapshot`). Daemon RPCs go through the [`Dispatch`] trait so
+//! tests can inject a recorder instead of the iroh `NodeRegistry`.
 
-use crate::state::{AppState, DaemonHandler};
+mod daemon;
+pub mod engine;
+pub mod ops;
+
+use crate::{
+    error::ApiErr,
+    state::{AppState, DaemonHandler},
+    transport::NodeRegistry,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::Mutex;
 use turnout_protocol::{
-    ids::NodeId,
+    events::{NoticeLevel, ServerEvent},
+    ids::{BlockId, NodeId, ProjectId},
+    now_ms,
     rpc::{
-        DaemonEvent, DaemonRequest, Hello, HubResponse, RpcError, RpcResult, Welcome,
-        rpc_error_codes,
+        DaemonEvent, DaemonRequest, DaemonResponse, Hello, HubRequest, HubResponse, RpcError,
+        RpcResult, Welcome, rpc_error_codes,
     },
 };
 
+pub use ops::NewBlock;
+
+/// Sends Hub -> daemon requests. Production: [`RegistryDispatch`] (iroh control stream).
+#[async_trait::async_trait]
+pub trait Dispatch: Send + Sync + 'static {
+    async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse>;
+}
+
+pub struct RegistryDispatch(pub NodeRegistry);
+
+#[async_trait::async_trait]
+impl Dispatch for RegistryDispatch {
+    async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse> {
+        self.0.request(node_id, req).await
+    }
+}
+
+#[derive(Clone)]
 pub struct Scheduler {
     pub state: AppState,
+    dispatch: Arc<dyn Dispatch>,
+    /// Serializes scheduling passes and lease/state transitions.
+    lock: Arc<Mutex<()>>,
+    /// Branches whose previous holder is currently flushing (`FlushAndRelease` in flight).
+    transfers: Arc<std::sync::Mutex<HashSet<(ProjectId, String)>>>,
+    /// Blocks whose `StartBlock` dispatch failed: retry not before this time (ms).
+    backoff: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
+    /// Highest session-event seq already delivered to a daemon per block (StartBlock or
+    /// live `Prompt`), so resumes don't replay prompts. Lost on restart, where the
+    /// "since last agent message" rule applies alone.
+    delivered: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
 }
+
+/// Retry delay after a failed `StartBlock` dispatch.
+const DISPATCH_BACKOFF_MS: i64 = 5_000;
+/// Background tick period.
+const TICK: Duration = Duration::from_secs(2);
+/// `online` nodes silent for longer than this (and not connected) are marked `offline`.
+const NODE_STALE_MS: i64 = 120_000;
 
 impl Scheduler {
     pub fn new(state: AppState) -> Self {
-        Self { state }
+        let dispatch = Arc::new(RegistryDispatch(state.nodes.clone()));
+        Self::with_dispatch(state, dispatch)
     }
+
+    pub fn with_dispatch(state: AppState, dispatch: Arc<dyn Dispatch>) -> Self {
+        Self {
+            state,
+            dispatch,
+            lock: Arc::new(Mutex::new(())),
+            transfers: Default::default(),
+            backoff: Default::default(),
+            delivered: Default::default(),
+        }
+    }
+
+    // ---- event helpers -------------------------------------------------------------------
+
+    pub(crate) async fn emit_block(&self, id: BlockId) {
+        if let Ok(Some(block)) = crate::db::blocks::get(&self.state.db, id).await {
+            self.state.emit(ServerEvent::BlockUpserted { block });
+        }
+    }
+
+    pub(crate) async fn emit_lease(&self, project_id: ProjectId, branch: &str) {
+        if let Ok(Some(lease)) = crate::db::leases::get(&self.state.db, project_id, branch).await {
+            self.state.emit(ServerEvent::LeaseChanged { lease });
+        }
+    }
+
+    pub(crate) async fn emit_node(&self, id: NodeId) {
+        if let Ok(Some(node)) = crate::db::nodes::get(&self.state.db, id).await {
+            self.state.emit(ServerEvent::NodeUpserted { node });
+        }
+    }
+
+    pub(crate) fn notice(&self, level: NoticeLevel, message: impl Into<String>) {
+        self.state.emit(ServerEvent::Notice {
+            level,
+            message: message.into(),
+        });
+    }
+
+    /// Fire a request at a daemon, logging (not propagating) failures.
+    pub(crate) async fn best_effort(&self, node_id: NodeId, req: HubRequest) -> bool {
+        match self.dispatch.request(node_id, req).await {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!(%node_id, code = %e.code, msg = %e.message, "daemon request failed");
+                false
+            }
+        }
+    }
+
+    /// Run a scheduling pass in the background after `delay` (e.g. after a handshake, so the
+    /// transport has registered the connection before we dispatch to it).
+    pub fn schedule_soon(&self, delay: Duration) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Err(e) = me.schedule().await {
+                tracing::warn!(error = %e, "scheduling pass failed");
+            }
+        });
+    }
+
+    /// One maintenance tick: scheduling pass + liveness + expiry housekeeping.
+    pub async fn tick(&self) -> anyhow::Result<()> {
+        let now = now_ms();
+        let db = &self.state.db;
+        let mut live =
+            crate::db::nodes::list_by_status(db, turnout_protocol::model::NodeStatus::Online)
+                .await?;
+        live.extend(
+            crate::db::nodes::list_by_status(db, turnout_protocol::model::NodeStatus::Draining)
+                .await?,
+        );
+        for node in live {
+            if node.last_seen_at < now - NODE_STALE_MS && !self.state.nodes.is_online(node.id).await
+            {
+                crate::db::nodes::set_status(
+                    db,
+                    node.id,
+                    turnout_protocol::model::NodeStatus::Offline,
+                    node.last_seen_at,
+                )
+                .await?;
+                self.emit_node(node.id).await;
+            }
+        }
+        crate::db::sessions::delete_expired(db, now).await?;
+        crate::db::join_tokens::delete_expired(db, now).await?;
+        self.schedule().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn rpc_err(code: &str, message: impl Into<String>) -> RpcError {
+    RpcError {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
+    let code = match &e {
+        ApiErr::NotFound(_) => rpc_error_codes::NOT_FOUND,
+        ApiErr::Unauthorized | ApiErr::BadRequest(_) | ApiErr::Conflict(_) => {
+            rpc_error_codes::UNSUPPORTED
+        }
+        ApiErr::NodeOffline(_) | ApiErr::Internal(_) => rpc_error_codes::INTERNAL,
+    };
+    rpc_err(code, e.to_string())
 }
 
 #[async_trait::async_trait]
 impl DaemonHandler for Scheduler {
     async fn node_connected(&self, hello: Hello, endpoint_id: String) -> Result<Welcome, String> {
-        let _ = (hello, endpoint_id);
-        Err("TODO(W2): node handshake not implemented".into())
+        self.handle_hello(hello, endpoint_id).await
     }
 
     async fn node_disconnected(&self, node_id: NodeId) {
-        tracing::info!(%node_id, "node disconnected (TODO W2)");
+        self.handle_disconnect(node_id).await
     }
 
     async fn on_event(&self, node_id: NodeId, event: DaemonEvent) {
-        tracing::debug!(%node_id, ?event, "daemon event (TODO W2)");
+        self.handle_event(node_id, event).await
     }
 
     async fn on_request(&self, node_id: NodeId, request: DaemonRequest) -> RpcResult<HubResponse> {
-        let _ = (node_id, request);
-        Err(RpcError {
-            code: rpc_error_codes::UNSUPPORTED.into(),
-            message: "TODO(W2)".into(),
-        })
+        self.handle_request(node_id, request).await
     }
 }
 
 /// Periodic work: dispatch runnable blocks, lease queue promotion, node liveness.
+/// (Uses a fresh [`Scheduler`]; prefer [`run_background`] with the shared instance.)
 pub async fn spawn_background(state: AppState) {
-    let _ = state;
+    run_background(Arc::new(Scheduler::new(state))).await
+}
+
+pub async fn run_background(sched: Arc<Scheduler>) {
+    let mut iv = tokio::time::interval(TICK);
+    iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        iv.tick().await;
+        if let Err(e) = sched.tick().await {
+            tracing::warn!(error = %e, "scheduler tick failed");
+        }
+    }
 }

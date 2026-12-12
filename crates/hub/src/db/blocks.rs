@@ -1,0 +1,381 @@
+//! `blocks` + `block_dependencies`.
+
+use super::{parse_col, parse_opt};
+use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
+use turnout_protocol::{
+    ids::{BlockId, NodeId, ProjectId},
+    model::{Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode},
+};
+
+const COLS: &str = "id, project_id, branch, parent_branch, title, kind, status, harness, \
+                    permission_mode, target_node_id, plan_mode, files_changed, lines_added, \
+                    lines_deleted, created_at, updated_at";
+
+fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
+    Ok(Block {
+        id: parse_col("id", &r.try_get::<String, _>("id")?)?,
+        project_id: parse_col("project_id", &r.try_get::<String, _>("project_id")?)?,
+        branch: r.try_get("branch")?,
+        parent_branch: r.try_get("parent_branch")?,
+        title: r.try_get("title")?,
+        kind: parse_col("kind", &r.try_get::<String, _>("kind")?)?,
+        status: parse_col("status", &r.try_get::<String, _>("status")?)?,
+        harness: parse_col("harness", &r.try_get::<String, _>("harness")?)?,
+        permission_mode: parse_col(
+            "permission_mode",
+            &r.try_get::<String, _>("permission_mode")?,
+        )?,
+        target_node_id: parse_opt("target_node_id", r.try_get("target_node_id")?)?,
+        plan_mode: r.try_get("plan_mode")?,
+        files_changed: r.try_get("files_changed")?,
+        lines_added: r.try_get("lines_added")?,
+        lines_deleted: r.try_get("lines_deleted")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn dep_from_row(r: &SqliteRow) -> Result<BlockDependency, sqlx::Error> {
+    Ok(BlockDependency {
+        parent_block_id: parse_col(
+            "parent_block_id",
+            &r.try_get::<String, _>("parent_block_id")?,
+        )?,
+        child_block_id: parse_col("child_block_id", &r.try_get::<String, _>("child_block_id")?)?,
+        require_approval: r.try_get("require_approval")?,
+    })
+}
+
+pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ))
+    .bind(b.id.to_string())
+    .bind(b.project_id.to_string())
+    .bind(&b.branch)
+    .bind(&b.parent_branch)
+    .bind(&b.title)
+    .bind(b.kind.as_str())
+    .bind(b.status.as_str())
+    .bind(b.harness.as_str())
+    .bind(b.permission_mode.as_str())
+    .bind(b.target_node_id.map(|n| n.to_string()))
+    .bind(b.plan_mode)
+    .bind(b.files_changed)
+    .bind(b.lines_added)
+    .bind(b.lines_deleted)
+    .bind(b.created_at)
+    .bind(b.updated_at)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Overwrite every mutable column of an existing block (read-modify-write helper).
+pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE blocks SET branch = ?, parent_branch = ?, title = ?, kind = ?, status = ?, \
+         harness = ?, permission_mode = ?, target_node_id = ?, plan_mode = ?, files_changed = ?, \
+         lines_added = ?, lines_deleted = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&b.branch)
+    .bind(&b.parent_branch)
+    .bind(&b.title)
+    .bind(b.kind.as_str())
+    .bind(b.status.as_str())
+    .bind(b.harness.as_str())
+    .bind(b.permission_mode.as_str())
+    .bind(b.target_node_id.map(|n| n.to_string()))
+    .bind(b.plan_mode)
+    .bind(b.files_changed)
+    .bind(b.lines_added)
+    .bind(b.lines_deleted)
+    .bind(b.updated_at)
+    .bind(b.id.to_string())
+    .execute(e)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+pub async fn get(e: impl SqliteExecutor<'_>, id: BlockId) -> Result<Option<Block>, sqlx::Error> {
+    sqlx::query(&format!("SELECT {COLS} FROM blocks WHERE id = ?"))
+        .bind(id.to_string())
+        .fetch_optional(e)
+        .await?
+        .as_ref()
+        .map(from_row)
+        .transpose()
+}
+
+/// Newest first; `cursor` = id of the last item of the previous page (UUIDv7 ids sort by time).
+pub async fn list_page(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    cursor: Option<BlockId>,
+    limit: i64,
+) -> Result<Vec<Block>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM blocks WHERE project_id = ? AND (? IS NULL OR id < ?) \
+         ORDER BY id DESC LIMIT ?"
+    ))
+    .bind(project_id.to_string())
+    .bind(cursor.map(|c| c.to_string()))
+    .bind(cursor.map(|c| c.to_string()))
+    .bind(limit)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+/// All blocks of a project, oldest first.
+pub async fn list_for_project(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<Vec<Block>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM blocks WHERE project_id = ? ORDER BY id"
+    ))
+    .bind(project_id.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+/// All blocks in `status`, oldest first (scheduler FIFO order).
+pub async fn list_by_status(
+    e: impl SqliteExecutor<'_>,
+    status: BlockStatus,
+) -> Result<Vec<Block>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM blocks WHERE status = ? ORDER BY created_at, id"
+    ))
+    .bind(status.as_str())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+pub async fn list_for_branch(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    branch: &str,
+) -> Result<Vec<Block>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM blocks WHERE project_id = ? AND branch = ? ORDER BY id"
+    ))
+    .bind(project_id.to_string())
+    .bind(branch)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+pub async fn set_status(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    status: BlockStatus,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE blocks SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(status.as_str())
+            .bind(now)
+            .bind(id.to_string())
+            .execute(e)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}
+
+pub async fn set_target(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    target: Option<NodeId>,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET target_node_id = ?, updated_at = ? WHERE id = ?")
+        .bind(target.map(|t| t.to_string()))
+        .bind(now)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_harness(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    harness: HarnessKind,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET harness = ?, updated_at = ? WHERE id = ?")
+        .bind(harness.as_str())
+        .bind(now)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_permission_mode(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    mode: PermissionMode,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET permission_mode = ?, updated_at = ? WHERE id = ?")
+        .bind(mode.as_str())
+        .bind(now)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_diff_stats(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    files_changed: i64,
+    lines_added: i64,
+    lines_deleted: i64,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE blocks SET files_changed = ?, lines_added = ?, lines_deleted = ?, updated_at = ? \
+         WHERE id = ?",
+    )
+    .bind(files_changed)
+    .bind(lines_added)
+    .bind(lines_deleted)
+    .bind(now)
+    .bind(id.to_string())
+    .execute(e)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Null out `target_node_id` references to a node being removed.
+pub async fn clear_target_node(
+    e: impl SqliteExecutor<'_>,
+    node_id: NodeId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET target_node_id = NULL WHERE target_node_id = ?")
+        .bind(node_id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// block_dependencies
+// ---------------------------------------------------------------------------
+
+pub async fn insert_dep(
+    e: impl SqliteExecutor<'_>,
+    d: &BlockDependency,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO block_dependencies (parent_block_id, child_block_id, require_approval) \
+         VALUES (?, ?, ?) ON CONFLICT(parent_block_id, child_block_id) \
+         DO UPDATE SET require_approval = excluded.require_approval",
+    )
+    .bind(d.parent_block_id.to_string())
+    .bind(d.child_block_id.to_string())
+    .bind(d.require_approval)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Edges where `block` is the child (its DAG parents).
+pub async fn parents_of(
+    e: impl SqliteExecutor<'_>,
+    block: BlockId,
+) -> Result<Vec<BlockDependency>, sqlx::Error> {
+    sqlx::query(
+        "SELECT parent_block_id, child_block_id, require_approval FROM block_dependencies \
+         WHERE child_block_id = ? ORDER BY parent_block_id",
+    )
+    .bind(block.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(dep_from_row)
+    .collect()
+}
+
+/// Edges where `block` is the parent (its DAG children).
+pub async fn children_of(
+    e: impl SqliteExecutor<'_>,
+    block: BlockId,
+) -> Result<Vec<BlockDependency>, sqlx::Error> {
+    sqlx::query(
+        "SELECT parent_block_id, child_block_id, require_approval FROM block_dependencies \
+         WHERE parent_block_id = ? ORDER BY child_block_id",
+    )
+    .bind(block.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(dep_from_row)
+    .collect()
+}
+
+/// Both directions.
+pub async fn deps_touching(
+    e: impl SqliteExecutor<'_>,
+    block: BlockId,
+) -> Result<Vec<BlockDependency>, sqlx::Error> {
+    sqlx::query(
+        "SELECT parent_block_id, child_block_id, require_approval FROM block_dependencies \
+         WHERE parent_block_id = ?1 OR child_block_id = ?1 ORDER BY parent_block_id, child_block_id",
+    )
+    .bind(block.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(dep_from_row)
+    .collect()
+}
+
+pub async fn deps_for_project(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<Vec<BlockDependency>, sqlx::Error> {
+    sqlx::query(
+        "SELECT d.parent_block_id, d.child_block_id, d.require_approval \
+         FROM block_dependencies d JOIN blocks b ON b.id = d.child_block_id \
+         WHERE b.project_id = ? ORDER BY d.parent_block_id, d.child_block_id",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(dep_from_row)
+    .collect()
+}
+
+/// Count of DAG parents that are not `completed`/`merged` yet.
+pub async fn unsatisfied_parent_count(
+    e: impl SqliteExecutor<'_>,
+    block: BlockId,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM block_dependencies d JOIN blocks p ON p.id = d.parent_block_id \
+         WHERE d.child_block_id = ? AND p.status NOT IN ('completed', 'merged')",
+    )
+    .bind(block.to_string())
+    .fetch_one(e)
+    .await
+}

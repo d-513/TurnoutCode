@@ -1,9 +1,24 @@
 //! SQLite pool + migrations + typed repositories. OWNER: W2.
 //!
-//! Queries: prefer `sqlx::query!` / `query_as!` (compile-time checked against
-//! `DATABASE_URL`, created by `make db`). Map TEXT enums with `turnout_protocol::model`
-//! `as_str()` / `FromStr`, IDs with `.to_string()` / `parse()`.
-//! Add one submodule per aggregate (projects, nodes, blocks, leases, events, prs, ...).
+//! Repositories use **runtime** `sqlx::query` + manual row mapping (no compile-time
+//! `query!` macros), so the hub builds without a live `DATABASE_URL` / `.sqlx` cache while
+//! several workstreams edit the schema in parallel. Every repository function runs exactly
+//! one statement and takes any `SqliteExecutor` (pool, `&mut *conn`, or `&mut *tx`);
+//! multi-statement atomicity is the caller's job (see `scheduler`).
+//!
+//! Enums are stored as `turnout_protocol::model` `as_str()` strings, IDs as UUID strings,
+//! timestamps as Unix ms.
+
+pub mod blocks;
+pub mod events;
+pub mod harness;
+pub mod join_tokens;
+pub mod leases;
+pub mod nodes;
+pub mod projects;
+pub mod prs;
+pub mod sessions;
+pub mod workspaces;
 
 use sqlx::{
     SqlitePool,
@@ -33,8 +48,63 @@ pub async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
 }
 
 /// In-memory migrated pool for tests.
+///
+/// Every SQLite `:memory:` connection is its own database, so the pool is pinned to a
+/// single never-recycled connection. Consequence for callers: never hold a transaction
+/// while issuing a query through the pool (it would wait forever for the only connection).
 pub async fn test_pool() -> SqlitePool {
-    let pool = connect("sqlite::memory:").await.expect("memory db");
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .expect("memory url")
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(opts)
+        .await
+        .expect("memory db");
     migrate(&pool).await.expect("migrate");
     pool
+}
+
+/// Start a write transaction that takes the SQLite write lock up front (avoids
+/// `SQLITE_BUSY` on read->write upgrades under WAL).
+pub async fn begin_write(
+    pool: &SqlitePool,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
+pub(crate) fn parse_col<T>(col: &'static str, s: &str) -> Result<T, sqlx::Error>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    s.parse::<T>().map_err(|e| sqlx::Error::ColumnDecode {
+        index: col.into(),
+        source: Box::new(e),
+    })
+}
+
+pub(crate) fn parse_opt<T>(col: &'static str, s: Option<String>) -> Result<Option<T>, sqlx::Error>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    s.map(|s| parse_col(col, &s)).transpose()
+}
+
+pub(crate) fn json_col<T: serde::de::DeserializeOwned>(
+    col: &'static str,
+    s: &str,
+) -> Result<T, sqlx::Error> {
+    serde_json::from_str(s).map_err(|e| sqlx::Error::ColumnDecode {
+        index: col.into(),
+        source: Box::new(e),
+    })
+}
+
+pub(crate) fn to_json<T: serde::Serialize>(v: &T) -> Result<String, sqlx::Error> {
+    serde_json::to_string(v).map_err(|e| sqlx::Error::Encode(Box::new(e)))
 }

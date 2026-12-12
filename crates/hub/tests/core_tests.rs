@@ -1,0 +1,2307 @@
+//! W2 hub-core tests: auth, crypto, HTTP API, WebSocket, `DaemonHandler`, scheduler.
+//! Everything runs against an in-memory SQLite pool and a recording [`MockDispatch`]
+//! in place of the iroh `NodeRegistry`.
+
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use turnout_hub::{
+    api,
+    config::HubConfig,
+    crypto, db,
+    git::RepoStore,
+    scheduler::{Dispatch, NewBlock, Scheduler},
+    state::{AppState, DaemonHandler},
+    transport::NodeRegistry,
+};
+use turnout_protocol::{
+    PROTOCOL_VERSION,
+    api::DependsOn,
+    cas::{BlobHash, CasManifest},
+    events::ServerEvent,
+    ids::{BlockId, NodeId, ProjectId, SessionEventId},
+    model::{
+        Block, BlockKind, BlockStatus, GithubPr, HarnessKind, HarnessProfileSecret, IsolationTier,
+        NodeCapabilities, NodeStatus, PermissionMode, PrState, ProviderCapability, ProviderKind,
+        RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload, Workspace,
+        WorkspaceKind,
+    },
+    now_ms,
+    rpc::{
+        DaemonEvent, DaemonRequest, DaemonResponse, Hello, HubRequest, HubResponse, Json,
+        ReconcileOutcome, RpcError, RpcResult, rpc_error_codes,
+    },
+};
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+const STATIC_TOKEN: &str = "tok_static_test";
+const ADMIN_PW: &str = "hunter2";
+
+#[derive(Default)]
+struct MockDispatch {
+    sent: Mutex<Vec<(NodeId, HubRequest)>>,
+    fail: Mutex<HashSet<NodeId>>,
+}
+
+impl MockDispatch {
+    fn take(&self) -> Vec<(NodeId, HubRequest)> {
+        std::mem::take(&mut *self.sent.lock().unwrap())
+    }
+    fn starts(&self) -> Vec<(NodeId, turnout_protocol::rpc::StartBlockSpec)> {
+        self.take()
+            .into_iter()
+            .filter_map(|(n, r)| match r {
+                HubRequest::StartBlock(s) => Some((n, s)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl Dispatch for MockDispatch {
+    async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse> {
+        let resp = match &req {
+            HubRequest::Provision { .. } => DaemonResponse::Provisioned {
+                provider_instance: "inst-1".into(),
+            },
+            HubRequest::Snapshot { .. } => DaemonResponse::Snapshotted { seq: 1 },
+            _ => DaemonResponse::Ack,
+        };
+        self.sent.lock().unwrap().push((node_id, req));
+        if self.fail.lock().unwrap().contains(&node_id) {
+            return Err(RpcError {
+                code: rpc_error_codes::INTERNAL.into(),
+                message: "mock failure".into(),
+            });
+        }
+        Ok(resp)
+    }
+}
+
+struct H {
+    state: AppState,
+    sched: Arc<Scheduler>,
+    mock: Arc<MockDispatch>,
+    _dir: tempfile::TempDir,
+}
+
+async fn harness() -> H {
+    let dir = tempfile::tempdir().unwrap();
+    let config = HubConfig {
+        http_addr: "127.0.0.1:0".into(),
+        data_dir: dir.path().to_path_buf(),
+        database_url: "sqlite::memory:".into(),
+        admin_user: "admin".into(),
+        admin_password: ADMIN_PW.into(),
+        api_token: Some(STATIC_TOKEN.into()),
+        secret_key: "ab".repeat(32),
+        github_token: None,
+        github_poll_secs: 45,
+        web_dist: None,
+        preview_domain: "turnout.local".into(),
+        cors_origins: vec!["http://localhost:5173".into()],
+        iroh_port: 0,
+    };
+    let (events, _) = tokio::sync::broadcast::channel(1024);
+    let state = AppState {
+        config: Arc::new(config),
+        db: db::test_pool().await,
+        events,
+        nodes: NodeRegistry::new("hub-test-endpoint".into()),
+        repos: RepoStore::new(dir.path().join("repos")),
+        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+            .await
+            .unwrap(),
+    };
+    let mock = Arc::new(MockDispatch::default());
+    let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));
+    H {
+        state,
+        sched,
+        mock,
+        _dir: dir,
+    }
+}
+
+impl H {
+    async fn serve(&self) -> Srv {
+        let app = api::router_with(self.state.clone(), self.sched.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Srv {
+            addr,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    async fn project(&self) -> ProjectId {
+        let p = turnout_protocol::model::Project {
+            id: ProjectId::new(),
+            name: "demo".into(),
+            bare_repo_path: "/tmp/x.git".into(),
+            origin_url: None,
+            github_owner: None,
+            github_repo: None,
+            default_branch: "main".into(),
+            created_at: now_ms(),
+        };
+        db::projects::insert(&self.state.db, &p).await.unwrap();
+        p.id
+    }
+
+    async fn join(&self, name: &str, parent: Option<NodeId>, caps: NodeCapabilities) -> NodeId {
+        let jt = self.sched.mint_join_token(name, parent).await.unwrap();
+        let w = self
+            .sched
+            .node_connected(
+                hello(name, None, Some(jt.token), caps),
+                format!("ep-{name}"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(w.node_id, jt.node_id);
+        w.node_id
+    }
+
+    async fn runner(&self, name: &str) -> NodeId {
+        self.join(name, None, runner_caps()).await
+    }
+
+    async fn block(&self, id: BlockId) -> Block {
+        db::blocks::get(&self.state.db, id).await.unwrap().unwrap()
+    }
+
+    async fn new_block(&self, project: ProjectId, branch: &str, target: Option<NodeId>) -> Block {
+        self.sched
+            .create_block(nb(project, branch, target, vec![]))
+            .await
+            .unwrap()
+    }
+
+    async fn status(&self, node: NodeId, block: BlockId, status: BlockStatus) {
+        self.sched
+            .on_event(
+                node,
+                DaemonEvent::BlockStatus {
+                    block_id: block,
+                    status,
+                    detail: None,
+                },
+            )
+            .await;
+    }
+
+    async fn lease(&self, p: ProjectId, branch: &str) -> turnout_protocol::model::BranchLease {
+        db::leases::get(&self.state.db, p, branch)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn put_blob(&self, bytes: &[u8]) -> BlobHash {
+        self.state.vault.put_bytes(bytes).await.unwrap()
+    }
+}
+
+fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<DependsOn>) -> NewBlock {
+    NewBlock {
+        project_id: project,
+        title: format!("work on {branch}"),
+        kind: BlockKind::Task,
+        branch: branch.into(),
+        parent_branch: None,
+        harness: HarnessKind::ClaudeCode,
+        permission_mode: None,
+        target_node_id: target,
+        plan_mode: false,
+        prompt: Some("do it".into()),
+        depends_on: deps,
+        submit: true,
+    }
+}
+
+fn runner_caps() -> NodeCapabilities {
+    NodeCapabilities {
+        runner: Some(RunnerCapabilities {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            harnesses: vec![HarnessKind::ClaudeCode, HarnessKind::Codex],
+            git_version: Some("2.47".into()),
+            gui: false,
+        }),
+        providers: vec![],
+    }
+}
+
+fn provider_caps() -> NodeCapabilities {
+    NodeCapabilities {
+        runner: None,
+        providers: vec![ProviderCapability {
+            kind: ProviderKind::Incus,
+            detail: None,
+        }],
+    }
+}
+
+fn hello(
+    name: &str,
+    node_id: Option<NodeId>,
+    token: Option<String>,
+    caps: NodeCapabilities,
+) -> Hello {
+    Hello {
+        protocol_version: PROTOCOL_VERSION,
+        daemon_version: "0.1.0".into(),
+        node_id,
+        join_token: token,
+        name: name.into(),
+        isolation_tier: IsolationTier::Host,
+        capabilities: caps,
+    }
+}
+
+fn manifest(branch: &str, files: &[(&str, &BlobHash)]) -> CasManifest {
+    CasManifest {
+        seq: 0,
+        branch: branch.into(),
+        base_commit: "a1b2c3".into(),
+        files: files
+            .iter()
+            .map(|(p, h)| (p.to_string(), (*h).clone()))
+            .collect(),
+        deleted: vec![],
+        env_files: Default::default(),
+    }
+}
+
+struct Srv {
+    addr: SocketAddr,
+    http: reqwest::Client,
+}
+
+impl Srv {
+    fn url(&self, path: &str) -> String {
+        format!("http://{}/api/v1{path}", self.addr)
+    }
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .get(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .post(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .patch(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal WebSocket client (server frames are unmasked)
+// ---------------------------------------------------------------------------
+
+async fn ws_connect(addr: SocketAddr, path: &str) -> Result<tokio::net::TcpStream, String> {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        s.read_exact(&mut b).await.unwrap();
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_string();
+    if head.starts_with("HTTP/1.1 101") {
+        Ok(s)
+    } else {
+        Err(head)
+    }
+}
+
+async fn ws_next(s: &mut tokio::net::TcpStream) -> Value {
+    loop {
+        let mut h = [0u8; 2];
+        s.read_exact(&mut h).await.unwrap();
+        let op = h[0] & 0x0f;
+        let mut len = (h[1] & 0x7f) as u64;
+        if len == 126 {
+            len = s.read_u16().await.unwrap() as u64;
+        } else if len == 127 {
+            len = s.read_u64().await.unwrap();
+        }
+        let mut payload = vec![0u8; len as usize];
+        s.read_exact(&mut payload).await.unwrap();
+        if op == 1 {
+            return serde_json::from_slice(&payload).unwrap();
+        }
+    }
+}
+
+async fn ws_next_of(s: &mut tokio::net::TcpStream, ty: &str) -> Value {
+    let fut = async {
+        loop {
+            let v = ws_next(s).await;
+            if v["type"] == ty {
+                return v;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+        .await
+        .expect("ws event timeout")
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn health_is_public_and_routes_require_auth() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let r = srv.http.get(srv.url("/health")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["endpoint_id"], "hub-test-endpoint");
+
+    let r = srv.http.get(srv.url("/projects")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["code"], "unauthorized");
+
+    let r = srv
+        .http
+        .get(srv.url("/projects"))
+        .bearer_auth("nope")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let (st, v) = srv.get("/projects").await;
+    assert_eq!(st, 200);
+    assert_eq!(v, json!([]));
+}
+
+#[tokio::test]
+async fn login_sessions_cookie_and_query_token() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let bad = srv
+        .http
+        .post(srv.url("/auth/login"))
+        .json(&json!({"username": "admin", "password": "wrong"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 401);
+    let bad_user = srv
+        .http
+        .post(srv.url("/auth/login"))
+        .json(&json!({"username": "root", "password": ADMIN_PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_user.status(), 401);
+
+    let ok = srv
+        .http
+        .post(srv.url("/auth/login"))
+        .json(&json!({"username": "admin", "password": ADMIN_PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    let cookie = ok.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(cookie.starts_with("turnout_session=ts_") && cookie.contains("HttpOnly"));
+    let v: Value = ok.json().await.unwrap();
+    let token = v["token"].as_str().unwrap().to_owned();
+    assert!(v["expires_at"].as_i64().unwrap() > now_ms());
+
+    // bearer
+    let r = srv
+        .http
+        .get(srv.url("/nodes"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    // cookie
+    let r = srv
+        .http
+        .get(srv.url("/nodes"))
+        .header("cookie", format!("turnout_session={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    // query
+    let r = srv
+        .http
+        .get(format!("{}?token={token}", srv.url("/nodes")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    // only the hash is stored
+    let stored: Vec<String> = sqlx::query_scalar("SELECT token_hash FROM api_sessions")
+        .fetch_all(&h.state.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![crypto::hash_token(&token)]);
+}
+
+#[tokio::test]
+async fn expired_sessions_are_rejected() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let token = "ts_expired";
+    db::sessions::insert(&h.state.db, &crypto::hash_token(token), 0, now_ms() - 1)
+        .await
+        .unwrap();
+    let r = srv
+        .http
+        .get(srv.url("/nodes"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    assert_eq!(
+        db::sessions::delete_expired(&h.state.db, now_ms())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Crypto / harness profiles
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn harness_profiles_encrypted_at_rest_and_fetchable_by_daemon() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let (st, meta) = srv
+        .post(
+            "/harness-profiles",
+            json!({
+                "name": "claude-default",
+                "secret": {
+                    "env": {"ANTHROPIC_API_KEY": "sk-ant-SECRET"},
+                    "files": {},
+                    "mcp_servers": {"mcpServers": {}},
+                    "global_instructions": null
+                },
+                "bind_harnesses": ["claude_code"]
+            }),
+        )
+        .await;
+    assert_eq!(st, 200, "{meta}");
+    let (_, list) = srv.get("/harness-profiles").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "claude-default");
+    assert!(list[0].get("encrypted_blob").is_none());
+
+    let blob: Vec<u8> = sqlx::query_scalar("SELECT encrypted_blob FROM harness_profiles")
+        .fetch_one(&h.state.db)
+        .await
+        .unwrap();
+    assert!(!blob.windows(13).any(|w| w == b"sk-ant-SECRET"));
+
+    let id = meta["id"].as_str().unwrap().parse().unwrap();
+    let resp = h
+        .sched
+        .on_request(node, DaemonRequest::FetchHarnessProfile { profile_id: id })
+        .await
+        .unwrap();
+    let HubResponse::HarnessProfile(Json(secret)) = resp else {
+        panic!("unexpected {resp:?}")
+    };
+    assert_eq!(secret.env["ANTHROPIC_API_KEY"], "sk-ant-SECRET");
+
+    // Binding flows into StartBlockSpec.
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1.block.id, b.id);
+    assert_eq!(starts[0].1.harness_profile_id, Some(id));
+
+    // Upsert by name keeps the id.
+    let (_, meta2) = srv
+        .post(
+            "/harness-profiles",
+            json!({"name": "claude-default", "secret": HarnessProfileSecret::default()}),
+        )
+        .await;
+    assert_eq!(meta2["id"], meta["id"]);
+}
+
+#[test]
+fn crypto_public_api() {
+    let k = crypto::SecretKey::from_hex(&"11".repeat(32)).unwrap();
+    let blob = k.seal(b"ctx", b"payload").unwrap();
+    assert_eq!(k.open(b"ctx", &blob).unwrap(), b"payload");
+    assert!(k.open(b"other", &blob).is_err());
+    assert!(crypto::SecretKey::from_hex("short").is_err());
+}
+
+// ---------------------------------------------------------------------------
+// HTTP API
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn projects_crud_and_validation() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "turnout", "origin_url": "git@github.com:acme/turnout.git", "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["github_owner"], "acme");
+    assert_eq!(p["github_repo"], "turnout");
+    assert_eq!(p["default_branch"], "main");
+    let id = p["id"].as_str().unwrap();
+    assert!(
+        p["bare_repo_path"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{id}.git"))
+    );
+
+    let (st, got) = srv.get(&format!("/projects/{id}")).await;
+    assert_eq!(st, 200);
+    assert_eq!(got, p);
+    let (_, list) = srv.get("/projects").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (st, e) = srv.get("/projects/not-a-uuid").await;
+    assert_eq!((st, e["code"].as_str()), (400, Some("bad_request")));
+    let (st, e) = srv.get(&format!("/projects/{}", ProjectId::new())).await;
+    assert_eq!((st, e["code"].as_str()), (404, Some("not_found")));
+    let (st, _) = srv
+        .post(
+            "/projects",
+            json!({"name": "  ", "origin_url": null, "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = srv.post("/projects", json!({"nope": 1})).await;
+    assert_eq!(st, 400);
+}
+
+#[tokio::test]
+async fn blocks_api_lifecycle() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let create = |title: &str, branch: &str| {
+        json!({
+            "title": title, "kind": "task", "branch": branch, "parent_branch": null,
+            "harness": "claude_code", "permission_mode": null, "target_node_id": null,
+            "plan_mode": false, "prompt": "hello agent", "depends_on": []
+        })
+    };
+    // No nodes online: queued_for_lease.
+    let (st, b) = srv
+        .post(&format!("/projects/{p}/blocks"), create("first", "feat/a"))
+        .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["status"], "queued_for_lease");
+    assert_eq!(b["parent_branch"], "main");
+    assert_eq!(b["permission_mode"], "auto");
+    let bid = b["id"].as_str().unwrap().to_owned();
+
+    for i in 0..4 {
+        let (st, _) = srv
+            .post(
+                &format!("/projects/{p}/blocks"),
+                create(&format!("b{i}"), "feat/b"),
+            )
+            .await;
+        assert_eq!(st, 200);
+    }
+    // Validation.
+    let (st, _) = srv
+        .post(&format!("/projects/{p}/blocks"), create("", "feat/a"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = srv
+        .post(&format!("/projects/{p}/blocks"), create("x", "bad..branch"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = srv
+        .post(&format!("/projects/{p}/blocks"), create("x", "has space"))
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = srv
+        .post(
+            &format!("/projects/{}/blocks", ProjectId::new()),
+            create("x", "feat/a"),
+        )
+        .await;
+    assert_eq!(st, 404);
+
+    // Pagination: 5 blocks, pages of 2.
+    let (_, page1) = srv.get(&format!("/projects/{p}/blocks?limit=2")).await;
+    assert_eq!(page1["items"].as_array().unwrap().len(), 2);
+    let cur = page1["next_cursor"].as_str().unwrap();
+    let (_, page2) = srv
+        .get(&format!("/projects/{p}/blocks?limit=2&cursor={cur}"))
+        .await;
+    let cur2 = page2["next_cursor"].as_str().unwrap();
+    let (_, page3) = srv
+        .get(&format!("/projects/{p}/blocks?limit=2&cursor={cur2}"))
+        .await;
+    assert_eq!(page3["items"].as_array().unwrap().len(), 1);
+    assert!(page3["next_cursor"].is_null());
+    assert_eq!(page3["items"][0]["id"], bid.as_str()); // oldest last
+
+    // Detail, events, prompt, patch.
+    let (st, d) = srv.get(&format!("/blocks/{bid}")).await;
+    assert_eq!(st, 200);
+    assert_eq!(d["block"]["id"], bid.as_str());
+    assert_eq!(d["lease"]["branch"], "feat/a");
+    let (_, evs) = srv.get(&format!("/blocks/{bid}/events")).await;
+    assert_eq!(evs[0]["seq"], 1);
+    assert_eq!(evs[0]["payload"]["text"], "hello agent");
+    let (st, ev) = srv
+        .post(&format!("/blocks/{bid}/prompt"), json!({"text": "more"}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(ev["seq"], 2);
+    let (_, evs) = srv.get(&format!("/blocks/{bid}/events?after_seq=1")).await;
+    assert_eq!(evs.as_array().unwrap().len(), 1);
+    let (st, _) = srv
+        .post(&format!("/blocks/{bid}/prompt"), json!({"text": "  "}))
+        .await;
+    assert_eq!(st, 400);
+    let (st, pb) = srv
+        .patch(
+            &format!("/blocks/{bid}"),
+            json!({"title": "renamed", "permission_mode": "ask"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(pb["title"], "renamed");
+    assert_eq!(pb["permission_mode"], "ask");
+
+    // Cancel via action; second cancel conflicts.
+    let (st, c) = srv
+        .post(
+            &format!("/blocks/{bid}/actions"),
+            json!({"action": "cancel"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(c["status"], "failed");
+    let (st, e) = srv
+        .post(
+            &format!("/blocks/{bid}/actions"),
+            json!({"action": "cancel"}),
+        )
+        .await;
+    assert_eq!((st, e["code"].as_str()), (409, Some("conflict")));
+    // Run retries a failed block.
+    let (st, r) = srv
+        .post(&format!("/blocks/{bid}/actions"), json!({"action": "run"}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(r["status"], "queued_for_lease");
+
+    // Graph: main lane first, then feature lanes.
+    let (st, g) = srv.get(&format!("/projects/{p}/graph")).await;
+    assert_eq!(st, 200);
+    let lanes = g["lanes"].as_array().unwrap();
+    assert_eq!(lanes[0]["branch"], "main");
+    assert_eq!(lanes[1]["branch"], "feat/a");
+    assert_eq!(lanes[2]["blocks"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn dependency_must_be_same_project() {
+    let h = harness().await;
+    let p1 = h.project().await;
+    let p2 = h.project().await;
+    let parent = h.new_block(p1, "a", None).await;
+    let err = h
+        .sched
+        .create_block(nb(
+            p2,
+            "b",
+            None,
+            vec![DependsOn {
+                block_id: parent.id,
+                require_approval: false,
+            }],
+        ))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("another project"), "{err}");
+}
+
+#[tokio::test]
+async fn nodes_join_tokens_provision_destroy_api() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, jt) = srv
+        .post(
+            "/nodes/join-tokens",
+            json!({"name": "laptop", "parent_node_id": null}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert!(jt["token"].as_str().unwrap().starts_with("tj_"));
+    assert_eq!(jt["hub_endpoint_id"], "hub-test-endpoint");
+
+    let host = h.join("pve", None, provider_caps()).await;
+    let (st, child) = srv
+        .post(
+            &format!("/nodes/{host}/provision"),
+            json!({"provider": "incus", "name": "vm-1", "template": "debian/12"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{child}");
+    assert_eq!(child["status"], "provisioning");
+    assert_eq!(child["isolation_tier"], "sandboxed");
+    assert_eq!(child["provider_instance"], "inst-1");
+    assert_eq!(child["parent_node_id"], host.to_string());
+    let sent = h.mock.take();
+    let HubRequest::Provision {
+        join_token,
+        child_node_id,
+        ..
+    } = &sent[0].1
+    else {
+        panic!("{sent:?}")
+    };
+    let child_id: NodeId = child["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(*child_node_id, child_id);
+
+    // The guest joins with the minted token and nests under its parent.
+    let w = h
+        .sched
+        .node_connected(
+            hello("vm-1", None, Some(join_token.clone()), runner_caps()),
+            "ep-vm".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((w.node_id, w.parent_node_id), (child_id, Some(host)));
+    let (_, nodes) = srv.get("/nodes").await;
+    assert_eq!(nodes.as_array().unwrap().len(), 2);
+    let n = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == child_id.to_string())
+        .unwrap();
+    assert_eq!(n["status"], "online");
+    assert_eq!(n["provider_instance"], "inst-1");
+
+    // Provider without that backend -> 400; offline parent -> 503.
+    let (st, _) = srv
+        .post(
+            &format!("/nodes/{host}/provision"),
+            json!({"provider": "proxmox", "name": "x", "template": null}),
+        )
+        .await;
+    assert_eq!(st, 400);
+
+    // Destroy: ProviderOp::Destroy to the parent, node removed.
+    let (st, d) = srv
+        .post(&format!("/nodes/{child_id}/destroy"), json!(null))
+        .await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["status"], "destroying");
+    assert!(h.mock.take().iter().any(|(n, r)| *n == host
+        && matches!(
+            r,
+            HubRequest::ProviderOp {
+                op: turnout_protocol::rpc::ProviderOp::Destroy,
+                ..
+            }
+        )));
+    assert!(
+        db::nodes::get(&h.state.db, child_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    h.sched.node_disconnected(host).await;
+    let (st, e) = srv
+        .post(
+            &format!("/nodes/{host}/provision"),
+            json!({"provider": "incus", "name": "x", "template": null}),
+        )
+        .await;
+    assert_eq!((st, e["code"].as_str()), (503, Some("node_offline")));
+}
+
+#[tokio::test]
+async fn prs_and_pr_actions() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    db::prs::upsert(
+        &h.state.db,
+        &GithubPr {
+            project_id: p,
+            pr_number: 7,
+            branch: "feat/pr".into(),
+            title: "Add thing".into(),
+            state: PrState::Open,
+            ci_status: Some(turnout_protocol::model::CiStatus::Failure),
+            unresolved_cnt: 3,
+            updated_at: now_ms(),
+        },
+    )
+    .await
+    .unwrap();
+    let (_, prs) = srv.get(&format!("/projects/{p}/prs")).await;
+    assert_eq!(prs[0]["pr_number"], 7);
+
+    let (st, b) = srv
+        .post(
+            &format!("/projects/{p}/prs/action"),
+            json!({"action": {"address_reviews": {"pr_number": 7}}}),
+        )
+        .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["branch"], "feat/pr");
+    assert!(b["title"].as_str().unwrap().contains("#7"));
+    let (st, b) = srv
+        .post(
+            &format!("/projects/{p}/prs/action"),
+            json!({"action": {"fix_ci": {"pr_number": 7}}}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(b["kind"], "task");
+    let (st, _) = srv
+        .post(
+            &format!("/projects/{p}/prs/action"),
+            json!({"action": {"fix_ci": {"pr_number": 99}}}),
+        )
+        .await;
+    assert_eq!(st, 404);
+
+    // Graph lane carries the PR.
+    let (_, g) = srv.get(&format!("/projects/{p}/graph")).await;
+    let lane = g["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["branch"] == "feat/pr")
+        .unwrap();
+    assert_eq!(lane["pr"]["pr_number"], 7);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn websocket_hello_and_live_events() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let err = ws_connect(srv.addr, "/api/v1/ws").await.unwrap_err();
+    assert!(err.starts_with("HTTP/1.1 401"), "{err}");
+
+    let mut ws = ws_connect(srv.addr, &format!("/api/v1/ws?token={STATIC_TOKEN}"))
+        .await
+        .unwrap();
+    let first = ws_next(&mut ws).await;
+    assert_eq!(first["type"], "hello");
+    assert!(first["hub_version"].is_string());
+
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/ws", None).await;
+    let ev = ws_next_of(&mut ws, "block_upserted").await;
+    assert_eq!(ev["block"]["id"], b.id.to_string());
+    let ev = ws_next_of(&mut ws, "session_event_appended").await;
+    assert_eq!(ev["event"]["payload"]["type"], "user_prompt");
+
+    let _node = h.runner("ws-node").await;
+    let ev = ws_next_of(&mut ws, "node_upserted").await;
+    assert_eq!(ev["node"]["name"], "ws-node");
+}
+
+// ---------------------------------------------------------------------------
+// DaemonHandler
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn handshake_tokens_and_reconnect() {
+    let h = harness().await;
+    let mut rx = h.state.events.subscribe();
+    let jt = h.sched.mint_join_token("laptop", None).await.unwrap();
+    let w = h
+        .sched
+        .node_connected(
+            hello("laptop", None, Some(jt.token.clone()), runner_caps()),
+            "ep-1".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w.node_id, jt.node_id);
+    assert!(
+        matches!(rx.recv().await.unwrap(), ServerEvent::NodeUpserted { node } if node.status == NodeStatus::Online)
+    );
+
+    // One-time token.
+    let e = h
+        .sched
+        .node_connected(
+            hello("laptop", None, Some(jt.token.clone()), runner_caps()),
+            "ep-2".into(),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("join token"), "{e}");
+    assert!(
+        h.sched
+            .node_connected(
+                hello("x", None, Some("tj_bogus".into()), runner_caps()),
+                "ep-3".into()
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        h.sched
+            .node_connected(hello("x", None, None, runner_caps()), "ep-4".into())
+            .await
+            .is_err()
+    );
+
+    // Reconnect by node id: endpoint must match.
+    h.sched.node_disconnected(w.node_id).await;
+    let n = db::nodes::get(&h.state.db, w.node_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.status, NodeStatus::Offline);
+    assert!(
+        h.sched
+            .node_connected(
+                hello("laptop", Some(w.node_id), None, runner_caps()),
+                "ep-other".into()
+            )
+            .await
+            .is_err()
+    );
+    let w2 = h
+        .sched
+        .node_connected(
+            hello("laptop", Some(w.node_id), None, runner_caps()),
+            "ep-1".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(w2.node_id, w.node_id);
+    let n = db::nodes::get(&h.state.db, w.node_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.status, NodeStatus::Online);
+    assert_eq!(n.isolation_tier, IsolationTier::Host);
+
+    // Protocol version mismatch.
+    let jt = h.sched.mint_join_token("old", None).await.unwrap();
+    let mut old = hello("old", None, Some(jt.token), runner_caps());
+    old.protocol_version = PROTOCOL_VERSION + 1;
+    assert!(
+        h.sched
+            .node_connected(old, "ep-old".into())
+            .await
+            .unwrap_err()
+            .contains("protocol")
+    );
+
+    // Expired token.
+    let jt = h.sched.mint_join_token("late", None).await.unwrap();
+    sqlx::query("UPDATE join_tokens SET expires_at = 0")
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    assert!(
+        h.sched
+            .node_connected(
+                hello("late", None, Some(jt.token), runner_caps()),
+                "ep-late".into()
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn endpoint_reuse_moves_to_new_node() {
+    let h = harness().await;
+    let a = h.runner("same").await; // endpoint "ep-same"
+    let b = h.runner("same").await; // re-joined machine, same endpoint
+    assert_ne!(a, b);
+    let na = db::nodes::get(&h.state.db, a).await.unwrap().unwrap();
+    let nb_ = db::nodes::get(&h.state.db, b).await.unwrap().unwrap();
+    assert_eq!(na.endpoint_id, None);
+    assert_eq!(na.status, NodeStatus::Offline);
+    assert_eq!(nb_.endpoint_id.as_deref(), Some("ep-same"));
+}
+
+#[tokio::test]
+async fn daemon_events_session_dedupe_diff_workspace_heartbeat() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/ev", Some(node)).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+
+    let ev = SessionEvent {
+        id: SessionEventId::new(),
+        block_id: b.id,
+        seq: 99, // daemon-local seq is ignored; the Hub re-sequences
+        event_type: SessionEventType::AgentMsg,
+        payload: SessionPayload::AgentMsg {
+            text: "on it".into(),
+            harness: HarnessKind::ClaudeCode,
+        },
+        created_at: now_ms(),
+    };
+    h.sched
+        .on_event(node, DaemonEvent::SessionEvent(Json(ev.clone())))
+        .await;
+    h.sched
+        .on_event(node, DaemonEvent::SessionEvent(Json(ev.clone())))
+        .await; // dup
+    let evs = db::events::list(&h.state.db, b.id, 0, 100).await.unwrap();
+    assert_eq!(evs.len(), 2); // initial prompt + agent msg
+    assert_eq!(evs[1].seq, 2);
+    assert_eq!(evs[1].id, ev.id);
+
+    let diff = SessionEvent {
+        id: SessionEventId::new(),
+        payload: SessionPayload::Diff {
+            files_changed: 6,
+            lines_added: 120,
+            lines_deleted: 4,
+            stat: " src/a.rs | 10 +".into(),
+            patch: None,
+        },
+        event_type: SessionEventType::Diff,
+        ..ev.clone()
+    };
+    h.sched
+        .on_event(node, DaemonEvent::SessionEvent(Json(diff)))
+        .await;
+    let blk = h.block(b.id).await;
+    assert_eq!(
+        (blk.files_changed, blk.lines_added, blk.lines_deleted),
+        (6, 120, 4)
+    );
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::DiffStats {
+                block_id: b.id,
+                files_changed: 1,
+                lines_added: 2,
+                lines_deleted: 3,
+            },
+        )
+        .await;
+    assert_eq!(h.block(b.id).await.files_changed, 1);
+
+    // Other nodes can't write into this block.
+    let intruder = h.runner("intruder").await;
+    let foreign = SessionEvent {
+        id: SessionEventId::new(),
+        ..ev.clone()
+    };
+    h.sched
+        .on_event(intruder, DaemonEvent::SessionEvent(Json(foreign)))
+        .await;
+    assert_eq!(
+        db::events::list(&h.state.db, b.id, 0, 100)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::WorkspaceReady(Workspace {
+                node_id: intruder, // overridden with the sender
+                project_id: p,
+                branch: "feat/ev".into(),
+                path: "/home/me/code/demo-turnout/feat-ev".into(),
+                slot_id: 1,
+                kind: WorkspaceKind::Worktree,
+                updated_at: 0,
+            }),
+        )
+        .await;
+    let w = db::workspaces::get(&h.state.db, node, p, "feat/ev")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.path, "/home/me/code/demo-turnout/feat-ev");
+
+    // Heartbeat revives a stale-offline node.
+    db::nodes::set_status(&h.state.db, node, NodeStatus::Offline, 1)
+        .await
+        .unwrap();
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::Heartbeat {
+                active_blocks: vec![b.id],
+            },
+        )
+        .await;
+    let n = db::nodes::get(&h.state.db, node).await.unwrap().unwrap();
+    assert_eq!(n.status, NodeStatus::Online);
+    assert!(n.last_seen_at > 1);
+}
+
+#[tokio::test]
+async fn child_node_status_from_parent() {
+    let h = harness().await;
+    let host = h.join("pve", None, provider_caps()).await;
+    let child = h
+        .sched
+        .provision(
+            host,
+            turnout_protocol::api::ProvisionRequest {
+                provider: ProviderKind::Incus,
+                name: "vm".into(),
+                template: None,
+            },
+        )
+        .await
+        .unwrap();
+    h.sched
+        .on_event(
+            host,
+            DaemonEvent::ChildNodeStatus {
+                child_node_id: child.id,
+                status: NodeStatus::Offline,
+                provider_instance: Some("inst-9".into()),
+            },
+        )
+        .await;
+    let c = db::nodes::get(&h.state.db, child.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (c.status, c.provider_instance.as_deref()),
+        (NodeStatus::Offline, Some("inst-9"))
+    );
+    // Non-parent is ignored.
+    let other = h.runner("other").await;
+    h.sched
+        .on_event(
+            other,
+            DaemonEvent::ChildNodeStatus {
+                child_node_id: child.id,
+                status: NodeStatus::Online,
+                provider_instance: None,
+            },
+        )
+        .await;
+    let c = db::nodes::get(&h.state.db, child.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.status, NodeStatus::Offline);
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dispatch_builds_start_spec() {
+    let h = harness().await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/s", None).await;
+    assert_eq!(b.status, BlockStatus::QueuedForLease); // no node yet
+    let node = h.runner("laptop").await;
+    h.sched.schedule().await.unwrap();
+    let b = h.block(b.id).await;
+    assert_eq!(b.status, BlockStatus::Running);
+    assert_eq!(b.target_node_id, Some(node));
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1);
+    let (n, spec) = &starts[0];
+    assert_eq!(*n, node);
+    assert_eq!(spec.lease_epoch, 1);
+    assert_eq!(spec.slot_id, 1);
+    assert_eq!(spec.prompt.as_deref(), Some("do it"));
+    assert_eq!(spec.project.id, p);
+    assert!(spec.restore_snapshot.is_none());
+    let l = h.lease(p, "feat/s").await;
+    assert_eq!((l.holder_node_id, l.active_count), (Some(node), 1));
+
+    // Second branch on the same node gets the next port slot.
+    h.new_block(p, "feat/t", None).await;
+    assert_eq!(h.mock.starts()[0].1.slot_id, 2);
+}
+
+#[tokio::test]
+async fn harness_capability_filtering() {
+    let h = harness().await;
+    let p = h.project().await;
+    let _node = h.runner("laptop").await; // claude_code + codex only
+    let mut req = nb(p, "feat/g", None, vec![]);
+    req.harness = HarnessKind::Gemini;
+    let b = h.sched.create_block(req).await.unwrap();
+    assert_eq!(b.status, BlockStatus::QueuedForLease);
+    assert!(h.mock.starts().is_empty());
+}
+
+#[tokio::test]
+async fn dag_child_waits_for_parent() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/a", Some(node)).await;
+    let dep = |id| {
+        vec![DependsOn {
+            block_id: id,
+            require_approval: false,
+        }]
+    };
+    let c = h
+        .sched
+        .create_block(nb(p, "feat/c", Some(node), dep(a.id)))
+        .await
+        .unwrap();
+    assert_eq!(c.status, BlockStatus::Blocked);
+    h.status(node, a.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(a.id).await.status, BlockStatus::Completed);
+    assert_eq!(h.block(c.id).await.status, BlockStatus::Running);
+
+    // A failed parent keeps its children blocked.
+    let d = h.new_block(p, "feat/d", Some(node)).await;
+    let e = h
+        .sched
+        .create_block(nb(p, "feat/e", Some(node), dep(d.id)))
+        .await
+        .unwrap();
+    h.status(node, d.id, BlockStatus::Failed).await;
+    h.sched.schedule().await.unwrap();
+    assert_eq!(h.block(e.id).await.status, BlockStatus::Blocked);
+
+    // Child created after its parent completed starts immediately.
+    let f = h
+        .sched
+        .create_block(nb(p, "feat/f", Some(node), dep(a.id)))
+        .await
+        .unwrap();
+    assert_eq!(f.status, BlockStatus::Running);
+}
+
+#[tokio::test]
+async fn approval_gate_parks_parent_until_approved() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let parent = h.new_block(p, "feat/p", Some(node)).await;
+    let child = h
+        .sched
+        .create_block(nb(
+            p,
+            "feat/c",
+            Some(node),
+            vec![DependsOn {
+                block_id: parent.id,
+                require_approval: true,
+            }],
+        ))
+        .await
+        .unwrap();
+    let grandchild = h
+        .sched
+        .create_block(nb(
+            p,
+            "feat/g",
+            Some(node),
+            vec![DependsOn {
+                block_id: child.id,
+                require_approval: false,
+            }],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(child.status, BlockStatus::Blocked);
+    h.mock.take();
+
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(parent.id).await.status, BlockStatus::NeedsApproval);
+    assert_eq!(h.block(child.id).await.status, BlockStatus::Blocked);
+    assert_eq!(h.lease(p, "feat/p").await.active_count, 0);
+    // Duplicate completion report doesn't change anything.
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(parent.id).await.status, BlockStatus::NeedsApproval);
+
+    let (st, b) = srv
+        .post(
+            &format!("/blocks/{}/actions", parent.id),
+            json!({"action": "approve", "request_id": null, "choice": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["status"], "completed");
+    assert_eq!(h.block(child.id).await.status, BlockStatus::Running);
+    assert_eq!(h.mock.starts()[0].1.block.id, child.id);
+
+    // Plain dependency: grandchild runs as soon as child completes.
+    h.status(node, child.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(child.id).await.status, BlockStatus::Completed);
+    assert_eq!(h.block(grandchild.id).await.status, BlockStatus::Running);
+}
+
+#[tokio::test]
+async fn approval_gate_reject_keeps_children_blocked() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let parent = h.new_block(p, "feat/p", Some(node)).await;
+    let child = h
+        .sched
+        .create_block(nb(
+            p,
+            "feat/c",
+            Some(node),
+            vec![DependsOn {
+                block_id: parent.id,
+                require_approval: true,
+            }],
+        ))
+        .await
+        .unwrap();
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    let r = h.sched.reject(parent.id, None).await.unwrap();
+    assert_eq!(r.status, BlockStatus::Failed);
+    h.sched.schedule().await.unwrap();
+    assert_eq!(h.block(child.id).await.status, BlockStatus::Blocked);
+    // Approving a non-waiting block conflicts.
+    assert!(h.sched.approve(child.id, None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn acp_permission_requests_round_trip() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/perm", Some(node)).await;
+    h.mock.take();
+    let req = SessionEvent {
+        id: SessionEventId::new(),
+        block_id: b.id,
+        seq: 0,
+        event_type: SessionEventType::ApprovalReq,
+        payload: SessionPayload::ApprovalReq {
+            request_id: "perm-1".into(),
+            title: "Run `rm -rf target`?".into(),
+            options: vec!["allow_once".into(), "reject_once".into()],
+        },
+        created_at: now_ms(),
+    };
+    h.sched
+        .on_event(node, DaemonEvent::SessionEvent(Json(req)))
+        .await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+
+    let out = h.sched.approve(b.id, None, None).await.unwrap();
+    assert_eq!(out.status, BlockStatus::Running);
+    let sent = h.mock.take();
+    assert!(
+        matches!(
+            &sent[..],
+            [(n, HubRequest::ResolvePermission { request_id, choice, .. })]
+                if *n == node && request_id == "perm-1" && choice == "allow_once"
+        ),
+        "{sent:?}"
+    );
+    let res = db::events::latest_of_type(&h.state.db, b.id, SessionEventType::ApprovalRes)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(res.payload, SessionPayload::ApprovalRes { ref choice, .. } if choice == "allow_once")
+    );
+    // Nothing left to approve.
+    assert!(h.sched.approve(b.id, None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn same_node_same_branch_runs_in_parallel() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/x", Some(node)).await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    assert_eq!(
+        (a.status, b.status),
+        (BlockStatus::Running, BlockStatus::Running)
+    );
+    let l = h.lease(p, "feat/x").await;
+    assert_eq!((l.holder_node_id, l.active_count), (Some(node), 2));
+    // Same workspace slot for both.
+    let starts = h.mock.starts();
+    assert_eq!(starts[0].1.slot_id, starts[1].1.slot_id);
+    h.status(node, a.id, BlockStatus::Completed).await;
+    assert_eq!(h.lease(p, "feat/x").await.active_count, 1);
+    h.status(node, b.id, BlockStatus::Failed).await;
+    let l = h.lease(p, "feat/x").await;
+    assert_eq!((l.holder_node_id, l.active_count), (Some(node), 0));
+}
+
+#[tokio::test]
+async fn different_branches_run_in_parallel_on_different_nodes() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/a", Some(n1)).await;
+    let b = h.new_block(p, "feat/b", Some(n2)).await;
+    assert_eq!(
+        (a.status, b.status),
+        (BlockStatus::Running, BlockStatus::Running)
+    );
+}
+
+#[tokio::test]
+async fn cross_node_fifo_lease_queue_with_flush_and_restore() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/q", Some(n1)).await;
+    assert_eq!(a.status, BlockStatus::Running);
+    // n1 snapshots its dirty tree.
+    let blob = h.put_blob(b"dirty").await;
+    let seq = h
+        .sched
+        .commit_cas(n1, p, 1, manifest("feat/q", &[("src/x.rs", &blob)]))
+        .await
+        .unwrap();
+    assert_eq!(seq, 1);
+
+    let b = h.new_block(p, "feat/q", Some(n2)).await;
+    assert_eq!(b.status, BlockStatus::QueuedForLease);
+    // A later same-node block on n1 must not jump the FIFO queue.
+    let c = h.new_block(p, "feat/q", Some(n1)).await;
+    assert_eq!(c.status, BlockStatus::QueuedForLease);
+    let q = db::leases::queue_for_branch(&h.state.db, p, "feat/q")
+        .await
+        .unwrap();
+    assert_eq!(
+        q.iter().map(|e| e.block_id).collect::<Vec<_>>(),
+        vec![b.id, c.id]
+    );
+    h.mock.take();
+
+    // a finishes: n1 is asked to flush, then the lease moves to n2 with the snapshot.
+    h.status(n1, a.id, BlockStatus::Completed).await;
+    let sent = h.mock.take();
+    let flush_idx = sent
+        .iter()
+        .position(|(n, r)| {
+            *n == n1 && matches!(r, HubRequest::FlushAndRelease { lease_epoch: 1, .. })
+        })
+        .expect("flush sent");
+    let start_idx = sent
+        .iter()
+        .position(|(n, r)| *n == n2 && matches!(r, HubRequest::StartBlock(s) if s.block.id == b.id))
+        .expect("start on n2");
+    assert!(flush_idx < start_idx);
+    let HubRequest::StartBlock(spec) = &sent[start_idx].1 else {
+        unreachable!()
+    };
+    let restore = spec.restore_snapshot.as_ref().expect("restore snapshot");
+    assert_eq!(restore.seq, 1);
+    assert_eq!(restore.files["src/x.rs"], blob);
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    assert_eq!(h.block(c.id).await.status, BlockStatus::QueuedForLease);
+    assert_eq!(h.lease(p, "feat/q").await.holder_node_id, Some(n2));
+
+    // b finishes -> c (n1) gets it back.
+    h.status(n2, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(c.id).await.status, BlockStatus::Running);
+    assert_eq!(h.lease(p, "feat/q").await.holder_node_id, Some(n1));
+    assert!(
+        db::leases::queue_for_branch(&h.state.db, p, "feat/q")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn cas_commit_fencing() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    h.new_block(p, "feat/c", Some(n1)).await;
+    let blob = h.put_blob(b"content").await;
+    let m = manifest("feat/c", &[("a.txt", &blob)]);
+
+    assert_eq!(h.sched.commit_cas(n1, p, 1, m.clone()).await.unwrap(), 1);
+    assert_eq!(h.sched.commit_cas(n1, p, 1, m.clone()).await.unwrap(), 2);
+    let e = h.sched.commit_cas(n2, p, 1, m.clone()).await.unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::NOT_LEASE_HOLDER);
+    let e = h.sched.commit_cas(n1, p, 0, m.clone()).await.unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::STALE_EPOCH);
+    let missing = BlobHash::from_bytes([7; 32]);
+    let e = h
+        .sched
+        .commit_cas(n1, p, 1, manifest("feat/c", &[("b.txt", &missing)]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::NOT_FOUND);
+
+    // Via the RPC surface + LatestCasSnapshot + MissingBlobs.
+    let r = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::LatestCasSnapshot {
+                project_id: p,
+                branch: "feat/c".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let HubResponse::CasSnapshot(Some(latest)) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(latest.seq, 2);
+    let r = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::MissingBlobs {
+                hashes: vec![blob.clone(), missing.clone()],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r, HubResponse::MissingBlobs(vec![missing]));
+    let l = h.lease(p, "feat/c").await;
+    assert_eq!(
+        (l.latest_seq, l.base_commit.as_deref()),
+        (2, Some("a1b2c3"))
+    );
+}
+
+#[tokio::test]
+async fn force_unlock_bumps_epoch_revokes_and_regrants() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let n1 = h.runner("n1").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/f", Some(n1)).await;
+    h.sched.node_disconnected(n1).await; // n1 goes offline holding the lease
+    h.mock.take();
+
+    let (st, l) = srv
+        .post(
+            &format!("/projects/{p}/leases/force-unlock"),
+            json!({"branch": "feat/f", "grant_to": n2.to_string()}),
+        )
+        .await;
+    assert_eq!(st, 200, "{l}");
+    assert_eq!(l["lease_epoch"], 2);
+    assert_eq!(l["holder_node_id"], n2.to_string());
+    assert_eq!(l["active_count"], 1);
+    let sent = h.mock.take();
+    assert!(
+        sent.iter()
+            .any(|(n, r)| *n == n1 && matches!(r, HubRequest::RevokeLease { new_epoch: 2, .. }))
+    );
+    let start = sent
+        .iter()
+        .find_map(|(n, r)| match r {
+            HubRequest::StartBlock(s) if *n == n2 => Some(s.clone()),
+            _ => None,
+        })
+        .expect("re-granted to n2");
+    assert_eq!((start.block.id, start.lease_epoch), (a.id, 2));
+    let blk = h.block(a.id).await;
+    assert_eq!(
+        (blk.status, blk.target_node_id),
+        (BlockStatus::Running, Some(n2))
+    );
+
+    // The fenced node can neither commit nor complete the block.
+    let e = h
+        .sched
+        .commit_cas(n1, p, 1, manifest("feat/f", &[]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::STALE_EPOCH);
+    h.status(n1, a.id, BlockStatus::Failed).await;
+    assert_eq!(h.block(a.id).await.status, BlockStatus::Running);
+    let e = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::ReleaseLease {
+                project_id: p,
+                branch: "feat/f".into(),
+                block_id: a.id,
+                lease_epoch: 1,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::STALE_EPOCH);
+
+    // Unknown branch -> 404.
+    let (st, _) = srv
+        .post(
+            &format!("/projects/{p}/leases/force-unlock"),
+            json!({"branch": "nope", "grant_to": null}),
+        )
+        .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn force_unlock_without_target_requeues() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let p = h.project().await;
+    let a = h.new_block(p, "feat/f", Some(n1)).await;
+    h.sched.node_disconnected(n1).await;
+    let l = h.sched.force_unlock(p, "feat/f", None).await.unwrap();
+    assert_eq!(
+        (l.lease_epoch, l.holder_node_id, l.active_count),
+        (2, None, 0)
+    );
+    let blk = h.block(a.id).await;
+    assert_eq!(
+        (blk.status, blk.target_node_id),
+        (BlockStatus::QueuedForLease, None)
+    );
+    // A new node picks it up.
+    let n2 = h.runner("n2").await;
+    h.sched.schedule().await.unwrap();
+    let blk = h.block(a.id).await;
+    assert_eq!(
+        (blk.status, blk.target_node_id),
+        (BlockStatus::Running, Some(n2))
+    );
+}
+
+#[tokio::test]
+async fn offline_reconciliation_outcomes() {
+    let h = harness().await;
+    let n1 = h.runner("Dev Laptop").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    let blob = h.put_blob(b"offline edits").await;
+
+    // 1. Brand-new offline branch -> Merged, lease + snapshot created.
+    let r = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::ReconcileOffline {
+                project_id: p,
+                branch: "feat/new".into(),
+                base_epoch: 1,
+                base_seq: 0,
+                head_commit: "c0ffee".into(),
+                manifest: Some(manifest("feat/new", &[("f", &blob)])),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(r, HubResponse::Reconciled(ReconcileOutcome::Merged));
+    let l = h.lease(p, "feat/new").await;
+    assert_eq!(
+        (l.latest_seq, l.base_commit.as_deref(), l.holder_node_id),
+        (1, Some("c0ffee"), Some(n1))
+    );
+
+    // 2. Unchanged epoch & seq -> FastForwarded.
+    let r = h
+        .sched
+        .reconcile_offline(n1, p, "feat/new", 1, 1, "c0ffee2".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(r, ReconcileOutcome::FastForwarded);
+    assert_eq!(
+        h.lease(p, "feat/new").await.base_commit.as_deref(),
+        Some("c0ffee2")
+    );
+
+    // 3. Force Unlock happened while offline -> Quarantined + merge block.
+    h.sched.node_disconnected(n1).await;
+    h.sched.force_unlock(p, "feat/new", Some(n2)).await.unwrap();
+    let r = h
+        .sched
+        .reconcile_offline(
+            n1,
+            p,
+            "feat/new",
+            1,
+            1,
+            "deadbeef".into(),
+            Some(manifest("feat/new", &[("f", &blob)])),
+        )
+        .await
+        .unwrap();
+    let ReconcileOutcome::Quarantined {
+        branch,
+        merge_block_id,
+    } = r
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(branch, "feat/new-offline-dev-laptop");
+    let q = h.lease(p, &branch).await;
+    assert_eq!(
+        (q.latest_seq, q.base_commit.as_deref(), q.holder_node_id),
+        (1, Some("deadbeef"), Some(n1))
+    );
+    let (_, snap) = db::leases::latest_snapshot(&h.state.db, p, &branch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.branch, branch);
+    let m = h.block(merge_block_id).await;
+    assert_eq!(m.kind, BlockKind::Merge);
+    assert_eq!(m.status, BlockStatus::Planned);
+    assert_eq!(m.branch, "feat/new");
+    assert_eq!(m.parent_branch.as_deref(), Some(branch.as_str()));
+    // Hub never overwrote the original branch.
+    assert_eq!(
+        h.lease(p, "feat/new").await.base_commit.as_deref(),
+        Some("c0ffee2")
+    );
+
+    // Quarantining again picks a unique name.
+    let r = h
+        .sched
+        .reconcile_offline(n1, p, "feat/new", 1, 1, "x".into(), None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(r, ReconcileOutcome::Quarantined { ref branch, .. } if branch == "feat/new-offline-dev-laptop-2")
+    );
+
+    // Merge blocks park in needs_approval when they finish.
+    h.sched.run(merge_block_id).await.unwrap();
+    let holder = h.block(merge_block_id).await.target_node_id.unwrap();
+    h.status(holder, merge_block_id, BlockStatus::Completed)
+        .await;
+    assert_eq!(
+        h.block(merge_block_id).await.status,
+        BlockStatus::NeedsApproval
+    );
+}
+
+#[tokio::test]
+async fn acquire_and_release_lease_rpcs() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let n2 = h.runner("n2").await;
+    let p = h.project().await;
+    let mut req = nb(p, "feat/l", None, vec![]);
+    req.submit = false;
+    let local = h.sched.create_block(req.clone()).await.unwrap();
+    let other = h.sched.create_block(req).await.unwrap();
+
+    let r = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::AcquireLease {
+                project_id: p,
+                branch: "feat/l".into(),
+                block_id: local.id,
+            },
+        )
+        .await
+        .unwrap();
+    let HubResponse::Lease(l) = r else { panic!() };
+    assert_eq!((l.holder_node_id, l.active_count), (Some(n1), 1));
+    assert_eq!(h.block(local.id).await.status, BlockStatus::Running);
+
+    let e = h
+        .sched
+        .on_request(
+            n2,
+            DaemonRequest::AcquireLease {
+                project_id: p,
+                branch: "feat/l".into(),
+                block_id: other.id,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::NOT_LEASE_HOLDER);
+
+    let r = h
+        .sched
+        .on_request(
+            n1,
+            DaemonRequest::ReleaseLease {
+                project_id: p,
+                branch: "feat/l".into(),
+                block_id: local.id,
+                lease_epoch: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let HubResponse::Lease(l) = r else { panic!() };
+    assert_eq!(l.active_count, 0);
+    // Now n2 may take it.
+    assert!(
+        h.sched
+            .on_request(
+                n2,
+                DaemonRequest::AcquireLease {
+                    project_id: p,
+                    branch: "feat/l".into(),
+                    block_id: other.id
+                }
+            )
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn dispatch_failure_rolls_back_and_backs_off() {
+    let h = harness().await;
+    let node = h.runner("flaky").await;
+    h.mock.fail.lock().unwrap().insert(node);
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/r", Some(node)).await;
+    assert_eq!(b.status, BlockStatus::QueuedForLease);
+    assert_eq!(h.lease(p, "feat/r").await.active_count, 0);
+    assert_eq!(h.mock.starts().len(), 1);
+    // Backoff: an immediate pass does not retry.
+    h.sched.schedule().await.unwrap();
+    assert!(h.mock.starts().is_empty());
+    // Explicit Run clears the backoff and retries.
+    h.mock.fail.lock().unwrap().clear();
+    let b = h.sched.run(b.id).await.unwrap();
+    assert_eq!(b.status, BlockStatus::Running);
+    assert_eq!(h.lease(p, "feat/r").await.active_count, 1);
+}
+
+#[tokio::test]
+async fn cancel_releases_lease_and_notifies_node() {
+    let h = harness().await;
+    let node = h.runner("n").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/z", Some(node)).await;
+    h.mock.take();
+    let c = h.sched.cancel(b.id).await.unwrap();
+    assert_eq!(c.status, BlockStatus::Failed);
+    assert_eq!(h.lease(p, "feat/z").await.active_count, 0);
+    assert!(h.mock.take().iter().any(|(n, r)| *n == node
+        && matches!(r, HubRequest::CancelBlock { block_id } if *block_id == b.id)));
+}
+
+#[tokio::test]
+async fn handoff_prompt_snapshot_rebase() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("n").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/h", Some(node)).await;
+    h.mock.take();
+
+    let (st, out) = srv
+        .post(
+            &format!("/blocks/{}/actions", b.id),
+            json!({"action": "handoff", "to": "codex"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{out}");
+    assert_eq!(out["harness"], "codex");
+    let sent = h.mock.take();
+    let HubRequest::SwitchHarness { to, context, .. } = &sent[0].1 else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(*to, HarnessKind::Codex);
+    assert!(
+        context.contains("Goal: work on feat/h") && context.contains("do it"),
+        "{context}"
+    );
+    let ev = db::events::latest_of_type(&h.state.db, b.id, SessionEventType::Handoff)
+        .await
+        .unwrap();
+    assert!(ev.is_some());
+    let (st, _) = srv
+        .post(
+            &format!("/blocks/{}/actions", b.id),
+            json!({"action": "handoff", "to": "codex"}),
+        )
+        .await;
+    assert_eq!(st, 400);
+
+    // Prompt on a running block is forwarded.
+    h.sched.prompt(b.id, "next step".into()).await.unwrap();
+    assert!(
+        h.mock
+            .take()
+            .iter()
+            .any(|(_, r)| matches!(r, HubRequest::Prompt { text, .. } if text == "next step"))
+    );
+
+    let (st, _) = srv
+        .post(
+            &format!("/blocks/{}/actions", b.id),
+            json!({"action": "snapshot"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert!(
+        h.mock
+            .take()
+            .iter()
+            .any(|(_, r)| matches!(r, HubRequest::Snapshot { .. }))
+    );
+
+    // Prompt on a completed block resumes it.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    h.mock.take();
+    h.sched.prompt(b.id, "one more thing".into()).await.unwrap();
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    let starts = h.mock.starts();
+    // Only the undelivered prompt is replayed ("next step" was forwarded live).
+    assert_eq!(starts[0].1.prompt.as_deref(), Some("one more thing"));
+
+    // Snapshot of a non-running block conflicts.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    let (st, _) = srv
+        .post(
+            &format!("/blocks/{}/actions", b.id),
+            json!({"action": "snapshot"}),
+        )
+        .await;
+    assert_eq!(st, 409);
+
+    let (st, r) = srv
+        .post(
+            &format!("/blocks/{}/actions", b.id),
+            json!({"action": "rebase"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(r["kind"], "merge");
+    assert_eq!(r["branch"], "feat/h");
+    assert!(r["title"].as_str().unwrap().contains("origin/main"));
+}
+
+#[tokio::test]
+async fn plan_mode_explode_and_run_here() {
+    let h = harness().await;
+    let node = h.runner("n").await;
+    let p = h.project().await;
+    let mut req = nb(p, "feat/plan", Some(node), vec![]);
+    req.kind = BlockKind::Plan;
+    let plan = h.sched.create_block(req).await.unwrap();
+    assert!(plan.plan_mode);
+    let out = SessionEvent {
+        id: SessionEventId::new(),
+        block_id: plan.id,
+        seq: 0,
+        event_type: SessionEventType::AgentMsg,
+        payload: SessionPayload::AgentMsg {
+            text: "Plan:\n- [ ] Add schema\n- [ ] Write API\n- [x] Tests\nDone.".into(),
+            harness: HarnessKind::ClaudeCode,
+        },
+        created_at: now_ms(),
+    };
+    h.sched
+        .on_event(node, DaemonEvent::SessionEvent(Json(out)))
+        .await;
+    h.status(node, plan.id, BlockStatus::Completed).await;
+
+    h.sched.explode(plan.id).await.unwrap();
+    let blocks = db::blocks::list_for_branch(&h.state.db, p, "feat/plan")
+        .await
+        .unwrap();
+    let items: Vec<&Block> = blocks.iter().filter(|b| b.id != plan.id).collect();
+    assert_eq!(
+        items.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
+        ["Add schema", "Write API", "Tests"]
+    );
+    assert_eq!(items[0].status, BlockStatus::Planned);
+    assert_eq!(items[1].status, BlockStatus::Blocked);
+    assert_eq!(items[2].status, BlockStatus::Blocked);
+    let deps = db::blocks::parents_of(&h.state.db, items[2].id)
+        .await
+        .unwrap();
+    assert_eq!(deps[0].parent_block_id, items[1].id);
+
+    // Run the first; the chain proceeds automatically.
+    h.sched.run(items[0].id).await.unwrap();
+    h.status(node, items[0].id, BlockStatus::Completed).await;
+    assert_eq!(h.block(items[1].id).await.status, BlockStatus::Running);
+
+    // RunHere turns the plan block into an executing block.
+    let r = h.sched.run_here(plan.id).await.unwrap();
+    assert!(!r.plan_mode);
+    assert_eq!(r.status, BlockStatus::Running);
+
+    // Non-plan blocks can't explode.
+    assert!(h.sched.explode(items[0].id).await.is_err());
+}
+
+#[test]
+fn checklist_parsing_fallbacks() {
+    use turnout_hub::scheduler::ops::parse_checklist;
+    assert_eq!(parse_checklist("1. one\n2) two\nfoo"), ["one", "two"]);
+    assert_eq!(parse_checklist("* a\n- b"), ["a", "b"]);
+    assert!(parse_checklist("nothing here").is_empty());
+}
+
+#[tokio::test]
+async fn destroying_a_node_requeues_its_blocks() {
+    let h = harness().await;
+    let n1 = h.runner("n1").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/d", None).await;
+    assert_eq!(b.status, BlockStatus::Running);
+    h.sched.destroy(n1).await.unwrap();
+    let blk = h.block(b.id).await;
+    assert_eq!(
+        (blk.status, blk.target_node_id),
+        (BlockStatus::QueuedForLease, None)
+    );
+    let l = h.lease(p, "feat/d").await;
+    assert_eq!((l.holder_node_id, l.active_count), (None, 0));
+}
+
+#[tokio::test]
+async fn tick_expires_stale_nodes() {
+    let h = harness().await;
+    let n = h.runner("n").await;
+    sqlx::query("UPDATE nodes SET last_seen_at = 1")
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.sched.tick().await.unwrap();
+    assert_eq!(
+        db::nodes::get(&h.state.db, n)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        NodeStatus::Offline
+    );
+}
+
+#[tokio::test]
+async fn sandboxed_target_defaults_to_bypass() {
+    let h = harness().await;
+    let host = h.join("pve", None, provider_caps()).await;
+    let child = h.join("vm", Some(host), runner_caps()).await;
+    let n = db::nodes::get(&h.state.db, child).await.unwrap().unwrap();
+    assert_eq!(
+        (n.isolation_tier, n.parent_node_id),
+        (IsolationTier::Sandboxed, Some(host))
+    );
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/vm", Some(child)).await;
+    assert_eq!(b.permission_mode, PermissionMode::Bypass);
+    let ws = db::workspaces::get(&h.state.db, child, p, "feat/vm")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ws.kind, WorkspaceKind::Clone);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 integration: project delete/sync, node drain, root fallback
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn project_delete_and_sync_api() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "gone", "origin_url": null, "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    let id = p["id"].as_str().unwrap().to_owned();
+    let pid: ProjectId = id.parse().unwrap();
+
+    // No origin / GitHub: sync is a successful no-op.
+    let (st, s) = srv.post(&format!("/projects/{id}/sync"), json!({})).await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(s["github_synced"], false);
+    assert_eq!(s["updated_branches"], json!([]));
+
+    // A running block blocks deletion.
+    let b = h.new_block(pid, "feat", None).await;
+    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Running, now_ms())
+        .await
+        .unwrap();
+    let r = srv
+        .http
+        .delete(srv.url(&format!("/projects/{id}")))
+        .bearer_auth(STATIC_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+
+    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Completed, now_ms())
+        .await
+        .unwrap();
+    let r = srv
+        .http
+        .delete(srv.url(&format!("/projects/{id}")))
+        .bearer_auth(STATIC_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let (st, _) = srv.get(&format!("/projects/{id}")).await;
+    assert_eq!(st, 404);
+    assert!(db::blocks::get(&h.state.db, b.id).await.unwrap().is_none());
+    assert!(!h.state.repos.bare_path(pid).exists());
+}
+
+#[tokio::test]
+async fn node_drain_stops_new_placements() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (st, node) = srv.post(&format!("/nodes/{n}/drain"), json!({})).await;
+    assert_eq!(st, 200, "{node}");
+    assert_eq!(node["status"], "draining");
+    // Idempotent.
+    let (st, node) = srv.post(&format!("/nodes/{n}/drain"), json!({})).await;
+    assert_eq!((st, node["status"].as_str()), (200, Some("draining")));
+    let (st, _) = srv
+        .post(&format!("/nodes/{}/drain", NodeId::new()), json!({}))
+        .await;
+    assert_eq!(st, 404);
+
+    // No other node: a new block waits instead of landing on the draining node.
+    h.mock.take();
+    let p = h.project().await;
+    let b = h.new_block(p, "main", None).await;
+    h.sched.schedule().await.unwrap();
+    assert!(h.mock.starts().is_empty());
+    assert_eq!(h.block(b.id).await.status, BlockStatus::QueuedForLease);
+
+    // A fresh runner picks it up.
+    let m = h.runner("server").await;
+    h.sched.schedule().await.unwrap();
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(starts[0].0, m);
+}
+
+#[tokio::test]
+async fn root_fallback_serves_spa_but_not_api() {
+    let h = harness().await;
+    let dist = h._dir.path().join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<html>turnout</html>").unwrap();
+    let mut cfg = (*h.state.config).clone();
+    cfg.web_dist = Some(dist);
+    let mut state = h.state.clone();
+    state.config = Arc::new(cfg);
+    let app = api::router_with(state, h.sched.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::new();
+
+    for path in ["/", "/projects/abc"] {
+        let r = http
+            .get(format!("http://{addr}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{path}");
+        assert!(r.text().await.unwrap().contains("turnout"));
+    }
+    let r = http
+        .get(format!("http://{addr}/assets/missing.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    // Unknown API paths never fall back to the SPA shell.
+    let r = http
+        .get(format!("http://{addr}/api/v1/does-not-exist"))
+        .bearer_auth(STATIC_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    let r = http
+        .get(format!("http://{addr}/api/v1/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+}
