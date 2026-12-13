@@ -6,7 +6,14 @@
 //!   `turnoutd` via `~/.turnout/daemon.sock`, else runs the daemon in-process. The handle is
 //!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
 //! * Closing the window hides it to the system tray; the tray menu has Open / Status / Quit.
-//! * IPC command `daemon_status` → [`daemon::DaemonStatus`] JSON (`{ mode: ... }`).
+//! * Loads `.env` (dotenvy) like `turnoutd`; first-time Hub enrollment is handled by the
+//!   daemon (`TURNOUT_JOIN_TOKEN`, or auto-enroll with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN`).
+//! * IPC command `daemon_status` → [`daemon::DaemonStatusView`] JSON (`{ mode: ..., hub_online }`);
+//!   the tray label shows whether the daemon is connected to the Hub.
+//! * Local Daemon settings + local folders (Settings page / "add existing project"):
+//!   `get_local_settings`, `update_local_settings({ patch })` (daemon IPC, else
+//!   `<TURNOUT_HOME>/settings.json` directly), `inspect_local_dir({ path })`,
+//!   `pick_folder({ title? })` (macOS `osascript`; `null` = cancelled).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,13 +21,13 @@ mod daemon;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::Parser;
-use daemon::{DaemonState, DaemonStatus};
+use daemon::{DaemonState, DaemonStatus, DaemonStatusView, DesktopConfig};
 use tauri::{
     AppHandle, Manager, RunEvent, WindowEvent, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use turnout_daemon::config::LocalSettingsPatch;
 
 const MAIN_WINDOW: &str = "main";
 const TRAY_ID: &str = "turnout-tray";
@@ -33,8 +40,39 @@ struct Quitting(AtomicBool);
 struct StatusItem(MenuItem<Wry>);
 
 #[tauri::command]
-fn daemon_status(state: tauri::State<'_, DaemonState>) -> DaemonStatus {
-    state.status()
+fn daemon_status(state: tauri::State<'_, DaemonState>) -> DaemonStatusView {
+    state.view()
+}
+
+/// Effective Local Daemon settings (`LocalSettings` JSON).
+#[tauri::command]
+async fn get_local_settings(
+    cfg: tauri::State<'_, DesktopConfig>,
+) -> Result<serde_json::Value, String> {
+    daemon::get_local_settings(&cfg.0).await
+}
+
+/// Validate + save a `LocalSettingsPatch`; returns the updated `LocalSettings` JSON.
+#[tauri::command]
+async fn update_local_settings(
+    cfg: tauri::State<'_, DesktopConfig>,
+    patch: LocalSettingsPatch,
+) -> Result<serde_json::Value, String> {
+    daemon::update_local_settings(&cfg.0, patch).await
+}
+
+/// Inspect a local folder (`LocalDirInfo` JSON). Runs locally; no daemon needed.
+#[tauri::command]
+async fn inspect_local_dir(path: String) -> Result<turnout_daemon::ipc::LocalDirInfo, String> {
+    turnout_daemon::ipc::inspect_local_dir(&path)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Native folder picker; `None` when the user cancels.
+#[tauri::command]
+async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    daemon::pick_folder(title).await
 }
 
 fn show_main(app: &AppHandle, hash: Option<&str>) {
@@ -52,7 +90,7 @@ fn show_main(app: &AppHandle, hash: Option<&str>) {
 }
 
 fn refresh_status(app: &AppHandle) {
-    let status = app.state::<DaemonState>().status();
+    let status = app.state::<DaemonState>().view();
     if let Some(item) = app.try_state::<StatusItem>() {
         let _ = item.0.set_text(status.label());
     }
@@ -122,31 +160,50 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Same as turnoutd/hub/cli: `.env` (cwd or a parent) so `cargo run -p turnout-desktop`
+    // gets TURNOUT_HOME / TURNOUT_HUB_* / TURNOUT_API_TOKEN without going through `make`.
+    let dotenv_path = dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let daemon_cfg = turnout_daemon::config::DaemonConfig::parse_from(["turnout-desktop"]);
+    // Env + `.env` + in-app overrides from `<TURNOUT_HOME>/settings.json`.
+    let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
 
     let app = tauri::Builder::default()
         .manage(DaemonState::default())
         .manage(Quitting::default())
-        .invoke_handler(tauri::generate_handler![daemon_status])
+        .manage(DesktopConfig(daemon_cfg.clone()))
+        .invoke_handler(tauri::generate_handler![
+            daemon_status,
+            get_local_settings,
+            update_local_settings,
+            inspect_local_dir,
+            pick_folder
+        ])
         .setup(move |app| {
             build_tray(app.handle())?;
             let handle = app.handle().clone();
+            let socket = daemon_cfg.socket_path();
             tauri::async_runtime::spawn(async move {
                 let result = turnout_daemon::smart_attach(daemon_cfg).await;
                 handle.state::<DaemonState>().set_attached(result);
-                refresh_status(&handle);
-                // Keep the tray label honest if the in-process daemon dies on its own.
+                // Keep the tray label honest: daemon liveness + whether it reached the Hub.
                 loop {
+                    let hub_online = turnout_daemon::ipc::request(
+                        &socket,
+                        &turnout_daemon::ipc::IpcRequest::Status,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.result["hub_online"].as_bool());
+                    handle.state::<DaemonState>().set_hub_online(hub_online);
+                    refresh_status(&handle);
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     if handle.state::<Quitting>().0.load(Ordering::SeqCst) {
                         break;
                     }
-                    refresh_status(&handle);
                 }
             });
             Ok(())

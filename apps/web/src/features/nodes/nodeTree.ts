@@ -1,4 +1,4 @@
-// Node tree + running-block lookup helpers. Pure + unit-tested. OWNER: W5.
+// Node tree + active-session lookup helpers. Pure + unit-tested. OWNER: W5 (Team C).
 import type { Block, BranchGraph, Node } from "../../bindings";
 
 export interface NodeTreeEntry {
@@ -6,7 +6,12 @@ export interface NodeTreeEntry {
   children: NodeTreeEntry[];
 }
 
-/** Roots = `parent_node_id` null or pointing at an unknown node. Online first, then by name. */
+const RANK: Record<Node["status"], number> = { online: 0, draining: 1, provisioning: 1, destroying: 2, offline: 2 };
+
+/**
+ * Roots = `parent_node_id` null or pointing at an unknown node. Within a level: online first,
+ * then draining/provisioning, then the rest; ties by name. Cycles are cut.
+ */
 export function buildNodeTree(nodes: Node[]): NodeTreeEntry[] {
   const ids = new Set(nodes.map((n) => n.id));
   const byParent = new Map<string | null, Node[]>();
@@ -14,8 +19,7 @@ export function buildNodeTree(nodes: Node[]): NodeTreeEntry[] {
     const p = n.parent_node_id && ids.has(n.parent_node_id) && n.parent_node_id !== n.id ? n.parent_node_id : null;
     byParent.set(p, [...(byParent.get(p) ?? []), n]);
   }
-  const rank = (n: Node) => (n.status === "online" ? 0 : n.status === "provisioning" ? 1 : 2);
-  const sort = (l: Node[]) => l.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const sort = (l: Node[]) => l.sort((a, b) => RANK[a.status] - RANK[b.status] || a.name.localeCompare(b.name));
   const seen = new Set<string>();
   const build = (n: Node): NodeTreeEntry => {
     seen.add(n.id);
@@ -24,7 +28,12 @@ export function buildNodeTree(nodes: Node[]): NodeTreeEntry[] {
   return sort(byParent.get(null) ?? []).map(build);
 }
 
-/** Running/approval-waiting blocks per node, derived from loaded branch graphs (lease holder). */
+/** Total nodes below `entry` (children, grandchildren, …). */
+export function descendantCount(entry: NodeTreeEntry): number {
+  return entry.children.reduce((n, c) => n + 1 + descendantCount(c), 0);
+}
+
+/** Running / approval-waiting sessions per node, derived from loaded branch graphs (lease holder). */
 export function activeBlocksByNode(graphs: BranchGraph[]): Map<string, Block[]> {
   const out = new Map<string, Block[]>();
   for (const g of graphs) {
@@ -39,3 +48,6 @@ export function activeBlocksByNode(graphs: BranchGraph[]): Map<string, Block[]> 
   }
   return out;
 }
+
+/** Alias with UI vocabulary (sessions, not blocks). */
+export const activeSessionsByNode = activeBlocksByNode;

@@ -314,6 +314,16 @@ impl Srv {
             .unwrap();
         (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
     }
+    async fn delete(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .delete(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
     async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
         let r = self
             .http
@@ -573,6 +583,286 @@ async fn harness_profiles_encrypted_at_rest_and_fetchable_by_daemon() {
         )
         .await;
     assert_eq!(meta2["id"], meta["id"]);
+}
+
+#[tokio::test]
+async fn harness_profile_delete_cascades_bindings() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, meta) = srv
+        .post(
+            "/harness-profiles",
+            json!({
+                "name": "to-delete",
+                "secret": {"env": {"K": "v"}, "files": {".claude/x.json": "{}"},
+                           "mcp_servers": {}, "global_instructions": "be nice"},
+                "bind_harnesses": ["claude_code", "codex"]
+            }),
+        )
+        .await;
+    assert_eq!(st, 200, "{meta}");
+    let (_, keep) = srv
+        .post(
+            "/harness-profiles",
+            json!({"name": "keep", "secret": HarnessProfileSecret::default(),
+                   "bind_harnesses": ["gemini"]}),
+        )
+        .await;
+    let id = meta["id"].as_str().unwrap();
+    let bindings = |db: sqlx::SqlitePool| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT harness FROM harness_profile_bindings ORDER BY harness",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        bindings(h.state.db.clone()).await,
+        ["claude_code", "codex", "gemini"]
+    );
+
+    let (st, deleted) = srv.delete(&format!("/harness-profiles/{id}")).await;
+    assert_eq!(st, 200, "{deleted}");
+    assert_eq!(deleted["id"], meta["id"]);
+    assert_eq!(deleted["name"], "to-delete");
+    let (_, list) = srv.get("/harness-profiles").await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], keep["id"]);
+    assert_eq!(bindings(h.state.db.clone()).await, ["gemini"]);
+
+    let (st, e) = srv.delete(&format!("/harness-profiles/{id}")).await;
+    assert_eq!((st, e["code"].as_str()), (404, Some("not_found")));
+    let (st, e) = srv.delete("/harness-profiles/nope").await;
+    assert_eq!((st, e["code"].as_str()), (400, Some("bad_request")));
+}
+
+#[tokio::test]
+async fn settings_get_and_patch() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, s) = srv.get("/settings").await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(
+        s,
+        json!({
+            "hub_data_dir": h.state.config.data_dir.display().to_string(),
+            "preview_domain": "turnout.local",
+            "github_poll_secs": 45,
+            "github_configured": false,
+            "default_branch": "main",
+            "endpoint_id": "hub-test-endpoint",
+        })
+    );
+    let (st, _) = h
+        .serve()
+        .await
+        .http
+        .get(srv.url("/settings"))
+        .send()
+        .await
+        .map(|r| (r.status().as_u16(), ()))
+        .unwrap();
+    assert_eq!(st, 401, "settings require auth");
+
+    let (st, s) = srv
+        .patch(
+            "/settings",
+            json!({"preview_domain": " Preview.Example.COM. ", "github_poll_secs": 120,
+                   "default_branch": "trunk"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(s["preview_domain"], "preview.example.com");
+    assert_eq!(s["github_poll_secs"], 120);
+    assert_eq!(s["default_branch"], "trunk");
+    // Partial update keeps the other overrides; persisted across reads.
+    let (_, s) = srv
+        .patch("/settings", json!({"github_poll_secs": 30}))
+        .await;
+    assert_eq!(
+        (s["github_poll_secs"].as_u64(), s["default_branch"].as_str()),
+        (Some(30), Some("trunk"))
+    );
+    let (_, s2) = srv.get("/settings").await;
+    assert_eq!(s, s2);
+    assert_eq!(
+        turnout_hub::settings::preview_domain(&h.state).await,
+        "preview.example.com"
+    );
+    assert_eq!(turnout_hub::settings::github_poll_secs(&h.state).await, 30);
+
+    for bad in [
+        json!({"github_poll_secs": 1}),
+        json!({"github_poll_secs": 10_000_000}),
+        json!({"preview_domain": "bad domain"}),
+        json!({"preview_domain": ""}),
+        json!({"default_branch": "a..b"}),
+        json!({"github_poll_secs": "x"}),
+    ] {
+        let (st, e) = srv.patch("/settings", bad.clone()).await;
+        assert_eq!(
+            (st, e["code"].as_str()),
+            (400, Some("bad_request")),
+            "{bad}"
+        );
+    }
+    let (_, s3) = srv.get("/settings").await;
+    assert_eq!(s3, s2, "rejected patches change nothing");
+
+    // New projects without origin / explicit branch use the settings default branch.
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "fresh", "origin_url": null, "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["default_branch"], "trunk");
+    let pid: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        h.state
+            .repos
+            .list_branches(pid)
+            .await
+            .unwrap()
+            .contains_key("trunk")
+    );
+}
+
+async fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = tokio::process::Command::new("git")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn projects_import_existing_local_repo() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("my app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "trunk"]).await;
+    std::fs::write(repo.join("README.md"), "hi").unwrap();
+    git(&repo, &["add", "."]).await;
+    git(&repo, &["commit", "-q", "-m", "first"]).await;
+    let trunk_sha = git(&repo, &["rev-parse", "HEAD"]).await;
+    git(&repo, &["branch", "feature"]).await;
+    let repo_str = repo.to_str().unwrap().to_owned();
+
+    // Plain absolute path, no branch: the repo's HEAD branch (`trunk`) is detected.
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "app", "origin_url": repo_str, "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["default_branch"], "trunk");
+    assert_eq!(p["origin_url"], repo_str.as_str());
+    assert!(p["github_owner"].is_null());
+    let pid: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    let branches = h.state.repos.list_branches(pid).await.unwrap();
+    assert_eq!(branches.get("trunk"), Some(&trunk_sha));
+    assert!(branches.contains_key("feature"));
+    assert_eq!(
+        h.state.repos.rev_parse(pid, "HEAD").await.unwrap(),
+        Some(trunk_sha.clone())
+    );
+
+    // `file://` URL (percent-encoded space) with an existing requested branch.
+    let file_url = format!("file://{}", repo_str.replace(' ', "%20"));
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "app2", "origin_url": file_url, "default_branch": "feature"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["default_branch"], "feature");
+    let pid: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        h.state
+            .repos
+            .list_branches(pid)
+            .await
+            .unwrap()
+            .contains_key("trunk")
+    );
+
+    // Requested branch missing in the repo -> fall back to the repo's HEAD branch.
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "app3", "origin_url": repo_str, "default_branch": "main"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["default_branch"], "trunk");
+
+    // Empty (unborn) local repo: HEAD branch is used and the mirror gets a seed commit.
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "-q", "-b", "dev"]).await;
+    let (st, p) = srv
+        .post(
+            "/projects",
+            json!({"name": "empty", "origin_url": empty.to_str().unwrap(), "default_branch": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["default_branch"], "dev");
+    let pid: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    assert!(
+        h.state
+            .repos
+            .list_branches(pid)
+            .await
+            .unwrap()
+            .contains_key("dev")
+    );
+
+    // Invalid local paths are rejected up front (and no project row is created).
+    let before = srv.get("/projects").await.1.as_array().unwrap().len();
+    let plain_dir = tmp.path().join("not-a-repo");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    let nested = repo.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    for bad in [
+        tmp.path().join("missing").to_str().unwrap().to_owned(),
+        format!("file://{}", plain_dir.to_str().unwrap()),
+        plain_dir.to_str().unwrap().to_owned(),
+        nested.to_str().unwrap().to_owned(),
+    ] {
+        let (st, e) = srv
+            .post(
+                "/projects",
+                json!({"name": "bad", "origin_url": bad, "default_branch": null}),
+            )
+            .await;
+        assert_eq!(
+            (st, e["code"].as_str()),
+            (400, Some("bad_request")),
+            "{bad}: {e}"
+        );
+    }
+    assert_eq!(
+        srv.get("/projects").await.1.as_array().unwrap().len(),
+        before
+    );
 }
 
 #[test]

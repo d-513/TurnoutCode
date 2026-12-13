@@ -13,6 +13,7 @@
 //! | `ws`          | W2    | `/api/v1/ws` ServerEvent fan-out                                |
 //! | `scheduler`   | W2    | DAG + branch leases + `DaemonHandler` impl                      |
 //! | `crypto`      | W2    | harness profile encryption (ChaCha20-Poly1305)                  |
+//! | `settings`    | W2    | effective global settings (config + `hub_settings` overrides)   |
 //! | `transport`   | W3    | iroh endpoint, handshake, `NodeRegistry`, blob/git streams      |
 //! | `git`         | W3    | `RepoStore`: bare repos, fetch/push origin, stateless-rpc       |
 //! | `github`      | W3    | octocrab ETag polling, PR/CI/review sync, PR actions            |
@@ -28,6 +29,7 @@ pub mod git;
 pub mod github;
 pub mod proxy;
 pub mod scheduler;
+pub mod settings;
 pub mod state;
 pub mod transport;
 pub mod ws;

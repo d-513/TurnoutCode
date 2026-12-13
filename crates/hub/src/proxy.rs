@@ -298,9 +298,10 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         .and_then(|h| h.to_str().ok())
         .map(str::to_owned)
         .or_else(|| req.uri().host().map(str::to_owned));
+    let preview_domain = crate::settings::preview_domain(&state).await;
     if let Some((branch, project)) = host
         .as_deref()
-        .and_then(|h| parse_preview_host(h, &state.config.preview_domain))
+        .and_then(|h| parse_preview_host(h, &preview_domain))
     {
         return match proxy_preview(
             &state,

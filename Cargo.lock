@@ -7092,6 +7092,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dotenvy",
  "serde",
  "serde_json",
  "tauri",

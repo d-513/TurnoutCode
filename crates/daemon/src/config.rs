@@ -1,6 +1,8 @@
 //! `turnoutd` configuration. OWNER: W4. Keep in sync with `.env.example` / AGENTS.md.
 
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use turnout_protocol::model::IsolationTier;
 
 #[derive(Clone, Debug, clap::Parser)]
@@ -26,6 +28,17 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_JOIN_TOKEN", hide_env_values = true)]
     pub join_token: Option<String>,
 
+    /// Hub HTTP base URL (e.g. `http://127.0.0.1:7878`). Used to discover the Hub
+    /// EndpointId (`GET /api/v1/health`) when no id/file is configured, and for auto-enroll.
+    #[arg(long, env = "TURNOUT_HUB_URL")]
+    pub hub_url: Option<String>,
+
+    /// Hub API token. Only used for **auto-enroll**: when this node has never joined and no
+    /// `--join-token` is given, mint a one-time join token via `POST /api/v1/nodes/join-tokens`.
+    /// Never sent over iroh, never persisted.
+    #[arg(long, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
+    pub api_token: Option<String>,
+
     /// Display name (default: hostname).
     #[arg(long, env = "TURNOUT_NODE_NAME")]
     pub name: Option<String>,
@@ -47,6 +60,11 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_CODE_ROOT", default_value_os_t = default_code_root())]
     pub code_root: PathBuf,
 
+    /// Optional root for agent worktrees: `<worktree_root>/<repo>/<branch-slug>`. Unset =
+    /// sibling `<code_root>/<repo>-turnout/<branch-slug>`.
+    #[arg(long, env = "TURNOUT_WORKTREE_ROOT")]
+    pub worktree_root: Option<PathBuf>,
+
     /// PTY scrollback ring buffer size in bytes (replayed when a terminal re-attaches).
     #[arg(long, env = "TURNOUT_PTY_RING_BYTES", default_value_t = 64 * 1024)]
     pub pty_ring_bytes: usize,
@@ -62,6 +80,11 @@ pub struct DaemonConfig {
     /// Max reconnect backoff, in seconds (exponential from 1s).
     #[arg(long, env = "TURNOUT_RECONNECT_MAX_SECS", default_value_t = 60)]
     pub reconnect_max_secs: u64,
+
+    /// Env/CLI values before `<home>/settings.json` was overlaid (see
+    /// [`DaemonConfig::with_saved_settings`]); clearing an override restores these.
+    #[arg(skip)]
+    pub settings_base: Option<SettingsBase>,
 }
 
 fn parse_tier(s: &str) -> Result<IsolationTier, String> {
@@ -81,7 +104,115 @@ fn default_code_root() -> PathBuf {
     home_dir().join("code")
 }
 
+/// Make `p` absolute against `base` and lexically drop `.` / `..` components.
+///
+/// Every path handed to `git -C <dir>` must be absolute: a relative destination (e.g.
+/// `TURNOUT_CODE_ROOT=.dev/code`) would otherwise be resolved against `<dir>` and
+/// double-nest (`.dev/code/.dev/code/<repo>`).
+pub fn absolutize(base: &Path, p: &Path) -> PathBuf {
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    };
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 impl DaemonConfig {
+    /// Resolve relative `home`, `code_root` and `hub_endpoint_file` against `base`
+    /// (the directory of the loaded `.env`, else the current directory). Call once
+    /// right after parsing.
+    pub fn resolve_paths(mut self, base: &Path) -> Self {
+        let base = absolutize(
+            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            base,
+        );
+        self.home = absolutize(&base, &self.home);
+        self.code_root = absolutize(&base, &self.code_root);
+        self.worktree_root = self.worktree_root.take().map(|p| absolutize(&base, &p));
+        self.hub_endpoint_file = self.hub_endpoint_file.take().map(|p| absolutize(&base, &p));
+        self
+    }
+
+    /// [`Self::resolve_paths`] against the dir of `dotenv_path` (if a `.env` was loaded)
+    /// or the current directory.
+    pub fn resolve_paths_from_env_file(self, dotenv_path: Option<&Path>) -> Self {
+        let base = dotenv_path
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        self.resolve_paths(&base)
+    }
+
+    /// Env/CLI config (`TURNOUT_*` + defaults, relative paths resolved against the `.env`
+    /// dir) with `<home>/settings.json` overlaid. Used by the Desktop app.
+    pub fn from_env(dotenv_path: Option<&Path>) -> Self {
+        use clap::Parser;
+        Self::parse_from(["turnoutd"])
+            .resolve_paths_from_env_file(dotenv_path)
+            .with_saved_settings()
+    }
+
+    /// Overlay saved in-app settings (`<home>/settings.json`) onto this config. Idempotent:
+    /// the pre-overlay env/CLI values are kept in [`Self::settings_base`]. A missing file
+    /// is fine; an unreadable one is logged and ignored.
+    pub fn with_saved_settings(mut self) -> Self {
+        let saved = match SavedSettings::load(&self.home) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %self.settings_path().display(),
+                    "ignoring unreadable settings.json");
+                SavedSettings::default()
+            }
+        };
+        self.apply_saved(&saved);
+        self
+    }
+
+    fn apply_saved(&mut self, saved: &SavedSettings) {
+        let base = self
+            .settings_base
+            .get_or_insert_with(|| SettingsBase {
+                name: self.name.clone(),
+                code_root: self.code_root.clone(),
+                worktree_root: self.worktree_root.clone(),
+                hub_url: self.hub_url.clone(),
+                cas_debounce_ms: self.cas_debounce_ms,
+            })
+            .clone();
+        self.name = saved.node_name.clone().or(base.name);
+        self.code_root = saved
+            .code_root
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or(base.code_root);
+        self.worktree_root = saved
+            .worktree_root
+            .as_deref()
+            .map(PathBuf::from)
+            .or(base.worktree_root);
+        self.hub_url = saved.hub_url.clone().or(base.hub_url);
+        self.cas_debounce_ms = saved.cas_debounce_ms.unwrap_or(base.cas_debounce_ms);
+    }
+
+    /// `<home>/settings.json` (in-app Local Daemon settings).
+    pub fn settings_path(&self) -> PathBuf {
+        self.home.join(SETTINGS_FILE)
+    }
+
     pub fn node_key_path(&self) -> PathBuf {
         self.home.join("node.key")
     }
@@ -97,6 +228,37 @@ impl DaemonConfig {
     /// Root for materialized harness profiles when no RAM-backed tmpfs is available.
     pub fn profiles_dir(&self) -> PathBuf {
         self.home.join("profiles")
+    }
+
+    /// Direct-address hints written by a local Hub next to its endpoint file
+    /// (`hub.endpoint` -> `hub.addrs`, one `SocketAddr` per line).
+    pub fn hub_addrs_file(&self) -> Option<PathBuf> {
+        self.hub_endpoint_file
+            .as_ref()
+            .map(|p| p.with_file_name("hub.addrs"))
+    }
+
+    /// Hub URL + API token, if auto-enroll is possible.
+    pub fn auto_enroll(&self) -> Option<(&str, &str)> {
+        let url = self
+            .hub_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let tok = self
+            .api_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        Some((url, tok))
+    }
+
+    /// Configured one-time join token (empty string = unset).
+    pub fn configured_join_token(&self) -> Option<&str> {
+        self.join_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     /// Hub EndpointId: `--hub` wins, else the contents of `--hub-endpoint-file`.
@@ -140,5 +302,577 @@ impl DaemonConfig {
         let mut cfg = Self::parse_from(["turnoutd"]);
         cfg.home = home.into();
         cfg
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// In-app Local Daemon settings (`<home>/settings.json`)
+// ---------------------------------------------------------------------------------------
+
+/// File name of the persisted in-app settings inside `TURNOUT_HOME`.
+pub const SETTINGS_FILE: &str = "settings.json";
+
+const MIN_DEBOUNCE_MS: u64 = 50;
+const MAX_DEBOUNCE_MS: u64 = 600_000;
+
+/// Env/CLI values captured before the `settings.json` overlay.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsBase {
+    pub name: Option<String>,
+    pub code_root: PathBuf,
+    pub worktree_root: Option<PathBuf>,
+    pub hub_url: Option<String>,
+    pub cas_debounce_ms: u64,
+}
+
+/// Overrides persisted in `<home>/settings.json`. `None` = use env/CLI/default.
+/// Paths are stored absolute (`~` already expanded).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas_debounce_ms: Option<u64>,
+}
+
+impl SavedSettings {
+    /// Load `<home>/settings.json`; a missing file yields the default (no overrides).
+    pub fn load(home: &Path) -> anyhow::Result<Self> {
+        let path = home.join(SETTINGS_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(s) if s.trim().is_empty() => Ok(Self::default()),
+            Ok(s) => {
+                Ok(serde_json::from_str(&s)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Atomically write `<home>/settings.json` (mode `0600`).
+    pub fn save(&self, home: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(home)?;
+        let path = home.join(SETTINGS_FILE);
+        let tmp = home.join(format!(".{SETTINGS_FILE}.tmp"));
+        let mut body = serde_json::to_string_pretty(self)?;
+        body.push('\n');
+        std::fs::write(&tmp, body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+/// Effective Local Daemon settings as shown in the in-app Settings page
+/// (IPC `get_settings` / `update_settings`, Tauri `get_local_settings`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalSettings {
+    /// Display name sent to the Hub (override, `TURNOUT_NODE_NAME`, or hostname).
+    pub node_name: String,
+    /// Absolute anchor-checkout root (`<code_root>/<repo>`).
+    pub code_root: String,
+    /// Absolute custom worktree root, `None` = sibling `<code_root>/<repo>-turnout/`.
+    pub worktree_root: Option<String>,
+    /// Human-readable worktree path pattern, e.g. `/Users/me/code/<repo>-turnout/<branch>`.
+    pub worktree_pattern: String,
+    pub hub_url: Option<String>,
+    pub cas_debounce_ms: u64,
+    /// `TURNOUT_HOME` (read-only).
+    pub home_dir: String,
+    /// `<home>/settings.json` (read-only).
+    pub settings_path: String,
+    /// Raw overrides stored in `settings.json` (which fields the user changed).
+    pub saved: SavedSettings,
+    /// Saved values differ from what the running daemon booted with for fields that only
+    /// apply on restart (`node_name`, `hub_url`, `cas_debounce_ms`).
+    pub restart_required: bool,
+}
+
+/// Partial update for [`LocalSettings`]. Omitted / `null` fields are unchanged; an empty
+/// string clears the override (back to env / default). Paths accept `~`, `~/…` and must
+/// otherwise be absolute; missing directories are created.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalSettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_url: Option<String>,
+    /// `0` clears the override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cas_debounce_ms: Option<u64>,
+}
+
+/// Expand a leading `~` / `~/` to `$HOME`. Other inputs are returned unchanged.
+pub fn expand_tilde(input: &str) -> PathBuf {
+    if input == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = input.strip_prefix("~/") {
+        return home_dir().join(rest.trim_start_matches('/'));
+    }
+    PathBuf::from(input)
+}
+
+/// Normalize a user-entered directory path: trim, expand `~`, require an absolute path,
+/// drop `.` / `..` lexically and trailing slashes.
+pub fn normalize_user_path(input: &str) -> anyhow::Result<PathBuf> {
+    let s = input.trim();
+    anyhow::ensure!(!s.is_empty(), "path is empty");
+    let p = expand_tilde(s);
+    anyhow::ensure!(
+        p.is_absolute(),
+        "path must be absolute or start with ~ (got {s:?})"
+    );
+    Ok(absolutize(Path::new("/"), &p))
+}
+
+/// Validate (and create if missing) a directory setting.
+fn ensure_dir_setting(field: &str, input: &str) -> anyhow::Result<PathBuf> {
+    let p = normalize_user_path(input).map_err(|e| anyhow::anyhow!("{field}: {e}"))?;
+    if p.exists() {
+        anyhow::ensure!(p.is_dir(), "{field}: {} is not a directory", p.display());
+    } else {
+        std::fs::create_dir_all(&p)
+            .map_err(|e| anyhow::anyhow!("{field}: cannot create {}: {e}", p.display()))?;
+    }
+    Ok(p)
+}
+
+fn path_string(p: &Path) -> String {
+    p.display().to_string()
+}
+
+impl LocalSettingsPatch {
+    /// Validate this patch and apply it to `saved`.
+    pub fn apply_to(&self, saved: &mut SavedSettings) -> anyhow::Result<()> {
+        if let Some(name) = &self.node_name {
+            let n = name.trim();
+            anyhow::ensure!(n.chars().count() <= 64, "node_name: at most 64 characters");
+            anyhow::ensure!(
+                !n.chars().any(char::is_control),
+                "node_name: control characters are not allowed"
+            );
+            saved.node_name = (!n.is_empty()).then(|| n.to_owned());
+        }
+        if let Some(root) = &self.code_root {
+            saved.code_root = if root.trim().is_empty() {
+                None
+            } else {
+                Some(path_string(&ensure_dir_setting("code_root", root)?))
+            };
+        }
+        if let Some(root) = &self.worktree_root {
+            saved.worktree_root = if root.trim().is_empty() {
+                None
+            } else {
+                Some(path_string(&ensure_dir_setting("worktree_root", root)?))
+            };
+        }
+        if let Some(url) = &self.hub_url {
+            let u = url.trim().trim_end_matches('/');
+            if u.is_empty() {
+                saved.hub_url = None;
+            } else {
+                let parsed = reqwest::Url::parse(u)
+                    .map_err(|e| anyhow::anyhow!("hub_url: invalid URL {u:?}: {e}"))?;
+                anyhow::ensure!(
+                    matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(),
+                    "hub_url: must be an http:// or https:// URL"
+                );
+                saved.hub_url = Some(u.to_owned());
+            }
+        }
+        if let Some(ms) = self.cas_debounce_ms {
+            saved.cas_debounce_ms = if ms == 0 {
+                None
+            } else {
+                anyhow::ensure!(
+                    (MIN_DEBOUNCE_MS..=MAX_DEBOUNCE_MS).contains(&ms),
+                    "cas_debounce_ms: must be between {MIN_DEBOUNCE_MS} and {MAX_DEBOUNCE_MS}"
+                );
+                Some(ms)
+            };
+        }
+        Ok(())
+    }
+}
+
+/// Fields that only take effect when the daemon restarts.
+#[derive(Clone, Debug, PartialEq)]
+struct RestartFields {
+    name: String,
+    hub_url: Option<String>,
+    cas_debounce_ms: u64,
+}
+
+impl RestartFields {
+    fn of(cfg: &DaemonConfig, name: String) -> Self {
+        Self {
+            name,
+            hub_url: cfg.hub_url.clone(),
+            cas_debounce_ms: cfg.cas_debounce_ms,
+        }
+    }
+}
+
+type ApplyHook = Box<dyn Fn(&DaemonConfig) + Send + Sync>;
+
+struct StoreInner {
+    cfg: DaemonConfig,
+    saved: SavedSettings,
+}
+
+/// Reads / validates / persists [`LocalSettings`] for one `TURNOUT_HOME`.
+///
+/// * In the daemon (`running = true`), `update` also calls the apply hook so safe fields
+///   (`code_root`, `worktree_root`) take effect for new workspaces immediately, and
+///   `restart_required` compares against the values the daemon booted with.
+/// * Without a daemon (Desktop fallback, `running = false`) it only edits the file.
+pub struct SettingsStore {
+    inner: Mutex<StoreInner>,
+    booted: Option<RestartFields>,
+    on_apply: Mutex<Option<ApplyHook>>,
+}
+
+impl SettingsStore {
+    /// `cfg` may or may not already have `settings.json` overlaid (overlay is idempotent).
+    pub fn new(cfg: &DaemonConfig, running: bool) -> Self {
+        let cfg = cfg.clone().with_saved_settings();
+        let saved = SavedSettings::load(&cfg.home).unwrap_or_default();
+        let booted = running.then(|| RestartFields::of(&cfg, cfg.display_name()));
+        Self {
+            inner: Mutex::new(StoreInner { cfg, saved }),
+            booted,
+            on_apply: Mutex::new(None),
+        }
+    }
+
+    /// Called with the new effective config after every successful `update`.
+    pub fn set_on_apply(&self, hook: impl Fn(&DaemonConfig) + Send + Sync + 'static) {
+        *self.on_apply.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
+    }
+
+    /// Current effective config.
+    pub fn config(&self) -> DaemonConfig {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cfg
+            .clone()
+    }
+
+    pub fn get(&self) -> LocalSettings {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.view(&g.cfg, &g.saved)
+    }
+
+    /// Validate + persist `patch`, update the in-memory config, run the apply hook.
+    pub fn update(&self, patch: &LocalSettingsPatch) -> anyhow::Result<LocalSettings> {
+        let (cfg, view) = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // Start from the file so edits from another process aren't lost.
+            let mut saved = SavedSettings::load(&g.cfg.home).unwrap_or_else(|_| g.saved.clone());
+            patch.apply_to(&mut saved)?;
+            saved.save(&g.cfg.home)?;
+            g.cfg.apply_saved(&saved);
+            g.saved = saved;
+            (g.cfg.clone(), self.view(&g.cfg, &g.saved))
+        };
+        if let Some(hook) = self
+            .on_apply
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            hook(&cfg);
+        }
+        Ok(view)
+    }
+
+    fn view(&self, cfg: &DaemonConfig, saved: &SavedSettings) -> LocalSettings {
+        let node_name = cfg.display_name();
+        let restart_required = self
+            .booted
+            .as_ref()
+            .is_some_and(|b| *b != RestartFields::of(cfg, node_name.clone()));
+        let worktree_pattern = match &cfg.worktree_root {
+            Some(wt) => format!("{}/<repo>/<branch>", wt.display()),
+            None => format!("{}/<repo>-turnout/<branch>", cfg.code_root.display()),
+        };
+        LocalSettings {
+            node_name,
+            code_root: path_string(&cfg.code_root),
+            worktree_root: cfg.worktree_root.as_deref().map(path_string),
+            worktree_pattern,
+            hub_url: cfg.hub_url.clone(),
+            cas_debounce_ms: cfg.cas_debounce_ms,
+            home_dir: path_string(&cfg.home),
+            settings_path: path_string(&cfg.settings_path()),
+            saved: saved.clone(),
+            restart_required,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn absolutize_is_lexical_and_idempotent() {
+        let base = Path::new("/repo");
+        assert_eq!(
+            absolutize(base, Path::new(".dev/code")),
+            PathBuf::from("/repo/.dev/code")
+        );
+        assert_eq!(
+            absolutize(base, Path::new("./a/../b")),
+            PathBuf::from("/repo/b")
+        );
+        assert_eq!(
+            absolutize(base, Path::new("/abs/x")),
+            PathBuf::from("/abs/x")
+        );
+        let once = absolutize(base, Path::new(".dev/code"));
+        assert_eq!(absolutize(Path::new("/elsewhere"), &once), once);
+    }
+
+    #[test]
+    fn relative_env_paths_resolve_against_env_dir() {
+        let cfg = DaemonConfig::parse_from([
+            "turnoutd",
+            "--home",
+            ".dev/daemon",
+            "--code-root",
+            ".dev/code",
+            "--hub-endpoint-file",
+            ".dev/hub/hub.endpoint",
+        ])
+        .resolve_paths_from_env_file(Some(Path::new("/repo/.env")));
+        assert_eq!(cfg.home, PathBuf::from("/repo/.dev/daemon"));
+        assert_eq!(cfg.code_root, PathBuf::from("/repo/.dev/code"));
+        assert_eq!(
+            cfg.hub_endpoint_file,
+            Some(PathBuf::from("/repo/.dev/hub/hub.endpoint"))
+        );
+    }
+
+    fn test_cfg(home: &Path) -> DaemonConfig {
+        let mut cfg = DaemonConfig::for_home(home);
+        cfg.name = Some("env-name".into());
+        cfg.hub_url = Some("http://env:7878".into());
+        cfg.code_root = home.join("env-code");
+        cfg.worktree_root = None;
+        cfg.cas_debounce_ms = 2000;
+        cfg
+    }
+
+    #[test]
+    fn tilde_expansion_and_path_validation() {
+        let home = home_dir();
+        assert_eq!(expand_tilde("~"), home);
+        assert_eq!(expand_tilde("~/code"), home.join("code"));
+        assert_eq!(expand_tilde("/abs/~x"), PathBuf::from("/abs/~x"));
+        assert_eq!(expand_tilde("~other/x"), PathBuf::from("~other/x"));
+        assert_eq!(
+            normalize_user_path("  ~/code/./a/../b/ ").unwrap(),
+            home.join("code/b")
+        );
+        assert_eq!(normalize_user_path("/x/y/").unwrap(), PathBuf::from("/x/y"));
+        assert!(normalize_user_path("relative/dir").is_err());
+        assert!(normalize_user_path("   ").is_err());
+    }
+
+    #[test]
+    fn settings_json_roundtrip_and_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        // Missing file: no overrides, env values win.
+        assert_eq!(
+            SavedSettings::load(&home).unwrap(),
+            SavedSettings::default()
+        );
+        let cfg = test_cfg(&home).with_saved_settings();
+        assert_eq!(cfg.name.as_deref(), Some("env-name"));
+
+        let saved = SavedSettings {
+            node_name: Some("laptop".into()),
+            code_root: Some(tmp.path().join("c").display().to_string()),
+            worktree_root: Some(tmp.path().join("w").display().to_string()),
+            hub_url: Some("https://hub.example".into()),
+            cas_debounce_ms: Some(500),
+        };
+        saved.save(&home).unwrap();
+        assert_eq!(SavedSettings::load(&home).unwrap(), saved);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.join(SETTINGS_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let cfg = test_cfg(&home).with_saved_settings();
+        assert_eq!(cfg.name.as_deref(), Some("laptop"));
+        assert_eq!(cfg.code_root, tmp.path().join("c"));
+        assert_eq!(cfg.worktree_root, Some(tmp.path().join("w")));
+        assert_eq!(cfg.hub_url.as_deref(), Some("https://hub.example"));
+        assert_eq!(cfg.cas_debounce_ms, 500);
+        // Idempotent; base keeps the env values.
+        let again = cfg.clone().with_saved_settings();
+        assert_eq!(again.code_root, cfg.code_root);
+        assert_eq!(
+            again.settings_base.as_ref().unwrap().code_root,
+            home.join("env-code")
+        );
+
+        // Garbage file is ignored, not fatal.
+        std::fs::write(home.join(SETTINGS_FILE), "{not json").unwrap();
+        assert!(SavedSettings::load(&home).is_err());
+        let cfg = test_cfg(&home).with_saved_settings();
+        assert_eq!(cfg.name.as_deref(), Some("env-name"));
+    }
+
+    #[test]
+    fn store_update_validates_persists_and_clears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let store = SettingsStore::new(&test_cfg(&home), true);
+        let applied = std::sync::Arc::new(Mutex::new(None::<(PathBuf, Option<PathBuf>)>));
+        {
+            let applied = applied.clone();
+            store.set_on_apply(move |cfg| {
+                *applied.lock().unwrap() = Some((cfg.code_root.clone(), cfg.worktree_root.clone()));
+            });
+        }
+        let before = store.get();
+        assert_eq!(before.node_name, "env-name");
+        assert!(!before.restart_required);
+        assert_eq!(
+            before.settings_path,
+            home.join(SETTINGS_FILE).display().to_string()
+        );
+        assert!(
+            before
+                .worktree_pattern
+                .ends_with("env-code/<repo>-turnout/<branch>")
+        );
+
+        let wt = tmp.path().join("new/trees");
+        let after = store
+            .update(&LocalSettingsPatch {
+                code_root: Some(format!("{}/./code/", tmp.path().display())),
+                worktree_root: Some(wt.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            after.code_root,
+            tmp.path().join("code").display().to_string()
+        );
+        assert_eq!(after.worktree_root, Some(wt.display().to_string()));
+        assert!(wt.is_dir(), "missing worktree root is created");
+        // Only live-applied fields changed: no restart needed.
+        assert!(!after.restart_required);
+        assert_eq!(
+            *applied.lock().unwrap(),
+            Some((tmp.path().join("code"), Some(wt.clone())))
+        );
+
+        let after = store
+            .update(&LocalSettingsPatch {
+                node_name: Some("  my-mac ".into()),
+                hub_url: Some("http://127.0.0.1:7878/".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after.node_name, "my-mac");
+        assert_eq!(after.hub_url.as_deref(), Some("http://127.0.0.1:7878"));
+        assert!(after.restart_required);
+
+        // Persisted: a fresh store (e.g. next boot) sees the same values.
+        let reloaded = SettingsStore::new(&test_cfg(&home), false).get();
+        assert_eq!(reloaded.node_name, "my-mac");
+        assert_eq!(reloaded.worktree_root, Some(wt.display().to_string()));
+        assert!(!reloaded.restart_required);
+
+        // Invalid input is rejected and nothing is written.
+        let file = home.join(SETTINGS_FILE);
+        let snapshot = std::fs::read_to_string(&file).unwrap();
+        let blocker = tmp.path().join("a-file");
+        std::fs::write(&blocker, "x").unwrap();
+        for bad in [
+            LocalSettingsPatch {
+                code_root: Some("rel/path".into()),
+                ..Default::default()
+            },
+            LocalSettingsPatch {
+                worktree_root: Some(blocker.display().to_string()),
+                ..Default::default()
+            },
+            LocalSettingsPatch {
+                hub_url: Some("ftp://x".into()),
+                ..Default::default()
+            },
+            LocalSettingsPatch {
+                cas_debounce_ms: Some(1),
+                ..Default::default()
+            },
+            LocalSettingsPatch {
+                node_name: Some("a\nb".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(store.update(&bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), snapshot);
+
+        // Empty strings clear overrides back to env values.
+        let cleared = store
+            .update(&LocalSettingsPatch {
+                node_name: Some(String::new()),
+                code_root: Some(String::new()),
+                worktree_root: Some(String::new()),
+                hub_url: Some(String::new()),
+                cas_debounce_ms: Some(0),
+            })
+            .unwrap();
+        assert_eq!(cleared.node_name, "env-name");
+        assert_eq!(
+            cleared.code_root,
+            home.join("env-code").display().to_string()
+        );
+        assert_eq!(cleared.worktree_root, None);
+        assert_eq!(cleared.hub_url.as_deref(), Some("http://env:7878"));
+        assert_eq!(cleared.saved, SavedSettings::default());
+        assert!(!cleared.restart_required);
+    }
+
+    #[test]
+    fn patch_json_shape() {
+        let p: LocalSettingsPatch =
+            serde_json::from_str(r#"{"worktree_root":"~/trees","hub_url":null}"#).unwrap();
+        assert_eq!(p.worktree_root.as_deref(), Some("~/trees"));
+        assert_eq!(p.hub_url, None);
+        assert_eq!(p.code_root, None);
     }
 }

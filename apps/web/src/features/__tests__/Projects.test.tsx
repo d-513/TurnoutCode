@@ -1,16 +1,19 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ProjectsView } from "../projects/ProjectsView";
 import { nameFromOrigin } from "../projects/CreateProjectModal";
 import { availablePrActions } from "../projects/PrActions";
 import { setToken } from "../../api/client";
-import { resetAppStore } from "../../store/app";
+import { appStore, resetAppStore } from "../../store/app";
 import { block, callBody, graph, lane, mockFetch, pr, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
   resetAppStore();
+});
+afterEach(() => {
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 });
 
 describe("ProjectsView", () => {
@@ -50,10 +53,78 @@ describe("ProjectsView", () => {
     await screen.findByText("No projects yet");
     await userEvent.click(screen.getAllByRole("button", { name: /New project/ })[0]);
     await userEvent.type(screen.getByLabelText("Origin URL"), "https://github.com/acme/web.git");
-    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("web");
+    expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("web");
     await userEvent.click(screen.getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(location.hash).toBe("#/projects/p2"));
     expect(callBody(fetch, "POST /projects")).toEqual({ name: "web", origin_url: "https://github.com/acme/web.git", default_branch: null });
+  });
+});
+
+describe("CreateProjectModal local folder (desktop)", () => {
+  it("picks an existing repo with the native picker, inspects it and imports it", async () => {
+    const repo = "/Users/me/code/shop";
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "pick_folder") return repo;
+      if (cmd === "inspect_local_dir")
+        return {
+          path: args?.path,
+          exists: true,
+          is_dir: true,
+          is_git_repo: true,
+          is_repo_root: true,
+          repo_root: repo,
+          name: "shop",
+          current_branch: "dev",
+          default_branch: "trunk",
+          origin_url: "git@github.com:acme/shop.git",
+        };
+      throw new Error(`unexpected ${cmd}`);
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    const fetch = mockFetch({
+      "GET /projects": () => [],
+      "POST /projects": (b) => project({ id: "p3", name: (b as { name: string }).name }),
+      "GET /projects/p3/graph": () => graph([]),
+    });
+    render(<ProjectsView />);
+    await screen.findByText("No projects yet");
+    await userEvent.click(screen.getAllByRole("button", { name: /New project/ })[0]);
+    await userEvent.click(screen.getByRole("tab", { name: /Local folder/ }));
+    const submit = screen.getByRole("button", { name: "Import project" });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /Browse/ }));
+    expect(invoke).toHaveBeenCalledWith("pick_folder", { title: "Select Git repository" });
+    expect((screen.getByLabelText("Local repository path") as HTMLInputElement).value).toBe(repo);
+    const status = await screen.findByText("Git repository", {}, { timeout: 2000 });
+    expect(status.closest("[data-testid=local-status]")?.getAttribute("data-tone")).toBe("ok");
+    expect(invoke).toHaveBeenCalledWith("inspect_local_dir", { path: repo });
+    expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("shop");
+    expect((screen.getByLabelText("Default branch") as HTMLInputElement).value).toBe("trunk");
+    await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.click(submit);
+    await waitFor(() => expect(location.hash).toBe("#/projects/p3"));
+    expect(callBody(fetch, "POST /projects")).toEqual({ name: "shop", origin_url: repo, default_branch: "trunk" });
+  });
+});
+
+describe("ProjectCard sync", () => {
+  it("Sync with origin fetches, reloads the graph and reports moved branches", async () => {
+    let graphLoads = 0;
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /projects/p1/graph": () => {
+        graphLoads += 1;
+        return graph([lane({ branch: "main" })]);
+      },
+      "POST /projects/p1/sync": () => ({ github_synced: false, updated_prs: [], updated_branches: ["main", "feat/a"] }),
+    });
+    render(<ProjectsView />);
+    await screen.findByText("api");
+    await waitFor(() => expect(graphLoads).toBe(1));
+    await userEvent.click(screen.getByRole("button", { name: "Sync with origin" }));
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("api: 2 branches updated from origin"));
+    expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/projects/p1/sync") && init?.method === "POST")).toBe(true);
+    expect(graphLoads).toBe(2);
   });
 });
 

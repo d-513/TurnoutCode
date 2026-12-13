@@ -25,7 +25,7 @@ use tokio::process::Command;
 /// Repo-relative, `/`-separated paths.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirtyTree {
-    /// `HEAD` commit the dirty state applies to.
+    /// `HEAD` commit the dirty state applies to (`""` if `HEAD` is unborn).
     pub head_commit: String,
     /// Modified, added, renamed-destination, and untracked files that exist on disk.
     pub changed: Vec<String>,
@@ -61,8 +61,20 @@ pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 
 /// Run `git status --porcelain -z -uall` + `git rev-parse HEAD` in `worktree`.
 pub async fn dirty_tree(worktree: &Path) -> Result<DirtyTree> {
-    let head = git(worktree, &["rev-parse", "--verify", "HEAD"]).await?;
-    let head_commit = String::from_utf8_lossy(&head).trim().to_owned();
+    // Unborn `HEAD` (repo without commits): base_commit is `""` and every file is
+    // reported as added/untracked by `git status`, so the snapshot is still complete.
+    let head_commit = match git(
+        worktree,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .await
+    {
+        Ok(head) => String::from_utf8_lossy(&head).trim().to_owned(),
+        Err(_) => {
+            git(worktree, &["rev-parse", "--git-dir"]).await?;
+            String::new()
+        }
+    };
     let status = git(
         worktree,
         &[

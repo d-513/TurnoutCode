@@ -79,3 +79,28 @@ export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "
   if (line.startsWith("-")) return "del";
   return "ctx";
 }
+
+/** Message body segments: prose vs fenced code (```lang … ```). Unclosed fences stay code. */
+export type MessageSegment = { kind: "text"; text: string } | { kind: "code"; text: string; lang: string };
+
+export function splitMessage(text: string): MessageSegment[] {
+  const out: MessageSegment[] = [];
+  const re = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index === re.lastIndex) {
+      re.lastIndex++;
+      continue;
+    }
+    if (m.index > last) out.push({ kind: "text", text: text.slice(last, m.index) });
+    out.push({ kind: "code", lang: m[1].trim(), text: m[2].replace(/\n$/, "") });
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
+  return out.filter((s) => s.kind === "code" || s.text.trim() !== "");
+}
+
+/** Split prose into plain text and `inline code` spans (odd indices are code). */
+export function splitInlineCode(text: string): string[] {
+  return text.split(/`([^`\n]+)`/);
+}

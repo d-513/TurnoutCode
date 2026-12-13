@@ -1,12 +1,12 @@
-// Quick PR actions for a branch lane: Push & Open PR, Address Reviews, Fix CI. OWNER: W5.
+// Quick PR actions for a branch: Push & Open PR, Address Reviews, Fix CI. OWNER: W5 (Team C).
 import { useState } from "react";
 import type { Block, BranchLane, PrAction, ProjectId } from "../../bindings";
 import { prAction } from "../../store/app";
 import { navigate } from "../../lib/router";
-import { Button } from "../../components/ui";
+import { Button, cx } from "../../components/ui";
 import { IconPR, IconReview, IconWrench } from "../../components/icons";
 
-/** Latest block on the lane with committed work that a PR could be drafted from. */
+/** Latest session on the branch with committed work that a PR could be drafted from. */
 export function prCandidate(lane: BranchLane): Block | null {
   const done = lane.blocks
     .filter((b) => (b.status === "completed" || b.status === "needs_approval") && b.files_changed > 0)
@@ -27,16 +27,32 @@ export function availablePrActions(lane: BranchLane): ("push" | "reviews" | "ci"
   return out;
 }
 
-export function PrActions({ projectId, lane, compact }: { projectId: ProjectId; lane: BranchLane; compact?: boolean }) {
-  const [busy, setBusy] = useState<string | null>(null);
+type Key = "push" | "reviews" | "ci";
+
+/**
+ * Compact toolbar of the PR follow-ups that make sense for this branch right now.
+ * `compact` keeps labels short for dense rows; the accessible name stays the full action.
+ */
+export function PrActions({
+  projectId,
+  lane,
+  compact,
+  className,
+}: {
+  projectId: ProjectId;
+  lane: BranchLane;
+  compact?: boolean;
+  className?: string;
+}) {
+  const [busy, setBusy] = useState<Key | null>(null);
   const actions = availablePrActions(lane);
   if (!actions.length) return null;
 
-  const run = async (key: string, action: PrAction, label: string) => {
+  const run = async (key: Key, action: PrAction, label: string) => {
     setBusy(key);
     try {
-      const block = await prAction(projectId, action, label);
-      if (key !== "push") navigate({ name: "block", blockId: block.id, tab: "session" });
+      const session = await prAction(projectId, action, label);
+      if (key !== "push") navigate({ name: "block", blockId: session.id, tab: "session" });
     } catch {
       /* toast already shown */
     } finally {
@@ -44,36 +60,50 @@ export function PrActions({ projectId, lane, compact }: { projectId: ProjectId; 
     }
   };
 
+  const size = compact ? "xs" : "sm";
+  const iconSize = compact ? 12 : 13;
+  const locked = busy !== null;
+  const reviews = lane.pr?.unresolved_cnt ?? 0;
+  const reviewsLabel = `Address ${reviews} review${reviews === 1 ? "" : "s"}`;
+
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div role="group" aria-label="Pull request actions" className={cx("inline-flex flex-wrap items-center gap-1", className)}>
       {actions.includes("push") ? (
         <Button
-          size="sm"
+          size={size}
+          variant="secondary"
           busy={busy === "push"}
+          disabled={locked && busy !== "push"}
+          aria-label="Push & Open PR"
+          icon={<IconPR size={iconSize} />}
           onClick={() => run("push", { push_and_open: { block_id: prCandidate(lane)!.id, draft: false } }, "Push & Open PR")}
         >
-          <IconPR size={13} />
-          {compact ? "PR" : "Push & Open PR"}
+          {compact ? "Open PR" : "Push & Open PR"}
         </Button>
       ) : null}
       {actions.includes("reviews") && lane.pr ? (
         <Button
-          size="sm"
+          size={size}
+          variant="secondary"
           busy={busy === "reviews"}
+          disabled={locked && busy !== "reviews"}
+          aria-label={reviewsLabel}
+          icon={<IconReview size={iconSize} className="text-warn" />}
           onClick={() => run("reviews", { address_reviews: { pr_number: lane.pr!.pr_number } }, "Address reviews")}
         >
-          <IconReview size={13} />
-          {compact ? lane.pr.unresolved_cnt : `Address ${lane.pr.unresolved_cnt} reviews`}
+          {compact ? <span className="tabular-nums">{reviews}</span> : reviewsLabel}
         </Button>
       ) : null}
       {actions.includes("ci") && lane.pr ? (
         <Button
-          size="sm"
+          size={size}
           variant="danger"
           busy={busy === "ci"}
+          disabled={locked && busy !== "ci"}
+          aria-label="Fix CI"
+          icon={<IconWrench size={iconSize} />}
           onClick={() => run("ci", { fix_ci: { pr_number: lane.pr!.pr_number } }, "Fix CI")}
         >
-          <IconWrench size={13} />
           Fix CI
         </Button>
       ) : null}

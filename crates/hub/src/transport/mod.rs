@@ -2,7 +2,8 @@
 //!
 //! * [`bind_endpoint`]: load/create `<data_dir>/hub.key` (iroh `SecretKey`), bind an
 //!   `iroh::Endpoint` with ALPN `turnout_protocol::rpc::ALPN`, write the `EndpointId` to
-//!   `<data_dir>/hub.endpoint` for local daemons.
+//!   `<data_dir>/hub.endpoint` for local daemons, plus loopback direct-address hints in
+//!   `<data_dir>/hub.addrs` (one `SocketAddr` per line) for fast/offline local dials.
 //! * [`serve`]: accept connections; per connection read the `StreamHeader::Control` stream,
 //!   run the `Hello`/`Welcome` handshake through `DaemonHandler::node_connected`, then
 //!   dispatch control frames and accept `Git` / `BlobPut` / `BlobGet` streams.
@@ -78,8 +79,30 @@ pub async fn bind_endpoint(cfg: &HubConfig) -> anyhow::Result<iroh::Endpoint> {
     }
     let endpoint = builder.bind().await?;
     tokio::fs::write(cfg.data_dir.join("hub.endpoint"), endpoint.id().to_string()).await?;
-    tracing::info!(endpoint_id = %endpoint.id(), "iroh endpoint bound");
+    // Direct-address hints for daemons on this machine (read by turnoutd next to
+    // `hub.endpoint`), so local dials don't depend on relay/DNS discovery.
+    let hints = local_addr_hints(&endpoint.bound_sockets());
+    tokio::fs::write(cfg.data_dir.join("hub.addrs"), hints.join("\n")).await?;
+    tracing::info!(endpoint_id = %endpoint.id(), addrs = ?hints, "iroh endpoint bound");
     Ok(endpoint)
+}
+
+/// Bound sockets as dialable local addresses (unspecified IPs -> loopback).
+fn local_addr_hints(bound: &[std::net::SocketAddr]) -> Vec<String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    bound
+        .iter()
+        .map(|a| {
+            let mut a = *a;
+            if a.ip().is_unspecified() {
+                a.set_ip(match a.ip() {
+                    IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                });
+            }
+            a.to_string()
+        })
+        .collect()
 }
 
 async fn write_secret(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {

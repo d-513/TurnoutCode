@@ -70,3 +70,19 @@ pub async fn delete(e: impl SqliteExecutor<'_>, id: ProjectId) -> Result<bool, s
         .rows_affected()
         > 0)
 }
+
+pub async fn set_default_branch(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+    branch: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query("UPDATE projects SET default_branch = ? WHERE id = ?")
+            .bind(branch)
+            .bind(id.to_string())
+            .execute(e)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}

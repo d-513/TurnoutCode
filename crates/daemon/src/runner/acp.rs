@@ -8,6 +8,9 @@
 //! (local cache + outbox -> Hub). Agent text chunks are coalesced per turn into one
 //! `AgentMsg` (flushed before tool calls to preserve ordering).
 //!
+//! Turn end with nothing queued -> `BlockStatus::Completed`; the session stays alive for follow-ups
+//! (`Runner::start_block` reuses it). User prompts are recorded by the Hub, never re-emitted here.
+//!
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @zed-industries/claude-code-acp`,
@@ -659,7 +662,6 @@ async fn run_session(
             if let Some(p) = first {
                 queue.push_back(p);
             }
-            let mut turns = 0usize;
             loop {
                 let text = match queue.pop_front() {
                     Some(t) => t,
@@ -669,7 +671,8 @@ async fn run_session(
                         Some(AcpCmd::Shutdown) | None => break,
                     },
                 };
-                emitter.emit(SessionPayload::UserPrompt { text: text.clone() }).await;
+                // The Hub records every user prompt itself (create / `POST .../prompt`);
+                // re-emitting it here would duplicate it in the timeline.
                 emitter.status(BlockStatus::Running, None).await;
                 let fut = cx
                     .send_request(PromptRequest::new(
@@ -703,12 +706,14 @@ async fn run_session(
                     Some(Err(e)) => return Err(e),
                     None => break,
                 };
-                turns += 1;
                 let _ = turn_tx.send(TurnEnded {
                     block_id: start.block_id,
                     stop_reason: stop_reason.clone(),
                 });
-                if queue.is_empty() && start.block_kind != BlockKind::Chat && turns == 1 {
+                // Turn over and nothing queued: the block is done for now. The session stays
+                // alive (idle) so a follow-up prompt — delivered as a fresh `StartBlock`
+                // after the Hub re-grants the (sticky) lease — keeps the agent's context.
+                if queue.is_empty() {
                     let status = if stop_reason == "cancelled" {
                         BlockStatus::Failed
                     } else {

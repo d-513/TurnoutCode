@@ -518,16 +518,27 @@ pub async fn run(
     let mut backoff = Backoff::new(Duration::from_secs(params.cfg.reconnect_max_secs.max(1)));
     let heartbeat = Duration::from_secs(params.cfg.heartbeat_secs.max(1));
 
+    // Join-token state machine (see module docs of `crate::enroll`):
+    // * never joined (no node_id in the cache) or `rejoin` -> send a join token: the configured
+    //   `TURNOUT_JOIN_TOKEN` first, else auto-mint one via the Hub HTTP API.
+    // * joined -> send only `node_id`; the Hub matches it against our iroh EndpointId.
+    let mut rejoin = false;
+    let mut configured_token_failed = false;
+    let mut warned_no_token = false;
+
     while !shutdown.is_cancelled() {
-        let hub = match params.cfg.resolve_hub_endpoint().await {
+        let (hub, from_file) = match resolve_hub(&params.cfg).await {
             Ok(Some(h)) => h,
             Ok(None) => {
-                tracing::debug!("no hub endpoint configured; running offline");
+                tracing::warn!(
+                    "no hub endpoint: set TURNOUT_HUB_ENDPOINT_ID, TURNOUT_HUB_ENDPOINT_FILE or \
+                     TURNOUT_HUB_URL; running offline"
+                );
                 sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
                 continue;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "reading hub endpoint failed");
+                tracing::warn!(error = %e, "resolving hub endpoint failed");
                 sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
                 continue;
             }
@@ -544,19 +555,49 @@ pub async fn run(
             .cache()
             .meta_set(meta_keys::HUB_ENDPOINT_ID, &hub)
             .await;
+        // A local Hub publishes its bound sockets next to `hub.endpoint`: dial them directly
+        // (works offline, no relay/DNS round-trip); discovery still runs alongside.
+        let mut hub_addr = iroh::EndpointAddr::new(hub_id);
+        if from_file && let Some(path) = params.cfg.hub_addrs_file() {
+            for a in crate::enroll::read_addr_hints(&path).await {
+                hub_addr = hub_addr.with_ip_addr(a);
+            }
+        }
 
+        let mut used_token: Option<TokenSource> = None;
         let attempt = async {
-            let conn =
-                tokio::time::timeout(Duration::from_secs(30), endpoint.connect(hub_id, ALPN))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("connect timed out"))??;
-            let (send, recv) = conn.open_bi().await?;
+            let conn = tokio::time::timeout(
+                Duration::from_secs(30),
+                endpoint.connect(hub_addr.clone(), ALPN),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("connect timed out"))??;
             let node_id = link.cache().node_id().await?;
+            let join_token = if node_id.is_none() || rejoin {
+                match pick_join_token(&params, configured_token_failed).await? {
+                    Some((tok, src)) => {
+                        used_token = Some(src);
+                        Some(tok)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if join_token.is_none() && node_id.is_none() && !warned_no_token {
+                warned_no_token = true;
+                tracing::error!(
+                    "this node has never joined the hub and has no join token: set \
+                     TURNOUT_JOIN_TOKEN (`turnout join-token create <name>`), or TURNOUT_HUB_URL + \
+                     TURNOUT_API_TOKEN to auto-enroll"
+                );
+            }
+            let (send, recv) = conn.open_bi().await?;
             let hello = Hello {
                 protocol_version: PROTOCOL_VERSION,
                 daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
                 node_id,
-                join_token: params.cfg.join_token.clone(),
+                join_token,
                 name: params.name.clone(),
                 isolation_tier: params.cfg.isolation_tier,
                 capabilities: params.capabilities.clone(),
@@ -582,16 +623,33 @@ pub async fn run(
         match end {
             Ok(SessionEnd::Shutdown) => break,
             Ok(SessionEnd::Rejected(reason)) => {
-                tracing::error!(%reason, "hub rejected this node");
-                // Rejections are not transient: back off hard.
-                for _ in 0..4 {
-                    backoff.next_base();
+                match used_token {
+                    Some(TokenSource::Configured) => configured_token_failed = true,
+                    Some(TokenSource::Minted) => {}
+                    // Known node refused (hub DB reset, re-keyed node, ...): re-join next time.
+                    None => rejoin = true,
+                }
+                let can_mint = params.cfg.auto_enroll().is_some();
+                let recoverable = match used_token {
+                    None => params.cfg.configured_join_token().is_some() || can_mint,
+                    Some(TokenSource::Configured) => can_mint,
+                    Some(TokenSource::Minted) => false,
+                };
+                if recoverable {
+                    tracing::warn!(%reason, "hub rejected this node; re-joining with a token");
+                } else {
+                    tracing::error!(%reason, "hub rejected this node");
+                    // Rejections are not transient: back off hard.
+                    for _ in 0..4 {
+                        backoff.next_base();
+                    }
                 }
             }
             Ok(SessionEnd::Disconnected {
                 welcomed_for,
                 error,
             }) => {
+                rejoin = false;
                 tracing::warn!(?error, "hub connection lost");
                 if welcomed_for > Duration::from_secs(10) {
                     backoff.reset();
@@ -603,6 +661,50 @@ pub async fn run(
     }
     endpoint.close().await;
     Ok(())
+}
+
+/// Where the join token sent in `Hello` came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TokenSource {
+    Configured,
+    Minted,
+}
+
+/// Hub EndpointId: `--hub` / `--hub-endpoint-file`, else discovered via `GET {hub_url}/health`.
+/// The bool is true when the id came from the endpoint file (address hints apply).
+async fn resolve_hub(cfg: &crate::config::DaemonConfig) -> anyhow::Result<Option<(String, bool)>> {
+    if let Some(h) = cfg.resolve_hub_endpoint().await? {
+        let explicit = cfg.hub.as_deref().is_some_and(|s| !s.trim().is_empty());
+        return Ok(Some((h, !explicit)));
+    }
+    if let Some(url) = cfg
+        .hub_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(crate::enroll::discover_endpoint(url)
+            .await?
+            .map(|h| (h, false)));
+    }
+    Ok(None)
+}
+
+/// Join token for this `Hello`: configured one (unless the Hub already refused it), else a
+/// freshly minted one when auto-enroll is configured.
+async fn pick_join_token(
+    params: &ClientParams,
+    configured_failed: bool,
+) -> anyhow::Result<Option<(String, TokenSource)>> {
+    if !configured_failed && let Some(t) = params.cfg.configured_join_token() {
+        return Ok(Some((t.to_owned(), TokenSource::Configured)));
+    }
+    if let Some((url, api_token)) = params.cfg.auto_enroll() {
+        let grant = crate::enroll::mint_join_token(url, api_token, &params.name).await?;
+        tracing::info!(node_id = %grant.node_id, "auto-enroll: minted a one-time join token");
+        return Ok(Some((grant.token, TokenSource::Minted)));
+    }
+    Ok(None)
 }
 
 async fn sleep_or_shutdown(d: Duration, shutdown: &CancellationToken) {

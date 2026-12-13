@@ -16,6 +16,7 @@ import type {
   GithubPr,
   HarnessProfileMeta,
   HealthResponse,
+  HubSettings,
   JoinTokenResponse,
   LoginRequest,
   LoginResponse,
@@ -29,6 +30,8 @@ import type {
   ProvisionRequest,
   SessionEvent,
   UpdateBlockRequest,
+  UpdateHubSettingsRequest,
+  UpsertHarnessProfileRequest,
 } from "../bindings";
 
 export const API_PREFIX = "/api/v1";
@@ -137,6 +140,11 @@ export const api = {
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),
 
   listHarnessProfiles: () => request<HarnessProfileMeta[]>("GET", "/harness-profiles"),
+  upsertHarnessProfile: (req: UpsertHarnessProfileRequest) => request<HarnessProfileMeta>("POST", "/harness-profiles", req),
+  deleteHarnessProfile: (profileId: string) => request<HarnessProfileMeta>("DELETE", `/harness-profiles/${enc(profileId)}`),
+
+  getHubSettings: () => request<HubSettings>("GET", "/settings"),
+  updateHubSettings: (req: UpdateHubSettingsRequest) => request<HubSettings>("PATCH", "/settings", req),
 };
 
 /** `ws(s)://<host>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { BlockView } from "../blocks/BlockView";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
+import { isSettled } from "../../store/settled";
 import { block, callBody, event, mockFetch, project } from "../../test/fixtures";
 
 beforeEach(() => {
@@ -49,6 +50,18 @@ describe("BlockView", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /allow_once/ })).toBeNull());
   });
 
+  it("settles and reopens the chat from the session header", async () => {
+    setup();
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    await userEvent.click(screen.getByRole("button", { name: "Settle" }));
+    expect(isSettled("b1")).toBe(true);
+    expect(screen.getByText("Settled")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(isSettled("b1")).toBe(false);
+    expect(screen.getByRole("button", { name: "Settle" })).toBeTruthy();
+  });
+
   it("sends prompts from the composer", async () => {
     const { fetch } = setup();
     render(<BlockView blockId="b1" tab="session" />);
@@ -68,15 +81,16 @@ describe("BlockView", () => {
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual({ action: "handoff", to: "codex" });
   });
 
-  it("shows Plan Mode Run Here / Explode actions", async () => {
+  it("plan review offers Approve & continue / Split into branch steps", async () => {
     const { fetch } = setup({ kind: "plan", plan_mode: true, status: "completed" });
     render(<BlockView blockId="b1" tab="session" />);
-    await userEvent.click(await screen.findByRole("button", { name: /Explode to graph/ }));
+    expect(await screen.findByText("Plan ready for review")).toBeTruthy();
+    await userEvent.click(await screen.findByRole("button", { name: /Split into branch steps/ }));
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual({ action: "explode_to_graph" });
-    expect(screen.getByRole("button", { name: /Run here/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve & continue/ })).toBeTruthy();
   });
 
-  it("block-level approval gate without a pending request", async () => {
+  it("session-level approval gate without a pending request", async () => {
     mockFetch({
       "GET /blocks/b1": () => ({ block: block({ id: "b1", kind: "merge", status: "needs_approval" }), dependencies: [] }),
       "GET /blocks/b1/events": () => [],
@@ -84,8 +98,9 @@ describe("BlockView", () => {
       "GET /nodes": () => [],
     });
     render(<BlockView blockId="b1" tab="session" />);
-    expect(await screen.findByText("Waiting for approval.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Approve/ })).toBeTruthy();
+    expect(await screen.findByText("Waiting for approval")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve & continue/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Reject/ })).toBeTruthy();
   });
 
   it("preview tab points at the Hub reverse-proxy host", async () => {

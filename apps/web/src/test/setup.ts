@@ -1,8 +1,11 @@
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
+import { clearSettled } from "../store/settled";
 
 afterEach(() => {
   cleanup();
+  // Settled flags live in a module-level snapshot too, not just localStorage.
+  clearSettled();
   localStorage.clear();
   location.hash = "";
 });

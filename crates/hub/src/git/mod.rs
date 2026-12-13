@@ -137,6 +137,8 @@ impl RepoStore {
     }
 
     /// `git init --bare` (+ `remote add origin <url>` and initial `fetch --prune`).
+    /// `url` may be a remote URL or an existing local repo (`/abs/path`, `file:///abs/path`,
+    /// see [`local_repo_path`]); local repos are validated first.
     /// Idempotent: an existing repo only gets its `origin` URL updated. After the initial
     /// fetch, missing heads are created from origin and `HEAD` points at origin's default.
     pub async fn init_bare(
@@ -169,6 +171,11 @@ impl RepoStore {
             }
         }
         if let Some(url) = origin_url {
+            // Local origins (plain path / `file://`) must be existing git repos: fail early
+            // with a clear message instead of an opaque `git fetch` error.
+            if let Some(local) = local_repo_path(url) {
+                inspect_local_repo(&local).await?;
+            }
             if self
                 .git_opt(project_id, &["remote", "get-url", "origin"])
                 .await?
@@ -188,6 +195,61 @@ impl RepoStore {
                 .await?;
         }
         Ok(path)
+    }
+
+    /// Make sure a freshly created mirror is never *unborn*: if the repo has no branch at
+    /// all (no origin, or an empty origin), seed an empty "Initial commit" on
+    /// `default_branch` (unsigned, Turnout identity) and point `HEAD` at it. If heads exist
+    /// but `HEAD` dangles (e.g. `--initial-branch=main` vs. `default_branch=trunk`), `HEAD`
+    /// is re-pointed at `default_branch` when that branch exists. Idempotent; returns the
+    /// seeded commit, if any.
+    pub async fn ensure_initial_commit(
+        &self,
+        project_id: ProjectId,
+        default_branch: &str,
+    ) -> anyhow::Result<Option<String>> {
+        check_branch(default_branch)?;
+        let heads = self.list_refs(project_id, "refs/heads/").await?;
+        if !heads.is_empty() {
+            if heads.contains_key(default_branch)
+                && self.rev_parse(project_id, "HEAD").await?.is_none()
+            {
+                self.set_head(project_id, default_branch).await?;
+            }
+            return Ok(None);
+        }
+        let empty_tree = self.git(project_id, &["mktree"]).await?;
+        let mut cmd = self.base_cmd(project_id);
+        cmd.args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            "--no-gpg-sign",
+            &empty_tree,
+            "-m",
+            "Initial commit",
+        ])
+        .env("GIT_AUTHOR_NAME", "Turnout")
+        .env("GIT_AUTHOR_EMAIL", "turnout@localhost")
+        .env("GIT_COMMITTER_NAME", "Turnout")
+        .env("GIT_COMMITTER_EMAIL", "turnout@localhost");
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git commit-tree failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let r = format!("refs/heads/{default_branch}");
+        // `""` as old value: only create, never clobber a concurrently pushed head.
+        self.git(
+            project_id,
+            &["update-ref", "-m", "turnout: initial commit", &r, &sha, ""],
+        )
+        .await?;
+        self.set_head(project_id, default_branch).await?;
+        Ok(Some(sha))
     }
 
     /// Point the bare repo's `HEAD` at `refs/heads/<branch>`.
@@ -599,6 +661,149 @@ impl RepoStore {
     }
 }
 
+/// Local repository path for an origin URL that points at the Hub's filesystem: a plain
+/// absolute path (`/Users/me/code/app`) or a `file://` URL (`file:///Users/me/code/app`,
+/// `file://localhost/...`). `None` for remote URLs (https, ssh, scp-like `git@host:x`).
+pub fn local_repo_path(url: &str) -> Option<PathBuf> {
+    let url = url.trim();
+    if let Some(rest) = url.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        return rest
+            .starts_with('/')
+            .then(|| PathBuf::from(percent_decode(rest)));
+    }
+    Path::new(url).is_absolute().then(|| PathBuf::from(url))
+}
+
+/// Minimal `%XX` decoding for `file://` URLs (spaces etc.); invalid escapes are kept.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What an existing local Git repository (bare or with a working tree) looks like.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalRepo {
+    pub path: PathBuf,
+    /// Branch `HEAD` points at (`None` when detached). May be unborn in an empty repo.
+    pub head_branch: Option<String>,
+    /// Local branches (`refs/heads/*`), sorted.
+    pub branches: Vec<String>,
+}
+
+impl LocalRepo {
+    pub fn has_branch(&self, b: &str) -> bool {
+        self.branches.iter().any(|x| x == b)
+    }
+
+    /// Default branch for a project imported from this repo: `requested` if it exists (or
+    /// the repo has no branches yet), else the repo's `HEAD` branch, else `fallback` if it
+    /// exists, else the first branch, else `requested` / `fallback`.
+    pub fn pick_default_branch(&self, requested: Option<&str>, fallback: &str) -> String {
+        if let Some(r) = requested
+            && (self.has_branch(r) || self.branches.is_empty())
+        {
+            return r.to_owned();
+        }
+        if let Some(h) = &self.head_branch
+            && (self.has_branch(h) || self.branches.is_empty())
+        {
+            return h.clone();
+        }
+        if self.has_branch(fallback) {
+            return fallback.to_owned();
+        }
+        self.branches
+            .first()
+            .cloned()
+            .unwrap_or_else(|| requested.unwrap_or(fallback).to_owned())
+    }
+}
+
+async fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
+
+/// Validate that `path` exists and is a Git repository; report its `HEAD` + branches.
+pub async fn inspect_local_repo(path: &Path) -> anyhow::Result<LocalRepo> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| anyhow::anyhow!("local repository {} not found: {e}", path.display()))?;
+    if !meta.is_dir() {
+        anyhow::bail!("local repository {} is not a directory", path.display());
+    }
+    // `--absolute-git-dir` also accepts bare repos; a plain dir nested inside another repo
+    // would pass too, so require the repo root (or bare git dir) to be `path` itself.
+    let git_dir = git_in(path, &["rev-parse", "--absolute-git-dir"])
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("{} is not a git repository", path.display()))?;
+    let bare = git_in(path, &["rev-parse", "--is-bare-repository"]).await?;
+    let canon = tokio::fs::canonicalize(path).await?;
+    let root = if bare.as_deref() == Some("true") {
+        Some(PathBuf::from(&git_dir))
+    } else {
+        git_in(path, &["rev-parse", "--show-toplevel"])
+            .await?
+            .map(PathBuf::from)
+    };
+    let root = match root {
+        Some(r) => tokio::fs::canonicalize(&r).await.unwrap_or(r),
+        None => anyhow::bail!("{} is not a git repository", path.display()),
+    };
+    if root != canon {
+        anyhow::bail!(
+            "{} is inside the git repository {}; use the repository root",
+            path.display(),
+            root.display()
+        );
+    }
+    let head_branch = git_in(path, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .await?
+        .filter(|b| !b.is_empty());
+    let branches = git_in(
+        path,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+    )
+    .await?
+    .unwrap_or_default()
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    Ok(LocalRepo {
+        path: path.to_path_buf(),
+        head_branch,
+        branches,
+    })
+}
+
 /// Reject names git wouldn't accept as a branch (also blocks option injection: `-x`).
 pub fn check_branch(branch: &str) -> anyhow::Result<()> {
     let ok = !branch.is_empty()
@@ -729,6 +934,48 @@ mod tests {
     }
 
     #[test]
+    fn local_repo_paths() {
+        assert_eq!(local_repo_path("/a/b"), Some(PathBuf::from("/a/b")));
+        assert_eq!(local_repo_path("file:///a/b"), Some(PathBuf::from("/a/b")));
+        assert_eq!(
+            local_repo_path("file://localhost/a/my%20app"),
+            Some(PathBuf::from("/a/my app"))
+        );
+        for remote in [
+            "https://github.com/a/b.git",
+            "git@github.com:a/b.git",
+            "ssh://git@host/x",
+            "relative/path",
+            "file://relative",
+        ] {
+            assert_eq!(local_repo_path(remote), None, "{remote}");
+        }
+    }
+
+    #[test]
+    fn pick_default_branch() {
+        let repo = |head: Option<&str>, branches: &[&str]| LocalRepo {
+            path: PathBuf::from("/x"),
+            head_branch: head.map(str::to_owned),
+            branches: branches.iter().map(|b| b.to_string()).collect(),
+        };
+        let r = repo(Some("trunk"), &["feature", "trunk"]);
+        assert_eq!(r.pick_default_branch(None, "main"), "trunk");
+        assert_eq!(r.pick_default_branch(Some("feature"), "main"), "feature");
+        assert_eq!(r.pick_default_branch(Some("nope"), "main"), "trunk");
+        let detached = repo(None, &["a", "main"]);
+        assert_eq!(detached.pick_default_branch(None, "main"), "main");
+        assert_eq!(
+            repo(None, &["a", "b"]).pick_default_branch(None, "main"),
+            "a"
+        );
+        let empty = repo(Some("dev"), &[]);
+        assert_eq!(empty.pick_default_branch(None, "main"), "dev");
+        assert_eq!(empty.pick_default_branch(Some("x"), "main"), "x");
+        assert_eq!(repo(None, &[]).pick_default_branch(None, "main"), "main");
+    }
+
+    #[test]
     fn helpers() {
         assert_eq!(
             base64_encode(b"x-access-token:abc"),
@@ -755,6 +1002,34 @@ mod tests {
         assert_eq!(store.behind_ahead(pid, "main").await.unwrap(), (0, 0));
         // Idempotent.
         store.init_bare(pid, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn seeds_initial_commit_when_unborn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = RepoStore::new(tmp.path().join("repos"));
+        let pid = ProjectId::new();
+        store.init_bare(pid, None).await.unwrap();
+        let sha = store
+            .ensure_initial_commit(pid, "trunk")
+            .await
+            .unwrap()
+            .expect("seeded");
+        assert_eq!(
+            store.rev_parse(pid, "HEAD").await.unwrap(),
+            Some(sha.clone())
+        );
+        assert_eq!(
+            store.rev_parse(pid, "trunk").await.unwrap(),
+            Some(sha.clone())
+        );
+        // Idempotent: existing heads are left alone.
+        assert_eq!(
+            store.ensure_initial_commit(pid, "trunk").await.unwrap(),
+            None
+        );
+        assert_eq!(store.rev_parse(pid, "trunk").await.unwrap(), Some(sha));
+        assert!(store.ensure_initial_commit(pid, "-bad").await.is_err());
     }
 
     #[tokio::test]

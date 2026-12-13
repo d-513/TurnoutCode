@@ -390,6 +390,10 @@ pub async fn refresh_origin(
             .repos
             .init_bare(project.id, project.origin_url.as_deref())
             .await?;
+        state
+            .repos
+            .ensure_initial_commit(project.id, &project.default_branch)
+            .await?;
     }
     let updated = state.repos.fetch_origin(project.id).await?;
     for (branch, head) in &updated {
@@ -443,14 +447,13 @@ pub async fn spawn_sync(state: AppState) {
         tracing::info!("GITHUB_TOKEN not set; GitHub API sync disabled (origin fetch still runs)");
     }
     let sync = client.map(GithubSync::new);
-    let period = Duration::from_secs(state.config.github_poll_secs.max(10));
-    let mut tick = tokio::time::interval(period);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The period is re-read every tick so `PATCH /settings` applies without a restart.
     loop {
-        tick.tick().await;
         if let Err(e) = poll_once(&state, sync.as_ref()).await {
             tracing::warn!(error = %e, "GitHub sync tick failed");
         }
+        let period = Duration::from_secs(crate::settings::github_poll_secs(&state).await);
+        tokio::time::sleep(period).await;
     }
 }
 

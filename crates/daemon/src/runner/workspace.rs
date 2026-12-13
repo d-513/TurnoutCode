@@ -1,4 +1,5 @@
-//! Workspaces: sibling `git worktree` at `<code_root>/<repo>-turnout/<branch-slug>` on
+//! Workspaces: sibling `git worktree` at `<code_root>/<repo>-turnout/<branch-slug>` (or
+//! `<worktree_root>/<repo>/<branch-slug>` when a worktree root is configured) on
 //! hosts, plain `git clone` from the `turnout` remote on ephemeral VMs; port slots via
 //! `turnout_protocol::ports`; `.turnout.toml` `setup_cmd`. OWNER: W4.
 
@@ -114,21 +115,54 @@ impl WorkspaceInfo {
     }
 }
 
+/// Filesystem roots for new workspaces. Swappable at runtime (in-app Settings): already
+/// created workspaces keep the path recorded in the local cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceRoots {
+    /// Anchor checkouts: `<code_root>/<repo>`.
+    pub code_root: PathBuf,
+    /// Custom worktree root: `<worktree_root>/<repo>/<slug>`; `None` = sibling
+    /// `<code_root>/<repo>-turnout/<slug>`.
+    pub worktree_root: Option<PathBuf>,
+}
+
 pub struct WorkspaceManager {
-    code_root: PathBuf,
+    roots: std::sync::RwLock<WorkspaceRoots>,
     tier: IsolationTier,
     cache: LocalCache,
     lock: tokio::sync::Mutex<()>,
 }
 
 impl WorkspaceManager {
+    /// `code_root` is made absolute (against the current dir) so it is safe to hand to
+    /// `git -C <dir>`; see [`crate::config::absolutize`].
     pub fn new(code_root: PathBuf, tier: IsolationTier, cache: LocalCache) -> Self {
         Self {
-            code_root,
+            roots: std::sync::RwLock::new(WorkspaceRoots {
+                code_root: abs_from_cwd(&code_root),
+                worktree_root: None,
+            }),
             tier,
             cache,
             lock: Default::default(),
         }
+    }
+
+    /// Current roots (absolute).
+    pub fn roots(&self) -> WorkspaceRoots {
+        self.roots.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Replace the roots used for **new** workspaces (relative paths resolve against cwd).
+    pub fn set_roots(&self, code_root: PathBuf, worktree_root: Option<PathBuf>) {
+        *self.roots.write().unwrap_or_else(|e| e.into_inner()) = WorkspaceRoots {
+            code_root: abs_from_cwd(&code_root),
+            worktree_root: worktree_root.as_deref().map(abs_from_cwd),
+        };
+    }
+
+    fn code_root(&self) -> PathBuf {
+        self.roots().code_root
     }
 
     pub fn kind(&self) -> WorkspaceKind {
@@ -139,17 +173,21 @@ impl WorkspaceManager {
     }
 
     pub fn anchor_path(&self, project: &Project) -> PathBuf {
-        self.code_root.join(repo_dir_name(project))
+        self.code_root().join(repo_dir_name(project))
     }
 
     /// Where the workspace for `(project, branch)` lives.
     pub fn workspace_path(&self, project: &Project, branch: &str) -> PathBuf {
+        let roots = self.roots();
         match self.kind() {
-            WorkspaceKind::Worktree => self
-                .code_root
-                .join(format!("{}-turnout", repo_dir_name(project)))
-                .join(branch_slug(branch)),
-            WorkspaceKind::Clone => self.code_root.join(repo_dir_name(project)),
+            WorkspaceKind::Worktree => match &roots.worktree_root {
+                Some(wt) => wt.join(repo_dir_name(project)).join(branch_slug(branch)),
+                None => roots
+                    .code_root
+                    .join(format!("{}-turnout", repo_dir_name(project)))
+                    .join(branch_slug(branch)),
+            },
+            WorkspaceKind::Clone => roots.code_root.join(repo_dir_name(project)),
         }
     }
 
@@ -199,7 +237,7 @@ impl WorkspaceManager {
             },
         };
 
-        let created = !is_git_checkout(&path).await;
+        let created = !heal_checkout(&path, project.id).await?;
         if created {
             match self.kind() {
                 WorkspaceKind::Worktree => {
@@ -254,7 +292,7 @@ impl WorkspaceManager {
         remote_url: Option<&str>,
     ) -> anyhow::Result<()> {
         let anchor = self.anchor_path(project);
-        if !is_git_checkout(&anchor).await {
+        if !heal_checkout(&anchor, project.id).await? {
             let url = remote_url
                 .or(project.origin_url.as_deref())
                 .ok_or_else(|| anyhow::anyhow!("no remote to clone {} from", project.name))?;
@@ -271,13 +309,29 @@ impl WorkspaceManager {
         }
         // Stale worktree registration (dir deleted by hand)?
         let _ = git(&anchor, &["worktree", "prune"]).await;
+        // The anchor never holds a branch, otherwise `worktree add <path> <branch>` fails
+        // with "'<branch>' is already used by worktree" (e.g. the default branch right
+        // after the initial clone).
+        release_anchor_branch(&anchor).await?;
         let path_s = path.to_string_lossy().into_owned();
         if branch_exists(&anchor, branch).await {
+            fast_forward_local(&anchor, branch).await;
             git(&anchor, &["worktree", "add", &path_s, branch]).await?;
         } else {
-            let start =
-                resolve_start(&anchor, branch, base_branch, &project.default_branch).await?;
-            git(&anchor, &["worktree", "add", "-b", branch, &path_s, &start]).await?;
+            match resolve_start(&anchor, branch, base_branch, &project.default_branch).await {
+                Some(start) => {
+                    git(&anchor, &["worktree", "add", "-b", branch, &path_s, &start]).await?;
+                }
+                // Nothing to branch from (remote repo truly has no commits): new worktree
+                // on an unborn branch. The first commit there creates the branch.
+                None => {
+                    git(
+                        &anchor,
+                        &["worktree", "add", "--orphan", "-b", branch, &path_s],
+                    )
+                    .await?;
+                }
+            }
         }
         Ok(())
     }
@@ -293,7 +347,7 @@ impl WorkspaceManager {
         let url = remote_url
             .or(project.origin_url.as_deref())
             .ok_or_else(|| anyhow::anyhow!("no remote to clone {} from", project.name))?;
-        if !is_git_checkout(path).await {
+        if !heal_checkout(path, project.id).await? {
             if let Some(parent) = path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
@@ -331,10 +385,69 @@ impl WorkspaceManager {
     }
 }
 
-async fn is_git_checkout(path: &Path) -> bool {
-    tokio::fs::try_exists(path.join(".git"))
+fn abs_from_cwd(p: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    crate::config::absolutize(&cwd, p)
+}
+
+/// Project id encoded in a loopback git-proxy URL (`http://127.0.0.1:<port>/git/<id>`).
+fn remote_project_id(url: &str) -> Option<&str> {
+    let (_, rest) = url.trim_end_matches('/').rsplit_once("/git/")?;
+    (!rest.is_empty() && !rest.contains('/')).then_some(rest)
+}
+
+/// `path` is the top level of a working Git checkout (clone or worktree) — not merely a
+/// directory nested inside some *other* repo (e.g. `.dev/code` inside this repo).
+async fn is_checkout_root(path: &Path) -> bool {
+    if !tokio::fs::try_exists(path.join(".git"))
         .await
         .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(top) = git(path, &["rev-parse", "--show-toplevel"]).await else {
+        return false;
+    };
+    match (
+        tokio::fs::canonicalize(&top).await,
+        tokio::fs::canonicalize(path).await,
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Make `path` safe to (re)use as the checkout of `project_id`.
+///
+/// Returns `true` if it already is a valid checkout of this project (reuse it; callers
+/// refresh the `turnout` remote URL, since the git proxy port changes on every daemon
+/// start). Anything else at `path` — a leftover/partial/empty/corrupt dir, a plain file,
+/// or a checkout whose `turnout` remote points at a different project — is deleted so a
+/// fresh clone / worktree can take its place; returns `false`.
+async fn heal_checkout(path: &Path, project_id: ProjectId) -> anyhow::Result<bool> {
+    let meta = match tokio::fs::symlink_metadata(path).await {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let reason = if !meta.is_dir() {
+        "not a directory"
+    } else if !is_checkout_root(path).await {
+        "not a git checkout"
+    } else {
+        let remote = git(path, &["remote", "get-url", TURNOUT_REMOTE]).await.ok();
+        match remote.as_deref().and_then(remote_project_id) {
+            Some(id) if id != project_id.to_string() => "checkout of another project",
+            _ => return Ok(true),
+        }
+    };
+    tracing::warn!(path = %path.display(), reason, "removing stale workspace dir");
+    if meta.is_dir() {
+        tokio::fs::remove_dir_all(path).await?;
+    } else {
+        tokio::fs::remove_file(path).await?;
+    }
+    Ok(false)
 }
 
 async fn clone(url: &str, dest: &Path) -> anyhow::Result<()> {
@@ -363,6 +476,40 @@ pub async fn ensure_remote(repo: &Path, url: &str) -> anyhow::Result<()> {
     }
 }
 
+/// Detach the anchor checkout's `HEAD` so all branches are free for worktrees. On an
+/// unborn anchor (empty remote) `HEAD` is parked on a placeholder unborn branch instead.
+async fn release_anchor_branch(anchor: &Path) -> anyhow::Result<()> {
+    if git(anchor, &["symbolic-ref", "--quiet", "HEAD"])
+        .await
+        .is_err()
+    {
+        return Ok(()); // already detached
+    }
+    if super::git::is_unborn(anchor).await {
+        git(
+            anchor,
+            &["symbolic-ref", "HEAD", "refs/heads/turnout-anchor-unborn"],
+        )
+        .await?;
+    } else {
+        git(anchor, &["checkout", "--quiet", "--detach"]).await?;
+    }
+    Ok(())
+}
+
+/// Move a local branch that is not checked out anywhere up to `turnout/<branch>` when it
+/// is strictly behind (the Hub's copy advanced, e.g. pushed from another machine).
+async fn fast_forward_local(repo: &Path, branch: &str) {
+    let remote = format!("refs/remotes/{TURNOUT_REMOTE}/{branch}");
+    let local = format!("refs/heads/{branch}");
+    if git_ok(repo, &["rev-parse", "--verify", "--quiet", &remote]).await
+        && git_ok(repo, &["merge-base", "--is-ancestor", &local, &remote]).await
+        && let Err(e) = git(repo, &["update-ref", &local, &remote]).await
+    {
+        tracing::warn!(%branch, error = %e, "fast-forwarding local branch failed");
+    }
+}
+
 async fn branch_exists(repo: &Path, branch: &str) -> bool {
     git_ok(
         repo,
@@ -377,13 +524,14 @@ async fn branch_exists(repo: &Path, branch: &str) -> bool {
 }
 
 /// Start point for a new branch: `turnout/<branch>` if the Hub has it, else the base
-/// branch from `turnout/`, local, or `origin/`, else `HEAD`.
+/// branch from `turnout/`, local, or `origin/`, else `HEAD`. `None` if the repo has no
+/// commit to start from at all (unborn `HEAD`, empty remote).
 async fn resolve_start(
     repo: &Path,
     branch: &str,
     base: Option<&str>,
     default_branch: &str,
-) -> anyhow::Result<String> {
+) -> Option<String> {
     let base = base.unwrap_or(default_branch);
     let candidates = [
         format!("refs/remotes/{TURNOUT_REMOTE}/{branch}"),
@@ -403,10 +551,12 @@ async fn resolve_start(
         )
         .await
         {
-            return Ok(c);
+            return Some(c);
         }
     }
-    git(repo, &["rev-parse", "HEAD"]).await
+    git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .await
+        .ok()
 }
 
 async fn checkout_branch(
@@ -415,7 +565,8 @@ async fn checkout_branch(
     base: Option<&str>,
     default_branch: &str,
 ) -> anyhow::Result<()> {
-    let current = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+    // `symbolic-ref` (unlike `rev-parse --abbrev-ref`) also works on an unborn HEAD.
+    let current = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .await
         .unwrap_or_default();
     if current == branch {
@@ -424,8 +575,19 @@ async fn checkout_branch(
     if branch_exists(repo, branch).await {
         git(repo, &["checkout", branch]).await?;
     } else {
-        let start = resolve_start(repo, branch, base, default_branch).await?;
-        git(repo, &["checkout", "-b", branch, &start]).await?;
+        match resolve_start(repo, branch, base, default_branch).await {
+            Some(start) => {
+                git(repo, &["checkout", "-b", branch, &start]).await?;
+            }
+            // Empty repo: switch the unborn HEAD to the new branch name.
+            None => {
+                git(
+                    repo,
+                    &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+                )
+                .await?;
+            }
+        }
     }
     Ok(())
 }
@@ -557,7 +719,7 @@ pub(crate) mod tests {
             ws.path,
             code_root.join("demo-turnout").join(branch_slug("feat/x"))
         );
-        // Anchor stays on its own branch, worktree is on the new branch.
+        // Anchor is detached (holds no branch), worktree is on the new branch.
         assert_eq!(
             git(
                 &code_root.join("demo"),
@@ -565,7 +727,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap(),
-            "main"
+            "HEAD"
         );
         assert_eq!(
             git(&ws.path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -601,6 +763,294 @@ pub(crate) mod tests {
         mgr.remove(&p, "feat/y").await.unwrap();
         assert!(!ws2.path.exists());
         assert!(mgr.get(p.id, "feat/y").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn custom_worktree_root_places_worktrees_under_repo_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let code_root = tmp.path().join("code");
+        let wt_root = tmp.path().join("trees");
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr = WorkspaceManager::new(code_root.clone(), IsolationTier::Host, cache);
+        let p = project("demo", &origin);
+        assert_eq!(
+            mgr.workspace_path(&p, "feat/x"),
+            code_root.join("demo-turnout").join(branch_slug("feat/x"))
+        );
+
+        mgr.set_roots(code_root.clone(), Some(wt_root.clone()));
+        let ws = mgr
+            .ensure(&p, "feat/x", None, None, None, None)
+            .await
+            .unwrap();
+        assert!(ws.created);
+        assert_eq!(ws.path, wt_root.join("demo").join(branch_slug("feat/x")));
+        assert!(ws.path.join(".git").exists());
+        // Anchor still lives under code_root.
+        assert!(code_root.join("demo").join(".git").is_dir());
+        assert!(!code_root.join("demo-turnout").exists());
+        assert_eq!(
+            git(&ws.path, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .await
+                .unwrap(),
+            "feat/x"
+        );
+        mgr.remove(&p, "feat/x").await.unwrap();
+        assert!(!ws.path.exists());
+
+        // Back to the default sibling layout.
+        mgr.set_roots(code_root.clone(), None);
+        assert_eq!(mgr.roots().worktree_root, None);
+        assert_eq!(
+            mgr.workspace_path(&p, "main"),
+            code_root.join("demo-turnout").join(branch_slug("main"))
+        );
+    }
+
+    /// `abs` expressed relative to the current dir (via `..`), without `set_current_dir`.
+    fn relative_to_cwd(abs: &Path) -> PathBuf {
+        let cwd = std::env::current_dir().unwrap();
+        let mut rel = PathBuf::new();
+        for _ in cwd.components().skip(1) {
+            rel.push("..");
+        }
+        rel.join(abs.strip_prefix("/").unwrap())
+    }
+
+    #[test]
+    fn remote_project_ids() {
+        assert_eq!(
+            remote_project_id("http://127.0.0.1:50525/git/abc"),
+            Some("abc")
+        );
+        assert_eq!(
+            remote_project_id("http://127.0.0.1:1/git/abc/"),
+            Some("abc")
+        );
+        assert_eq!(remote_project_id("/tmp/origin"), None);
+        assert_eq!(remote_project_id("https://github.com/o/r.git"), None);
+    }
+
+    #[tokio::test]
+    async fn relative_code_root_never_double_nests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let abs_root = tmp.path().join("code");
+        let rel_root = relative_to_cwd(&abs_root);
+        assert!(rel_root.is_relative());
+        let url = origin.display().to_string();
+        for tier in [IsolationTier::Sandboxed, IsolationTier::Host] {
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(rel_root.clone(), tier, cache);
+            assert!(mgr.code_root().is_absolute());
+            let p = project("demo", &origin);
+            let ws = mgr
+                .ensure(&p, "feat/r", None, None, Some(&url), None)
+                .await
+                .unwrap();
+            assert!(ws.path.is_absolute() && ws.path.starts_with(&abs_root));
+            assert!(ws.path.join(".git").exists());
+            let _ = tokio::fs::remove_dir_all(&abs_root).await;
+        }
+        // Nothing was created under `<code_root>/<relative code_root>`.
+        let mut rd = tokio::fs::read_dir(tmp.path()).await.unwrap();
+        while let Some(e) = rd.next_entry().await.unwrap() {
+            assert_eq!(e.file_name(), "origin", "unexpected {:?}", e.path());
+        }
+    }
+
+    #[tokio::test]
+    async fn recovers_from_non_git_dir_at_checkout_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        // code_root nested inside an unrelated repo (like `.dev/code` inside TurnoutCode):
+        // `git rev-parse` succeeds in the stale dir, but it's not a checkout root.
+        let outer = tmp.path().join("outer");
+        init_repo(&outer).await;
+        let url = origin.display().to_string();
+        for tier in [IsolationTier::Sandboxed, IsolationTier::Host] {
+            let code_root = outer.join("code");
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
+            let p = project("demo", &origin);
+            // Leftover junk at the clone/anchor path and the worktree path.
+            for dir in [mgr.anchor_path(&p), mgr.workspace_path(&p, "feat/j")] {
+                tokio::fs::create_dir_all(dir.join("sub")).await.unwrap();
+                tokio::fs::write(dir.join("junk.txt"), "x").await.unwrap();
+            }
+            let ws = mgr
+                .ensure(&p, "feat/j", None, None, Some(&url), None)
+                .await
+                .unwrap();
+            assert!(ws.created);
+            assert!(!ws.path.join("junk.txt").exists());
+            assert!(ws.path.join("README.md").exists());
+            assert_eq!(
+                git(&ws.path, &["rev-parse", "--abbrev-ref", "HEAD"])
+                    .await
+                    .unwrap(),
+                "feat/j"
+            );
+            tokio::fs::remove_dir_all(&code_root).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reuses_checkout_when_proxy_url_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let url1 = origin.display().to_string();
+        let url2 = format!("file://{}", origin.display());
+        for tier in [IsolationTier::Sandboxed, IsolationTier::Host] {
+            let code_root = tmp.path().join("code");
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
+            let p = project("demo", &origin);
+            let ws = mgr
+                .ensure(&p, "feat/u", None, None, Some(&url1), None)
+                .await
+                .unwrap();
+            assert!(ws.created);
+            tokio::fs::write(ws.path.join("dirty.txt"), "keep me")
+                .await
+                .unwrap();
+            // Daemon restart: new proxy port -> new URL; the cache forgot the workspace.
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
+            let again = mgr
+                .ensure(&p, "feat/u", None, None, Some(&url2), None)
+                .await
+                .unwrap();
+            assert!(!again.created, "{tier:?}");
+            assert_eq!(again.path, ws.path);
+            assert!(again.path.join("dirty.txt").exists());
+            let anchor = mgr.anchor_path(&p);
+            assert_eq!(
+                git(&anchor, &["remote", "get-url", TURNOUT_REMOTE])
+                    .await
+                    .unwrap(),
+                url2
+            );
+            tokio::fs::remove_dir_all(&code_root).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reclones_checkout_of_another_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let url = origin.display().to_string();
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr = WorkspaceManager::new(tmp.path().join("code"), IsolationTier::Sandboxed, cache);
+        let p = project("demo", &origin);
+        let ws = mgr
+            .ensure(&p, "main", None, None, Some(&url), None)
+            .await
+            .unwrap();
+        tokio::fs::write(ws.path.join("foreign.txt"), "x")
+            .await
+            .unwrap();
+        let other = format!("http://127.0.0.1:9/git/{}", ProjectId::new());
+        git(&ws.path, &["remote", "set-url", TURNOUT_REMOTE, &other])
+            .await
+            .unwrap();
+        let again = mgr
+            .ensure(&p, "main", None, None, Some(&url), None)
+            .await
+            .unwrap();
+        assert!(again.created);
+        assert!(!again.path.join("foreign.txt").exists());
+        assert_eq!(
+            git(&again.path, &["remote", "get-url", TURNOUT_REMOTE])
+                .await
+                .unwrap(),
+            url
+        );
+    }
+
+    #[tokio::test]
+    async fn default_branch_gets_its_own_worktree() {
+        // Regression: the anchor clone used to keep `main` checked out, so
+        // `git worktree add <path> main` failed with "'main' is already used by worktree".
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let mgr = WorkspaceManager::new(
+            tmp.path().join("code"),
+            IsolationTier::Host,
+            LocalCache::in_memory().await.unwrap(),
+        );
+        let p = project("demo", &origin);
+        let main = mgr
+            .ensure(&p, "main", None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            git(&main.path, &["branch", "--show-current"])
+                .await
+                .unwrap(),
+            "main"
+        );
+        let feat = mgr
+            .ensure(&p, "feat/a", Some("main"), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            git(&feat.path, &["branch", "--show-current"])
+                .await
+                .unwrap(),
+            "feat/a"
+        );
+    }
+
+    #[tokio::test]
+    async fn unborn_remote_never_crashes() {
+        // A remote with no commits at all: worktrees / clones start on an unborn branch.
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("empty.git");
+        git(
+            tmp.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                origin.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        let p = project("empty", &origin);
+        for tier in [IsolationTier::Host, IsolationTier::Sandboxed] {
+            let mgr = WorkspaceManager::new(
+                tmp.path().join(format!("code-{}", tier.as_str())),
+                tier,
+                LocalCache::in_memory().await.unwrap(),
+            );
+            for branch in ["main", "feat/b"] {
+                let ws = mgr
+                    .ensure(&p, branch, Some("main"), None, None, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("{tier:?} {branch}: {e:#}"));
+                assert_eq!(
+                    git(&ws.path, &["symbolic-ref", "--short", "HEAD"])
+                        .await
+                        .unwrap(),
+                    branch
+                );
+                assert_eq!(super::super::git::head_commit(&ws.path).await.unwrap(), "");
+                if tier == IsolationTier::Sandboxed {
+                    break; // one clone per project: second branch would switch it
+                }
+            }
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,89 @@
+// Desktop (Tauri v2) IPC bridge. Shared contract with UI Team 2 — the command names and types
+// mirror the Rust structs/commands in `crates/desktop`. Zero npm deps: we call Tauri's injected
+// `window.__TAURI_INTERNALS__.invoke` directly. In a plain browser `isTauri()` is false and the
+// calls reject with a clear error.
+
+/** Fields explicitly saved in `~/.turnout/settings.json` (absent = default / env). */
+export type LocalSettingsSaved = Partial<{
+  node_name: string;
+  code_root: string;
+  worktree_root: string;
+  hub_url: string;
+  cas_debounce_ms: number;
+}>;
+
+/** Effective local node (daemon) settings plus where they are stored. */
+export type LocalSettings = {
+  node_name: string;
+  code_root: string;
+  /** `null` = default: sibling `<code_root>/<repo>-turnout/` per repository. */
+  worktree_root: string | null;
+  /** Human-readable preview of where a branch worktree lands, e.g. `<code_root>/<repo>-turnout/<branch>`. */
+  worktree_pattern: string;
+  hub_url: string | null;
+  cas_debounce_ms: number;
+  home_dir: string;
+  settings_path: string;
+  saved: LocalSettingsSaved;
+  /** True when saved values differ from what the running daemon was started with. */
+  restart_required: boolean;
+};
+
+/**
+ * Patch for `update_local_settings`. Omitted fields are unchanged; an empty string (or `0` for
+ * `cas_debounce_ms`) clears the override back to env / default. Paths accept `~` and must be absolute.
+ */
+export type LocalSettingsPatch = LocalSettingsSaved;
+
+export type LocalDirInfo = {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+  is_git_repo: boolean;
+  is_repo_root: boolean;
+  repo_root: string | null;
+  name: string;
+  current_branch: string | null;
+  default_branch: string | null;
+  origin_url: string | null;
+};
+
+type TauriInternals = { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+
+function internals(): TauriInternals | undefined {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return undefined;
+  return (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+}
+
+/** True when running inside the Turnout desktop app (Tauri webview). */
+export function isTauri(): boolean {
+  return typeof internals()?.invoke === "function";
+}
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const t = internals();
+  if (!t || typeof t.invoke !== "function") {
+    return Promise.reject(new Error(`"${cmd}" is only available in the Turnout desktop app`));
+  }
+  // Tauri rejects with a plain string on command errors — normalise to Error.
+  return t.invoke<T>(cmd, args).catch((e: unknown) => {
+    throw e instanceof Error ? e : new Error(typeof e === "string" ? e : JSON.stringify(e));
+  });
+}
+
+export function getLocalSettings(): Promise<LocalSettings> {
+  return invoke<LocalSettings>("get_local_settings");
+}
+
+export function updateLocalSettings(patch: LocalSettingsPatch): Promise<LocalSettings> {
+  return invoke<LocalSettings>("update_local_settings", { patch });
+}
+
+export function inspectLocalDir(path: string): Promise<LocalDirInfo> {
+  return invoke<LocalDirInfo>("inspect_local_dir", { path });
+}
+
+/** Native folder picker; resolves `null` when cancelled. */
+export function pickFolder(title?: string): Promise<string | null> {
+  return invoke<string | null>("pick_folder", { title: title ?? null });
+}

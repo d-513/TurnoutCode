@@ -86,6 +86,10 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::BlockDetail>()
         .register_mut::<api::ProvisionRequest>()
         .register_mut::<api::ProjectSyncResponse>()
+        .register_mut::<api::HarnessProfileSecretInput>()
+        .register_mut::<api::UpsertHarnessProfileRequest>()
+        .register_mut::<api::HubSettings>()
+        .register_mut::<api::UpdateHubSettingsRequest>()
         .register_mut::<api::Page<model::Block>>();
     // events
     t.register_mut::<events::ServerEvent>();

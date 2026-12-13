@@ -36,6 +36,9 @@
 //! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
 //! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
+//! | DELETE | `/harness-profiles/{profile_id}`       | –                    | `HarnessProfileMeta` (deleted; bindings cascade) |
+//! | GET    | `/settings`                            | –                    | `HubSettings`           |
+//! | PATCH  | `/settings`                            | `UpdateHubSettingsRequest` | `HubSettings`     |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //!
 //! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
@@ -82,6 +85,10 @@ pub mod routes {
     pub const NODE_PROVISION: &str = "/nodes/{node_id}/provision";
     pub const NODE_DESTROY: &str = "/nodes/{node_id}/destroy";
     pub const HARNESS_PROFILES: &str = "/harness-profiles";
+    /// `DELETE`: remove one harness profile (its harness bindings cascade).
+    pub const HARNESS_PROFILE: &str = "/harness-profiles/{profile_id}";
+    /// `GET` / `PATCH`: global Hub settings ([`super::HubSettings`]).
+    pub const SETTINGS: &str = "/settings";
     pub const WS: &str = "/ws";
 }
 
@@ -312,14 +319,60 @@ pub struct ProjectSyncResponse {
 }
 
 /// `POST /harness-profiles`: create or replace (by `name`) an encrypted harness profile and
-/// optionally bind it as the default for some harnesses. Not exported to TypeScript (the
-/// secret body is not a specta type; the UI never handles decrypted profiles).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// optionally bind it as the default for some harnesses. Exported to TypeScript so the
+/// Settings UI can create/replace profiles (write-only: secrets are never returned).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct UpsertHarnessProfileRequest {
     pub name: String,
+    #[specta(type = HarnessProfileSecretInput)]
     pub secret: HarnessProfileSecret,
     #[serde(default)]
     pub bind_harnesses: Vec<HarnessKind>,
+}
+
+/// TypeScript shape of [`HarnessProfileSecret`] (the model type is serde-only because of
+/// its `serde_json::Value` field). Only used for specta export; keep fields in sync.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct HarnessProfileSecretInput {
+    /// Env vars to inject (API keys, OAuth tokens), e.g. `ANTHROPIC_API_KEY`.
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Files to materialize relative to the tmpfs config dir (e.g. `.claude/.credentials.json`).
+    pub files: std::collections::BTreeMap<String, String>,
+    /// Structured MCP server JSON (`{"mcpServers": {...}}`).
+    #[specta(type = specta_typescript::Unknown)]
+    pub mcp_servers: serde_json::Value,
+    pub global_instructions: Option<String>,
+}
+
+/// `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
+/// `github_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
+/// the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct HubSettings {
+    pub hub_data_dir: String,
+    /// Web preview host suffix: `<branch>.<project>.<preview_domain>`.
+    pub preview_domain: String,
+    /// GitHub/origin sync period (seconds, min 10).
+    #[specta(type = specta_typescript::Number)]
+    pub github_poll_secs: u64,
+    /// Whether a `GITHUB_TOKEN` is configured (the token itself is never exposed).
+    pub github_configured: bool,
+    /// Default branch for new projects without an explicit / detectable one.
+    pub default_branch: String,
+    /// Hub iroh `EndpointId`.
+    pub endpoint_id: String,
+}
+
+/// `PATCH /settings`: `None` fields are left unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UpdateHubSettingsRequest {
+    #[serde(default)]
+    pub preview_domain: Option<String>,
+    #[serde(default)]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub github_poll_secs: Option<u64>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
 }
 
 /// Convenience: event list response alias.

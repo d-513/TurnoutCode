@@ -18,7 +18,7 @@ use std::path::Path;
 use std::str::FromStr;
 use turnout_protocol::{
     ids::{BlockId, NodeId, OpId, ProjectId},
-    model::{SessionEvent, WorkspaceKind},
+    model::{Block, SessionEvent, WorkspaceKind},
     now_ms,
     rpc::DaemonEvent,
 };
@@ -372,6 +372,45 @@ impl LocalCache {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- blocks
+
+    /// Remember a block this node ran (survives daemon restarts: PTY / follow-ups for a
+    /// block whose in-memory runner state is gone resolve its workspace through this).
+    pub async fn cache_block(&self, b: &Block) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO cached_blocks (id, project_id, branch, status, body_json, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, \
+               branch = excluded.branch, status = excluded.status, \
+               body_json = excluded.body_json, updated_at = excluded.updated_at",
+        )
+        .bind(b.id.to_string())
+        .bind(b.project_id.to_string())
+        .bind(&b.branch)
+        .bind(b.status.as_str())
+        .bind(serde_json::to_string(b)?)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// `(project_id, branch)` of a cached block.
+    pub async fn cached_block_location(
+        &self,
+        block_id: BlockId,
+    ) -> anyhow::Result<Option<(ProjectId, String)>> {
+        let row = sqlx::query("SELECT project_id, branch FROM cached_blocks WHERE id = ?")
+            .bind(block_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| {
+            let p: String = r.get(0);
+            anyhow::Ok((p.parse()?, r.get::<String, _>(1)))
+        })
+        .transpose()
     }
 
     // ---------------------------------------------------------------- workspaces

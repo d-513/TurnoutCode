@@ -1,17 +1,32 @@
-// Nodes & infrastructure: parent/child machine tree, capabilities, providers, running blocks.
-// OWNER: W5.
-import { useEffect, useMemo, useState } from "react";
-import type { Block, Node } from "../../bindings";
+// Nodes infrastructure: host → child VM tree, capabilities, providers, active sessions and
+// lifecycle actions (provision, drain, destroy). OWNER: W5 (Team C).
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { Block, HarnessKind, Node } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { handleServerEvent, loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
-import { harnessLabel, NODE_TONE, relativeTime, shortId } from "../../lib/format";
+import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
+import { harnessLabel, KIND_LABEL, NODE_TONE, relativeTime, shortId } from "../../lib/format";
 import { href } from "../../lib/router";
 import { PageHeader } from "../../components/Layout";
-import { Badge, Button, cx, Dot, Empty, ErrorLine, Modal, Spinner } from "../../components/ui";
-import { StatusBadge } from "../../components/status";
-import { IconKey, IconPlus, IconRefresh } from "../../components/icons";
-import { activeBlocksByNode, buildNodeTree, type NodeTreeEntry } from "./nodeTree";
-import { JoinTokenModal, ProvisionModal } from "./NodeModals";
+import { Badge, Button, cx, Dot, EmptyState, ErrorLine, IconButton, Modal, Skeleton } from "../../components/ui";
+import { NodeStatusBadge, StatusDot } from "../../components/status";
+import { IconChevron, IconCpu, IconMonitor, IconPause, IconPlus, IconRefresh, IconServer, IconTrash } from "../../components/icons";
+import { activeSessionsByNode, buildNodeTree, descendantCount, type NodeTreeEntry } from "./nodeTree";
+import { JoinTokenModal, PROVIDER_LABEL, ProvisionModal } from "./NodeModals";
+
+/** Harness → the CLI binary people know it by. */
+const AGENT_CLI: Record<HarnessKind, string> = {
+  claude_code: "claude",
+  codex: "codex",
+  gemini: "gemini",
+  ollama: "ollama",
+  llama_cpp: "llama.cpp",
+  lm_studio: "lms",
+};
+
+type Actions = {
+  onProvision: (n: Node) => void;
+  onDestroy: (n: Node) => void;
+};
 
 export function NodesView() {
   const nodes = useApp((s) => s.nodes);
@@ -28,7 +43,7 @@ export function NodesView() {
     loadNodes()
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-    // Running blocks are derived from branch graphs (lease holders).
+    // Active sessions are derived from branch graphs (lease holders).
     loadProjects()
       .then((ps) => ps.forEach((p) => void loadGraph(p.id).catch(() => {})))
       .catch(() => {});
@@ -36,8 +51,15 @@ export function NodesView() {
   useEffect(refresh, []);
 
   const tree = useMemo(() => buildNodeTree(nodes ?? []), [nodes]);
-  const active = useMemo(() => activeBlocksByNode(Object.values(graphs)), [graphs]);
+  const active = useMemo(() => activeSessionsByNode(Object.values(graphs)), [graphs]);
   const online = nodes?.filter((n) => n.status === "online").length ?? 0;
+  const actions: Actions = { onProvision: setProvisionOn, onDestroy: setDestroying };
+
+  const addNode = (
+    <Button variant="primary" icon={<IconPlus size={14} />} onClick={() => setJoining(true)}>
+      Add node
+    </Button>
+  );
 
   return (
     <>
@@ -46,36 +68,36 @@ export function NodesView() {
         subtitle={nodes ? `${online} of ${nodes.length} online` : undefined}
         actions={
           <>
-            <Button size="sm" variant="ghost" aria-label="Refresh" onClick={refresh} busy={busy}>
-              {busy ? null : <IconRefresh size={14} />}
-            </Button>
-            <Button variant="primary" onClick={() => setJoining(true)}>
-              <IconKey size={14} /> Add node
-            </Button>
+            <IconButton label="Refresh" size="md" onClick={refresh} disabled={busy}>
+              <IconRefresh size={15} className={busy ? "animate-spin" : undefined} />
+            </IconButton>
+            {addNode}
           </>
         }
       />
-      <div className="p-4 md:p-6">
+      <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-7">
         <ErrorLine error={error} />
         {nodes === null && !error ? (
-          <div className="flex items-center gap-2 text-muted">
-            <Spinner /> Loading nodes…
+          <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading nodes">
+            <Skeleton className="h-28 rounded-xl" />
+            <Skeleton className="ml-8 h-20 rounded-xl" />
           </div>
         ) : nodes?.length === 0 ? (
-          <Empty
-            title="No nodes yet"
-            action={
-              <Button variant="primary" onClick={() => setJoining(true)}>
-                <IconKey size={14} /> Generate join token
-              </Button>
+          <EmptyState
+            icon={<IconServer size={18} />}
+            title="No nodes connected"
+            description={
+              <>
+                Nodes run <code className="rounded bg-white/[0.06] px-1 py-px font-mono text-2xs text-fg">turnoutd</code> and dial out to this
+                Hub. Add your laptop, a build server or a hypervisor host that can spin up sandboxed VMs.
+              </>
             }
-          >
-            Nodes run <code className="font-mono">turnoutd</code> and dial out to this Hub. Add your laptop, a server or a hypervisor host.
-          </Empty>
+            action={addNode}
+          />
         ) : (
-          <ul className="flex flex-col gap-3">
+          <ul className="flex flex-col gap-4" aria-label="Nodes">
             {tree.map((t) => (
-              <NodeBranch key={t.node.id} entry={t} depth={0} active={active} onProvision={setProvisionOn} onDestroy={setDestroying} />
+              <NodeBranch key={t.node.id} entry={t} active={active} actions={actions} />
             ))}
           </ul>
         )}
@@ -88,26 +110,27 @@ export function NodesView() {
   );
 }
 
-function NodeBranch({
-  entry,
-  depth,
-  active,
-  onProvision,
-  onDestroy,
-}: {
-  entry: NodeTreeEntry;
-  depth: number;
-  active: Map<string, Block[]>;
-  onProvision: (n: Node) => void;
-  onDestroy: (n: Node) => void;
-}) {
+// --- tree ---------------------------------------------------------------------------------
+
+/** Vertical offset from a child's top edge to the middle of its card header (elbow height). */
+const ELBOW = "h-[34px]";
+
+function NodeBranch({ entry, active, actions, last }: { entry: NodeTreeEntry; active: Map<string, Block[]>; actions: Actions; last?: boolean }) {
+  const nested = last !== undefined;
   return (
-    <li>
-      <NodeCard node={entry.node} blocks={active.get(entry.node.id) ?? []} onProvision={onProvision} onDestroy={onDestroy} />
+    <li className={cx("relative", nested && "pt-2 pl-6")}>
+      {nested ? (
+        <>
+          {/* Hairline connectors: a rounded elbow into this card, plus a straight rail to later siblings. */}
+          <span aria-hidden className={cx("absolute top-0 left-0 w-4 rounded-bl-md border-b border-l border-line-strong", ELBOW)} />
+          {!last ? <span aria-hidden className="absolute top-0 bottom-0 left-0 border-l border-line-strong" /> : null}
+        </>
+      ) : null}
+      <NodeCard node={entry.node} sessions={active.get(entry.node.id) ?? []} childCount={descendantCount(entry)} actions={actions} />
       {entry.children.length ? (
-        <ul className={cx("mt-2 flex flex-col gap-2 border-l border-line pl-3 md:pl-5", depth === 0 ? "ml-3 md:ml-5" : "ml-2")}>
-          {entry.children.map((c) => (
-            <NodeBranch key={c.node.id} entry={c} depth={depth + 1} active={active} onProvision={onProvision} onDestroy={onDestroy} />
+        <ul className="ml-[29px]" aria-label={`Nodes on ${entry.node.name}`}>
+          {entry.children.map((c, i) => (
+            <NodeBranch key={c.node.id} entry={c} active={active} actions={actions} last={i === entry.children.length - 1} />
           ))}
         </ul>
       ) : null}
@@ -115,95 +138,205 @@ function NodeBranch({
   );
 }
 
-function NodeCard({
-  node,
-  blocks,
-  onProvision,
-  onDestroy,
-}: {
-  node: Node;
-  blocks: Block[];
-  onProvision: (n: Node) => void;
-  onDestroy: (n: Node) => void;
-}) {
+// --- card ---------------------------------------------------------------------------------
+
+function NodeCard({ node, sessions, childCount, actions }: { node: Node; sessions: Block[]; childCount: number; actions: Actions }) {
   const r = node.capabilities.runner;
   const providers = node.capabilities.providers;
-  const tone = NODE_TONE[node.status];
+  const tone = node.status === "offline" ? "err" : NODE_TONE[node.status];
+  const sandboxed = node.isolation_tier === "sandboxed";
+  const live = node.status === "online" || node.status === "draining";
+  const dim = node.status === "offline" || node.status === "destroying";
+  const canProvision = providers.length > 0 && node.status === "online";
+  const canDestroy = sandboxed && node.status !== "destroying";
+  const Glyph = sandboxed ? IconCpu : IconServer;
+
   return (
-    <article className={cx("rounded-lg border bg-surface", node.status === "online" ? "border-line" : "border-line/60 opacity-80")} data-testid="node-card">
-      <header className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <Dot tone={tone} pulse={node.status === "provisioning"} label={node.status} />
-        <h2 className="text-sm font-semibold">{node.name}</h2>
-        <Badge tone={node.isolation_tier === "sandboxed" ? "merge" : "muted"}>{node.isolation_tier}</Badge>
-        <Badge tone={tone}>{node.status}</Badge>
-        {node.provider_instance ? <Badge title="Provider instance">{node.provider_instance}</Badge> : null}
-        <span className="ml-auto text-[11px] text-muted">
-          {node.status === "online" || node.status === "draining" ? "seen " : "last seen "}
-          {relativeTime(node.last_seen_at)}
+    <article
+      data-testid="node-card"
+      aria-label={node.name}
+      className={cx(
+        "overflow-hidden rounded-xl border bg-surface shadow-card transition-colors duration-150",
+        dim ? "border-line-soft bg-surface/60" : "border-line hover:border-line-strong",
+      )}
+    >
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+        <span className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-raised text-muted ring-1 ring-inset ring-line">
+          <Glyph size={15} />
+          {/* Healthy is the default: no dot. Only anomalies (offline, draining, provisioning…) mark the glyph. */}
+          {node.status !== "online" ? (
+            <Dot tone={tone} pulse={node.status === "provisioning"} className="absolute -right-0.5 -bottom-0.5 size-2 ring-2 ring-surface" />
+          ) : null}
         </span>
-      </header>
-      <dl className="grid gap-x-6 gap-y-2 border-t border-line px-4 py-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-        <div>
-          <dt className="text-[11px] text-faint">Runner</dt>
-          <dd>{r ? `${r.os}/${r.arch}${r.git_version ? ` · git ${r.git_version}` : ""}` : <span className="text-muted">disabled</span>}</dd>
-        </div>
-        <div>
-          <dt className="text-[11px] text-faint">Agents</dt>
-          <dd className="flex flex-wrap gap-1">
-            {r?.harnesses.length ? r.harnesses.map((h) => <Badge key={h}>{harnessLabel(h)}</Badge>) : <span className="text-muted">none</span>}
-            {r?.gui ? <Badge tone="info">GUI</Badge> : null}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-[11px] text-faint">Providers</dt>
-          <dd className="flex flex-wrap gap-1">
-            {providers.length ? (
-              providers.map((p) => (
-                <Badge key={p.kind} tone="accent" title={p.detail ?? undefined}>
-                  {p.kind}
-                </Badge>
-              ))
+
+        <div className={cx("min-w-0 flex-1", dim && "opacity-70")}>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 className="truncate text-sm font-semibold text-fg">{node.name}</h2>
+            <Badge size="xs" tone={sandboxed ? "merge" : "muted"} title={sandboxed ? "Sandboxed child VM" : "Host node"}>
+              {sandboxed ? "Sandboxed" : "Host"}
+            </Badge>
+            {node.provider_instance ? (
+              <span className="truncate font-mono text-2xs text-faint" title="Provider instance">
+                {node.provider_instance}
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-2xs text-faint tabular-nums">
+            {r ? (
+              <>
+                <span className="text-muted">{r.os}</span>
+                <span aria-hidden>·</span>
+                <span className="text-muted">{r.arch}</span>
+                {r.git_version ? (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span>git {r.git_version}</span>
+                  </>
+                ) : null}
+              </>
             ) : (
-              <span className="text-muted">none</span>
+              <span title="Started with --no-runner: provider only, never runs sessions">No runner</span>
             )}
-          </dd>
+            {childCount ? (
+              <>
+                <span aria-hidden>·</span>
+                <span>
+                  {childCount} VM{childCount === 1 ? "" : "s"}
+                </span>
+              </>
+            ) : null}
+          </p>
         </div>
-        <div>
-          <dt className="text-[11px] text-faint">Endpoint</dt>
-          <dd className="truncate font-mono text-muted" title={node.endpoint_id ?? undefined}>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden text-2xs text-faint sm:inline" title={new Date(node.last_seen_at).toLocaleString()}>
+            {live ? "Seen" : "Last seen"} {relativeTime(node.last_seen_at)}
+          </span>
+          <NodeStatusBadge status={node.status} />
+        </div>
+      </header>
+
+      {/* Capabilities */}
+      <dl className={cx("grid gap-x-6 gap-y-3 border-t border-line px-4 py-3 text-xs sm:grid-cols-[1.4fr_1fr_1fr]", dim && "opacity-70")}>
+        <Spec label="Agents">
+          {r?.harnesses.length ? (
+            r.harnesses.map((h) => (
+              <Pill key={h} title={harnessLabel(h)}>
+                {AGENT_CLI[h] ?? h}
+              </Pill>
+            ))
+          ) : (
+            <span className="text-faint">None detected</span>
+          )}
+          {r?.gui ? (
+            <Badge size="xs" tone="info" title="Headless GUI stack (VNC) available">
+              <IconMonitor size={10} />
+              GUI
+            </Badge>
+          ) : null}
+        </Spec>
+        <Spec label="Compute providers">
+          {providers.length ? (
+            providers.map((p) => (
+              <Badge key={p.kind} size="xs" tone="accent" title={p.detail ? `${PROVIDER_LABEL[p.kind]} · ${p.detail}` : PROVIDER_LABEL[p.kind]}>
+                <span className="font-mono">{p.kind}</span>
+              </Badge>
+            ))
+          ) : (
+            <span className="text-faint">None</span>
+          )}
+        </Spec>
+        <Spec label="Endpoint">
+          <span className="truncate font-mono text-2xs text-muted" title={node.endpoint_id ?? undefined}>
             {node.endpoint_id ? shortId(node.endpoint_id, 16) : "—"}
-          </dd>
-        </div>
+          </span>
+        </Spec>
       </dl>
-      {blocks.length ? (
-        <ul className="border-t border-line px-4 py-2">
-          {blocks.map((b) => (
-            <li key={b.id}>
-              <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="flex items-center gap-2 py-1 text-xs hover:text-accent">
-                <span className="w-9 shrink-0 font-mono text-[10px] uppercase text-muted">{b.kind}</span>
-                <span className="min-w-0 flex-1 truncate">{b.title}</span>
-                <span className="hidden font-mono text-[10px] text-faint sm:inline">{b.branch}</span>
-                <StatusBadge status={b.status} />
-              </a>
-            </li>
-          ))}
-        </ul>
+
+      {/* Active sessions */}
+      {sessions.length ? (
+        <div className="border-t border-line py-1">
+          <p className="px-4 pt-1.5 pb-0.5 text-2xs font-medium text-faint">
+            Active sessions <span className="tabular-nums">{sessions.length}</span>
+          </p>
+          <ul>
+            {sessions.map((b) => (
+              <li key={b.id}>
+                <a
+                  href={href({ name: "block", blockId: b.id, tab: "session" })}
+                  className="group/s flex h-8 items-center gap-2.5 px-4 text-xs transition-colors hover:bg-white/[0.025]"
+                >
+                  <StatusDot status={b.status} />
+                  <span className="w-11 shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span>
+                  <span className="min-w-0 flex-1 truncate text-fg">{b.title}</span>
+                  <span className="hidden max-w-[40%] truncate font-mono text-2xs text-faint sm:inline">{b.branch}</span>
+                  <IconChevron size={12} className="shrink-0 text-ghost transition-colors group-hover/s:text-muted" />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
-      {(providers.length && node.status === "online") || node.isolation_tier === "sandboxed" ? (
-        <footer className="flex gap-2 border-t border-line px-4 py-2">
-          {providers.length && node.status === "online" ? (
-            <Button size="sm" onClick={() => onProvision(node)}>
-              <IconPlus size={13} /> Provision child
+
+      {canProvision || node.status === "online" || canDestroy ? (
+        <footer className="flex flex-wrap items-center gap-1.5 border-t border-line bg-bg/30 px-3 py-2">
+          {canProvision ? (
+            <Button size="sm" variant="secondary" icon={<IconPlus size={13} />} onClick={() => actions.onProvision(node)}>
+              Provision VM
             </Button>
           ) : null}
-          {node.isolation_tier === "sandboxed" && node.status !== "destroying" ? (
-            <Button size="sm" variant="danger" className="ml-auto" onClick={() => onDestroy(node)}>
+          {node.status === "online" ? <DrainButton node={node} /> : null}
+          {canDestroy ? (
+            <Button size="sm" variant="ghost" className="ml-auto text-err hover:bg-err/10 hover:text-err" icon={<IconTrash size={13} />} onClick={() => actions.onDestroy(node)}>
               Destroy
             </Button>
           ) : null}
         </footer>
       ) : null}
     </article>
+  );
+}
+
+function Spec({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="mb-1 text-2xs text-faint">{label}</dt>
+      <dd className="flex min-w-0 flex-wrap items-center gap-1">{children}</dd>
+    </div>
+  );
+}
+
+function Pill({ children, title }: { children: ReactNode; title?: string }) {
+  return (
+    <span title={title} className="inline-flex h-[18px] items-center rounded-full bg-white/[0.04] px-2 font-mono text-[10.5px] text-muted ring-1 ring-inset ring-line">
+      {children}
+    </span>
+  );
+}
+
+function DrainButton({ node }: { node: Node }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      busy={busy}
+      icon={<IconPause size={13} />}
+      title="Stop placing new sessions on this node; running ones finish"
+      onClick={async () => {
+        setBusy(true);
+        try {
+          handleServerEvent({ type: "node_upserted", node: await api.drainNode(node.id) });
+          notify("info", `${node.name} is draining — no new sessions will be placed on it`);
+        } catch (e) {
+          notify("error", errorMessage(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      Drain
+    </Button>
   );
 }
 
@@ -214,6 +347,7 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
     <Modal
       title={`Destroy ${node.name}?`}
       onClose={onClose}
+      size="sm"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -222,6 +356,7 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
           <Button
             variant="danger"
             busy={busy}
+            icon={<IconTrash size={13} />}
             onClick={async () => {
               setBusy(true);
               try {
@@ -233,15 +368,16 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
               }
             }}
           >
-            Destroy
+            Destroy VM
           </Button>
         </>
       }
     >
       <ErrorLine error={error} />
-      <p className="text-[13px] text-muted">
-        The parent's provider tears down this {node.provider_instance ? <code className="font-mono">{node.provider_instance}</code> : "instance"}. Committed and
-        snapshotted work stays in the Hub; anything not yet synced from this node is lost.
+      <p className="text-sm leading-relaxed text-muted">
+        The parent host tears down{" "}
+        {node.provider_instance ? <code className="rounded bg-white/[0.06] px-1 font-mono text-xs text-fg">{node.provider_instance}</code> : "this VM"}.
+        Committed and snapshotted work stays in the Hub; anything not yet synced from this node is lost.
       </p>
     </Modal>
   );

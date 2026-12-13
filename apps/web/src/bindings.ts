@@ -198,11 +198,44 @@ export type HarnessProfileMeta = {
 	updated_at: number,
 };
 
+/**
+ *  TypeScript shape of [`HarnessProfileSecret`] (the model type is serde-only because of
+ *  its `serde_json::Value` field). Only used for specta export; keep fields in sync.
+ */
+export type HarnessProfileSecretInput = {
+	/**  Env vars to inject (API keys, OAuth tokens), e.g. `ANTHROPIC_API_KEY`. */
+	env: { [key in string]: string },
+	/**  Files to materialize relative to the tmpfs config dir (e.g. `.claude/.credentials.json`). */
+	files: { [key in string]: string },
+	/**  Structured MCP server JSON (`{"mcpServers": {...}}`). */
+	mcp_servers: unknown,
+	global_instructions?: string | null,
+};
+
 export type HealthResponse = {
 	ok: boolean,
 	version: string,
 	/**  Hub iroh `EndpointId` daemons should dial. */
 	endpoint_id?: string | null,
+};
+
+/**
+ *  `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
+ *  `github_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
+ *  the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
+ */
+export type HubSettings = {
+	hub_data_dir: string,
+	/**  Web preview host suffix: `<branch>.<project>.<preview_domain>`. */
+	preview_domain: string,
+	/**  GitHub/origin sync period (seconds, min 10). */
+	github_poll_secs: number,
+	/**  Whether a `GITHUB_TOKEN` is configured (the token itself is never exposed). */
+	github_configured: boolean,
+	/**  Default branch for new projects without an explicit / detectable one. */
+	default_branch: string,
+	/**  Hub iroh `EndpointId`. */
+	endpoint_id: string,
 };
 
 /**  `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`. */
@@ -397,6 +430,24 @@ export type UpdateBlockRequest = {
 	harness?: HarnessKind | null,
 	permission_mode?: PermissionMode | null,
 	target_node_id?: NodeId | null,
+};
+
+/**  `PATCH /settings`: `None` fields are left unchanged. */
+export type UpdateHubSettingsRequest = {
+	preview_domain?: string | null,
+	github_poll_secs?: number | null,
+	default_branch?: string | null,
+};
+
+/**
+ *  `POST /harness-profiles`: create or replace (by `name`) an encrypted harness profile and
+ *  optionally bind it as the default for some harnesses. Exported to TypeScript so the
+ *  Settings UI can create/replace profiles (write-only: secrets are never returned).
+ */
+export type UpsertHarnessProfileRequest = {
+	name: string,
+	secret: HarnessProfileSecretInput,
+	bind_harnesses?: HarnessKind[],
 };
 
 /**  `workspaces` row (see `migrations/hub/0002_foundation_aux.sql`). */

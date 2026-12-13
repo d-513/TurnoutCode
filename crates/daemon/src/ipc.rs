@@ -10,7 +10,11 @@
 //! | `ping`     | `{ pid, version, home }`                                 |
 //! | `status`   | [`IpcHandler::status`] JSON (node id, hub link, host)    |
 //! | `shutdown` | `null`; the daemon then stops (same as SIGTERM)          |
+//! | `get_settings` | [`LocalSettings`] (effective in-app Local Daemon settings) |
+//! | `update_settings` `{patch: LocalSettingsPatch}` | validated, saved to `<home>/settings.json`, applied live where safe; returns [`LocalSettings`] |
+//! | `inspect_local_dir` `{path}` | [`LocalDirInfo`] (exists, git repo, name, branch, origin) |
 
+use crate::config::{LocalSettings, LocalSettingsPatch, SettingsStore, normalize_user_path};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +31,110 @@ pub enum IpcRequest {
     Ping,
     Status,
     Shutdown,
+    GetSettings,
+    UpdateSettings {
+        #[serde(default)]
+        patch: LocalSettingsPatch,
+    },
+    InspectLocalDir {
+        path: String,
+    },
+}
+
+/// Result of [`inspect_local_dir`] (IPC `inspect_local_dir`, Tauri `inspect_local_dir`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalDirInfo {
+    /// Normalized absolute path (`~` expanded).
+    pub path: String,
+    pub exists: bool,
+    pub is_dir: bool,
+    /// Inside a Git work tree.
+    pub is_git_repo: bool,
+    /// `path` is the top level of that work tree (not a subdirectory).
+    pub is_repo_root: bool,
+    /// `git rev-parse --show-toplevel`.
+    pub repo_root: Option<String>,
+    /// Folder name of the repo root (or of `path` when not a repo).
+    pub name: String,
+    /// Checked-out branch (`None` when detached).
+    pub current_branch: Option<String>,
+    /// `origin/HEAD` target if known, else the current branch.
+    pub default_branch: Option<String>,
+    /// `git remote get-url origin`.
+    pub origin_url: Option<String>,
+}
+
+/// Inspect a local folder (e.g. one picked in the Desktop "add existing project" flow).
+/// Only errors on unusable input (empty / relative path); a missing folder is reported
+/// via `exists: false`.
+pub async fn inspect_local_dir(path: &str) -> anyhow::Result<LocalDirInfo> {
+    use crate::runner::git::git;
+    let p = normalize_user_path(path)?;
+    let meta = tokio::fs::metadata(&p).await.ok();
+    let exists = meta.is_some();
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    let folder_name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string())
+    };
+    let mut info = LocalDirInfo {
+        path: p.display().to_string(),
+        exists,
+        is_dir,
+        is_git_repo: false,
+        is_repo_root: false,
+        repo_root: None,
+        name: folder_name(&p),
+        current_branch: None,
+        default_branch: None,
+        origin_url: None,
+    };
+    if !is_dir {
+        return Ok(info);
+    }
+    let inside = git(&p, &["rev-parse", "--is-inside-work-tree"]).await;
+    if !inside.is_ok_and(|s| s.trim() == "true") {
+        return Ok(info);
+    }
+    info.is_git_repo = true;
+    if let Ok(top) = git(&p, &["rev-parse", "--show-toplevel"]).await {
+        let top = PathBuf::from(top.trim());
+        let canon = |x: &Path| std::fs::canonicalize(x).unwrap_or_else(|_| x.to_path_buf());
+        info.is_repo_root = canon(&top) == canon(&p);
+        info.name = folder_name(&top);
+        info.repo_root = Some(top.display().to_string());
+    }
+    // `symbolic-ref` also works on an unborn HEAD (fresh `git init`); fall back to
+    // `rev-parse --abbrev-ref` for exotic setups. Detached HEAD -> None.
+    info.current_branch = match git(&p, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await {
+        Ok(b) if !b.trim().is_empty() => Some(b.trim().to_owned()),
+        _ => git(&p, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .ok()
+            .map(|b| b.trim().to_owned())
+            .filter(|b| !b.is_empty() && b != "HEAD"),
+    };
+    info.origin_url = git(&p, &["remote", "get-url", "origin"])
+        .await
+        .ok()
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty());
+    let origin_head = git(
+        &p,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    .ok()
+    .and_then(|r| r.trim().strip_prefix("origin/").map(str::to_owned))
+    .filter(|b| !b.is_empty());
+    info.default_branch = origin_head.or_else(|| info.current_branch.clone());
+    Ok(info)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +202,7 @@ pub async fn probe(socket: &Path) -> bool {
 pub struct IpcServer {
     listener: UnixListener,
     path: PathBuf,
+    settings: Option<Arc<SettingsStore>>,
 }
 
 impl IpcServer {
@@ -120,7 +229,14 @@ impl IpcServer {
         Ok(Self {
             listener,
             path: socket.to_path_buf(),
+            settings: None,
         })
+    }
+
+    /// Serve `get_settings` / `update_settings` from `store` (otherwise they error).
+    pub fn with_settings(mut self, store: Arc<SettingsStore>) -> Self {
+        self.settings = Some(store);
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -142,8 +258,9 @@ impl IpcServer {
                         let handler = handler.clone();
                         let shutdown = shutdown.clone();
                         let home = home.clone();
+                        let settings = self.settings.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = serve_conn(stream, handler, home, shutdown).await {
+                            if let Err(e) = serve_conn(stream, handler, settings, home, shutdown).await {
                                 tracing::debug!(error = %e, "ipc connection ended");
                             }
                         });
@@ -167,6 +284,7 @@ impl Drop for IpcServer {
 async fn serve_conn(
     stream: UnixStream,
     handler: Arc<dyn IpcHandler>,
+    settings: Option<Arc<SettingsStore>>,
     home: PathBuf,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
@@ -188,11 +306,26 @@ async fn serve_conn(
                 stop = true;
                 ok(serde_json::Value::Null)
             }
-            Err(e) => IpcResponse {
-                ok: false,
-                result: serde_json::Value::Null,
-                error: Some(format!("bad request: {e}")),
+            Ok(IpcRequest::GetSettings) => match &settings {
+                Some(s) => ok(serde_json::to_value(s.get())?),
+                None => err("settings are not available on this daemon"),
             },
+            Ok(IpcRequest::UpdateSettings { patch }) => match &settings {
+                Some(s) => {
+                    let s = s.clone();
+                    // Validation may create directories: keep blocking I/O off the reactor.
+                    match tokio::task::spawn_blocking(move || s.update(&patch)).await? {
+                        Ok(v) => ok(serde_json::to_value::<LocalSettings>(v)?),
+                        Err(e) => err(format!("{e:#}")),
+                    }
+                }
+                None => err("settings are not available on this daemon"),
+            },
+            Ok(IpcRequest::InspectLocalDir { path }) => match inspect_local_dir(&path).await {
+                Ok(info) => ok(serde_json::to_value(info)?),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Err(e) => err(format!("bad request: {e}")),
         };
         let mut out = serde_json::to_string(&resp)?;
         out.push('\n');
@@ -204,6 +337,14 @@ async fn serve_conn(
         }
     }
     Ok(())
+}
+
+fn err(msg: impl Into<String>) -> IpcResponse {
+    IpcResponse {
+        ok: false,
+        result: serde_json::Value::Null,
+        error: Some(msg.into()),
+    }
 }
 
 fn ok(result: serde_json::Value) -> IpcResponse {
@@ -270,5 +411,183 @@ mod tests {
         // Socket removed when the server is dropped.
         assert!(!sock.exists());
         assert!(!probe(&sock).await);
+    }
+
+    async fn git_cmd(dir: &Path, args: &[&str]) {
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_local_dir_reports_repo_details() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Missing folder.
+        let missing = inspect_local_dir(&tmp.path().join("nope").display().to_string())
+            .await
+            .unwrap();
+        assert!(!missing.exists && !missing.is_git_repo);
+        assert_eq!(missing.name, "nope");
+        // Plain folder.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let info = inspect_local_dir(&format!("{}/", plain.display()))
+            .await
+            .unwrap();
+        assert!(info.exists && info.is_dir && !info.is_git_repo);
+        assert_eq!(info.path, plain.display().to_string());
+        // Relative paths are rejected.
+        assert!(inspect_local_dir("some/relative").await.is_err());
+
+        // Unborn repo on `trunk`, no origin.
+        let repo = tmp.path().join("my-app");
+        std::fs::create_dir(&repo).unwrap();
+        git_cmd(&repo, &["init", "-q", "-b", "trunk"]).await;
+        let info = inspect_local_dir(&repo.display().to_string())
+            .await
+            .unwrap();
+        assert!(info.is_git_repo && info.is_repo_root);
+        assert_eq!(info.name, "my-app");
+        assert_eq!(info.current_branch.as_deref(), Some("trunk"));
+        assert_eq!(info.default_branch.as_deref(), Some("trunk"));
+        assert_eq!(info.origin_url, None);
+
+        // Commit + origin + feature branch checked out; subdirectory resolves to the root.
+        git_cmd(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        )
+        .await;
+        git_cmd(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/my-app.git",
+            ],
+        )
+        .await;
+        git_cmd(&repo, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]).await;
+        git_cmd(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )
+        .await;
+        git_cmd(&repo, &["checkout", "-q", "-b", "feat/x"]).await;
+        std::fs::create_dir(repo.join("src")).unwrap();
+        let info = inspect_local_dir(&repo.join("src").display().to_string())
+            .await
+            .unwrap();
+        assert!(info.is_git_repo && !info.is_repo_root);
+        assert_eq!(info.name, "my-app");
+        assert_eq!(info.current_branch.as_deref(), Some("feat/x"));
+        assert_eq!(info.default_branch.as_deref(), Some("trunk"));
+        assert_eq!(
+            info.origin_url.as_deref(),
+            Some("https://github.com/acme/my-app.git")
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_and_inspect_over_ipc() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let sock = dir.path().join("daemon.sock");
+        let mut cfg = crate::config::DaemonConfig::for_home(&home);
+        cfg.name = Some("node-a".into());
+        cfg.code_root = dir.path().join("code");
+        cfg.worktree_root = None;
+        let store = Arc::new(SettingsStore::new(&cfg, true));
+
+        let server = IpcServer::bind(&sock).await.unwrap().with_settings(store);
+        let shutdown = CancellationToken::new();
+        let task =
+            tokio::spawn(server.serve(Arc::new(NullHandler), home.clone(), shutdown.clone()));
+
+        // Raw wire shapes, as the Desktop app sends them.
+        let req: IpcRequest = serde_json::from_str(r#"{"op":"get_settings"}"#).unwrap();
+        let got = request(&sock, &req).await.unwrap();
+        assert!(got.ok, "{got:?}");
+        let s: LocalSettings = serde_json::from_value(got.result).unwrap();
+        assert_eq!(s.node_name, "node-a");
+        assert_eq!(s.worktree_root, None);
+
+        let wt = dir.path().join("trees");
+        let req: IpcRequest = serde_json::from_value(serde_json::json!({
+            "op": "update_settings",
+            "patch": { "worktree_root": wt.display().to_string(), "node_name": "node-b" }
+        }))
+        .unwrap();
+        let upd = request(&sock, &req).await.unwrap();
+        assert!(upd.ok, "{upd:?}");
+        assert_eq!(upd.result["worktree_root"], wt.display().to_string());
+        assert_eq!(upd.result["node_name"], "node-b");
+        assert_eq!(upd.result["restart_required"], true);
+        assert!(home.join("settings.json").exists());
+
+        let bad = request(
+            &sock,
+            &IpcRequest::UpdateSettings {
+                patch: LocalSettingsPatch {
+                    code_root: Some("not/absolute".into()),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!bad.ok);
+        assert!(bad.error.unwrap().contains("code_root"));
+
+        let req: IpcRequest = serde_json::from_value(serde_json::json!({
+            "op": "inspect_local_dir", "path": dir.path().display().to_string()
+        }))
+        .unwrap();
+        let ins = request(&sock, &req).await.unwrap();
+        assert!(ins.ok);
+        assert_eq!(ins.result["exists"], true);
+        assert_eq!(ins.result["is_git_repo"], false);
+
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn settings_unavailable_without_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("daemon.sock");
+        let server = IpcServer::bind(&sock).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let task =
+            tokio::spawn(server.serve(Arc::new(NullHandler), dir.path().into(), shutdown.clone()));
+        let r = request(&sock, &IpcRequest::GetSettings).await.unwrap();
+        assert!(!r.ok);
+        shutdown.cancel();
+        task.await.unwrap();
     }
 }

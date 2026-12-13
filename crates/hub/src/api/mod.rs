@@ -1,5 +1,6 @@
 //! axum router for `/api/v1` (contract: `turnout_protocol::api`). OWNER: W2.
 //!
+//! * Settings: `GET`/`PATCH /settings` (`crate::settings`, table `hub_settings`).
 //! * Public: `GET /health`, `POST /auth/login`. Everything else (incl. `/ws` and W3's
 //!   `proxy::api_routes()` PTY/VNC sockets) sits behind `auth::require_auth`.
 //! * Handlers reach the shared [`Scheduler`] through an `Extension<Arc<Scheduler>>`.
@@ -10,6 +11,7 @@ mod blocks;
 pub mod harness;
 mod nodes;
 mod projects;
+mod settings;
 
 use crate::{
     auth,
@@ -23,7 +25,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{HeaderValue, Method, header},
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -65,6 +67,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             routes::HARNESS_PROFILES,
             get(harness::list).post(harness::upsert),
         )
+        .route(routes::HARNESS_PROFILE, delete(harness::delete))
+        .route(routes::SETTINGS, get(settings::get).patch(settings::update))
         .route(routes::WS, get(ws::ws_handler))
         .merge(crate::proxy::api_routes())
         .route_layer(middleware::from_fn_with_state(

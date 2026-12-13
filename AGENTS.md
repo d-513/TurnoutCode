@@ -69,6 +69,7 @@ TurnoutCode/
 │   ├── hub/0001_init.sql            # blueprint §9 schema verbatim (minus PRAGMAs)
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
 │   ├── hub/0003_lease_holds.sql     # lease_holds: per-block lease holds; branch_leases.active_count = COUNT(holds)
+│   ├── hub/0004_hub_settings.sql    # hub_settings key/value overrides (preview_domain, github_poll_secs, default_branch)
 │   └── daemon/0001_local_cache.sql  # ~/.turnout/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
@@ -77,25 +78,49 @@ TurnoutCode/
 │   ├── cas/        # turnout-cas — store (BlobStore, `<root>/<hex[0..2]>/<hex>`), walker (git status -z),
 │   │                 snapshot (worktree -> CasManifest), hydrate (manifest -> worktree); tests/roundtrip.rs
 │   ├── hub/        # turnout-hub (lib + bin)
-│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy}.rs
-│   │   ├── src/api/{mod,projects,blocks,nodes,harness}.rs   # axum handlers (router in mod.rs)
-│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces}.rs
+│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings}.rs   # settings = effective HubConfig + hub_settings overrides
+│   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings}.rs   # axum handlers (router in mod.rs)
+│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings}.rs
 │   │   ├── src/scheduler/{mod,engine,ops,daemon}.rs         # DAG+lease passes / user ops / DaemonHandler
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
 │   │   ├── src/git/mod.rs                                   # RepoStore (bare mirrors)
 │   │   ├── src/github/{mod,client}.rs                       # ETag PR/CI sync, PR actions, GithubApi seam
 │   │   └── tests/{core_tests,integration_tests}.rs          # W2 API/scheduler; W3 iroh/git/proxy end-to-end
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
-│   │   └── src/{main,lib,config,identity,local_cache,hub_client,ipc,capabilities,node}.rs,
+│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,pty,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
 │   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon}.rs (Smart Attach state)
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
     └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
-        components/{Layout,Toasts,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes}/,
-        lib/{format,graphLayout,router,timeline}.ts, store/{app,reducer,store}.ts, test/, types/
+        components/{Layout,Toasts,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes,settings}/,
+        features/settings/SettingsView.tsx (`#/settings`), lib/{format,graphLayout,router,timeline,tauri}.ts,
+        store/{app,reducer,settled,store}.ts, test/, types/
 ```
+
+**Web UI conventions (Obsidian & Precision Slate design system):** tokens live in `apps/web/src/index.css`
+(`@theme`: `bg/surface/raised`, `fg/muted/faint`, `line`, tones `accent·info·ok·warn·err·merge`, git rails
+`rail-0…5`); primitives in `components/ui.tsx`. Use tokens, never raw Tailwind palette colours (no neon/lime).
+User-facing copy says **chat / session / branch / node**, never "block" or "machine" (identifiers, API types and
+`#/blocks/…` routes keep the protocol names). The project page is a full-bleed **horizontal, scrollable
+timeline branch canvas**: `lib/graphLayout.ts::layoutGraph` (pure, unit-tested) returns one horizontal track per
+branch (depth-first, default branch = track 0), chats placed on a ranked/clamped chronological X axis, fork/merge
+S-curves, ruler `ticks`, a shared `Now` HEAD column (`nowX`), settled chats as compact dots, and a floating composer
+(+ ghost fork track preview); `features/graph/BranchGraph.tsx` renders it (sticky branch headers, settle/unsettle on
+nodes, tip `+` buttons) and `NewBlockModal.tsx::BranchComposer`/`chatRequest` starts a `kind: "chat"` on a branch or
+forks a new one. **Project-locked sidebar** (`components/Layout.tsx`): outside a project it shows Projects/Machines;
+inside a project (timeline or one of its chats, `useActiveProjectId`) it shows the project switcher, Timeline,
+`+ New chat`, active chats and a collapsed `Settled (N)` drawer. The composer has a `Chat · Plan · Task` mode pill (`chatRequest({kind})`; plan ⇒ `plan_mode: true`).
+`lib/tauri.ts` = zero-dep desktop IPC bridge (`isTauri()`, `getLocalSettings`, `updateLocalSettings`,
+`inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` (`SettingsView`) has two
+tabs: **Local node** (desktop only, Tauri IPC; browser shows a notice) and **Hub & auth sync** (harness profiles +
+`/settings`). `CreateProjectModal` has a `New / Remote` vs `Local folder` source (desktop: picker + live inspection).
+Settled = client-only flag per chat in
+`store/settled.ts` (localStorage `turnout.settled.v1` + `useSettled()`; `clearSettled()` runs in test teardown);
+BlockView header has Settle/Reopen. `+ New chat` → `requestNewChat(projectId)` navigates to the timeline and fires
+`NEW_CHAT_EVENT`; `ProjectView` also calls `takePendingNewChat(projectId)` on mount so requests made from a chat page
+open the composer once the timeline loads.
 
 ## 4. Build, run, test (always via `make`)
 
@@ -118,7 +143,7 @@ TurnoutCode/
 
 Smoke test: `make dev-hub` then `curl localhost:7878/api/v1/health` or `make cli ARGS=status`.
 The Hub shuts down gracefully on SIGINT/SIGTERM (`lib::run`: HTTP drains ≤5s, then iroh endpoint + DB pool close).
-Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,repos/,vault/}`,
+Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`,
 `.dev/daemon/` (daemon `TURNOUT_HOME`), `.dev/code/` (daemon `TURNOUT_CODE_ROOT`).
 
 Tooling notes: tools come from the host (Nix-managed). If something is missing, use
@@ -134,7 +159,7 @@ installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out o
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (blueprint §4 JSON shape) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`) |
 | `ports` | `port_offset(slot) = 10000 + slot*100`, `port_env(slot)` → `PORT, API_PORT, DB_PORT, TURNOUT_PORT_OFFSET` |
-| `api` | `API_PREFIX=/api/v1`, `routes::*` path constants (axum `{param}` syntax), all request/response DTOs, `ApiError` + `error_codes`. **Route table is in the module doc of `api.rs`.** Phase 2 additions: `DELETE PROJECT`, `PROJECT_SYNC` (`ProjectSyncResponse`), `NODE_DRAIN`, `POST HARNESS_PROFILES` (`UpsertHarnessProfileRequest`, serde-only — not exported to TS), `BLOCK_TCP` (`/blocks/{block_id}/tcp/{port}` WS). `NodeStatus::Draining` = connected but no new placements. |
+| `api` | `API_PREFIX=/api/v1`, `routes::*` path constants (axum `{param}` syntax), all request/response DTOs, `ApiError` + `error_codes`. **Route table is in the module doc of `api.rs`.** Phase 2 additions: `DELETE PROJECT`, `PROJECT_SYNC` (`ProjectSyncResponse`), `NODE_DRAIN`, `POST HARNESS_PROFILES` (`UpsertHarnessProfileRequest`, serde-only — not exported to TS), `BLOCK_TCP` (`/blocks/{block_id}/tcp/{port}` WS). `NodeStatus::Draining` = connected but no new placements. Settings additions: `DELETE HARNESS_PROFILE` (`/harness-profiles/{profile_id}`, bindings cascade), `GET`/`PATCH SETTINGS` (`/settings` → `HubSettings`, body `UpdateHubSettingsRequest`; persisted in `hub_settings`, read via `hub::settings`), `UpsertHarnessProfileRequest` + `HarnessProfileSecretInput` now exported to TS. `POST /projects` accepts a local path (`/abs/path` or `file://…`) as `origin_url`: must be an existing repo root (`git::inspect_local_repo`); its HEAD branch is the default when none is given. |
 | `events` | `ServerEvent` (WS JSON, tagged by `type`) |
 | `rpc` | iroh: `ALPN=b"turnout/rpc/1"`; every bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp`); control channel `DaemonToHub`/`HubToDaemon` with `Hello/Welcome`, `req_id` request/response, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse`, `StartBlockSpec`, `RpcError` + `rpc_error_codes` (e.g. `stale_epoch`). `Json<T>` wraps serde_json/internally-tagged types inside postcard. |
 | `framing` | `write_frame`/`read_frame`: u32 BE length + postcard, max 16 MiB |
@@ -145,7 +170,28 @@ Scheduler seam: trait `scheduler::Dispatch` (prod `RegistryDispatch(NodeRegistry
 GitHub seam: trait `github::GithubApi` (prod `HttpGithub`, built per call by `github::client_from_state`, `None` without `GITHUB_TOKEN`). PR actions in `api/projects.rs::pr_action` call `github::{draft_pr, push_and_open_pr, address_reviews_context, fix_ci_context}` and fall back to plain `git push` / generic prompts when GitHub isn't configured.
 Git-over-iroh contract: Hub runs `git <svc> --stateless-rpc [--advertise-refs]` (raw protocol v0); daemon `runner/git_proxy.rs` (loopback smart-HTTP, `turnout` remote) prepends `# service=git-<svc>` pkt-line + `0000` flush on `info/refs` and gunzips request bodies.
 Daemon-internal seam (`crates/daemon/src/provider/mod.rs`, frozen): trait `ComputeProvider`, `ProvisionSpec`, `detect()`.
+Block lifecycle (daemon `runner/acp.rs`): each prompt turn → `running`; turn end with an empty queue →
+`completed` (Hub releases the hold, lease stays sticky on the node). `POST /blocks/{id}/prompt` on a completed
+block re-submits it; `Runner::start_block` reuses the block's idle ACP session if alive. The daemon never emits
+`UserPrompt` events (the Hub records them). Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
+daemon anchor checkouts keep a detached HEAD so all branches live in `<repo>-turnout/<slug>` worktrees.
 Desktop seam (`crates/daemon/src/lib.rs`): `smart_attach(cfg) -> Attach::{External, InProcess(DaemonHandle)}`.
+Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<TURNOUT_HOME>/settings.json` (`node_name`, `code_root`,
+`worktree_root`, `hub_url`, `cas_debounce_ms`) overlays env/CLI at startup; folder changes apply live, the rest set
+`restart_required`. `worktree_root` ⇒ worktrees at `<worktree_root>/<repo>/<branch-slug>` (default `<code_root>/<repo>-turnout/`).
+Daemon IPC ops (`ipc.rs`): `get_settings`, `update_settings {patch}` (empty string / `0` clears an override),
+`inspect_local_dir {path}` → `LocalDirInfo`. Desktop Tauri commands (`crates/desktop/src/main.rs`): `get_local_settings`,
+`update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (native dialog), `daemon_status`.
+Desktop (`crates/desktop`) loads `.env` via dotenvy (like hub/daemon/cli), builds `DaemonConfig` from env, and polls the
+daemon's IPC `status` every 5s: tray label + `daemon_status` IPC (`DaemonStatusView { mode…, hub_online }`) show Hub connectivity.
+Node join / enrollment (`daemon/src/hub_client.rs::run` + `enroll.rs`; Hub side `scheduler/daemon.rs::hello_inner`):
+the Hub accepts `Hello` with a valid one-time `join_token` (new node) **or** a known `node_id` whose stored
+`endpoint_id` matches the iroh peer (reconnect, no token). The daemon sends a join token only when it has never
+joined (no `node_id` in `local_cache.db`) or the Hub rejected its `node_id`: configured `TURNOUT_JOIN_TOKEN` first,
+else **auto-enroll** — mint one via `POST /nodes/join-tokens` with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (never persisted).
+Hub endpoint resolution: `TURNOUT_HUB_ENDPOINT_ID` → `TURNOUT_HUB_ENDPOINT_FILE` → `GET {TURNOUT_HUB_URL}/api/v1/health`.
+The Hub writes loopback direct-address hints to `<data_dir>/hub.addrs` (one `SocketAddr`/line); the daemon reads the
+sibling `hub.addrs` of its endpoint file and dials them directly (local connect ≈10ms, works offline; n0 discovery still runs).
 
 **Change policy:** additive-only (new variants/fields/types). Never rename/remove. After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run
@@ -184,7 +230,8 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 | `GITHUB_TOKEN` | optional; Hub-only GitHub credential |
 | `DATABASE_URL` | Hub SQLite (Makefile forces absolute `.dev/hub/hub.db`) |
 | `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_GITHUB_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub config (`crates/hub/src/config.rs`) |
-| `TURNOUT_HOME`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT` | daemon config (`crates/daemon/src/config.rs`) |
+| `TURNOUT_HOME`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `<TURNOUT_HOME>/settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
+| `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`; `runner/acp.rs`) |
 | `TURNOUT_PROXMOX_{URL,TOKEN_ID,TOKEN_SECRET,NODE,TEMPLATE,SNIPPETS,FULL_CLONE,INSECURE_TLS}` | Proxmox provider (`provider/proxmox.rs`; no URL ⇒ local `pvesh`) |
@@ -211,6 +258,73 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Settings, local import, Nodes copy (Stages 1–3)** — Hub: `0004_hub_settings.sql`, `GET/PATCH /settings`
+  (`hub::settings` overlay used by preview proxy, GitHub poll, project creation), `DELETE /harness-profiles/{id}`, TS
+  export of profile upsert types, local-path `origin_url` import. Daemon: `settings.json` + `TURNOUT_WORKTREE_ROOT` +
+  IPC `get_settings`/`update_settings`/`inspect_local_dir`; desktop Tauri commands + native folder picker. UI: Machines →
+  Nodes everywhere (incl. BlockView node pill/tooltips, preview, empty states), Nerd Font xterm, `Chat · Plan · Task`
+  pill, Local folder import, two-tab `#/settings`. Tests: `SettingsView.test.tsx` (browser notice, Tauri load/edit/save
+  + restart banner, profile add/delete, Hub settings PATCH), mode-pill kinds, local-folder import — vitest 75/75, Rust
+  190 passed; `make db`, typecheck, `pnpm build`, fmt/clippy/tsc, `cargo check -p turnout-desktop` green. Note:
+  `make check-bindings` diffs against git, so it fails until `bindings.ts` (additive +51 lines, regen stable) is committed.
+
+* **Horizontal timeline + project-locked sidebar** — project page is now a horizontal scrollable branch timeline
+  (`graphLayout.ts::layoutGraph`: `lanes/nodes/edges/forks/merges/ticks/composer/nowX/width/height`; deprecated
+  vertical aliases `HEADER_H`/`SECTION_GAP`/`ROW_H` removed). Sidebar locks to the active project with settled-chat
+  drawer (`store/settled.ts`); Settle/Reopen in BlockView, Settle/Unsettle on timeline nodes. Sidebar `+ New chat`
+  from a chat page now opens the composer via `takePendingNewChat` on `ProjectView` mount. Tests: layout (timeline,
+  merge-back, settled compaction/hiding, composer + ghost fork, empty project), `Sidebar.test.tsx`, Settle/Reopen,
+  timeline Settle/Unsettle, pending new-chat handoff — vitest 68/68; `make lint` + `pnpm build` green.
+
+* **Live E2E pass (real `turnout-hub` + `turnoutd` + `claude-agent-acp`)** — flows: empty project chat on `main`,
+  follow-up + WS stream, fork `feat/smoke` + CAS snapshot to vault, PTY over WS, project with a local `origin_url`;
+  plus empty-origin, legacy-unborn-mirror, daemon-restart and Hub-restart probes (21/21). Bugs fixed:
+  1. *Unborn HEAD* (`git rev-parse HEAD … ambiguous argument 'HEAD'`): new projects without origin (or with an empty
+     origin) had a bare mirror with no commits. `RepoStore::ensure_initial_commit` now seeds an unsigned empty
+     "Initial commit" (author/committer `Turnout <turnout@localhost>`) on `default_branch` + points `HEAD` at it;
+     called from `POST /projects`, `github::refresh_origin` (re-init) and `scheduler::engine::build_spec` (heals
+     legacy unborn mirrors before every StartBlock). Daemon/CAS tolerate a truly unborn HEAD anyway:
+     `runner/git.rs::head_commit` → `""`, `resolve_start` → `Option` (worktree `--orphan -b` / clone
+     `symbolic-ref`), `cas::walker::dirty_tree` → `base_commit: ""`, `push_branch` skips, `hydrate` skips checkout.
+  2. *Default branch never got a worktree* (`'main' is already used by worktree`): the anchor clone
+     (`<code_root>/<repo>`) now always has a **detached HEAD** (`release_anchor_branch`; unborn anchors park on
+     `refs/heads/turnout-anchor-unborn`), so every branch incl. the default gets `<repo>-turnout/<slug>`. Existing
+     local branches are fast-forwarded to `turnout/<branch>` before `worktree add`.
+  3. *Duplicate user prompts*: the daemon re-emitted `UserPrompt` per turn; the Hub is now the only writer.
+  4. *Chats stuck in `running`*: every ACP turn that ends with nothing queued emits `completed` (all kinds). The
+     ACP session stays alive idle; a follow-up re-grants the sticky lease and the daemon's `start_block` **reuses
+     the live session** (sends the prompt, keeps context) instead of respawning. New session only if the daemon
+     restarted or a handoff is pending.
+  5. *PTY after daemon restart* (`unknown block`): `start_block` caches the block (`local_cache::cache_block`,
+     `cached_blocks` table); the PTY stream falls back to the cached `(project, branch)` → local workspace.
+  6. *Diff stats ignored new files* (`+0`, empty stat): untracked files now count their lines and get
+     ` <path> (new) | N +` stat lines.
+  Agent CLIs on the dev Mac: `claude-agent-acp` 0.114 (used for `claude_code`), `claude` 2.1, `opencode` 2.4;
+  no codex/gemini. Note: there is no `/blocks/{id}/terminal` route — the PTY WebSocket is `/blocks/{id}/pty`.
+
+* **Fix: `git clone … destination path already exists`** — relative `TURNOUT_CODE_ROOT=.dev/code` was passed to
+  `git -C .dev/code clone <url> .dev/code/<repo>`, which cloned into `.dev/code/.dev/code/<repo>`; the next start saw no
+  checkout at the real path and re-cloned into the stale nested one. Fixed: daemon paths are absolutized
+  (`config::absolutize`, also in `WorkspaceManager::new`), and `runner/workspace.rs::heal_checkout` reuses a valid
+  checkout root of the same project (refreshing the `turnout` remote URL) and deletes anything else at the target
+  (non-git/partial dir, dir merely nested in another repo, checkout whose remote is `/git/<other project>`).
+
+* **UI redesign (Obsidian & Precision Slate)** — design system (`index.css` tokens, `components/ui.tsx`), shell +
+  login, SVG git-style branch graph with inline branch chat creation / new-branch fork, Session workspace
+  (composer, terminal, preview), Projects (Sync with origin), Machines (Drain, Provision VM, Destroy VM), PWA assets.
+  Copy renamed Block → Chat/Session, Node → Machine. Stage 3 QA: copy + colour audit clean, vitest updated for new
+  copy/layout + new tests (inline chat + fork, lane chat, Drain, Sync with origin, empty Machines state, composer
+  layout row): 59/59 passing; `make lint` + `pnpm build` green.
+
+* **Fix: desktop/daemon never became a node** — root cause: Hub rejects unknown nodes without a join token
+  (`join token required`) and dev `.env` has none, so `make dev-daemon` / desktop retried forever while the tray
+  said "running". Also: desktop didn't load `.env` (plain `cargo run -p turnout-desktop` fell back to `~/.turnout`
+  with no Hub endpoint), and a configured `TURNOUT_JOIN_TOKEN` was re-sent on every reconnect (rejected once used).
+  Fixed: auto-enroll (`enroll.rs`), token only on first join/re-join, automatic re-join when the Hub forgets the node,
+  `/health` endpoint discovery, `hub.addrs` direct-dial hints, desktop dotenvy + Hub status in the tray.
+  Verified live: hub + turnoutd → `dev-laptop online` (auto-enroll), restart reconnects without a token, fresh Hub
+  re-join, desktop `smart_attach` path under `env -i` (in-process → online, second attach → External).
 
 * **Phase 2 + integration (V1 core)** — all five workstreams implemented and integrated:
   W1 CAS (store/walker/snapshot/hydrate), Incus/Proxmox/Firecracker providers, full CLI;

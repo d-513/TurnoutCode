@@ -1,6 +1,7 @@
 //! `/harness-profiles` handlers. Secrets are encrypted with `crypto` and never returned.
 
 use super::body;
+use super::parse_id;
 use crate::{
     crypto, db,
     error::{ApiErr, ApiResult},
@@ -8,7 +9,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{State, rejection::JsonRejection},
+    extract::{Path, State, rejection::JsonRejection},
 };
 use turnout_protocol::{ids::HarnessProfileId, model::HarnessProfileMeta, now_ms};
 
@@ -53,4 +54,20 @@ pub async fn upsert_profile(
         name: name.to_owned(),
         updated_at: now,
     })
+}
+
+/// `DELETE /harness-profiles/{profile_id}`: remove a profile; `harness_profile_bindings`
+/// rows pointing at it cascade (FK `ON DELETE CASCADE`). Returns the deleted meta.
+pub async fn delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<HarnessProfileMeta>> {
+    let id: HarnessProfileId = parse_id(&id, "harness profile")?;
+    let mut tx = db::begin_write(&state.db).await?;
+    let meta = db::harness::get_meta(&mut *tx, id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("harness profile {id}")))?;
+    db::harness::delete(&mut *tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(meta))
 }

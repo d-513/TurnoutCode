@@ -5,7 +5,8 @@ export type Route =
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "block"; blockId: string; tab: BlockTab }
-  | { name: "nodes" };
+  | { name: "nodes" }
+  | { name: "settings" };
 
 export type BlockTab = "session" | "terminal" | "preview" | "desktop";
 const TABS: BlockTab[] = ["session", "terminal", "preview", "desktop"];
@@ -18,6 +19,7 @@ export function parseRoute(hash: string): Route {
     return { name: "block", blockId: parts[1], tab };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
+  if (parts[0] === "settings") return { name: "settings" };
   return { name: "projects" };
 }
 
@@ -32,8 +34,12 @@ export function href(r: Route): string {
       return r.tab === "session" ? `#/blocks/${e(r.blockId)}` : `#/blocks/${e(r.blockId)}/${r.tab}`;
     case "nodes":
       return "#/nodes";
+    case "settings":
+      return "#/settings";
   }
 }
+
+export const settingsPath = () => "#/settings";
 
 export function navigate(r: Route) {
   location.hash = href(r);

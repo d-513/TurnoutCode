@@ -240,6 +240,17 @@ impl Scheduler {
         let project = db::projects::get(db, block.project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", block.project_id)))?;
+        // Mirrors created before initial-commit seeding (or whose origin was empty) may
+        // still be unborn; give them a base commit before a node checks them out.
+        if self.state.repos.exists(project.id).await
+            && let Err(e) = self
+                .state
+                .repos
+                .ensure_initial_commit(project.id, &project.default_branch)
+                .await
+        {
+            tracing::warn!(project_id = %project.id, error = %e, "seeding initial commit failed");
+        }
 
         // Deterministic port slot: reuse the branch workspace's slot or reserve a new one.
         let slot = match db::workspaces::get(db, node, block.project_id, &block.branch).await? {

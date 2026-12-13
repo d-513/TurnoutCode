@@ -254,6 +254,10 @@ impl CasSync {
             return Ok(());
         }
         let head = head_commit(worktree).await?;
+        if head.is_empty() {
+            // Unborn HEAD: no commits to push yet (dirty files travel via CAS).
+            return Ok(());
+        }
         let pkey = last_push_key(project_id, branch);
         if self.cache.meta_get(&pkey).await?.as_deref() == Some(head.as_str()) {
             return Ok(());
@@ -306,7 +310,8 @@ impl CasSync {
             tracing::warn!(error = %e, "fetch before hydrate failed");
         }
         let head = head_commit(worktree).await.unwrap_or_default();
-        if head != manifest.base_commit {
+        // `base_commit == ""`: snapshot of an unborn branch; files apply on any HEAD.
+        if !manifest.base_commit.is_empty() && head != manifest.base_commit {
             anyhow::ensure!(
                 super::git::is_clean(worktree).await?,
                 "worktree is dirty; refusing to move to base_commit {}",
@@ -351,7 +356,6 @@ impl CasSync {
                     .await
                     .is_ok()
                 {
-                    let head = head_commit(&wt).await?;
                     let _ = git(
                         &wt,
                         &[
@@ -363,7 +367,6 @@ impl CasSync {
                         ],
                     )
                     .await;
-                    let _ = head;
                 }
                 let manifest: Option<CasManifest> = self
                     .cache

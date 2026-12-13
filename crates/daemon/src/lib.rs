@@ -8,7 +8,9 @@
 //!
 //! | Module         | Owner | Responsibility                                               |
 //! |----------------|-------|--------------------------------------------------------------|
-//! | `config`       | W4    | `DaemonConfig` (clap + env), `~/.turnout` paths              |
+//! | `config`       | W4    | `DaemonConfig` (clap + env), `~/.turnout` paths, in-app      |
+//! |                |       | `LocalSettings` (`<home>/settings.json` overlay, `SettingsStore`) |
+//! | `enroll`       | W4    | Hub discovery (`/health`) + auto-enroll join-token minting   |
 //! | `identity`     | W4    | `~/.turnout/node.key` iroh identity (shared with Desktop)    |
 //! | `local_cache`  | W4    | `~/.turnout/local_cache.db` (sqlx, `migrations/daemon`)      |
 //! | `hub_client`   | W4    | iroh dial, Hello/Welcome, control loop, reconnect, outbox    |
@@ -20,6 +22,7 @@
 
 pub mod capabilities;
 pub mod config;
+pub mod enroll;
 pub mod hub_client;
 pub mod identity;
 pub mod ipc;
@@ -39,8 +42,13 @@ use tokio_util::sync::CancellationToken;
 /// PTY) -> hub client reconnect loop.
 pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     use std::sync::Arc;
+    // In-app settings (`<home>/settings.json`) override env/CLI values.
+    let cfg = cfg.with_saved_settings();
     tokio::fs::create_dir_all(&cfg.home).await?;
-    let ipc_server = ipc::IpcServer::bind(&cfg.socket_path()).await?;
+    let settings = Arc::new(config::SettingsStore::new(&cfg, true));
+    let ipc_server = ipc::IpcServer::bind(&cfg.socket_path())
+        .await?
+        .with_settings(settings.clone());
     let cache = local_cache::LocalCache::open(&cfg.local_cache_path()).await?;
     let secret_key = identity::load_or_create(&cfg.node_key_path()).await?;
     let endpoint_id = secret_key.public().to_string();
@@ -64,6 +72,20 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     } else {
         Some(runner::Runner::start(&cfg, link.clone(), cache.clone(), shutdown.clone()).await?)
     };
+    if let Some(r) = &runner {
+        r.workspaces
+            .set_roots(cfg.code_root.clone(), cfg.worktree_root.clone());
+        // Saved code_root / worktree_root apply to new workspaces without a restart.
+        let weak = Arc::downgrade(r);
+        settings.set_on_apply(move |c| {
+            if let Some(r) = weak.upgrade() {
+                r.workspaces
+                    .set_roots(c.code_root.clone(), c.worktree_root.clone());
+                tracing::info!(code_root = %c.code_root.display(),
+                    worktree_root = ?c.worktree_root, "workspace roots updated from settings");
+            }
+        });
+    }
     let node = Arc::new(node::Node {
         link: link.clone(),
         cache,
@@ -154,6 +176,8 @@ mod tests {
         let mut cfg = DaemonConfig::for_home(home.path());
         cfg.hub = None;
         cfg.hub_endpoint_file = None;
+        cfg.hub_url = None;
+        cfg.api_token = None;
         cfg.no_provider = true;
         cfg.code_root = home.path().join("code");
 
@@ -175,6 +199,32 @@ mod tests {
             .unwrap();
         assert_eq!(st.result["hub_online"], false);
         assert!(st.result["runner"]["git_proxy"].is_string());
+
+        // In-app settings over the socket: worktree root applies live, persists to disk.
+        let wt = home.path().join("trees");
+        let upd = ipc::request(
+            &cfg.socket_path(),
+            &ipc::IpcRequest::UpdateSettings {
+                patch: config::LocalSettingsPatch {
+                    worktree_root: Some(wt.display().to_string()),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(upd.ok, "{upd:?}");
+        assert_eq!(upd.result["restart_required"], false);
+        let got = ipc::request(&cfg.socket_path(), &ipc::IpcRequest::GetSettings)
+            .await
+            .unwrap();
+        assert_eq!(got.result["worktree_root"], wt.display().to_string());
+        assert_eq!(
+            DaemonConfig::for_home(home.path())
+                .with_saved_settings()
+                .worktree_root,
+            Some(wt)
+        );
 
         handle.stop().await.unwrap();
         assert!(!ipc::probe(&cfg.socket_path()).await);

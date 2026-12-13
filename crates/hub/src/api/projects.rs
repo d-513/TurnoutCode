@@ -4,8 +4,10 @@ use super::{body, parse_id};
 use crate::{
     db,
     error::{ApiErr, ApiResult},
+    git,
     github::{self, GithubApi, RepoRef},
     scheduler::{NewBlock, Scheduler, ops::validate_branch},
+    settings,
     state::AppState,
 };
 use axum::{
@@ -69,23 +71,40 @@ pub async fn create(
     if name.is_empty() {
         return Err(ApiErr::BadRequest("name must not be empty".into()));
     }
-    let default_branch = req
+    let requested_branch = req
         .default_branch
         .as_deref()
         .map(str::trim)
         .filter(|b| !b.is_empty())
-        .unwrap_or("main")
-        .to_owned();
-    validate_branch(&default_branch)?;
+        .map(str::to_owned);
+    if let Some(b) = &requested_branch {
+        validate_branch(b)?;
+    }
     let origin_url = req
         .origin_url
         .as_deref()
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .map(str::to_owned);
+    let fallback_branch = settings::default_branch(&state).await;
+    // Existing local repository (`/abs/path` or `file:///abs/path`): must be a git repo; its
+    // `HEAD` branch wins when no (existing) default branch was requested.
+    let local = match origin_url.as_deref().and_then(git::local_repo_path) {
+        Some(path) => Some(
+            git::inspect_local_repo(&path)
+                .await
+                .map_err(|e| ApiErr::BadRequest(format!("origin_url: {e}")))?,
+        ),
+        None => None,
+    };
+    let default_branch = match &local {
+        Some(repo) => repo.pick_default_branch(requested_branch.as_deref(), &fallback_branch),
+        None => requested_branch.clone().unwrap_or(fallback_branch),
+    };
+    validate_branch(&default_branch)?;
     let gh = origin_url.as_deref().and_then(parse_github);
     let id = ProjectId::new();
-    let p = Project {
+    let mut p = Project {
         id,
         name: name.to_owned(),
         bare_repo_path: state.repos.bare_path(id).display().to_string(),
@@ -96,7 +115,39 @@ pub async fn create(
         created_at: now_ms(),
     };
     db::projects::insert(&state.db, &p).await?;
-    if let Err(e) = state.repos.init_bare(id, origin_url.as_deref()).await {
+    let init = async {
+        state.repos.init_bare(id, origin_url.as_deref()).await?;
+        // Remote origin without an explicit branch: adopt origin's default (e.g. `master`)
+        // instead of the Hub fallback, so the project matches the mirror's `HEAD`.
+        if requested_branch.is_none()
+            && local.is_none()
+            && origin_url.is_some()
+            && let Some(origin_default) = state.repos.origin_default_branch(id).await?
+            && origin_default != p.default_branch
+            && validate_branch(&origin_default).is_ok()
+        {
+            db::projects::set_default_branch(&state.db, id, &origin_default).await?;
+            p.default_branch = origin_default;
+        }
+        // Never leave the mirror unborn: new/empty repos get an initial commit on the
+        // default branch so worktrees, `rev-parse HEAD` and CAS snapshots have a base.
+        state
+            .repos
+            .ensure_initial_commit(id, &p.default_branch)
+            .await?;
+        // Mirror `HEAD` follows the project's default branch (e.g. an explicitly requested
+        // `dev` while origin's `HEAD` is `main`).
+        if state
+            .repos
+            .list_branches(id)
+            .await?
+            .contains_key(&p.default_branch)
+        {
+            state.repos.set_head(id, &p.default_branch).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = init.await {
         tracing::warn!(project_id = %id, error = %e, "bare repo init failed");
         sched.notice(
             NoticeLevel::Warn,

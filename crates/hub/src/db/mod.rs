@@ -18,6 +18,7 @@ pub mod nodes;
 pub mod projects;
 pub mod prs;
 pub mod sessions;
+pub mod settings;
 pub mod workspaces;
 
 use sqlx::{

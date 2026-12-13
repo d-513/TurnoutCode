@@ -113,3 +113,16 @@ pub async fn binding_for(
             .await?;
     id.map(|s| parse_col("profile_id", &s)).transpose()
 }
+
+pub async fn get_meta(
+    e: impl SqliteExecutor<'_>,
+    id: HarnessProfileId,
+) -> Result<Option<HarnessProfileMeta>, sqlx::Error> {
+    sqlx::query("SELECT id, name, updated_at FROM harness_profiles WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(e)
+        .await?
+        .as_ref()
+        .map(meta_from_row)
+        .transpose()
+}

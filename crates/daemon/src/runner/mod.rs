@@ -208,6 +208,9 @@ impl Runner {
         let block = &spec.block;
         let emitter = SessionEmitter::new(block.id, self.link.clone(), self.cache.clone()).await?;
         let remote = self.git_proxy.url(spec.project.id);
+        if let Err(e) = self.cache.cache_block(block).await {
+            tracing::warn!(error = %e, "caching block failed");
+        }
         let ws = self
             .workspaces
             .ensure(
@@ -234,6 +237,24 @@ impl Runner {
         let profile = self.fetch_profile(&spec).await?;
         if let Err(e) = self.cas.watch(spec.project.id, &block.branch, &ws.path) {
             tracing::warn!(error = %e, "cas watcher failed to start");
+        }
+        // Follow-up on a block whose agent is still alive (idle after its last turn):
+        // reuse the session so the conversation context is kept.
+        if self.acp.is_running(block.id) && spec.handoff_context.is_none() {
+            if let Some(b) = self.blocks.lock().unwrap().get_mut(&block.id) {
+                b.lease_epoch = spec.lease_epoch;
+                b.workspace = ws.clone();
+            }
+            match spec.prompt.clone() {
+                Some(p) => self.acp.prompt(block.id, p)?,
+                // Nothing to do: hand the block straight back as completed.
+                None => {
+                    emitter
+                        .status(turnout_protocol::model::BlockStatus::Completed, None)
+                        .await
+                }
+            }
+            return Ok(());
         }
         let acp_start = AcpStart {
             block_id: block.id,
@@ -468,21 +489,31 @@ impl Runner {
                     cols,
                     rows,
                 } => {
-                    let b = self
-                        .block(block_id)
-                        .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
-                    let mut env = b.workspace.env();
-                    if let Some(p) = &b.acp.profile {
-                        env.extend(p.env.iter().cloned());
-                    }
-                    let s = self.ptys.get_or_spawn(
-                        block_id,
-                        session,
-                        &b.workspace.path,
-                        &env,
-                        cols,
-                        rows,
-                    )?;
+                    let (path, env) = match self.block(block_id) {
+                        Some(b) => {
+                            let mut env = b.workspace.env();
+                            if let Some(p) = &b.acp.profile {
+                                env.extend(p.env.iter().cloned());
+                            }
+                            (b.workspace.path, env)
+                        }
+                        // Not running in this daemon process (e.g. after a restart): open
+                        // the terminal in the block's workspace if it still exists here.
+                        None => {
+                            let (project_id, branch) = self
+                                .cache
+                                .cached_block_location(block_id)
+                                .await?
+                                .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
+                            let ws = self.workspaces.get(project_id, &branch).await?.ok_or_else(
+                                || anyhow::anyhow!("no workspace for {branch} on this node"),
+                            )?;
+                            (ws.path.clone(), ws.env())
+                        }
+                    };
+                    let s = self
+                        .ptys
+                        .get_or_spawn(block_id, session, &path, &env, cols, rows)?;
                     pty::bridge(s, recv, send).await
                 }
                 StreamHeader::Tcp {

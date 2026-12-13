@@ -249,3 +249,18 @@ async fn glob_include_ignored() {
     let env: Vec<_> = s.manifest.env_files.keys().map(String::as_str).collect();
     assert_eq!(env, vec!["nested/y.log", "x.log"]);
 }
+
+#[tokio::test]
+async fn unborn_head_snapshots_with_empty_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = tmp.path().join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    git(&wt, &["init", "-q", "-b", "main"]);
+    std::fs::write(wt.join("new.txt"), "hi").unwrap();
+    let store = BlobStore::open(tmp.path().join("store")).await.unwrap();
+    let snap = snapshot::snapshot_worktree(&wt, &store, "main", 1, &RepoConfig::default())
+        .await
+        .unwrap();
+    assert_eq!(snap.manifest.base_commit, "");
+    assert!(snap.manifest.files.contains_key("new.txt"));
+}

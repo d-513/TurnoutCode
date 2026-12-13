@@ -1,20 +1,20 @@
 {
   "name": "Turnout Code",
   "short_name": "Turnout",
-  "description": "Self-hosted coding-agent control plane",
+  "description": "Self-hosted control plane for coding agents across your machines",
   "id": "/",
   "start_url": "/#/projects",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0b0d10",
-  "theme_color": "#0b0d10",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
   "icons": [
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "/icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Projects", "url": "/#/projects" },
-    { "name": "Nodes", "url": "/#/nodes" }
+    { "name": "Projects", "url": "/#/projects", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] },
+    { "name": "Nodes", "url": "/#/nodes", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }
   ]
 }
