@@ -3,7 +3,8 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { JoinTokenResponse, Node, ProviderDiagnostic, ProviderKind } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, notify } from "../../store/app";
-import { Button, CopyButton, cx, ErrorLine, Field, Input, Modal, Spinner } from "../../components/ui";
+import { Button, CopyButton, cx, ErrorLine, Modal, Spinner } from "../../components/ui";
+import { CheckboxCard, Field, RadioCards, TextField } from "../../components/form";
 import { IconClock, IconTerminal } from "../../components/icons";
 
 /** What a node is for. At least one is on. */
@@ -52,24 +53,6 @@ function Detail({ label, children, mono }: { label: string; children: ReactNode;
       <dt className="text-faint">{label}</dt>
       <dd className={cx("min-w-0 truncate text-muted", mono && "font-mono")}>{children}</dd>
     </>
-  );
-}
-
-/** Selectable card: a radio or checkbox with a title and one line about it. */
-function Choice({ type, name, checked, onChange, title, about }: { type: "radio" | "checkbox"; name: string; checked: boolean; onChange: () => void; title: string; about: string }) {
-  return (
-    <label
-      className={cx(
-        "flex cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-inset transition-colors",
-        checked ? "bg-white/[0.05] ring-line-strong" : "ring-line hover:bg-white/[0.025]",
-      )}
-    >
-      <input type={type} name={name} aria-label={title} checked={checked} onChange={onChange} className="mt-[3px] size-3.5 accent-[var(--color-accent)]" />
-      <span className="min-w-0">
-        <span className="block text-sm font-medium text-fg">{title}</span>
-        <span className="block text-xs leading-relaxed text-muted">{about}</span>
-      </span>
-    </label>
   );
 }
 
@@ -142,31 +125,24 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
     >
       <form id="join-token" onSubmit={submit} className="pt-1">
         <ErrorLine error={error} />
-        <fieldset className="mb-4">
-          <legend className="mb-1.5 text-xs font-medium text-muted">What is it for? One or both.</legend>
-          <div className="grid gap-1.5">
-            <Choice
-              type="checkbox"
-              name="role"
+        <Field label="What is it for?" group hint={roles.chats || roles.sandboxes ? undefined : <span className="text-warn">Pick at least one.</span>}>
+          <div className="grid gap-2">
+            <CheckboxCard
               title="Run chats on it"
-              about="Agents work directly on the computer, next to its files. They have to be installed there."
+              description="Agents work directly on the computer, next to its files. They have to be installed there."
               checked={roles.chats}
-              onChange={() => setRoles((r) => ({ ...r, chats: !r.chats }))}
+              onValue={(chats) => setRoles((r) => ({ ...r, chats }))}
             />
-            <Choice
-              type="checkbox"
-              name="role"
+            <CheckboxCard
               title="Launch sandboxes on it"
-              about="Agents work in containers or VMs you create from here. Needs Incus, Proxmox or Firecracker."
+              description="Agents work in containers or VMs you create from here. Needs Incus, Proxmox or Firecracker."
               checked={roles.sandboxes}
-              onChange={() => setRoles((r) => ({ ...r, sandboxes: !r.sandboxes }))}
+              onValue={(sandboxes) => setRoles((r) => ({ ...r, sandboxes }))}
             />
           </div>
-        </fieldset>
-        <Field label="Node name" className="mb-0">
-          {(id) => (
-            <Input id={id} placeholder="workstation" autoComplete="off" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} />
-          )}
+        </Field>
+        <Field label="Node name" hint="Shown on the Nodes page. Passed to the command as --name.">
+          <TextField autoFocus placeholder="workstation" autoComplete="off" spellCheck={false} value={name} onValue={setName} />
         </Field>
       </form>
     </Modal>
@@ -317,30 +293,20 @@ export function ProvisionModal({ host, onClose }: { host: Node; onClose: () => v
         <form id="provision" onSubmit={submit} className="pt-1">
           {usable.length ? (
             <>
-              <fieldset className="mb-4">
-                <legend className="sr-only">Kind</legend>
-                <div className="grid gap-1.5">
-                  {usable.map((k) => (
-                    <Choice key={k.id} type="radio" name="kind" title={k.title} about={k.about} checked={k.id === picked} onChange={() => setPicked(k.id)} />
-                  ))}
-                </div>
-              </fieldset>
+              <Field label="Kind" group>
+                <RadioCards
+                  label="Kind"
+                  value={picked}
+                  onChange={setPicked}
+                  options={usable.map((k) => ({ value: k.id, title: k.title, description: k.about }))}
+                />
+              </Field>
               <Field label="Name">
-                {(id) => <Input id={id} placeholder="sandbox-1" autoComplete="off" spellCheck={false} value={name} onChange={(e) => setName(e.target.value)} />}
+                <TextField autoFocus placeholder="sandbox-1" autoComplete="off" spellCheck={false} value={name} onValue={setName} />
               </Field>
               {kind ? (
-                <Field label={`${kind.templateLabel} (optional)`}>
-                  {(id) => (
-                    <Input
-                      id={id}
-                      className="font-mono text-xs"
-                      placeholder={kind.templatePlaceholder}
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={template}
-                      onChange={(e) => setTemplate(e.target.value)}
-                    />
-                  )}
+                <Field label={kind.templateLabel} optional className={unusable.length ? "mb-4!" : undefined}>
+                  <TextField mono placeholder={kind.templatePlaceholder} value={template} onValue={setTemplate} />
                 </Field>
               ) : null}
             </>

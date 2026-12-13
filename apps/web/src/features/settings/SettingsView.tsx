@@ -14,18 +14,16 @@ import {
   cx,
   EmptyState,
   ErrorLine,
-  Input,
   Segmented,
   Skeleton,
-  Switch,
 } from "../../components/ui";
 import {
   IconAlert,
-  IconFolder,
   IconMonitor,
   IconServer,
   IconSparkle,
 } from "../../components/icons";
+import { FieldRow, FormActions, NumberInput, PathInput, SwitchRow, TextField } from "../../components/form";
 import { navigate, type SettingsTab } from "../../lib/router";
 import {
   getLocalSettings,
@@ -36,11 +34,11 @@ import {
   type LocalSettingsPatch,
 } from "../../lib/tauri";
 import { notify } from "../../store/app";
-import { AgentSettings } from "./AgentSettings";
+import { AgentSettings } from "./agents/AgentSettings";
 
 export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-6 pb-16 md:px-8">
+    <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-16 md:px-8">
       <PageHeader title="Settings" />
       <Segmented<SettingsTab>
         label="Settings"
@@ -53,7 +51,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
           { value: "hub", label: "Hub", icon: <IconServer size={14} /> },
         ]}
       />
-      <div className="mt-6" role="tabpanel">
+      <div className={cx("mt-6", tab !== "agents" && "max-w-3xl")} role="tabpanel">
         {tab === "agents" ? <AgentSettings /> : tab === "local" ? <LocalNodeSettings /> : <HubGlobalSettings />}
       </div>
     </div>
@@ -74,20 +72,6 @@ function Group({ title, description, actions, children }: { title: string; descr
       </div>
       <div className="divide-y divide-line rounded-xl border border-line bg-surface shadow-card">{children}</div>
     </section>
-  );
-}
-
-function Row({ label, hint, htmlFor, children }: { label: string; hint?: ReactNode; htmlFor?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-2 px-4 py-3.5 md:flex-row md:items-start md:gap-6">
-      <div className="min-w-0 md:w-56 md:shrink-0 md:pt-1.5">
-        <label htmlFor={htmlFor} className="block text-sm font-medium text-fg">
-          {label}
-        </label>
-        {hint ? <p className="mt-0.5 text-2xs leading-relaxed text-faint">{hint}</p> : null}
-      </div>
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
   );
 }
 
@@ -129,15 +113,15 @@ function LoadingGroup() {
 
 // --- this computer ---------------------------------------------------------------------
 
-type TextDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: string };
-type LocalDraft = TextDraft & { run_chats: boolean; launch_sandboxes: boolean };
+type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null };
+type LocalDraft = ValueDraft & { run_chats: boolean; launch_sandboxes: boolean };
 
 const draftOf = (s: LocalSettings): LocalDraft => ({
   node_name: s.node_name,
   code_root: s.code_root,
   worktree_root: s.worktree_root ?? "",
   hub_url: s.hub_url ?? "",
-  cas_debounce_ms: String(s.cas_debounce_ms),
+  cas_debounce_ms: s.cas_debounce_ms,
   run_chats: s.run_chats ?? true,
   launch_sandboxes: s.launch_sandboxes ?? true,
 });
@@ -150,7 +134,7 @@ function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
   if (d.code_root.trim() !== base.code_root) p.code_root = d.code_root.trim();
   if (d.worktree_root.trim() !== base.worktree_root) p.worktree_root = d.worktree_root.trim();
   if (d.hub_url.trim() !== base.hub_url) p.hub_url = d.hub_url.trim();
-  if (d.cas_debounce_ms.trim() !== base.cas_debounce_ms) p.cas_debounce_ms = Number(d.cas_debounce_ms.trim() || 0);
+  if (d.cas_debounce_ms !== base.cas_debounce_ms) p.cas_debounce_ms = d.cas_debounce_ms ?? 0;
   if (d.run_chats !== base.run_chats) p.run_chats = d.run_chats;
   if (d.launch_sandboxes !== base.launch_sandboxes) p.launch_sandboxes = d.launch_sandboxes;
   return p;
@@ -187,8 +171,8 @@ function LocalNodeSettings() {
 
   const patch = diffPatch(settings, draft);
   const dirty = Object.keys(patch).length > 0;
-  const debounceBad = draft.cas_debounce_ms.trim() !== "" && !/^\d+$/.test(draft.cas_debounce_ms.trim());
-  const set = (k: keyof TextDraft) => (v: string) => setDraft((d) => (d ? { ...d, [k]: v } : d));
+  const debounceBad = draft.cas_debounce_ms !== null && (!Number.isInteger(draft.cas_debounce_ms) || draft.cas_debounce_ms < 0);
+  const set = <K extends keyof ValueDraft>(k: K) => (v: ValueDraft[K]) => setDraft((d) => (d ? { ...d, [k]: v } : d));
 
   const save = async (p: LocalSettingsPatch, msg: string) => {
     setSaving(true);
@@ -213,22 +197,17 @@ function LocalNodeSettings() {
   };
 
   const role = (k: "run_chats" | "launch_sandboxes", other: boolean, label: string, hint: string) => (
-    <div className="flex items-center justify-between gap-6 px-4 py-3.5">
-      <label htmlFor={`ls-${k}`} className="min-w-0">
-        <span className="block text-sm font-medium text-fg">{label}</span>
-        <span className="mt-0.5 block text-xs leading-relaxed text-muted">{!other ? `${hint} Stays on while the other is off.` : hint}</span>
-      </label>
-      <Switch
-        id={`ls-${k}`}
-        label={label}
-        checked={draft[k]}
-        disabled={saving || (draft[k] && !other)}
-        onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
-      />
-    </div>
+    <SwitchRow
+      className="px-4 py-3.5"
+      title={label}
+      description={!other ? `${hint} Stays on while the other is off.` : hint}
+      checked={draft[k]}
+      disabled={saving || (draft[k] && !other)}
+      onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
+    />
   );
 
-  const reset = (k: keyof TextDraft) =>
+  const reset = (k: keyof ValueDraft) =>
     settings.saved[k] !== undefined ? (
       <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save({ [k]: k === "cas_debounce_ms" ? 0 : "" }, "Reset to default")}>
         Reset
@@ -236,7 +215,13 @@ function LocalNodeSettings() {
     ) : null;
 
   return (
-    <div>
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (dirty && !debounceBad && !saving) void save(patch, "Local settings saved");
+      }}
+    >
       <p className="mb-5 text-xs leading-relaxed text-muted">
         Stored locally on this computer (<span className="font-mono text-fg">{settings.settings_path}</span>) and used by your local turnoutd daemon.
       </p>
@@ -258,96 +243,61 @@ function LocalNodeSettings() {
       )}
 
       <Group title="Folders" description="Where project checkouts and branch worktrees live on this device.">
-        <Row label="Projects folder" hint="Each project is cloned to <folder>/<repo>." htmlFor="ls-code-root">
-          <div className="flex gap-2">
-            <Input
-              id="ls-code-root"
-              className="font-mono text-xs"
-              value={draft.code_root}
-              onChange={(e) => set("code_root")(e.target.value)}
-              spellCheck={false}
-            />
-            <Button size="md" icon={<IconFolder size={14} />} onClick={() => void browse("code_root", "Choose projects folder")}>
-              Browse…
-            </Button>
-            {reset("code_root")}
-          </div>
-        </Row>
-        <Row label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." htmlFor="ls-worktree-root">
-          <div className="flex gap-2">
-            <Input
-              id="ls-worktree-root"
-              className="font-mono text-xs"
-              value={draft.worktree_root}
-              placeholder={`${draft.code_root.replace(/\/+$/, "") || "<code_root>"}/<repo>-turnout/`}
-              onChange={(e) => set("worktree_root")(e.target.value)}
-              spellCheck={false}
-            />
-            <Button size="md" icon={<IconFolder size={14} />} onClick={() => void browse("worktree_root", "Choose worktrees folder")}>
-              Browse…
-            </Button>
-            {reset("worktree_root")}
-          </div>
-          <p className="mt-2 truncate font-mono text-2xs text-faint" data-testid="worktree-preview" title={worktreePreview(draft)}>
-            {worktreePreview(draft)}
-          </p>
-        </Row>
+        <FieldRow label="Projects folder" hint="Each project is cloned to <folder>/<repo>." action={reset("code_root")}>
+          <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
+        </FieldRow>
+        <FieldRow label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." action={reset("worktree_root")}>
+          {(id) => (
+            <>
+              <PathInput
+                id={id}
+                value={draft.worktree_root}
+                placeholder={`${draft.code_root.replace(/\/+$/, "") || "<code_root>"}/<repo>-turnout/`}
+                onValue={set("worktree_root")}
+                onBrowse={() => void browse("worktree_root", "Choose worktrees folder")}
+              />
+              <p className="mt-2 truncate font-mono text-2xs text-faint" data-testid="worktree-preview" title={worktreePreview(draft)}>
+                {worktreePreview(draft)}
+              </p>
+            </>
+          )}
+        </FieldRow>
       </Group>
 
       <Group title="Node" description="How this device identifies itself and reaches the Hub.">
-        <Row label="Node name" hint="Shown on the Nodes page." htmlFor="ls-node-name">
-          <div className="flex gap-2">
-            <Input id="ls-node-name" value={draft.node_name} onChange={(e) => set("node_name")(e.target.value)} maxLength={64} />
-            {reset("node_name")}
-          </div>
-        </Row>
-        <Row label="Hub URL" hint="Used for discovery and auto-enrollment." htmlFor="ls-hub-url">
-          <div className="flex gap-2">
-            <Input
-              id="ls-hub-url"
-              className="font-mono text-xs"
-              value={draft.hub_url}
-              placeholder="http://localhost:7878"
-              onChange={(e) => set("hub_url")(e.target.value)}
-              spellCheck={false}
-            />
-            {reset("hub_url")}
-          </div>
-        </Row>
-        <Row label="Sync delay" hint="How long after a file change uncommitted work is copied to the Hub." htmlFor="ls-debounce">
-          <div className="flex items-center gap-2">
-            <Input
-              id="ls-debounce"
-              inputMode="numeric"
-              className="w-32 tabular-nums"
-              value={draft.cas_debounce_ms}
-              aria-invalid={debounceBad || undefined}
-              onChange={(e) => set("cas_debounce_ms")(e.target.value)}
-            />
-            <span className="text-xs text-faint">ms</span>
-            <span className="flex-1" />
-            {reset("cas_debounce_ms")}
-          </div>
-        </Row>
+        <FieldRow label="Node name" hint="Shown on the Nodes page." action={reset("node_name")}>
+          <TextField value={draft.node_name} onValue={set("node_name")} maxLength={64} autoComplete="off" spellCheck={false} />
+        </FieldRow>
+        <FieldRow label="Hub URL" hint="Used for discovery and auto-enrollment." action={reset("hub_url")}>
+          <TextField mono inputMode="url" value={draft.hub_url} placeholder="http://localhost:7878" onValue={set("hub_url")} />
+        </FieldRow>
+        <FieldRow
+          label="Sync delay"
+          hint="How long after a file change uncommitted work is copied to the Hub."
+          error={debounceBad ? "A whole number, 0 or more" : null}
+          action={reset("cas_debounce_ms")}
+        >
+          <NumberInput label="sync delay" className="sm:max-w-40" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
+        </FieldRow>
       </Group>
 
-      <div className="mb-8 flex items-center justify-end gap-2">
+      <FormActions className="mb-8" status={dirty ? "Unsaved changes" : null}>
         {dirty ? (
           <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
             Discard
           </Button>
         ) : null}
-        <Button variant="primary" busy={saving} disabled={!dirty || debounceBad} onClick={() => void save(patch, "Local settings saved")}>
+        <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
           Save local settings
         </Button>
-      </div>
+      </FormActions>
 
       <div className="rounded-xl border border-line bg-surface/60">
         <InfoRow label="Turnout home" value={settings.home_dir} />
         <div className="border-t border-line" />
         <InfoRow label="Settings file" value={settings.settings_path} />
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -371,13 +321,13 @@ function BrowserLocalCard() {
 
 function HubGlobalSettings() {
   const [hub, setHub] = useState<HubSettings | null>(null);
-  const [draft, setDraft] = useState({ preview_domain: "", default_branch: "", github_poll_secs: "" });
+  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; github_poll_secs: number | null }>({ preview_domain: "", default_branch: "", github_poll_secs: null });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const apply = (h: HubSettings) => {
     setHub(h);
-    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, github_poll_secs: String(h.github_poll_secs) });
+    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, github_poll_secs: h.github_poll_secs });
   };
   useEffect(() => {
     api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
@@ -395,14 +345,14 @@ function HubGlobalSettings() {
     );
   }
 
-  const poll = Number(draft.github_poll_secs);
-  const pollBad = !/^\d+$/.test(draft.github_poll_secs.trim()) || poll < 10;
+  const poll = draft.github_poll_secs;
+  const pollBad = poll === null || !Number.isInteger(poll) || poll < 10;
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
     github_poll_secs: !pollBad && poll !== hub.github_poll_secs ? poll : null,
   };
-  const dirty = Object.values(changed).some((v) => v !== null);
+  const dirty = poll !== hub.github_poll_secs || Object.values(changed).some((v) => v !== null);
 
   const save = async () => {
     setSaving(true);
@@ -418,45 +368,53 @@ function HubGlobalSettings() {
   };
 
   return (
-    <>
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (dirty && !pollBad && !saving) void save();
+      }}
+    >
+      <ErrorLine error={error} />
       <Group title="Hub" description="Global control-plane settings shared by every node and device.">
-        <Row label="Preview domain" hint={<span className="font-mono">&lt;branch&gt;.&lt;project&gt;.{draft.preview_domain || "…"}</span>} htmlFor="hub-preview">
-          <Input
-            id="hub-preview"
-            className="font-mono text-xs"
-            value={draft.preview_domain}
-            onChange={(e) => setDraft((d) => ({ ...d, preview_domain: e.target.value }))}
-            spellCheck={false}
+        <FieldRow
+          label="Preview domain"
+          hint={
+            <>
+              Previews open at <span className="font-mono">&lt;branch&gt;.&lt;project&gt;.{draft.preview_domain || "…"}</span>
+            </>
+          }
+        >
+          <TextField mono value={draft.preview_domain} onValue={(preview_domain) => setDraft((d) => ({ ...d, preview_domain }))} />
+        </FieldRow>
+        <FieldRow label="Default branch" hint="For new projects without a detectable default.">
+          <TextField mono value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
+        </FieldRow>
+        <FieldRow
+          label="GitHub poll interval"
+          hint="How often pull requests, CI and origin are checked."
+          error={pollBad ? "At least 10 whole seconds" : null}
+        >
+          <NumberInput
+            label="poll interval"
+            className="sm:max-w-40"
+            unit="seconds"
+            min={10}
+            step={10}
+            value={draft.github_poll_secs}
+            onValue={(github_poll_secs) => setDraft((d) => ({ ...d, github_poll_secs }))}
           />
-        </Row>
-        <Row label="Default branch" hint="For new projects without a detectable default." htmlFor="hub-branch">
-          <Input
-            id="hub-branch"
-            className="font-mono text-xs"
-            value={draft.default_branch}
-            onChange={(e) => setDraft((d) => ({ ...d, default_branch: e.target.value }))}
-            spellCheck={false}
-          />
-        </Row>
-        <Row label="GitHub poll interval" hint="PR, CI and origin sync period (min 10s)." htmlFor="hub-poll">
-          <div className="flex items-center gap-2">
-            <Input
-              id="hub-poll"
-              inputMode="numeric"
-              className="w-32 tabular-nums"
-              value={draft.github_poll_secs}
-              aria-invalid={pollBad || undefined}
-              onChange={(e) => setDraft((d) => ({ ...d, github_poll_secs: e.target.value }))}
-            />
-            <span className="text-xs text-faint">seconds</span>
-          </div>
-        </Row>
-        <div className="flex items-center justify-end gap-2 px-4 py-3">
-          <ErrorLine error={error} className="mr-auto mb-0" />
-          <Button variant="primary" busy={saving} disabled={!dirty || pollBad} onClick={() => void save()}>
+        </FieldRow>
+        <FormActions className="px-4 py-3" status={dirty ? "Unsaved changes" : null}>
+          {dirty ? (
+            <Button variant="ghost" disabled={saving} onClick={() => apply(hub)}>
+              Discard
+            </Button>
+          ) : null}
+          <Button variant="primary" type="submit" busy={saving} disabled={!dirty || pollBad}>
             Save Hub settings
           </Button>
-        </div>
+        </FormActions>
       </Group>
 
       <section aria-label="Hub status" className="rounded-xl border border-line bg-surface/60">
@@ -478,6 +436,6 @@ function HubGlobalSettings() {
         <div className="border-t border-line" />
         <InfoRow label="Endpoint ID" value={hub.endpoint_id} copy={hub.endpoint_id} />
       </section>
-    </>
+    </form>
   );
 }

@@ -11,6 +11,7 @@ pub mod git;
 pub mod git_proxy;
 pub mod profile;
 pub mod pty;
+pub mod publish;
 pub mod tunnels;
 pub mod workspace;
 
@@ -32,7 +33,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
     ids::{BlockId, ProjectId},
-    model::{BlockKind, IsolationTier, Project, SessionPayload},
+    model::{BlockKind, HarnessKind, IsolationTier, Project, SessionPayload},
     rpc::{
         DaemonEvent, DaemonRequest, DaemonResponse, HubRequest, HubResponse, RpcResult,
         StartBlockSpec, StreamHeader, rpc_error_codes as codes,
@@ -204,30 +205,32 @@ impl Runner {
                     this.stop_branch(b.project.id, &b.branch);
                 }
             }
+            if let Err(e) = this
+                .cas
+                .publish_branches(b.project.id, &b.workspace.path)
+                .await
+            {
+                tracing::warn!(block = %t.block_id, error = %e, "publishing branches failed");
+            }
         }
     }
 
     async fn fetch_profile(
         &self,
-        spec: &StartBlockSpec,
-    ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
-        let Some(profile_id) = spec.harness_profile_id else {
-            return Ok(None);
-        };
-        let secret = match self
-            .link
-            .request(DaemonRequest::FetchHarnessProfile { profile_id })
-            .await?
-        {
+        harness: HarnessKind,
+        req: DaemonRequest,
+    ) -> anyhow::Result<Arc<MaterializedProfile>> {
+        let secret = match self.link.request(req).await? {
             HubResponse::HarnessProfile(s) => s.0,
-            other => anyhow::bail!("unexpected FetchHarnessProfile response: {other:?}"),
+            _ => anyhow::bail!("unexpected answer to FetchHarnessProfile"),
         };
         let base = self.profiles_dir.clone();
         let mode = ProfileMode::for_tier(self.tier);
-        let p =
-            tokio::task::spawn_blocking(move || profile::materialize(&secret, mode, &base, false))
-                .await??;
-        Ok(Some(Arc::new(p)))
+        let p = tokio::task::spawn_blocking(move || {
+            profile::materialize(&secret, harness, mode, &base, false)
+        })
+        .await??;
+        Ok(Arc::new(p))
     }
 
     /// `HubRequest::StartBlock`: workspace, lease, hydrate, profile, watcher, ACP.
@@ -240,6 +243,15 @@ impl Runner {
         }
         if let Err(e) = self.cache.set_block_active(block.id, true).await {
             tracing::warn!(error = %e, "caching block status failed");
+        }
+        if let Err(e) = self.free_branch(spec.project.id, &block.branch).await {
+            emitter
+                .status(
+                    turnout_protocol::model::BlockStatus::Failed,
+                    Some(format!("{e:#}")),
+                )
+                .await;
+            return Err(e);
         }
         let ws = self
             .workspaces
@@ -258,6 +270,25 @@ impl Runner {
         if let Some(m) = &spec.restore_snapshot {
             self.cas.hydrate(&ws.path, m).await?;
         }
+        // An agent may have left the worktree on another branch. Not while it still has its
+        // session: then that is where it is working.
+        if !self
+            .blocks_on(spec.project.id, &block.branch)
+            .iter()
+            .any(|b| self.acp.is_running(*b))
+        {
+            let on = workspace::return_to_branch(&ws.path, &block.branch).await;
+            if on.as_deref() != Some(block.branch.as_str()) {
+                let what = format!(
+                    "This workspace is on {}, not on {}",
+                    on.as_deref().unwrap_or("a detached commit"),
+                    block.branch
+                );
+                let why = "There is uncommitted or unfinished work in it, so it was left as it is. \
+                           Commit or stash it, then switch back.";
+                emitter.note("branch", &what, false, why.into()).await;
+            }
+        }
         // The branch may have moved on the Hub (merged into) while this worktree was idle.
         if !ws.created && !self.is_branch_busy(spec.project.id, &block.branch) {
             workspace::catch_up(&ws.path, &block.branch).await;
@@ -267,10 +298,18 @@ impl Runner {
                 .emit(DaemonEvent::WorkspaceReady(ws.to_wire(node_id)))
                 .await;
         }
-        let profile = self.fetch_profile(&spec).await?;
+        let profile = match spec.harness_profile_id {
+            Some(profile_id) => {
+                let req = DaemonRequest::FetchHarnessProfile { profile_id };
+                Some(self.fetch_profile(block.harness, req).await?)
+            }
+            None => None,
+        };
         if let Err(e) = self.cas.watch(spec.project.id, &block.branch, &ws.path) {
             tracing::warn!(error = %e, "cas watcher failed to start");
         }
+        // Before the agent runs: what is there now is not its doing.
+        self.follow_branches(spec.project.id, &ws.path).await;
         // Follow-up on a block whose agent is still alive (idle after its last turn):
         // reuse the session so the conversation context is kept.
         if self.acp.is_running(block.id) && spec.handoff_context.is_none() {
@@ -325,6 +364,45 @@ impl Runner {
                 )
                 .await;
             return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Publish the branches of a checkout, now and whenever they change.
+    async fn follow_branches(&self, project_id: ProjectId, path: &std::path::Path) {
+        if let Err(e) = self.cas.publish_branches(project_id, path).await {
+            tracing::warn!(error = %e, "publishing branches failed");
+        }
+        if let Err(e) = self.cas.watch_branches(project_id, path).await {
+            tracing::warn!(error = %e, "can't watch for new branches");
+        }
+    }
+
+    /// Git allows a branch in one worktree only. If an agent switched the worktree of another
+    /// branch to this one, switch it back.
+    async fn free_branch(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
+        for w in self.cache.workspaces().await? {
+            let path = PathBuf::from(&w.path);
+            if w.project_id != project_id
+                || w.branch == branch
+                || w.kind != turnout_protocol::model::WorkspaceKind::Worktree
+                || git::current_branch(&path).await.as_deref() != Some(branch)
+            {
+                continue;
+            }
+            anyhow::ensure!(
+                !self.is_branch_busy(project_id, &w.branch),
+                "{branch} is checked out in the workspace of {}, where a chat is working. \
+                 Wait for it to finish, then try again.",
+                w.branch
+            );
+            let on = workspace::return_to_branch(&path, &w.branch).await;
+            anyhow::ensure!(
+                on.as_deref() != Some(branch),
+                "{branch} is checked out in the workspace of {} with uncommitted changes. \
+                 Commit them there, then try again.",
+                w.branch
+            );
         }
         Ok(())
     }
@@ -481,12 +559,22 @@ impl Runner {
                 context,
             } => {
                 let fallback = self.block(block_id).map(|b| b.acp);
+                // The other agent has its own keys, files and MCP servers.
+                let req = DaemonRequest::FetchHarnessProfileOf { harness: to };
+                let profile = match self.fetch_profile(to, req).await {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        tracing::info!(agent = %to, error = %e, "handoff without a profile");
+                        None
+                    }
+                };
                 self.acp
-                    .switch_harness(block_id, to, context, fallback)
+                    .switch_harness(block_id, to, profile.clone(), context, fallback)
                     .await
                     .map_err(internal)?;
                 if let Some(b) = self.blocks.lock().unwrap().get_mut(&block_id) {
                     b.acp.harness = to;
+                    b.acp.profile = profile;
                 }
                 Ok(DaemonResponse::Ack)
             }
@@ -504,6 +592,9 @@ impl Runner {
                     .sync_now(project_id, &branch, &wt)
                     .await
                     .map_err(map_sync_err)?;
+                if let Err(e) = self.cas.publish_branches(project_id, &wt).await {
+                    tracing::warn!(error = %e, "publishing branches failed");
+                }
                 Ok(DaemonResponse::Snapshotted { seq: out.seq() })
             }
             HubRequest::FlushAndRelease {
@@ -574,7 +665,8 @@ impl Runner {
                         "branch is active; not fast-forwarding",
                     ));
                 }
-                if !git::is_clean(&wt).await.map_err(internal)? {
+                let here = git::current_branch(&wt).await.as_deref() == Some(branch.as_str());
+                if here && !git::is_clean(&wt).await.map_err(internal)? {
                     return Err(rpc_err(
                         codes::UNSUPPORTED,
                         "worktree is dirty; not fast-forwarding",
@@ -584,7 +676,7 @@ impl Runner {
                     .await
                     .map_err(internal)?;
                 let _ = git::git(&wt, &["fetch", "--quiet", workspace::TURNOUT_REMOTE]).await;
-                git::git(&wt, &["merge", "--ff-only", "--quiet", &commit])
+                workspace::fast_forward(&wt, &branch, &commit)
                     .await
                     .map_err(internal)?;
                 // Re-base the snapshot on the new commit, else moving this branch to another
@@ -637,7 +729,9 @@ impl Runner {
             | HubRequest::ProviderOp { .. }
             | HubRequest::ProviderDiagnostics
             | HubRequest::ScanAgentConfig
-            | HubRequest::ReadAgentConfig { .. } => Err(rpc_err(
+            | HubRequest::ReadAgentConfig { .. }
+            | HubRequest::InspectAgentSetup { .. }
+            | HubRequest::ReadAgentEntry { .. } => Err(rpc_err(
                 codes::UNSUPPORTED,
                 "provider request routed to runner",
             )),
@@ -728,6 +822,16 @@ impl Runner {
         self.cas
             .reconcile_offline(|p, b| map.get(&(p, b.to_owned())).cloned())
             .await;
+        for ((project_id, _), path) in map {
+            if !path.join(".git").exists() {
+                continue;
+            }
+            // The proxy's port changes on every daemon start.
+            match workspace::ensure_remote(&path, &self.git_proxy.url(project_id)).await {
+                Ok(()) => self.follow_branches(project_id, &path).await,
+                Err(e) => tracing::warn!(error = %e, "updating the git remote failed"),
+            }
+        }
     }
 
     pub fn status(&self) -> serde_json::Value {

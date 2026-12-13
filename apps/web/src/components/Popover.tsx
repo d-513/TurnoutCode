@@ -4,7 +4,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { IconCheck, IconChevronDown, IconPlus } from "./icons";
-import { cx, inputCls } from "./ui";
+import { cx } from "../lib/cx";
+import { SearchInput } from "./form/text";
+import { Spinner } from "./ui";
 
 const GAP = 4;
 const EDGE = 8;
@@ -88,7 +90,8 @@ export function Popover({
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       className={cx("fixed z-[90] overflow-y-auto rounded-lg bg-overlay p-1 shadow-pop", pos && "animate-fade-in", className)}
-      style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { left: 0, top: 0, visibility: "hidden" }}
+      // Unplaced: transparent, not hidden. Hidden elements refuse the focus their children ask for.
+      style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { left: 0, top: 0, opacity: 0 }}
     >
       {children}
     </div>,
@@ -118,6 +121,9 @@ export function Picker<T extends string>({
   placeholder,
   create,
   disabled,
+  busy,
+  invalid,
+  describedBy,
   id,
   mono,
   className,
@@ -135,6 +141,10 @@ export function Picker<T extends string>({
   placeholder?: string;
   create?: { label: (name: string) => ReactNode; normalize: (raw: string) => string; onCreate: (name: string) => void };
   disabled?: boolean;
+  /** Applying the choice: locked, with a spinner. */
+  busy?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
   id?: string;
   mono?: boolean;
   className?: string;
@@ -180,10 +190,20 @@ export function Picker<T extends string>({
 
   const onKey = (e: KeyboardEvent) => {
     e.stopPropagation();
+    if (!search && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Typing jumps to the next option that starts with that letter, like a native select.
+      const k = e.key.toLowerCase();
+      const at = shown.findIndex((_, i) => shown[(cursor + 1 + i) % shown.length].label.toLowerCase().startsWith(k));
+      if (at >= 0) setCursor((cursor + 1 + at) % shown.length);
+      if (e.key !== " ") return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (count) setCursor((c) => (c + (e.key === "ArrowDown" ? 1 : -1) + count) % count);
-    } else if (e.key === "Enter") {
+    } else if (!search && (e.key === "Home" || e.key === "End")) {
+      e.preventDefault();
+      setCursor(e.key === "Home" ? 0 : Math.max(0, count - 1));
+    } else if (e.key === "Enter" || (e.key === " " && !search)) {
       e.preventDefault();
       choose(cursor);
     } else if (e.key === "Tab") {
@@ -200,15 +220,23 @@ export function Picker<T extends string>({
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`${label}: ${current?.label ?? value}`}
-        title={label}
-        disabled={disabled}
+        aria-label={`${label}: ${current?.label ?? (value || "not set")}`}
+        aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
+        aria-busy={busy || undefined}
+        title={variant === "pill" ? label : undefined}
+        disabled={disabled || busy}
         onClick={() => (open ? setOpen(false) : show())}
+        onKeyDown={(e) => {
+          if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+          e.preventDefault();
+          show();
+        }}
         className={cx(
           "inline-flex items-center text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
           variant === "pill"
             ? "h-7 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-white/[0.06] hover:text-fg"
-            : cx(inputCls, "h-8 gap-2 px-2.5"),
+            : "field-box field-select",
           variant === "pill" && open && "bg-white/[0.06] text-fg",
           mono && "font-mono text-2xs",
           className,
@@ -216,26 +244,26 @@ export function Picker<T extends string>({
       >
         {icon ? <span className="shrink-0 text-faint">{icon}</span> : null}
         <span className={cx("min-w-0 truncate", variant === "field" && "flex-1")}>{display ?? current?.label ?? value}</span>
-        <IconChevronDown size={12} className="shrink-0 text-faint" />
+        {busy ? <Spinner className="text-faint" /> : <IconChevronDown size={12} className="shrink-0 text-faint" />}
       </button>
       {open ? (
         <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-max max-w-80 min-w-52">
           <div onKeyDown={onKey}>
             {search ? (
-              <input
+              <SearchInput
                 autoFocus
                 value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
+                onValue={(v) => {
+                  setQuery(v);
                   setCursor(0);
                 }}
+                role="combobox"
+                aria-expanded
                 aria-label={placeholder ?? `Search ${label.toLowerCase()}`}
                 aria-controls={listId}
-                placeholder={placeholder ?? "Search…"}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                className="mb-1 h-8 w-full rounded-md bg-black/25 px-2.5 text-xs text-fg placeholder:text-faint focus:outline-none"
+                aria-activedescendant={count ? `${listId}-${cursor}` : undefined}
+                placeholder={placeholder ?? "Search"}
+                className="mb-1"
               />
             ) : null}
             <div
@@ -246,12 +274,14 @@ export function Picker<T extends string>({
               }}
               role="listbox"
               aria-label={label}
+              aria-activedescendant={!search && count ? `${listId}-${cursor}` : undefined}
               tabIndex={-1}
               className="outline-none focus-visible:shadow-none"
             >
               {shown.map((o, i) => (
                 <div
                   key={o.value}
+                  id={`${listId}-${i}`}
                   role="option"
                   aria-selected={o.value === value}
                   aria-disabled={o.disabled || undefined}
@@ -259,7 +289,7 @@ export function Picker<T extends string>({
                   onMouseMove={() => setCursor(i)}
                   onClick={() => choose(i)}
                   className={cx(
-                    "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm",
+                    "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5",
                     i === cursor && "bg-white/[0.06]",
                     o.disabled ? "cursor-not-allowed text-faint" : "text-fg",
                   )}
@@ -274,12 +304,13 @@ export function Picker<T extends string>({
               ))}
               {canCreate ? (
                 <div
+                  id={`${listId}-${shown.length}`}
                   role="option"
                   aria-selected={false}
                   data-active={cursor === shown.length}
                   onMouseMove={() => setCursor(shown.length)}
                   onClick={() => choose(shown.length)}
-                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-fg", cursor === shown.length && "bg-white/[0.06]")}
+                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 text-fg", cursor === shown.length && "bg-white/[0.06]")}
                 >
                   <IconPlus size={13} className="shrink-0 text-faint" />
                   <span className="min-w-0 truncate">{create!.label(newName)}</span>

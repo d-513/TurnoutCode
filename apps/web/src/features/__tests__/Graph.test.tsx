@@ -16,11 +16,14 @@ beforeEach(() => {
 
 const lease = { project_id: "p1", branch: "feat/a", holder_node_id: "n-laptop", lease_epoch: 2, active_count: 1, latest_seq: 7, base_commit: null, updated_at: 1 };
 
+/** A chat from just now, so its branch counts as current. */
+const recent = (o: Parameters<typeof block>[0]) => block({ created_at: Date.now() - 60_000, updated_at: Date.now() - 30_000, ...o });
+
 function sample() {
-  const chat = block({ branch: "main", kind: "chat", files_changed: 0, title: "Quick question" });
-  const plan = block({ branch: "feat/a", kind: "plan", files_changed: 0, title: "Plan auth", status: "completed" });
-  const big = block({ branch: "feat/a", kind: "task", files_changed: 9, lines_added: 400, title: "Implement auth", status: "running" });
-  const merge = block({ branch: "feat/a-offline-laptop", kind: "merge", files_changed: 1, title: "offline work" });
+  const chat = recent({ branch: "main", kind: "chat", files_changed: 0, title: "Quick question" });
+  const plan = recent({ branch: "feat/a", kind: "plan", files_changed: 0, title: "Plan auth", status: "completed" });
+  const big = recent({ branch: "feat/a", kind: "task", files_changed: 9, lines_added: 400, title: "Implement auth", status: "running" });
+  const merge = recent({ branch: "feat/a-offline-laptop", kind: "merge", files_changed: 1, title: "offline work" });
   const g = graph(
     [
       lane({ branch: "main", blocks: [chat] }),
@@ -35,14 +38,13 @@ function sample() {
 describe("BranchGraph", () => {
   it("renders lanes, visual weights, edges, lease, PR/CI, behind and quarantine indicators", () => {
     const { g } = sample();
-    render(<BranchGraph project={project()} graph={g} nodes={[node({ id: "n-laptop", name: "laptop" })]} collapseDots={false} />);
+    render(<BranchGraph project={project()} graph={g} nodes={[node({ id: "n-laptop", name: "laptop" })]} />);
     expect(screen.getAllByTestId("lane")).toHaveLength(3);
     expect(document.querySelectorAll('[data-weight="micro_dot"]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-weight="card"]')).toHaveLength(2); // dependency parent + gated child
     expect(document.querySelectorAll('[data-weight="pill"]')).toHaveLength(1);
     expect(screen.getAllByTestId("dep-edge")).toHaveLength(1);
-    expect(screen.getByText("laptop")).toBeTruthy();
-    expect(screen.getByText("3 behind")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pull 3 commits from origin into feat/a" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "CI pending" })).toBeTruthy();
     expect(screen.getByText("Recovered")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Merge feat/a-offline-laptop into feat/a" })).toBeTruthy();
@@ -50,7 +52,7 @@ describe("BranchGraph", () => {
 
   it("settles a chat into a quiet dot on the timeline and unsettles it", async () => {
     const { g, chat } = sample();
-    render(<BranchGraph project={project()} graph={g} nodes={[]} collapseDots={false} />);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     const card = screen.getByRole("link", { name: "Quick question — Completed" });
     await userEvent.click(within(card.parentElement!).getByRole("button", { name: "Settle chat" }));
     expect(isSettled(chat.id)).toBe(true);
@@ -64,7 +66,7 @@ describe("BranchGraph", () => {
   it("hides settled chats when asked", () => {
     const { g, chat } = sample();
     settleChat(chat.id);
-    render(<BranchGraph project={project()} graph={g} nodes={[]} collapseDots={false} hideSettled />);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} hideSettled />);
     expect(screen.queryByRole("link", { name: /Quick question/ })).toBeNull();
   });
 
@@ -72,7 +74,7 @@ describe("BranchGraph", () => {
     const { g } = sample();
     appStore.set((s) => ({ ...s, graphs: { p1: g } }));
     const fetch = mockFetch({ "POST /projects/p1/leases/force-unlock": () => ({ ...lease, lease_epoch: 3, holder_node_id: null }) });
-    render(<BranchGraph project={project()} graph={g} nodes={[]} collapseDots={false} />);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     await userEvent.click(screen.getByRole("button", { name: "Actions for feat/a" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Force unlock…" }));
     expect(screen.getByRole("dialog").textContent).toContain("feat/a-offline-<node>");
@@ -152,7 +154,7 @@ describe("BranchGraph", () => {
 
   it("a lane's New chat button starts a chat on that existing branch (no fork)", async () => {
     const fetch = mountProject();
-    await screen.findByText("3 branches · 4 chats");
+    await screen.findByRole("button", { name: "All branches (3)" });
     await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
     expect(screen.getByRole("form", { name: "New chat on feat/a" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Prompt"), "Fix the login bug{Enter}");
@@ -165,11 +167,105 @@ describe("BranchGraph", () => {
     ["Task", { kind: "task", plan_mode: false }],
   ])("the %s mode starts a session of that kind", async (mode, expected) => {
     const fetch = mountProject();
-    await screen.findByText("3 branches · 4 chats");
+    await screen.findByRole("button", { name: "All branches (3)" });
     await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
     await pick("Mode", new RegExp(`^${mode}`));
     await userEvent.type(screen.getByLabelText("Prompt"), "Add audit log{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
     expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ ...expected, branch: "feat/a", prompt: "Add audit log" });
+  });
+
+  it("creates a branch without a prompt and selects it on the timeline", async () => {
+    const { g } = sample();
+    appStore.set((s) => ({ ...s, graphs: { p1: g } }));
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /nodes": () => [],
+      "GET /projects/p1/graph": () => g,
+      "POST /projects/p1/branches": (b) => lane({ branch: (b as { name: string }).name, parent_branch: "feat/a", on_hub: true, created_at: Date.now(), last_activity_at: Date.now() }),
+    });
+    render(<ProjectView projectId="p1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for feat/a" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New branch from here…" }));
+    const create = () => screen.getByRole("button", { name: "Create branch" }) as HTMLButtonElement;
+    const name = screen.getByLabelText("Name");
+    await userEvent.type(name, "feat/a");
+    expect(screen.getByText("There is already a branch called feat/a.")).toBeTruthy();
+    expect(create().disabled).toBe(true);
+    await userEvent.clear(name);
+    await userEvent.type(name, "fix the login ");
+    expect(screen.getByText("fix-the-login")).toBeTruthy();
+    await userEvent.click(create());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(callBody(fetch, "POST /projects/p1/branches")).toEqual({ name: "fix-the-login", from: "feat/a" });
+    expect(screen.getByRole("button", { name: "Branch fix-the-login" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("signals uncommitted work at the tip and on the name, and links to the changes", () => {
+    const dirty = { files: 3, node_name: "laptop", node_online: false, synced_at: Date.now() - 120_000 };
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/d", parent_branch: "main", blocks: [recent({ branch: "feat/d" })], dirty })]);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    expect(screen.getAllByTestId("uncommitted-tip")).toHaveLength(1);
+    const badge = screen.getByTestId("uncommitted");
+    expect(badge.textContent).toBe("3 uncommittedoffline");
+    expect(badge.getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fd&view=changes");
+    expect(badge.title).toContain("laptop is offline");
+  });
+
+  it("shows that a branch is being reconciled and blocks pushing while origin is ahead", async () => {
+    const fix = recent({ id: "fix-1", branch: "feat/m", kind: "merge", status: "running" });
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", blocks: [fix], on_origin: true, behind_origin: 2, ahead_origin: 1 })]);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    expect(screen.getByRole("link", { name: "Reconciling" }).getAttribute("href")).toBe("#/blocks/fix-1");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for feat/m" }));
+    expect((screen.getByRole("menuitem", { name: "Push to origin (pull first)" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("menuitem", { name: "Pull from origin…" })).toBeTruthy();
+  });
+
+  it("pulls a diverged branch, and hands it to an agent when both sides clash", async () => {
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", blocks: [recent({ branch: "feat/m", harness: "codex" })], on_origin: true, behind_origin: 2, ahead_origin: 1 })]);
+    appStore.set((s) => ({ ...s, graphs: { p1: g } }));
+    const chat = recent({ id: "fix-2", branch: "feat/m", kind: "merge", status: "running" });
+    const fetch = mockFetch({
+      "POST /projects/p1/branches/pull": (b) => ({ outcome: "conflicts", conflicts: ["src/a.ts"], commit: null, chat: (b as { resolve_with_agent: boolean }).resolve_with_agent ? chat : null }),
+    });
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Pull 2 commits from origin into feat/m" }));
+    await userEvent.click(screen.getByRole("button", { name: "Combine both" }));
+    expect(await screen.findByText("src/a.ts")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Let an agent combine them" }));
+    expect((await screen.findByRole("link", { name: "Open the chat" })).getAttribute("href")).toBe("#/blocks/fix-2");
+    const bodies = fetch.mock.calls.map(([, i]) => JSON.parse(String(i?.body)));
+    expect(bodies).toEqual([
+      { branch: "feat/m", resolve_with_agent: false },
+      { branch: "feat/m", resolve_with_agent: true, harness: "codex", auto_finish: true },
+    ]);
+  });
+
+  it("lists every branch in one panel; a mark on the timeline opens it at its branches", async () => {
+    const old = Date.now() - 200 * 86_400_000;
+    const tip = (subject: string) => ({ sha: "abc1234", subject, body: "", author: "Ana", committed_at: old, parents: [], on_origin: true });
+    const many = Array.from({ length: 500 }, (_, i) => lane({ branch: `old/${i}`, on_hub: false, on_origin: true, tip: tip(`Change ${i}`), last_activity_at: old }));
+    mockFetch({ "GET /projects": () => [project()], "GET /nodes": () => [], "GET /projects/p1/graph": () => graph([lane({ branch: "main", blocks: [recent({ kind: "chat", created_at: Date.now(), updated_at: Date.now() })] }), ...many]) });
+    render(<ProjectView projectId="p1" />);
+    await userEvent.click(await screen.findByRole("button", { name: /^500 quiet branches/ }));
+    expect(screen.getAllByTestId("lane")).toHaveLength(1);
+    const panel = within(screen.getByRole("region", { name: "All branches" }));
+    expect(panel.getByText(/^500 quiet branches/)).toBeTruthy();
+    expect(panel.getAllByRole("listitem").length).toBeLessThan(60);
+    await userEvent.type(panel.getByRole("searchbox", { name: "Search branches" }), "change 321");
+    expect(panel.getAllByRole("listitem")).toHaveLength(1);
+    expect(panel.getByText("Only on origin")).toBeTruthy();
+    await userEvent.click(panel.getByRole("button", { name: "Show old/321 on the timeline" }));
+    expect(screen.getAllByTestId("lane").map((l) => l.dataset.branch)).toEqual(["main", "old/321"]);
+  });
+
+  it("refreshes from origin on demand and says when it last did", async () => {
+    const fetch = mountProject();
+    await screen.findByRole("button", { name: "All branches (3)" });
+    fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ github_synced: true, updated_prs: [], updated_branches: [] }), { status: 200 }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh from origin" }));
+    expect(await screen.findByText("synced just now")).toBeTruthy();
+    expect(callBody(fetch, "POST /projects/p1/sync")).toBeUndefined();
   });
 });

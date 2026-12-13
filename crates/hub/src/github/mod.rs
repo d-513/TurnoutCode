@@ -1,6 +1,6 @@
 //! GitHub "Always Pull" sync (blueprint §5). OWNER: W3.
 //! ETag polling every `config.github_poll_secs` -> `github_prs`, `github_sync_state`;
-//! `RepoStore::fetch_origin`; emits `ServerEvent::PrUpdated` / `OriginUpdated`. PR actions
+//! [`crate::branches::refresh`]; emits `ServerEvent::PrUpdated`. PR actions
 //! (push & open, review comments, failing CI logs) are exposed as functions W2's API
 //! handlers call.
 //!
@@ -11,14 +11,13 @@
 //!    moved -> `unresolved_cnt`.
 //! 3. Upsert changed rows in `github_prs` and emit `PrUpdated`.
 //! 4. `GET /branches` with ETag; when modified (or for non-GitHub origins: every tick)
-//!    `git fetch origin --prune`, emit `OriginUpdated` per moved branch and fast-forward
-//!    unleased mirror heads.
+//!    [`crate::branches::refresh`].
 //!
 //! DB access uses runtime `sqlx::query` (no compile-time `DATABASE_URL` coupling).
 
 pub mod client;
 
-use crate::state::AppState;
+use crate::{branches, state::AppState};
 pub use client::{
     Conditional, GhBranch, GhCheckRun, GhPull, GhReviewThread, GithubApi, HttpGithub, NewPull,
     RepoRef,
@@ -364,63 +363,6 @@ pub async fn upsert_pr(db: &SqlitePool, pr: &GithubPr) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Branches with a lease holder: their mirror heads are never auto-fast-forwarded.
-async fn leased_branches(
-    db: &SqlitePool,
-    project_id: ProjectId,
-) -> anyhow::Result<HashSet<String>> {
-    let rows = sqlx::query(
-        "SELECT branch FROM branch_leases WHERE project_id = ? AND holder_node_id IS NOT NULL",
-    )
-    .bind(project_id.to_string())
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|r| r.try_get::<String, _>("branch").map_err(Into::into))
-        .collect()
-}
-
-/// `git fetch origin`, emit `OriginUpdated`, fast-forward unleased heads.
-pub async fn refresh_origin(
-    state: &AppState,
-    project: &SyncProject,
-) -> anyhow::Result<Vec<(String, String)>> {
-    if !state.repos.exists(project.id).await {
-        state
-            .repos
-            .init_bare(project.id, project.origin_url.as_deref())
-            .await?;
-        state
-            .repos
-            .ensure_initial_commit(project.id, &project.default_branch)
-            .await?;
-    }
-    let updated = state.repos.fetch_origin(project.id).await?;
-    for (branch, head) in &updated {
-        state.emit(ServerEvent::OriginUpdated {
-            project_id: project.id,
-            branch: branch.clone(),
-            head: head.clone(),
-        });
-    }
-    if !updated.is_empty() {
-        let skip = leased_branches(&state.db, project.id).await?;
-        state
-            .repos
-            .sync_heads_from_origin(project.id, &skip)
-            .await?;
-    }
-    sqlx::query(
-        "INSERT INTO github_sync_state (project_id, last_fetch_at) VALUES (?, ?)
-         ON CONFLICT(project_id) DO UPDATE SET last_fetch_at = excluded.last_fetch_at",
-    )
-    .bind(project.id.to_string())
-    .bind(now_ms())
-    .execute(&state.db)
-    .await?;
-    Ok(updated)
-}
-
 /// Real client from config (`None` without `GITHUB_TOKEN`).
 pub fn client_from_state(state: &AppState) -> Option<Arc<dyn GithubApi>> {
     let token = state
@@ -457,6 +399,9 @@ pub async fn spawn_sync(state: AppState) {
     }
 }
 
+/// Fetch this often even if GitHub reports no change.
+const FETCH_ANYWAY: Duration = Duration::from_secs(5 * 60);
+
 /// One sync pass over all projects.
 pub async fn poll_once(state: &AppState, sync: Option<&GithubSync>) -> anyhow::Result<()> {
     for project in load_projects(&state.db).await? {
@@ -470,14 +415,16 @@ pub async fn poll_once(state: &AppState, sync: Option<&GithubSync>) -> anyhow::R
                     for pr in report.updated_prs {
                         state.emit(ServerEvent::PrUpdated { pr });
                     }
-                    fetch &= report.branches_changed;
+                    // The API call is the cheap check, but only sees the first 100 branches.
+                    fetch &= report.branches_changed
+                        || state.branches.fetched_ago(project.id) > FETCH_ANYWAY;
                 }
                 Err(e) => {
                     tracing::warn!(project = %project.id, %repo, error = %e, "PR sync failed")
                 }
             }
         }
-        if fetch && let Err(e) = refresh_origin(state, &project).await {
+        if fetch && let Err(e) = branches::refresh(state, &project).await {
             tracing::warn!(project = %project.id, error = %e, "origin fetch failed");
         }
     }

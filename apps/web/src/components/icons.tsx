@@ -230,6 +230,13 @@ export const IconCommit = (p: P) => (
     <path d="M3 12h5.5M15.5 12H21" />
   </Svg>
 );
+/** Open, dashed commit: work that is not committed yet. Same mark as the dashed tip on the timeline. */
+export const IconUncommitted = (p: P) => (
+  <Svg {...p}>
+    <path d="M2.5 12H6" />
+    <circle cx="13.5" cy="12" r="7" strokeDasharray="3.6 3.7" />
+  </Svg>
+);
 export const IconMerge = (p: P) => (
   <Svg {...p}>
     <circle cx="6" cy="5.5" r="2" />

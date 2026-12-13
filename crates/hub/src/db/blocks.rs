@@ -197,6 +197,42 @@ pub async fn set_status(
     )
 }
 
+/// Whether the chat may only be placed in sandboxes (migration 0007).
+pub async fn sandbox_only(e: impl SqliteExecutor<'_>, id: BlockId) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT sandbox_only FROM blocks WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_one(e)
+        .await
+}
+
+pub async fn set_sandbox_only(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    on: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET sandbox_only = ? WHERE id = ?")
+        .bind(on)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Whether `node` has (had) a chat in the project.
+pub async fn node_works_on(
+    e: impl SqliteExecutor<'_>,
+    node: NodeId,
+    project: ProjectId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM blocks WHERE target_node_id = ? AND project_id = ?)",
+    )
+    .bind(node.to_string())
+    .bind(project.to_string())
+    .fetch_one(e)
+    .await
+}
+
 pub async fn set_target(
     e: impl SqliteExecutor<'_>,
     id: BlockId,

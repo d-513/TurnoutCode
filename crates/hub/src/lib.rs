@@ -10,6 +10,7 @@
 //! | `db`          | W2    | sqlx pool, migrations, typed repositories                       |
 //! | `auth`        | W2    | admin login, session tokens, bearer middleware                  |
 //! | `api`         | W2    | axum router for `/api/v1` (see `turnout_protocol::api`)         |
+//! | `branches`    | W2    | branch graph, background fetches, branches coming from nodes    |
 //! | `code`        | W2    | code browser: files/commits/diffs incl. uncommitted work        |
 //! | `ws`          | W2    | `/api/v1/ws` ServerEvent fan-out                                |
 //! | `scheduler`   | W2    | DAG + branch leases + `DaemonHandler` impl                      |
@@ -22,6 +23,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod branches;
 pub mod code;
 pub mod config;
 pub mod crypto;
@@ -70,6 +72,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         nodes,
         repos,
         vault,
+        branches: Default::default(),
     };
 
     let sched = Arc::new(scheduler::Scheduler::new(state.clone()));

@@ -1,90 +1,90 @@
-// Branch timeline layout — a horizontal, scrollable git-network canvas. OWNER: W5 (Team 2).
+// Branch timeline layout. Pure and unit-tested; drawn by features/graph/BranchGraph.tsx.
 //
-//   sticky header │ 2d ago      3h ago        12m ago        Now      ← time ruler
-//   ──────────────┼────────────────────────────────────────────────────────────────
-//   main          │ ●─[Fix flaky]────[Explain auth]─────────────────────(+)
-//   feat/auth     │      ╰──────[Add JWT]──[Tests]──────────────────────(+)   fork: Bézier S-curve
-//   feat/ui       │                 ╰──[Navbar]──╮                             merge-back curve
-//                 │                              ╰─▶ (into parent)
+//        3 older ·  ·                                              ← marks: branches nobody works on
+//   main ─┬──[Fix flaky]───┬───●────────●──[Explain auth]──────(+)  ← spine, always track 0
+//         ╰─ feat/auth ────●──●─╯       │
+//         feat/ui starts later, so it reuses the track: ╰─ feat/ui ──[Navbar]─ ─ ─(+)
 //
-// * X = chronological time across every chat in the project (oldest left, newest right).
-//   Spacing is *ranked and clamped*: consecutive chats are at least `MIN_GAP` apart and the
-//   gap grows logarithmically with elapsed time up to `MAX_GAP`, so seconds-apart chats
-//   don't overlap and days-apart chats don't leave miles of empty canvas. Chats on the same
-//   track never overlap (`laneRight` + `NODE_GAP`).
-// * Y = one horizontal track per branch, depth-first branch-tree order (`orderLanes`); the
-//   default branch is track 0 and its rail spans the whole canvas.
-// * A branch's rail starts where it forks off its parent (a horizontal-tangent cubic Bézier)
-//   and runs right to the shared `Now` column where its HEAD tip (`+`) sits — unless it was
-//   merged (here or through its PR), in which case it curves into the branch it merged into.
-// * Coordinates are canvas-local: x = 0 is the left edge of the scrollable canvas (right of
-//   the sticky branch header column), y = 0 is the top of the track area (below the ruler).
-// Pure + unit-tested; rendered by features/graph/BranchGraph.tsx.
+// * X is time. `Scale` is a monotone, invertible map from timestamps to pixels: gaps grow with the
+//   logarithm of the elapsed time, and a gap is widened where chat cards would otherwise overlap.
+// * A branch owns a horizontal track only from its fork to its merge, or to its last activity.
+//   Only branches being worked on now reach the `Now` column. Tracks are reused (`packTracks`), and a
+//   branch keeps the track it had in the previous layout whenever that is still possible.
+// * The vertical size of a track is not part of the layout: it depends on the visible stretch of time.
+//   `laneLevels` decides which branches are readable and which are quiet signals, `trackHeights`
+//   turns that into row heights (0 for tracks with nothing in view).
 import type { Block, BlockDependency, BranchGraph, BranchLane } from "../bindings";
 import { visualWeight, type VisualWeight } from "./format";
 
-/** Height of one branch track. */
-export const TRACK_H = 76;
+const DAY = 86_400_000;
+
 /** Time ruler height (sticky, above the tracks). */
-export const RULER_H = 34;
-/** Space above the first track / below the last. */
-export const TOP_PAD = 8;
-export const TAIL_H = 28;
-/** Sticky branch header column width (desktop). */
-export const HEADER_W = 236;
-/** Left canvas padding before the earliest rail start. */
+export const RULER_H = 32;
+/** Row heights: with chat cards in view, without, and for a quiet signal. */
+export const ROW_CARDS = 82;
+export const ROW_LABEL = 50;
+export const ROW_QUIET = 30;
+/** Band above the spine for the marks. */
+export const MARK_BAND = 30;
+export const TOP_PAD = 10;
+export const TAIL_H = 36;
+/** Canvas padding left of the oldest thing and right of `Now`. */
 export const PAD_L = 28;
-/** Right canvas padding after the `Now` column. */
-export const PAD_R = 120;
-/** Minimum / maximum horizontal gap between chronologically consecutive chats. */
-export const MIN_GAP = 26;
-export const MAX_GAP = 210;
-/** Breathing room between two chats on the same track. */
+export const PAD_R = 132;
+export const MIN_GAP = 22;
+export const MAX_GAP = 168;
+/** Breathing room between two chats, and between two branches, on one track. */
 export const NODE_GAP = 18;
+export const TRACK_GAP = 20;
 /** Horizontal run of a fork / merge S-curve. */
-export const FORK_W = 52;
-/** Distance between a fork curve landing and the branch's first chat. */
+export const FORK_W = 44;
+/** Distance from where a branch starts to its first chat. */
 export const LEAD = 22;
-/** Distance from the last chat to the `Now` column. */
-export const NOW_GAP = 56;
-/** Active chat card size per visual weight (width) and height. */
+/** Distance from the last chat to `Now`; the stretch that shows uncommitted work. */
+export const NOW_GAP = 64;
+/** A branch that was just created still needs room for its name. */
+export const NEW_LANE_W = 128;
 export const NODE_W: Record<VisualWeight, number> = { micro_dot: 152, pill: 176, card: 212 };
 export const NODE_H = 42;
-/** Settled chats collapse to a quiet dot on the rail. */
 export const SETTLED_W = 14;
-/** Floating composer card. */
 export const COMPOSER_W = 640;
 export const COMPOSER_H = 128;
 
-/** Rail colour index for the n-th lane: main is always rail 0, others cycle 1..5. */
-export const railFor = (order: number) => (order === 0 ? 0 : ((order - 1) % 5) + 1);
-/** Centre y of track `i` (canvas-local). */
-export const trackY = (i: number) => TOP_PAD + i * TRACK_H + TRACK_H / 2;
+/** No activity for this long: the branch stops at its last activity instead of running to Now. */
+export const CURRENT_MS = 3 * DAY;
+/** Uncommitted work and open pull requests keep a branch at Now for longer. */
+export const OPEN_MS = 14 * DAY;
+/** Branches without chats get a lane only this long after their last commit, newest first. */
+export const RECENT_MS = 7 * DAY;
+export const MAX_CHATLESS = 6;
+
+// Amber is left out: on the timeline it means uncommitted work or "needs you".
+const TRACK_RAILS = [1, 2, 3, 5];
+/** Rail colour of a track: the spine is neutral, the others cycle. */
+export const railFor = (track: number) => (track === 0 ? 0 : TRACK_RAILS[(track - 1) % TRACK_RAILS.length]);
+
+/** `current` reaches Now. `idle` stopped at its last activity, `merged` ended in another branch. */
+export type LaneState = "spine" | "current" | "idle" | "merged";
 
 export interface LaneLayout {
   lane: BranchLane;
-  /** Depth-first order index == track index. */
   index: number;
-  depth: number;
-  /** Parent lane index, if the parent branch is in the graph. */
-  parent: number | null;
-  /** Track index (same as `index`; one track per branch). */
-  column: number;
-  /** Rail colour index — use `railVar(rail)`. */
+  state: LaneState;
+  track: number;
+  /** Rail colour index: `railVar(rail)`. */
   rail: number;
-  /** Track top / centre line. */
-  top: number;
-  y: number;
-  /** Horizontal extent of the rail (fork landing → Now tip / merge start). */
+  /** Lane the rail forks from (never null except for the spine). */
+  parent: number | null;
+  /** Lane it merged into. */
+  mergeTo: number | null;
   spanStart: number;
   spanEnd: number;
-  /** HEAD tip (`+`) x, or null when the branch merged back. */
-  tipX: number | null;
-  /** Chats filtered out (`hideSettled` / `collapseDots`). */
-  hiddenDots: number;
+  /** Where committed work ends. Up to `spanEnd` the rail is idle, or uncommitted when `lane.dirty`. */
+  workEnd: number;
+  /** Horizontal room the branch owns on its track, curves and name included. */
+  left: number;
+  right: number;
   settledCount: number;
-  /** True when the lane was synthesised (e.g. an empty project's default branch). */
-  synthetic: boolean;
 }
 
 export interface NodeLayout {
@@ -92,121 +92,128 @@ export interface NodeLayout {
   weight: VisualWeight;
   settled: boolean;
   lane: number;
-  /** Left edge (where the node meets the rail) and rail y. */
+  /** Left edge and width on the rail. */
   x: number;
-  y: number;
-  /** Footprint on the rail. */
   w: number;
-  h: number;
 }
 
-export interface ComposerLayout {
-  lane: number;
-  /** Card box (canvas-local). */
+/** Branches without a lane, at the time of their last commit. */
+export interface MarkLayout {
   x: number;
-  top: number;
-  w: number;
-  h: number;
-  /** Track index the new chat lands on (a ghost track when previewing a fork). */
-  column: number;
-  rail: number;
-  /** Dashed preview fork out of the anchor rail when starting on a new branch. */
-  forkPath: string | null;
-  /** Ghost track rail (fork landing → tip) when previewing a fork. */
-  ghost: { y: number; x1: number; x2: number; name: string } | null;
-}
-
-export interface EdgeLayout {
-  dep: BlockDependency;
-  path: string;
-}
-export interface ForkLayout {
+  lanes: BranchLane[];
   from: number;
   to: number;
-  path: string;
 }
-export type MergeLayout = ForkLayout;
 
 export interface TickLayout {
   x: number;
+  /** Where the next stretch begins (the label sticks to the left edge until then). */
+  end: number;
   label: string;
-  now?: boolean;
+}
+export interface HourLayout {
+  x: number;
+  label: string;
 }
 
 export interface GraphLayout {
   lanes: LaneLayout[];
+  byBranch: Map<string, number>;
   nodes: NodeLayout[];
-  edges: EdgeLayout[];
-  forks: ForkLayout[];
-  merges: MergeLayout[];
+  deps: BlockDependency[];
+  marks: MarkLayout[];
   ticks: TickLayout[];
-  composer: ComposerLayout | null;
-  /** x of the shared HEAD column. */
+  hours: HourLayout[];
+  tracks: number;
   nowX: number;
-  /** Canvas size (excluding the sticky header column and ruler). */
   width: number;
-  height: number;
+  scale: Scale;
 }
 
 export interface LayoutOptions {
-  /** Project default branch: always first, always track 0, synthesised if absent. */
   defaultBranch?: string;
-  /** Ids of settled chats (rendered as quiet dots). */
   settled?: ReadonlySet<string>;
-  /** Drop settled chats from the canvas entirely (counted in `hiddenDots`). */
+  /** Leave settled chats out. */
   hideSettled?: boolean;
-  /** Drop unconnected, unsettled micro-dot chats (counted in `hiddenDots`). */
-  collapseDots?: boolean;
-  /** Floating composer anchored to `branch`; `fork` previews a new branch forking off it. */
-  composer?: { branch: string; fork?: string | null } | null;
-  /** Clock for the ruler labels (tests). */
+  /** Branches that must have a lane (selected, or being written to in the composer). */
+  pinned?: ReadonlySet<string>;
+  /** Branch that must reach Now, because a chat is about to start on it. */
+  composing?: string | null;
+  /** Tracks of the previous layout. */
+  previous?: ReadonlyMap<string, number>;
+  /** Width of the view. A short history is moved right, so Now is always in the same place. */
+  minWidth?: number;
   now?: number;
 }
+
+// --- branches ---------------------------------------------------------------------------
 
 /** Its work is in another branch and nothing new came since. */
 export const isMerged = (lane: BranchLane) => !!lane.merged_into || lane.pr?.state === "merged";
 
-/** Depth-first lane order: each branch directly below its parent branch; default branch first. */
-export function orderLanes(lanes: BranchLane[], defaultBranch?: string): { lane: BranchLane; depth: number }[] {
-  const names = new Set(lanes.map((l) => l.branch));
-  const first = (l: BranchLane) => Math.min(...l.blocks.map((b) => b.created_at), Number.MAX_SAFE_INTEGER);
-  const byParent = new Map<string | null, BranchLane[]>();
+const LIVE = new Set<Block["status"]>(["running", "queued_for_lease", "needs_approval"]);
+export const isLive = (b: Block) => LIVE.has(b.status);
+
+/** The chat that is merging something into this branch right now, if any. */
+export const reconciling = (lane: BranchLane): Block | undefined => lane.blocks.find((b) => b.kind === "merge" && isLive(b));
+
+/** Newest sign of life. Older Hubs don't send `last_activity_at`. */
+export function lastActivity(lane: BranchLane): number {
+  return Math.max(
+    lane.last_activity_at ?? 0,
+    lane.tip?.committed_at ?? 0,
+    lane.created_at ?? 0,
+    lane.dirty?.synced_at ?? 0,
+    ...lane.blocks.map((b) => Math.max(b.created_at, b.updated_at)),
+  );
+}
+
+function firstActivity(lane: BranchLane): number {
+  const seen = [lane.created_at ?? 0, ...lane.blocks.map((b) => b.created_at)].filter((t) => t > 0);
+  return seen.length ? Math.min(...seen) : lane.tip?.committed_at || lastActivity(lane);
+}
+
+export function laneState(lane: BranchLane, o: { defaultBranch?: string; settled?: ReadonlySet<string>; now: number }): LaneState {
+  if (lane.branch === o.defaultBranch) return "spine";
+  if (lane.blocks.some(isLive)) return "current";
+  if (isMerged(lane)) return "merged";
+  const last = lastActivity(lane);
+  const age = last ? o.now - last : 0;
+  const openPr = lane.pr?.state === "open" || lane.pr?.state === "draft";
+  if (lane.dirty || (openPr && lane.blocks.length)) return age < OPEN_MS ? "current" : "idle";
+  if (!lane.blocks.length && !lane.created_at && last) return "idle"; // someone else's branch
+  if (lane.blocks.length && lane.blocks.every((b) => o.settled?.has(b.id))) return "idle";
+  return age < CURRENT_MS ? "current" : "idle";
+}
+
+/** Split branches into those with a lane and those that are only a mark. */
+export function splitBranches(
+  lanes: BranchLane[],
+  o: { defaultBranch?: string; pinned?: ReadonlySet<string>; now: number },
+): { shown: BranchLane[]; quiet: BranchLane[] } {
+  const shown = new Set<BranchLane>();
+  const recent: BranchLane[] = [];
   for (const l of lanes) {
-    const p = l.parent_branch && names.has(l.parent_branch) && l.parent_branch !== l.branch ? l.parent_branch : null;
-    byParent.set(p, [...(byParent.get(p) ?? []), l]);
+    const last = lastActivity(l);
+    if (l.branch === o.defaultBranch || o.pinned?.has(l.branch) || l.blocks.length || l.dirty || !last) shown.add(l);
+    else if (l.created_at && o.now - last < OPEN_MS) shown.add(l);
+    else if (!isMerged(l) && o.now - last < RECENT_MS) recent.push(l);
   }
-  for (const [parent, list] of byParent) {
-    list.sort(
-      (a, b) =>
-        (parent === null ? Number(b.branch === defaultBranch) - Number(a.branch === defaultBranch) : 0) ||
-        first(a) - first(b) ||
-        a.branch.localeCompare(b.branch),
-    );
-  }
-  const out: { lane: BranchLane; depth: number }[] = [];
-  const seen = new Set<string>();
-  const visit = (l: BranchLane, depth: number) => {
-    if (seen.has(l.branch)) return;
-    seen.add(l.branch);
-    out.push({ lane: l, depth });
-    for (const c of byParent.get(l.branch) ?? []) visit(c, depth + 1);
-  };
-  for (const root of byParent.get(null) ?? []) visit(root, 0);
-  for (const l of lanes) visit(l, 0); // cycles / orphans
-  return out;
+  recent.sort((a, b) => lastActivity(b) - lastActivity(a) || a.branch.localeCompare(b.branch));
+  for (const l of recent.slice(0, MAX_CHATLESS)) shown.add(l);
+  return { shown: lanes.filter((l) => shown.has(l)), quiet: lanes.filter((l) => !shown.has(l)) };
 }
 
 /** Topological order over the DAG, ties broken by creation time. */
 export function topoBlocks(blocks: Block[], deps: BlockDependency[]): Block[] {
-  const ids = new Set(blocks.map((b) => b.id));
+  const byId = new Map(blocks.map((b) => [b.id, b]));
   const indeg = new Map<string, number>(blocks.map((b) => [b.id, 0]));
   const children = new Map<string, string[]>();
   for (const d of deps) {
-    if (!ids.has(d.parent_block_id) || !ids.has(d.child_block_id)) continue;
-    indeg.set(d.child_block_id, (indeg.get(d.child_block_id) ?? 0) + 1);
+    if (!byId.has(d.parent_block_id) || !byId.has(d.child_block_id)) continue;
+    indeg.set(d.child_block_id, indeg.get(d.child_block_id)! + 1);
     children.set(d.parent_block_id, [...(children.get(d.parent_block_id) ?? []), d.child_block_id]);
   }
-  const byId = new Map(blocks.map((b) => [b.id, b]));
   const cmp = (a: Block, b: Block) => a.created_at - b.created_at || a.id.localeCompare(b.id);
   const ready = blocks.filter((b) => indeg.get(b.id) === 0).sort(cmp);
   const out: Block[] = [];
@@ -214,17 +221,82 @@ export function topoBlocks(blocks: Block[], deps: BlockDependency[]): Block[] {
     const b = ready.shift()!;
     out.push(b);
     for (const c of children.get(b.id) ?? []) {
-      const n = (indeg.get(c) ?? 0) - 1;
+      const n = indeg.get(c)! - 1;
       indeg.set(c, n);
-      if (n === 0) {
-        ready.push(byId.get(c)!);
-        ready.sort(cmp);
-      }
+      if (n > 0) continue;
+      const block = byId.get(c)!;
+      const at = ready.findIndex((r) => cmp(block, r) < 0);
+      ready.splice(at < 0 ? ready.length : at, 0, block);
     }
   }
   if (out.length < blocks.length) {
-    const placed = new Set(out.map((b) => b.id));
-    out.push(...blocks.filter((b) => !placed.has(b.id)).sort(cmp));
+    const placed = new Set(out);
+    out.push(...blocks.filter((b) => !placed.has(b)).sort(cmp));
+  }
+  return out;
+}
+
+// --- time ↔ pixels ----------------------------------------------------------------------
+
+/** Logarithmic in elapsed time, never closer than `MIN_GAP`. */
+export function timeGap(dtMs: number): number {
+  const minutes = Math.max(0, dtMs) / 60_000;
+  return Math.min(MAX_GAP, MIN_GAP + 11 * Math.log2(1 + minutes));
+}
+
+export interface Scale {
+  at: (t: number) => number;
+  timeAt: (x: number) => number;
+}
+
+/** Piecewise-linear through `[time, x]` points sorted by both. */
+export function makeScale(points: [number, number][]): Scale {
+  const find = (v: number, k: 0 | 1) => {
+    let lo = 0;
+    let hi = points.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (points[mid][k] <= v) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const map = (v: number, from: 0 | 1, to: 0 | 1) => {
+    if (v <= points[0][from]) return points[0][to];
+    const i = find(v, from);
+    const a = points[i];
+    const b = points[i + 1];
+    if (!b) return a[to];
+    const d = b[from] - a[from];
+    return d ? a[to] + ((b[to] - a[to]) * (v - a[from])) / d : b[to];
+  };
+  return { at: (t) => map(t, 0, 1), timeAt: (x) => map(x, 1, 0) };
+}
+
+// --- tracks -----------------------------------------------------------------------------
+
+/**
+ * Interval packing: the lowest track that is free for the whole interval. Items that still fit on the
+ * track they had keep it, whatever happened around them. Track 0 belongs to the spine.
+ */
+export function packTracks(items: { key: string; left: number; right: number }[], previous?: ReadonlyMap<string, number>): Map<string, number> {
+  const used: [number, number][][] = [];
+  const out = new Map<string, number>();
+  const fits = (t: number, l: number, r: number) => (used[t] ?? []).every(([a, b]) => r <= a || l >= b);
+  const put = (key: string, t: number, l: number, r: number) => {
+    (used[t] ??= []).push([l, r]);
+    out.set(key, t);
+  };
+  const sorted = [...items].sort((a, b) => a.left - b.left || a.key.localeCompare(b.key));
+  for (const i of sorted) {
+    const t = previous?.get(i.key);
+    if (t && fits(t, i.left, i.right)) put(i.key, t, i.left, i.right);
+  }
+  for (const i of sorted) {
+    if (out.has(i.key)) continue;
+    let t = 1;
+    while (!fits(t, i.left, i.right)) t++;
+    put(i.key, t, i.left, i.right);
   }
   return out;
 }
@@ -233,22 +305,6 @@ export function topoBlocks(blocks: Block[], deps: BlockDependency[]): Block[] {
 export function railCurve(x1: number, y1: number, x2: number, y2: number): string {
   const k = Math.max(12, (x2 - x1) * 0.55);
   return `M${x1},${y1} C${x1 + k},${y1} ${x2 - k},${y2} ${x2},${y2}`;
-}
-
-/** Ranked/clamped time gap: logarithmic in elapsed time, never closer than `MIN_GAP`. */
-export function timeGap(dtMs: number): number {
-  const minutes = Math.max(0, dtMs) / 60_000;
-  return Math.min(MAX_GAP, MIN_GAP + 20 * Math.log2(1 + minutes));
-}
-
-/** Short ruler label: `Now`, `12m ago`, `3h ago`, `2d ago`, `5w ago`. */
-export function rulerLabel(ms: number, now: number): string {
-  const s = Math.max(0, (now - ms) / 1000);
-  if (s < 60) return "Now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86_400 * 14) return `${Math.floor(s / 86_400)}d ago`;
-  return `${Math.floor(s / (86_400 * 7))}w ago`;
 }
 
 const emptyLane = (branch: string): BranchLane => ({
@@ -261,204 +317,317 @@ const emptyLane = (branch: string): BranchLane => ({
   ahead_origin: 0,
 });
 
-const TICK_MIN_DX = 88;
+/** Room a quiet branch needs for its name. */
+const nameWidth = (branch: string) => Math.min(branch.length, 28) * 6.7 + 44;
+
+type Event = { t: number; order: number; lane: number; kind: "start" | "chat" | "merge" | "mark"; block?: Block; rank: number };
 
 export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): GraphLayout {
-  const { defaultBranch, collapseDots, hideSettled } = opts;
   const settledSet = opts.settled ?? new Set<string>();
-  const now = opts.now ?? Date.now();
-  const source =
-    defaultBranch && !graph.lanes.some((l) => l.branch === defaultBranch) ? [emptyLane(defaultBranch), ...graph.lanes] : graph.lanes;
-  const synthetic = new Set(source === graph.lanes ? [] : [defaultBranch]);
-  const ordered = orderLanes(source, defaultBranch);
-  const laneIndex = new Map(ordered.map((o, i) => [o.lane.branch, i]));
   const deps = graph.dependencies;
-  const inDeps = new Set(deps.flatMap((d) => [d.parent_block_id, d.child_block_id]));
+  const def = opts.defaultBranch ?? graph.lanes.find((l) => !l.parent_branch)?.branch ?? graph.lanes[0]?.branch ?? "main";
+  const all = graph.lanes.some((l) => l.branch === def) ? graph.lanes : [emptyLane(def), ...graph.lanes];
+  const now = Math.max(opts.now ?? Date.now(), ...all.map(lastActivity));
+  const { shown, quiet } = splitBranches(all, { defaultBranch: def, pinned: opts.pinned, now });
+  const source = [...shown].sort((a, b) => Number(b.branch === def) - Number(a.branch === def));
+  const index = new Map(source.map((l, i) => [l.branch, i]));
+  const states = source.map((l) => (l.branch === opts.composing && l.branch !== def ? "current" : laneState(l, { defaultBranch: def, settled: settledSet, now })));
 
-  const parentOf = ordered.map((o) => {
-    const p = o.lane.parent_branch;
-    const pi = p && p !== o.lane.branch ? laneIndex.get(p) : undefined;
-    return pi !== undefined && pi < laneIndex.get(o.lane.branch)! ? pi : null;
-  });
-
-  // --- visible chats -------------------------------------------------------------------
-  const hidden = new Map<number, number>();
-  const settledCount = new Map<number, number>();
-  const pending: { block: Block; lane: number; weight: VisualWeight; settled: boolean }[] = [];
-  ordered.forEach((o, li) => {
-    for (const b of topoBlocks(o.lane.blocks, deps)) {
-      const settled = settledSet.has(b.id);
-      if (settled) settledCount.set(li, (settledCount.get(li) ?? 0) + 1);
-      const weight = visualWeight(b, deps);
-      const hide = (settled && hideSettled) || (!settled && collapseDots && weight === "micro_dot" && !inDeps.has(b.id));
-      if (hide) {
-        hidden.set(li, (hidden.get(li) ?? 0) + 1);
-        continue;
-      }
-      pending.push({ block: { ...b, branch: o.lane.branch }, lane: li, weight, settled });
+  // --- when each branch starts ----------------------------------------------------------
+  const start = source.map((l) => firstActivity(l) || now);
+  const parentName = source.map((l) => (l.parent_branch && l.parent_branch !== l.branch ? index.get(l.parent_branch) : undefined));
+  // A parent exists at least since its first child forked.
+  for (let i = 0; i < source.length; i++) {
+    const seen = new Set([i]);
+    for (let p = parentName[i]; p !== undefined && !seen.has(p); p = parentName[p]) {
+      seen.add(p);
+      start[p] = Math.min(start[p], start[i]);
     }
-  });
-  // Chronological, DAG parents before children when timestamps tie.
-  const topoRank = new Map(topoBlocks(pending.map((p) => p.block), deps).map((b, i) => [b.id, i]));
-  pending.sort((a, b) => a.block.created_at - b.block.created_at || topoRank.get(a.block.id)! - topoRank.get(b.block.id)!);
+  }
 
-  // --- x positions (ranked + clamped chronology, no same-track overlap) -----------------
+  // --- time → x ---------------------------------------------------------------------------
+  const blocks = source.flatMap((l) => l.blocks.filter((b) => !(opts.hideSettled && settledSet.has(b.id))).map((b) => ({ ...b, branch: l.branch })));
+  const rank = new Map(topoBlocks(blocks, deps).map((b, i) => [b.id, i]));
+  const events: Event[] = [];
+  source.forEach((l, i) => {
+    if (i > 0) events.push({ t: start[i], order: 0, lane: i, kind: "start", rank: 0 });
+    if (states[i] === "merged") events.push({ t: l.merged_into?.merged_at ?? lastActivity(l), order: 2, lane: i, kind: "merge", rank: 0 });
+  });
+  for (const b of blocks) events.push({ t: b.created_at, order: 1, lane: index.get(b.branch)!, kind: "chat", block: b, rank: rank.get(b.id)! });
+
+  // Marks older than everything else get their own, tighter, stretch; the rest sit between the events.
+  const firstT = Math.min(now, ...events.map((e) => e.t));
+  const groups = groupMarks(quiet, now);
+  for (const g of groups) if (g.to < firstT) events.push({ t: g.to, order: 0, lane: -1, kind: "mark", rank: 0 });
+  events.sort((a, b) => a.t - b.t || a.order - b.order || a.rank - b.rank);
+
+  const points: [number, number][] = [];
   const nodes: NodeLayout[] = [];
-  const laneRight = new Map<number, number>();
-  const laneFirst = new Map<number, number>();
-  let prevX = 0;
-  let prevT: number | null = null;
-  for (const p of pending) {
-    const w = p.settled ? SETTLED_W : NODE_W[p.weight];
-    let x = prevT === null ? 0 : prevX + timeGap(p.block.created_at - prevT);
-    const right = laneRight.get(p.lane);
-    if (right !== undefined) x = Math.max(x, right + NODE_GAP);
-    nodes.push({ block: p.block, weight: p.weight, settled: p.settled, lane: p.lane, x, y: trackY(p.lane), w, h: p.settled ? SETTLED_W : NODE_H });
-    laneRight.set(p.lane, x + w);
-    if (!laneFirst.has(p.lane)) laneFirst.set(p.lane, x);
-    prevX = x;
-    prevT = p.block.created_at;
+  const startX: number[] = source.map(() => PAD_L);
+  const rightX: (number | undefined)[] = [];
+  const mergeX: (number | undefined)[] = [];
+  let x = PAD_L + FORK_W;
+  let prev: Event | null = null;
+  for (const e of events) {
+    const dt = prev ? e.t - prev.t : 0;
+    if (prev) x += e.kind === "mark" ? Math.min(64, timeGap(dt) / 2) : dt > 0 || e.kind === "chat" ? timeGap(dt) : 0;
+    if (e.kind === "start") startX[e.lane] = x;
+    else if (e.kind === "chat") {
+      const b = e.block!;
+      const settled = settledSet.has(b.id);
+      const weight = visualWeight(b, deps);
+      const w = settled ? SETTLED_W : NODE_W[weight];
+      x = Math.max(x, startX[e.lane] + LEAD, (rightX[e.lane] ?? -Infinity) + NODE_GAP);
+      nodes.push({ block: b, weight, settled, lane: e.lane, x, w });
+      rightX[e.lane] = x + w;
+    } else if (e.kind === "merge") {
+      x = Math.max(x, (rightX[e.lane] ?? startX[e.lane]) + LEAD);
+      mergeX[e.lane] = x;
+    }
+    points.push([e.t, x]);
+    prev = e;
   }
-
-  // --- merges, Now column, rail starts -------------------------------------------------
-  const mergeTarget = ordered.map((o, li) => {
-    if (!isMerged(o.lane) || !laneRight.has(li)) return null;
-    const into = o.lane.merged_into ? laneIndex.get(o.lane.merged_into.base) : undefined;
-    const target = into ?? parentOf[li];
-    return target === li ? null : target;
+  let nowX = x + NOW_GAP;
+  source.forEach((_, i) => {
+    if (states[i] === "current" || states[i] === "spine") {
+      nowX = Math.max(nowX, (rightX[i] ?? 0) + NOW_GAP, i > 0 ? startX[i] + NEW_LANE_W : 0);
+    } else nowX = Math.max(nowX, (rightX[i] ?? 0) + NODE_GAP);
   });
-  const merged = mergeTarget.map((t) => t !== null);
-  const lastRight = Math.max(0, ...laneRight.values());
-  let nowX = lastRight + NOW_GAP;
-  ordered.forEach((_, li) => {
-    if (merged[li]) nowX = Math.max(nowX, laneRight.get(li)! + LEAD + FORK_W + 32);
-  });
-
-  // Children first (reverse DFS order): a rail starts before its first chat and before any
-  // child's fork; empty leaf branches fork just before Now.
-  const start: number[] = new Array(ordered.length).fill(0);
-  for (let li = ordered.length - 1; li >= 0; li--) {
-    const candidates: number[] = [];
-    const f = laneFirst.get(li);
-    if (f !== undefined) candidates.push(f - LEAD);
-    ordered.forEach((_, ci) => {
-      if (parentOf[ci] === li) candidates.push(start[ci] - FORK_W - 8);
-    });
-    start[li] = candidates.length ? Math.min(...candidates) : nowX - FORK_W - 2 * LEAD;
+  const spare = Math.max(0, (opts.minWidth ?? 0) - nowX - PAD_R);
+  if (spare) {
+    for (const n of nodes) n.x += spare;
+    for (const p of points) p[1] += spare;
+    for (const xs of [startX, rightX, mergeX]) xs.forEach((v, i) => v !== undefined && (xs[i] = v + spare));
+    startX[0] = PAD_L;
+    nowX += spare;
   }
-  // Roots (the default branch and orphans) run from the very left.
-  const minStart = Math.min(0, ...start.map((s, li) => (parentOf[li] === null ? s : s - FORK_W)));
-  const shift = PAD_L - minStart;
-  for (const n of nodes) n.x += shift;
-  for (let i = 0; i < start.length; i++) start[i] += shift;
-  nowX += shift;
-  ordered.forEach((_, li) => {
-    if (parentOf[li] === null) start[li] = PAD_L;
-  });
+  points.push([now, nowX]);
+  const scale = makeScale(points);
 
-  const lanes: LaneLayout[] = ordered.map((o, li) => {
-    const end = merged[li] ? laneRight.get(li)! + shift + LEAD : nowX;
+  // --- spans ------------------------------------------------------------------------------
+  const lanes: LaneLayout[] = source.map((l, i) => {
+    const state = states[i];
+    const from = startX[i];
+    const last = scale.at(lastActivity(l) || now);
+    const end =
+      state === "spine" || state === "current"
+        ? nowX
+        : state === "merged"
+          ? mergeX[i]!
+          : Math.max(from + 40, (rightX[i] ?? 0) + (l.dirty ? 40 : 14), Math.min(last, nowX - 24));
+    // Uncommitted work comes after the last commit and the last chat.
+    const done = Math.max(from + 12, rightX[i] ?? 0, l.dirty || state === "idle" ? scale.at(l.tip?.committed_at ?? 0) : last);
+    const workEnd = l.dirty ? Math.min(done, end - 36) : Math.min(done, end);
     return {
-      lane: o.lane,
-      index: li,
-      depth: o.depth,
-      parent: parentOf[li],
-      column: li,
-      rail: railFor(li),
-      top: TOP_PAD + li * TRACK_H,
-      y: trackY(li),
-      spanStart: start[li],
+      lane: l,
+      index: i,
+      state,
+      track: 0,
+      rail: 0,
+      parent: null,
+      mergeTo: null,
+      spanStart: from,
       spanEnd: end,
-      tipX: merged[li] ? null : nowX,
-      hiddenDots: hidden.get(li) ?? 0,
-      settledCount: settledCount.get(li) ?? 0,
-      synthetic: synthetic.has(o.lane.branch),
+      workEnd: state === "merged" || state === "idle" ? (l.dirty ? workEnd : end) : workEnd,
+      left: from - FORK_W,
+      right: state === "current" ? Infinity : Math.max(end + (state === "merged" ? FORK_W : 12), from + nameWidth(l.branch)) + TRACK_GAP,
+      settledCount: l.blocks.filter((b) => settledSet.has(b.id)).length,
     };
   });
 
-  // --- connectors ----------------------------------------------------------------------
-  const forks: ForkLayout[] = [];
-  const merges: MergeLayout[] = [];
-  for (const l of lanes) {
-    if (l.parent === null) continue;
-    const p = lanes[l.parent];
-    forks.push({ from: p.index, to: l.index, path: railCurve(l.spanStart - FORK_W, p.y, l.spanStart, l.y) });
+  // --- tracks, forks, merges --------------------------------------------------------------
+  const tracks = packTracks(
+    lanes.slice(1).map((l) => ({ key: l.lane.branch, left: l.left, right: l.right })),
+    opts.previous,
+  );
+  for (const l of lanes.slice(1)) {
+    l.track = tracks.get(l.lane.branch)!;
+    l.rail = railFor(l.track);
   }
-  for (const l of lanes) {
-    const to = mergeTarget[l.index];
-    if (to !== null) merges.push({ from: l.index, to, path: railCurve(l.spanEnd, l.y, l.spanEnd + FORK_W, lanes[to].y) });
-  }
-
-  const placed = new Map(nodes.map((n) => [n.block.id, n]));
-  const edges: EdgeLayout[] = [];
-  for (const d of deps) {
-    const p = placed.get(d.parent_block_id);
-    const c = placed.get(d.child_block_id);
-    if (!p || !c) continue;
-    if (p.lane === c.lane) {
-      // Same track: arc over the cards so the connector doesn't vanish into the rail.
-      const x1 = p.x + p.w / 2;
-      const x2 = c.x + c.w / 2;
-      const y = p.y - p.h / 2;
-      const y2 = c.y - c.h / 2;
-      const lift = Math.min(TRACK_H / 2 - 4, 14 + Math.abs(x2 - x1) / 18);
-      edges.push({ dep: d, path: `M${x1},${y} C${x1},${y - lift} ${x2},${y2 - lift} ${x2},${y2}` });
-    } else if (c.x >= p.x + p.w + 12) {
-      edges.push({ dep: d, path: railCurve(p.x + p.w, p.y, c.x, c.y) });
-    } else {
-      // Overlapping in time: leave from the bottom/top edge and enter the child vertically.
-      const down = c.y > p.y;
-      const x1 = p.x + p.w / 2;
-      const y1 = p.y + (down ? p.h / 2 : -p.h / 2);
-      const x2 = c.x + c.w / 2;
-      const y2 = c.y + (down ? -c.h / 2 : c.h / 2);
-      const k = (y2 - y1) * 0.55;
-      edges.push({ dep: d, path: `M${x1},${y1} C${x1},${y1 + k} ${x2},${y2 - k} ${x2},${y2}` });
+  /** `i`, or whatever its line of parents and merges leads to that exists at `at`. */
+  const aliveAt = (i: number | undefined, at: number, self: number): number => {
+    const seen = new Set([self]);
+    while (i !== undefined && i !== 0 && !seen.has(i)) {
+      const l = lanes[i];
+      if (l.spanStart <= at && at <= l.spanEnd) return i;
+      seen.add(i);
+      i = at > l.spanEnd && l.lane.merged_into ? index.get(l.lane.merged_into.base) : parentName[i];
+    }
+    return 0;
+  };
+  for (const l of lanes.slice(1)) {
+    l.parent = aliveAt(parentName[l.index], l.spanStart - FORK_W, l.index);
+    if (l.state === "merged") {
+      const base = l.lane.merged_into?.base;
+      l.mergeTo = aliveAt(base ? index.get(base) : parentName[l.index], l.spanEnd + FORK_W, l.index);
     }
   }
 
-  // --- composer ------------------------------------------------------------------------
-  let composer: ComposerLayout | null = null;
-  const tracksBottom = TOP_PAD + lanes.length * TRACK_H;
-  let height = tracksBottom + TAIL_H;
-  let width = nowX + PAD_R;
-  const anchorIdx = opts.composer ? (laneIndex.get(opts.composer.branch) ?? 0) : -1;
-  if (opts.composer && lanes[anchorIdx]) {
-    const li = anchorIdx;
-    const anchor = lanes[li];
-    const fork = opts.composer.fork?.trim();
-    const isFork = !!fork && fork !== anchor.lane.branch && !laneIndex.has(fork);
-    const ghostIdx = lanes.length;
-    const ghostY = trackY(ghostIdx);
-    const target = isFork ? ghostY : anchor.y;
-    const top = Math.max(4, target - COMPOSER_H / 2);
-    composer = {
-      lane: li,
-      x: nowX + 30,
-      top,
-      w: COMPOSER_W,
-      h: COMPOSER_H,
-      column: isFork ? ghostIdx : li,
-      rail: isFork ? railFor(ghostIdx) : anchor.rail,
-      forkPath: isFork ? railCurve(nowX - FORK_W - 2 * LEAD, anchor.y, nowX - 2 * LEAD, ghostY) : null,
-      ghost: isFork ? { y: ghostY, x1: nowX - 2 * LEAD, x2: nowX, name: fork! } : null,
-    };
-    height = Math.max(height, (isFork ? tracksBottom + TRACK_H : 0) + TAIL_H, top + COMPOSER_H + 16);
-    width = Math.max(width, composer.x + COMPOSER_W + 40);
+  // --- marks and ruler ----------------------------------------------------------------------
+  const marks: MarkLayout[] = [];
+  for (const g of groups) {
+    const at = Math.min(scale.at(g.to), nowX - 20);
+    const near = marks.at(-1);
+    if (near && at - near.x < 26) {
+      near.lanes.push(...g.lanes);
+      near.to = g.to;
+    } else marks.push({ x: at, lanes: [...g.lanes], from: g.from, to: g.to });
   }
+  const width = nowX + PAD_R;
+  const first = points[0][0];
+  return {
+    lanes,
+    byBranch: index,
+    nodes,
+    deps: deps.filter((d) => rank.has(d.parent_block_id) && rank.has(d.child_block_id)),
+    marks,
+    ticks: dayTicks(first, now, scale, width),
+    hours: hourTicks(now, scale, nowX),
+    tracks: 1 + Math.max(0, ...tracks.values()),
+    nowX,
+    width,
+    scale,
+  };
+}
 
-  // --- ruler ---------------------------------------------------------------------------
-  const ticks: TickLayout[] = [];
-  let lastLabel = "";
-  let lastX = -Infinity;
-  for (const n of [...nodes].sort((a, b) => a.x - b.x)) {
-    const label = rulerLabel(n.block.created_at, now);
-    if (label === lastLabel || n.x - lastX < TICK_MIN_DX || nowX - n.x < TICK_MIN_DX / 1.5 || label === "Now") continue;
-    ticks.push({ x: n.x, label });
-    lastLabel = label;
-    lastX = n.x;
+/** Quiet branches by day, then by week, then by month, the longer ago they are. Oldest first. */
+function groupMarks(quiet: BranchLane[], now: number): { lanes: BranchLane[]; from: number; to: number }[] {
+  const groups = new Map<string, { lanes: BranchLane[]; from: number; to: number }>();
+  for (const l of [...quiet].sort((a, b) => lastActivity(a) - lastActivity(b))) {
+    const t = lastActivity(l);
+    const age = now - t;
+    const size = age < 21 * DAY ? DAY : age < 120 * DAY ? 7 * DAY : 30 * DAY;
+    const key = `${size}:${Math.floor(t / size)}`;
+    const g = groups.get(key);
+    if (g) {
+      g.lanes.push(l);
+      g.to = t;
+    } else groups.set(key, { lanes: [l], from: t, to: t });
   }
-  ticks.push({ x: nowX, label: "Now", now: true });
+  return [...groups.values()].sort((a, b) => a.to - b.to);
+}
 
-  return { lanes, nodes, edges, forks, merges, ticks, composer, nowX, width, height };
+// --- ruler --------------------------------------------------------------------------------
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const midnight = (t: number, plusDays = 0) => {
+  const d = new Date(t);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + plusDays).getTime();
+};
+
+/** `Today`, `Yesterday`, `Wed 9 Dec`, `9 Dec 2025`; a range as `3 – 7 Dec` or `Oct – Nov 2025`. */
+export function dayLabel(from: number, to: number, now: number): string {
+  const a = new Date(from);
+  const b = new Date(to);
+  const year = b.getFullYear() === new Date(now).getFullYear() ? "" : ` ${b.getFullYear()}`;
+  if (midnight(from) === midnight(to)) {
+    if (midnight(from) === midnight(now)) return "Today";
+    if (midnight(from) === midnight(now, -1)) return "Yesterday";
+    return year ? `${a.getDate()} ${MONTHS[a.getMonth()]}${year}` : `${WEEKDAYS[a.getDay()]} ${a.getDate()} ${MONTHS[a.getMonth()]}`;
+  }
+  const sameMonth = a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
+  if (to - from > 45 * DAY) {
+    const fromYear = a.getFullYear() === b.getFullYear() ? "" : ` ${a.getFullYear()}`;
+    return `${MONTHS[a.getMonth()]}${fromYear} – ${MONTHS[b.getMonth()]}${year}`;
+  }
+  return `${a.getDate()}${sameMonth ? "" : ` ${MONTHS[a.getMonth()]}`} – ${b.getDate()} ${MONTHS[b.getMonth()]}${year}`;
+}
+
+/** Consecutive stretches of whole days, each wide enough for its label. Today always has its own. */
+function dayTicks(first: number, now: number, scale: Scale, width: number): TickLayout[] {
+  const starts: number[] = [];
+  for (let d = midnight(now); ; ) {
+    starts.push(d);
+    if (d <= first) break;
+    // Days for the last two months, then weeks: enough detail at the size they are drawn.
+    d = midnight(d, now - d > 60 * DAY ? -7 : -1);
+  }
+  const out: TickLayout[] = [];
+  let end = width;
+  let until = now;
+  starts.forEach((d, i) => {
+    const last = i === starts.length - 1;
+    const from = last ? Math.max(d, midnight(first)) : d;
+    const at = last ? 0 : scale.at(d);
+    const label = dayLabel(from, until, now);
+    if (i > 0 && !last && end - at < label.length * 6.2 + 26) return;
+    if (last && out.length && end < label.length * 6.2 + 26) {
+      // Nothing left to write in: the oldest label covers it.
+      out[out.length - 1].x = 0;
+      return;
+    }
+    out.push({ x: at, end, label });
+    end = at;
+    until = d - 1;
+  });
+  return out.reverse();
+}
+
+/** Times of day, for today and wherever there is room. */
+function hourTicks(now: number, scale: Scale, nowX: number): HourLayout[] {
+  const out: HourLayout[] = [];
+  let prev = scale.at(midnight(now));
+  for (let h = 3; h < 24; h += 1) {
+    const t = midnight(now) + h * 3_600_000;
+    if (t >= now) break;
+    const x = scale.at(t);
+    if (x - prev < 72 || nowX - x < 52) continue;
+    out.push({ x, label: `${String(h).padStart(2, "0")}:00` });
+    prev = x;
+  }
+  return out;
+}
+
+// --- what is readable in the visible stretch of time ----------------------------------------
+
+export interface View {
+  left: number;
+  /** 0 = unknown (nothing measured yet): everything counts as visible. */
+  width: number;
+}
+/** `full`: name, actions and chat cards. `quiet`: a thin rail, a small name and dots. */
+export type Level = "full" | "quiet";
+
+/**
+ * The stretch of time being read. At Now it is the present moment, so only branches that reach Now are
+ * spelled out. Scrolling back widens it by as much, so branches open up one by one as their time comes
+ * into view, instead of all at once.
+ */
+export function focusZone(l: Pick<GraphLayout, "width">, v: View): [number, number] {
+  if (!v.width) return [-Infinity, Infinity];
+  const right = Math.min(v.left + v.width, l.width) - PAD_R;
+  const back = Math.max(0, l.width - v.width - v.left);
+  return [Math.max(v.left, right - back), right];
+}
+
+export const inView = (l: { left: number; right: number }, v: View, margin = 0) => !v.width || (l.left < v.left + v.width + margin && l.right > v.left - margin);
+
+export function laneLevels(l: GraphLayout, v: View, emphasised: ReadonlySet<string> = new Set()): Level[] {
+  const [from, to] = focusZone(l, v);
+  return l.lanes.map((x) => {
+    if (x.state === "spine" || emphasised.has(x.lane.branch)) return "full";
+    // Branches nobody chats on say all there is to say in one line.
+    if (!x.lane.blocks.length && x.state === "idle") return "quiet";
+    return x.spanStart <= to + 1 && x.spanEnd >= from - 1 ? "full" : "quiet";
+  });
+}
+
+/** Row height per track: the most its branches in view ask for, 0 when there are none. */
+export function trackHeights(l: GraphLayout, levels: Level[], v: View): number[] {
+  const out: number[] = new Array(l.tracks).fill(0);
+  const cards = new Set(l.nodes.filter((n) => inView({ left: n.x, right: n.x + n.w }, v, 80)).map((n) => n.lane));
+  l.lanes.forEach((x, i) => {
+    if (!inView(x, v)) return;
+    const h = levels[i] === "quiet" ? ROW_QUIET : cards.has(i) ? ROW_CARDS : ROW_LABEL;
+    out[x.track] = Math.max(out[x.track], h);
+  });
+  return out;
+}
+
+/** Distance from the top of a row to its rail, for any height a row passes through while it animates. */
+export function railOffset(h: number): number {
+  if (h <= ROW_QUIET) return (h / ROW_QUIET) * 21;
+  if (h <= ROW_LABEL) return 21 + ((h - ROW_QUIET) / (ROW_LABEL - ROW_QUIET)) * 17;
+  return 38 + ((h - ROW_LABEL) / (ROW_CARDS - ROW_LABEL)) * 14;
 }

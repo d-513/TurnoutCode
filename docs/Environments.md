@@ -8,6 +8,26 @@ Proposal, 13 December 2026. Nothing in here is built yet unless it is under "How
 > a sandbox has its own clone; agents, terminals and setup no longer inherit Turnout's own variables. "How it works today" below
 > describes the state before that. `check_cmd`, detection, Nix and prepared sandboxes are still proposals.
 
+## Decided (13 December 2026)
+These win over anything below that still says otherwise.
+
+**Tools and packages are two different things.**
+
+| | Tools | Project packages |
+|---|---|---|
+| Examples | Node, pnpm, Rust, system libraries | `node_modules`, `.venv`, cargo crates |
+| Come from | `flake.nix`, `mise.toml`, version files | The lockfile: `pnpm install`, `uv sync`, `cargo fetch` |
+| Live in | The computer, or the sandbox's base copy | The branch's own folder |
+| On your computer | Ask once per project, again when the defining files change. Never installed system-wide | Just runs: it stays in the project folder, like the agent's own work. Ask first for a pull request from someone else |
+| In a sandbox | Automatic | Automatic |
+| Shown as | "Tools: Node 24 from flake" | A setup step in the chat |
+
+- **`check_cmd` does not block merges.**
+- **Prepared sandboxes: yes.** One base and one per active project, removed after 14 unused days.
+- **Dotfiles in sandboxes: not now.** What matters is the agents' own setup (settings, MCP servers, sign-in), which Settings → Agents
+  covers and now also compares with every node.
+- **Order of work:** package install from lockfiles, then flake and mise tools, then prepared sandboxes.
+
 ## Short version
 1. **Today `.turnout.toml` does almost nothing.** `setup_cmd` never runs, nothing runs `check_cmd`, and only `include_ignored` works.
    Fix that first.
@@ -236,14 +256,9 @@ from the checkout, as its own type, and leave the message alone.
 Sizes are rough, for one person. Steps 1 and 3 give most of the value on your own computers. The wrong-branch bug in sandboxes
 shouldn't wait for step 4.
 
-## Decisions for you
-1. **Automatic install on your computers?** Suggested: yes, after trusting the project once. The alternative is sandboxes only.
-2. **Nix by default in sandboxes?** Suggested: only for repos with a flake, though it is kept in the base copy (some disk, no time).
-3. **If setup fails, start the agent anyway?** Suggested: no, ask. Agents waste a lot of time in a broken environment.
-4. **May Turnout keep stopped sandboxes around?** Suggested: one base and one per active project, removed after 14 unused days.
-5. **Should `check_cmd` block merges?** Suggested: show the result and let you merge anyway.
-6. **Do you want dotfiles in sandboxes at all?** You mostly see agents there, not a shell. If you rarely open terminals, skip step 6.
-7. **Are your Macs in scope for Nix?** If so, flakes need Mac shells and step 3 needs testing there.
+## Still open
+1. **If setup fails, start the agent anyway?** Today it does, with the output shown in the chat.
+2. **Are Macs in scope for Nix?** If so, flakes need Mac shells and that step needs testing there.
 
 ## Rejected
 - **Nix required for everyone:** most repos have no flake, and Turnout would be unusable for them on day one.

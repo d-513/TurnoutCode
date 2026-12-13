@@ -120,15 +120,20 @@ async fn resolve(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Tar
     };
     // Snapshot before tip: nodes push first, so the tip read here is never older than the
     // commit the snapshot is based on.
-    let (snapshot, prefix) = match q.version {
-        CodeVersion::Local => (
-            db::leases::latest_snapshot(&state.db, p, &b).await?,
-            "refs/heads",
-        ),
-        CodeVersion::Origin => (None, "refs/remotes/origin"),
+    let snapshot = match q.version {
+        CodeVersion::Local => db::leases::latest_snapshot(&state.db, p, &b).await?,
+        CodeVersion::Origin => None,
+    };
+    let commit = match q.version {
+        // Nothing started on it yet: what it would start from.
+        CodeVersion::Local => state.repos.tip(p, &b).await?,
+        CodeVersion::Origin => {
+            let r = format!("refs/remotes/origin/{b}");
+            state.repos.rev_parse(p, &r).await?
+        }
     };
     Ok(Target {
-        commit: state.repos.rev_parse(p, &format!("{prefix}/{b}")).await?,
+        commit,
         branch: Some(b),
         version: q.version,
         snapshot,
@@ -333,6 +338,23 @@ async fn tip_tree(
         Some(c) => state.repos.ls_tree(p, c, only).await?,
         None => Tree::new(),
     })
+}
+
+/// How many files of `branch` are not committed (what the Code page counts).
+pub async fn uncommitted_files(state: &AppState, p: ProjectId, branch: &str) -> ApiResult<u32> {
+    let q = CodeQuery {
+        branch: Some(branch.to_owned()),
+        ..Default::default()
+    };
+    let t = resolve(state, p, &q).await?;
+    if t.snapshot
+        .as_ref()
+        .is_none_or(|(_, m)| m.files.is_empty() && m.deleted.is_empty())
+    {
+        return Ok(0);
+    }
+    let tree = tip_tree(state, p, &t, None).await?;
+    Ok(overlay(state, p, &t, &tree, None).await?.len() as u32)
 }
 
 /// `GET code/files`.

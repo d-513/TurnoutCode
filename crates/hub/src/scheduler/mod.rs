@@ -91,6 +91,8 @@ pub struct Scheduler {
     replay: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// One merge at a time ([`merge`]). Held across daemon RPCs, unlike `lock`.
     merge_lock: Arc<Mutex<()>>,
+    /// Merge chats whose merge the Hub is finishing right now.
+    finishing: Arc<std::sync::Mutex<HashSet<BlockId>>>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -119,6 +121,7 @@ impl Scheduler {
             delivered: Default::default(),
             replay: Default::default(),
             merge_lock: Default::default(),
+            finishing: Default::default(),
         }
     }
 
@@ -267,6 +270,9 @@ pub async fn spawn_background(state: AppState) {
 }
 
 pub async fn run_background(sched: Arc<Scheduler>) {
+    if let Err(e) = sched.resume_merges().await {
+        tracing::warn!(error = %e, "resuming merges failed");
+    }
     let mut iv = tokio::time::interval(TICK);
     iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

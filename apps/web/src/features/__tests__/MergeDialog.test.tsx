@@ -5,7 +5,7 @@ import type { BranchCompare } from "../../bindings";
 import { MergeDialog } from "../graph/MergeDialog";
 import { setToken } from "../../api/client";
 import { resetAppStore } from "../../store/app";
-import { block, callBody, graph, mockFetch, project } from "../../test/fixtures";
+import { block, callBody, graph, mockFetch, pick, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -57,9 +57,11 @@ describe("MergeDialog", () => {
     });
     expect(await screen.findByText("src/app.ts")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Merge into main" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Resolve with an agent" }));
-    await waitFor(() => expect(location.hash).toBe("#/blocks/fix-1"));
-    expect(callBody(fetch, "POST /projects/p1/branches/merge")).toMatchObject({ resolve_with_agent: true });
+    expect((screen.getByRole("switch", { name: "Finish the merge when it's resolved" }) as HTMLInputElement).checked).toBe(true);
+    await pick("Agent", /^Codex/);
+    await userEvent.click(screen.getByRole("button", { name: "Let an agent merge them" }));
+    expect((await screen.findByRole("link", { name: "Open the chat" })).getAttribute("href")).toBe("#/blocks/fix-1");
+    expect(callBody(fetch, "POST /projects/p1/branches/merge")).toEqual({ head: "feat/a", base: "main", resolve_with_agent: true, harness: "codex", auto_finish: true });
   });
 
   it("says why a merge can't happen right now", async () => {

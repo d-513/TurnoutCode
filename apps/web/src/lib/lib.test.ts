@@ -3,22 +3,7 @@ import { previewUrl } from "./preview";
 import { baseWeight, isQuarantineBranch, relativeTime, slug, visualWeight } from "./format";
 import { href, parseRoute } from "./router";
 import { buildTimeline, diffLineClass, pendingApprovals } from "./timeline";
-import {
-  COMPOSER_H,
-  NODE_H,
-  NODE_W,
-  PAD_L,
-  PAD_R,
-  SETTLED_W,
-  TAIL_H,
-  TOP_PAD,
-  TRACK_H,
-  layoutGraph,
-  orderLanes,
-  topoBlocks,
-  trackY,
-} from "./graphLayout";
-import { block, event, graph, lane } from "../test/fixtures";
+import { block, event } from "../test/fixtures";
 
 describe("format", () => {
   it("visual weight mirrors Block::visual_weight", () => {
@@ -55,6 +40,8 @@ describe("router", () => {
     for (const r of [
       { name: "projects" },
       { name: "project", projectId: "p 1" },
+      { name: "project", projectId: "p 1", branch: "feat/x&y" },
+      { name: "new-chat", projectId: "p1", branch: "feat/x" },
       { name: "block", blockId: "b1", tab: "session" },
       { name: "block", blockId: "b1", tab: "terminal" },
       { name: "nodes" },
@@ -105,135 +92,6 @@ describe("timeline", () => {
 
   it("classifies diff lines", () => {
     expect(["+++ b/x", "@@ -1 +1 @@", "+a", "-b", " c"].map(diffLineClass)).toEqual(["meta", "hunk", "add", "del", "ctx"]);
-  });
-});
-
-describe("graph layout", () => {
-  const main = block({ branch: "main", created_at: 1, files_changed: 0, kind: "chat" });
-  const parent = block({ branch: "feat/a", created_at: 2 });
-  const child = block({ branch: "feat/b", created_at: 3 });
-  const g = graph(
-    [
-      lane({ branch: "feat/b", parent_branch: "feat/a", blocks: [child] }),
-      lane({ branch: "main", blocks: [main] }),
-      lane({ branch: "feat/a", parent_branch: "main", blocks: [parent] }),
-    ],
-    [{ parent_block_id: parent.id, child_block_id: child.id, require_approval: true }],
-  );
-
-  it("orders lanes depth-first under their parent branch", () => {
-    expect(orderLanes(g.lanes).map((l) => [l.lane.branch, l.depth])).toEqual([
-      ["main", 0],
-      ["feat/a", 1],
-      ["feat/b", 2],
-    ]);
-  });
-
-  it("topologically sorts and survives cycles", () => {
-    const a = block({ created_at: 5 });
-    const b = block({ created_at: 1 });
-    expect(topoBlocks([a, b], [{ parent_block_id: a.id, child_block_id: b.id, require_approval: false }]).map((x) => x.id)).toEqual([a.id, b.id]);
-    const cyc = [
-      { parent_block_id: a.id, child_block_id: b.id, require_approval: false },
-      { parent_block_id: b.id, child_block_id: a.id, require_approval: false },
-    ];
-    expect(topoBlocks([a, b], cyc)).toHaveLength(2);
-  });
-
-  it("lays branches out as horizontal tracks on a chronological timeline", () => {
-    const l = layoutGraph(g, { now: 3 });
-    const m = l.nodes.find((n) => n.block.id === main.id)!;
-    const p = l.nodes.find((n) => n.block.id === parent.id)!;
-    const c = l.nodes.find((n) => n.block.id === child.id)!;
-    // One track per branch, depth-first; y = track centre.
-    expect(l.lanes.map((x) => [x.lane.branch, x.column, x.y])).toEqual([
-      ["main", 0, trackY(0)],
-      ["feat/a", 1, trackY(1)],
-      ["feat/b", 2, trackY(2)],
-    ]);
-    expect([m.y, p.y, c.y]).toEqual([trackY(0), trackY(1), trackY(2)]);
-    // X is chronological and chats never overlap across the canvas.
-    expect(m.x).toBeGreaterThanOrEqual(PAD_L);
-    expect(p.x).toBeGreaterThan(m.x);
-    expect(c.x).toBeGreaterThan(p.x);
-    expect(p.weight).toBe("card");
-    expect([m.w, p.w, c.w, p.h]).toEqual([NODE_W.micro_dot, NODE_W.card, NODE_W.card, NODE_H]);
-    // Default branch rail spans the whole canvas to Now; children fork off after their parent.
-    expect(l.lanes[0].spanStart).toBe(PAD_L);
-    expect(l.lanes.every((x) => x.spanEnd === l.nowX && x.tipX === l.nowX)).toBe(true);
-    expect(l.lanes[2].spanStart).toBeGreaterThan(l.lanes[1].spanStart);
-    expect(l.lanes[1].spanStart).toBeLessThan(p.x);
-    expect(l.nowX).toBeGreaterThan(c.x + c.w);
-    expect(l.forks.map((f) => [f.from, f.to])).toEqual([
-      [0, 1],
-      [1, 2],
-    ]);
-    expect(l.merges).toHaveLength(0);
-    expect(l.edges).toHaveLength(1);
-    expect(l.ticks.at(-1)).toEqual({ x: l.nowX, label: "Now", now: true });
-    expect(l.width).toBe(l.nowX + PAD_R);
-    expect(l.height).toBe(TOP_PAD + 3 * TRACK_H + TAIL_H);
-  });
-
-  it("merged branches curve back into their parent instead of running to Now", () => {
-    const merged = graph(
-      g.lanes.map((x) => (x.branch === "feat/b" ? { ...x, pr: { state: "merged" } as never } : x)),
-      g.dependencies,
-    );
-    const l = layoutGraph(merged);
-    const b = l.lanes.find((x) => x.lane.branch === "feat/b")!;
-    expect(b.tipX).toBeNull();
-    expect(b.spanEnd).toBeLessThan(l.nowX);
-    expect(l.merges).toEqual([expect.objectContaining({ from: b.index, to: b.parent })]);
-  });
-
-  it("draws a merge into a branch other than the parent", () => {
-    const into = { head: "feat/b", base: "main", commit: "abc", merged_at: 4 };
-    const l = layoutGraph(graph(g.lanes.map((x) => (x.branch === "feat/b" ? { ...x, merged_into: into } : x)), g.dependencies));
-    expect(l.merges).toEqual([expect.objectContaining({ from: 2, to: 0 })]);
-  });
-
-  it("collapses settled chats to compact dots (or hides them)", () => {
-    const full = layoutGraph(g);
-    const l = layoutGraph(g, { settled: new Set([parent.id]) });
-    const p = l.nodes.find((n) => n.block.id === parent.id)!;
-    expect(p).toMatchObject({ settled: true, w: SETTLED_W, h: SETTLED_W });
-    expect(l.lanes[1].settledCount).toBe(1);
-    // Compact sizing: settling the newest chat pulls the Now column left.
-    expect(layoutGraph(g, { settled: new Set([child.id]) }).nowX).toBeLessThan(full.nowX);
-    const hidden = layoutGraph(g, { settled: new Set([parent.id]), hideSettled: true });
-    expect(hidden.nodes.find((n) => n.block.id === parent.id)).toBeUndefined();
-    expect(hidden.lanes[1]).toMatchObject({ hiddenDots: 1, settledCount: 1 });
-    expect(hidden.edges).toHaveLength(0);
-  });
-
-  it("floats the composer at the Now column and previews a new-branch fork track", () => {
-    const base = layoutGraph(g);
-    const plain = layoutGraph(g, { composer: { branch: "feat/a", fork: null } });
-    expect(plain.composer).toMatchObject({ lane: 1, column: 1, h: COMPOSER_H, forkPath: null, ghost: null });
-    expect(plain.composer!.x).toBeGreaterThan(plain.nowX);
-    expect(plain.width).toBeGreaterThanOrEqual(plain.composer!.x + plain.composer!.w);
-    expect(plain.height).toBeGreaterThanOrEqual(base.height);
-    const forked = layoutGraph(g, { composer: { branch: "main", fork: "feat/new" } });
-    expect(forked.composer?.forkPath).toBeTruthy();
-    expect(forked.composer?.column).toBe(3); // ghost track below the last branch
-    expect(forked.composer?.ghost).toMatchObject({ y: trackY(3), name: "feat/new", x2: forked.nowX });
-    expect(forked.height).toBeGreaterThan(base.height);
-    // Forking onto an existing branch name is not a fork preview.
-    expect(layoutGraph(g, { composer: { branch: "main", fork: "feat/a" } }).composer?.forkPath).toBeNull();
-  });
-
-  it("synthesises the default branch track for an empty project", () => {
-    const l = layoutGraph(graph([], []), { defaultBranch: "main", composer: { branch: "main" } });
-    expect(l.lanes).toHaveLength(1);
-    expect(l.lanes[0]).toMatchObject({ synthetic: true, column: 0 });
-    expect(l.composer).toMatchObject({ lane: 0 });
-  });
-
-  it("collapses unconnected micro-dots", () => {
-    const l = layoutGraph(g, { collapseDots: true });
-    expect(l.nodes.find((n) => n.block.id === main.id)).toBeUndefined();
-    expect(l.lanes[0].hiddenDots).toBe(1);
   });
 });
 

@@ -67,38 +67,41 @@ TurnoutCode/
 ├── .env.example / .env        # dev config + credentials (.env gitignored)
 ├── docs/V1_Blueprint.md       # product spec
 ├── docs/Environments.md       # PROPOSAL (not built): dependencies, dotfiles, Nix; what `.turnout.toml` does today
+├── docs/Turnout_MCP.md        # PLAN (not built): tools agents get over Turnout (branches, models, subagents)
 ├── migrations/
 │   ├── hub/0001_init.sql            # blueprint §9 schema verbatim (minus PRAGMAs)
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
 │   ├── hub/0003_lease_holds.sql     # lease_holds: per-block lease holds; branch_leases.active_count = COUNT(holds)
 │   ├── hub/0004_hub_settings.sql    # hub_settings key/value overrides (preview_domain, github_poll_secs, default_branch)
 │   ├── hub/0005_branch_merges.sql   # merge history (drives merged curves) + pending conflict-resolution merges
+│   ├── hub/0006_branches.sql        # project_branches (parent, created_at); merge_requests: kind, auto_finish, theirs, paths, retries
+│   ├── hub/0007_sandbox_only.sql    # blocks.sandbox_only: chat may only be placed in sandboxes
 │   └── daemon/0001_local_cache.sql  # ~/.turnout/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
-│   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing}.rs
+│   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup}.rs
 │   │   └── examples/export_bindings.rs   # `make bindings`
 │   ├── cas/        # turnout-cas — store (BlobStore, `<root>/<hex[0..2]>/<hex>`), walker (git status -z),
 │   │                 snapshot (worktree -> CasManifest), hydrate (manifest -> worktree); tests/roundtrip.rs
 │   ├── hub/        # turnout-hub (lib + bin)
-│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code}.rs   # settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
+│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,branches}.rs   # settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
 │   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
-│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges}.rs
+│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches}.rs
 │   │   ├── src/scheduler/{mod,engine,ops,daemon,merge}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
-│   │   ├── src/git/{mod,browse}.rs                          # RepoStore (bare mirrors); browse = tree/blob/log/diff reads
+│   │   ├── src/git/{mod,browse,refs}.rs                     # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching
 │   │   ├── src/github/{mod,client}.rs                       # ETag PR/CI sync, PR actions, GithubApi seam
 │   │   └── tests/{core_tests,integration_tests}.rs          # W2 API/scheduler; W3 iroh/git/proxy end-to-end
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
 │   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
-│   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,pty,tunnels}.rs,
+│   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,publish,pty,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
 │   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
     └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
         components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,code,nodes,settings}/,
-        features/settings/{SettingsView,AgentSettings}.tsx (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,preview,router,timeline,tauri}.ts,
+        components/form/ (all inputs), components/AgentLogo.tsx, features/settings/SettingsView.tsx + agents/ (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,preview,router,timeline,tauri}.ts,
         store/{app,reducer,settled,store}.ts, test/, types/
 ```
 
@@ -106,16 +109,22 @@ TurnoutCode/
 (`@theme`: `bg/surface/raised`, `fg/muted/faint`, `line`, tones `accent·info·ok·warn·err·merge`, git rails
 `rail-0…5`); primitives in `components/ui.tsx`. Use tokens, never raw Tailwind palette colours (no neon/lime).
 User-facing copy says **chat / session / branch / node**, never "block" or "machine" (identifiers, API types and
-`#/blocks/…` routes keep the protocol names). The project page is a full-bleed **horizontal, scrollable
-timeline branch canvas**: `lib/graphLayout.ts::layoutGraph` (pure, unit-tested) returns one horizontal track per
-branch (depth-first, default branch = track 0), chats placed on a ranked/clamped chronological X axis, fork/merge
-S-curves, ruler `ticks`, a shared `Now` HEAD column (`nowX`), settled chats as compact dots, and a floating composer
-(+ ghost fork track preview); `features/graph/BranchGraph.tsx` renders it (sticky branch headers, settle/unsettle on
-nodes, tip `+` buttons). Chats start two ways through one component, `ChatComposer.tsx` (Mode / Branch / Starts from /
-Agent / Access / Node pickers inside the message bar; `chatRequest` builds the body; choices remembered in localStorage
-`turnout.composer.v1`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut
-`C`). Each branch row has a Merge button and a `⋯` menu (merge, update from, push, PR, rebase, force unlock);
-`MergeDialog.tsx` previews and runs merges. **Nodes page** (`features/nodes/`, `nodeTree.ts::groupNodes`): a node has one or both roles. *Runners* = computers where chats run
+`#/blocks/…` routes keep the protocol names). The project page is a **timeline you scroll through time**.
+`lib/graphLayout.ts` (pure, tested) decides everything: `makeScale` (log-compressed time), `laneState` (`spine/current/idle/merged`),
+`packTracks` (rows reused, stable via `previous`), `laneLevels`/`trackHeights` (what is readable at the current scroll position), marks for
+branches without a lane. `features/graph/BranchGraph.tsx` draws it, `useTimeline.ts` does scrolling and row animation, `BranchLabel.tsx` the
+sticky names. Everything a branch can do lives in `branchActions.tsx::useBranchActions`, shared by timeline and `BranchPanel.tsx`
+(virtualised): add new branch actions there. Uncommitted work is always shown with `components/status.tsx::Uncommitted`; amber means
+uncommitted or needs you and is never a rail colour. Agent merge/pull UI is shared in `Reconcile.tsx`. `?branch=` on the project and new-chat
+routes selects a branch. Chats start through one component, `ChatComposer.tsx` (`chatRequest` builds the body; choices remembered in
+localStorage `turnout.composer.v1`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
+**Forms**: every input comes from `components/form` (`index.ts` lists them; looks are the "Form controls" block in `index.css`). Put one
+control in a `Field` (or `FieldRow` on settings pages), which wires id, hint, error and invalid state. `Select` wraps `Picker`. No raw
+`<input>/<select>/<textarea>/<details>` or `window.confirm/prompt/alert` elsewhere: `src/test/rawControls.test.ts` fails on them.
+**Agent settings** (`features/settings/agents/`, `#/settings/agents/<agent>[/compare]`): `SetupTab`, `CompareTab` (entries × nodes; only
+files and MCP servers count as "worth a look"), `McpDialog`. Pure and tested: `mcp.ts::parseMcp` (any agent's JSON/TOML/CLI → Turnout's
+shape, mirrors `agent_setup.rs::canonical_mcp`), `compare.ts`. Never save a value containing `•••`. Show agents with `AgentLogo`.
+**Nodes page** (`features/nodes/`, `nodeTree.ts::groupNodes`): a node has one or both roles. *Runners* = computers where chats run
 directly; *Sandbox providers* = computers that launch sandboxes, which are drawn inside them. A computer with both roles is listed in both
 sections, cross-linked. Chats only ever run on runners, so pickers never offer a provider-only node. Offline computers can be removed.
 **Code page** (`features/code/CodeView.tsx`, `#/projects/:id/code?branch=&view=&version=&commit=&path=`): Files / Commits / Changes, `Local`
@@ -123,10 +132,10 @@ sections, cross-linked. Chats only ever run on runners, so pickers never offer a
 Projects/Nodes/Settings; inside a project (`useActiveProjectId`) the project switcher, Timeline, New chat, active chats and
 a collapsed `Settled (N)` drawer. There is one top bar: `PageHeader` portals its actions into it. On the desktop that bar is also the title bar
 (`WindowChrome.tsx`: `dragRegion()`, `WindowControls`), so a new full-screen view needs `PageHeader` or `BareTitleBar`.
-Use `Picker` (`Popover.tsx`) instead of a native `<select>`; tests use `pick(label, option)` from `test/fixtures.ts`.
+Tests use `pick(label, option)` from `test/fixtures.ts`.
 `lib/tauri.ts` = zero-dep desktop IPC bridge (`isTauri()`, `getLocalSettings`, `updateLocalSettings`,
 `inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` tabs: **Agents**
-(`AgentSettings`: login, config files, MCP servers, variables and instructions per agent), **This computer** (desktop only,
+(login, config files, MCP servers, variables and instructions per agent), **This computer** (desktop only,
 Tauri IPC) and **Hub**. `CreateProjectModal` has a `New / Remote` vs `Local folder` source (desktop: picker + live inspection).
 Settled = client-only flag per chat in
 `store/settled.ts` (localStorage `turnout.settled.v1` + `useSettled()`; `clearSettled()` runs in test teardown);
@@ -184,6 +193,20 @@ Merging (`hub/src/scheduler/merge.rs`, `git::RepoStore`): `GET/POST /projects/{i
 its bare mirror (fast-forward or merge commit); idle uncommitted work is committed first (`HubRequest::CommitBranch`), running chats
 and offline nodes block with a reason. Conflicts change nothing; `resolve_with_agent` starts a `merge` chat on `head` that ends in
 `needs_approval`, and approving it finishes the merge (refused while it still conflicts). Nothing reaches `origin` without `push`.
+Branches (`hub/src/branches.rs`, `git/refs.rs`): the graph has a lane for every Hub branch and every `refs/remotes/origin/*`; the Hub's copy of an
+origin-only branch is made on demand (`RepoStore::ensure_local`). `refresh` fetches on project open (background, ≤ every 30 s), `POST …/sync` and
+the poll (also without a GitHub token); `changed` emits `BranchesChanged` (coalesced, 1 s): call it whenever branches or uncommitted work change.
+Origin of a local-folder project = the folder's branches + those only its own remote has (folder wins); the folder is only ever read, except by
+`push`. `POST /projects/{id}/branches` creates a branch without a chat; parents live in `project_branches`.
+Branches made in a worktree (`daemon/src/runner/publish.rs`) are pushed to `refs/turnout/incoming/<node>/<branch>`; `branches::received` creates or
+fast-forwards, never overwrites, never touches the default branch or one held by another node. A worktree that an agent switched pushes only its
+own branch; the other HEAD is kept in `refs/turnout/worktree/<branch>`, and `return_to_branch` switches back at the next session start if clean.
+`POST …/branches/pull` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`). `auto_finish`: after the
+turn the Hub checks (base tip included, no markers left) and merges; a moved base re-prompts at most `MAX_RETRIES`, else `needs_approval` + note.
+Sandboxes are not trusted (agents are root there and can speak as their node), so the Hub enforces: `blocks.sandbox_only` chats are only placed in
+sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
+own side refs (`transport/git_stream.rs::sandbox_may_push`); only logins its chats use (`FetchHarnessProfile`). New node-facing requests need the
+same thought.
 Code browser (`hub/src/code.rs`, `api/code.rs`): `GET /projects/{id}/code/{files,file,commits,diff}` and `POST …/code/refresh` (asks the
 branch's node to sync, waits ≤20 s). `local` = the Hub's branch tip with the latest snapshot laid over it; snapshot entries that were committed
 since are dropped. `origin` = `refs/remotes/origin/*`. Env files are listed, their contents are never returned.
@@ -200,6 +223,12 @@ that is Turnout's own (`GITHUB_TOKEN`, `DATABASE_URL`, `RUST_LOG`). A new kind o
 Agent setup (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`): `GET /agent-access`, `PATCH /agent-access/{harness}` (null removes
 an entry) edit the encrypted harness profiles and only ever return names. `GET /nodes/{id}/agent-config` +
 `POST …/agent-config/import` copy an allow-listed set of config files from a node. Env goes to every node, files only to sandboxed ones.
+`protocol/src/agent_setup.rs` holds what Hub and daemon share: login files and variables, MCP parsing per agent (`canonical_mcp`), hashing,
+masking. `GET /agent-access/{harness}/sync` sends `HubRequest::InspectAgentSetup` (hashes keyed with a nonce per node); `GET …/entry` uses
+`ReadAgentEntry`, masked on the node. Import paths may be `mcp:<name>`. Instructions go with the ACP session on computers and into the agent's file
+in sandboxes (`runner/profile.rs`). Local-model chats run opencode with its free cloud models turned off.
+**A new `HubRequest` variant must bump `rpc::RPC_REVISION`**, and the Hub must check `NodeRegistry::rpc_revision_of` before sending it: an older
+daemon drops the connection on an unknown request. Upgrade the Hub before daemons.
 Sandboxes: `GET /nodes/{id}/providers` (`ProviderDiagnostic`: available, can do VMs, why not). The Incus provider (containers and
 `vm:<image>` VMs) installs git, Node, claude-agent-acp and a `turnoutd` (`TURNOUT_GUEST_DAEMON`) into the guest. `PATCH /projects/{id}` renames.
 Project delete is refused while a chat is running.

@@ -3,7 +3,7 @@
 //! hosts, plain `git clone` from the `turnout` remote on ephemeral VMs; port slots via
 //! `turnout_protocol::ports`; `.turnout.toml` `setup_cmd`. OWNER: W4.
 
-use super::git::{git, git_ok};
+use super::git::{current_branch, git, git_ok, is_clean, unfinished};
 use crate::local_cache::{LocalCache, LocalWorkspace};
 use std::path::{Path, PathBuf};
 use turnout_protocol::{
@@ -16,6 +16,8 @@ use turnout_protocol::{
 
 /// Name of the Git remote that points at the Hub (via the loopback git proxy).
 pub const TURNOUT_REMOTE: &str = "turnout";
+/// What the `HEAD` of an empty anchor checkout points at.
+pub const ANCHOR_UNBORN: &str = "turnout-anchor-unborn";
 
 /// Filesystem-safe, deterministic slug for a branch name. Lossy rewrites get a short
 /// BLAKE3 suffix so `feat/a` and `feat-a` never collide.
@@ -489,7 +491,11 @@ async fn release_anchor_branch(anchor: &Path) -> anyhow::Result<()> {
     if super::git::is_unborn(anchor).await {
         git(
             anchor,
-            &["symbolic-ref", "HEAD", "refs/heads/turnout-anchor-unborn"],
+            &[
+                "symbolic-ref",
+                "HEAD",
+                &format!("refs/heads/{ANCHOR_UNBORN}"),
+            ],
         )
         .await?;
     } else {
@@ -511,20 +517,56 @@ async fn fast_forward_local(repo: &Path, branch: &str) {
     }
 }
 
-/// Fast-forward a checked-out branch to the Hub's copy if it is strictly behind. Git keeps
-/// local changes and refuses if they overlap; then the worktree simply stays as it is.
+/// Fast-forward `branch` to `commit`. If it is checked out in `worktree` the files follow;
+/// if the worktree was switched to something else, only the branch moves.
+pub async fn fast_forward(worktree: &Path, branch: &str, commit: &str) -> anyhow::Result<()> {
+    if current_branch(worktree).await.as_deref() == Some(branch) {
+        git(worktree, &["merge", "--ff-only", "--quiet", commit]).await?;
+        return Ok(());
+    }
+    let local = format!("refs/heads/{branch}");
+    let old = git(worktree, &["rev-parse", "--verify", &local]).await?;
+    git(worktree, &["merge-base", "--is-ancestor", &old, commit]).await?;
+    git(worktree, &["update-ref", &local, commit, &old]).await?;
+    Ok(())
+}
+
+/// Check `branch` out again in its worktree if something else is there (an agent switched).
+/// Stays put if that could lose or mix up work. Returns what is checked out afterwards.
+pub async fn return_to_branch(worktree: &Path, branch: &str) -> Option<String> {
+    let on = current_branch(worktree).await;
+    if on.as_deref() == Some(branch) {
+        return on;
+    }
+    let safe = unfinished(worktree).await.is_none()
+        && is_clean(worktree).await.unwrap_or(false)
+        // Commits on a detached HEAD that no branch has would be hard to find again.
+        && (on.is_some()
+            || git(worktree, &["for-each-ref", "--count=1", "--contains", "HEAD"])
+                .await
+                .is_ok_and(|r| !r.is_empty()));
+    if safe && git_ok(worktree, &["checkout", "--quiet", branch, "--"]).await {
+        tracing::info!(%branch, was = ?on, "switched the worktree back to its branch");
+        return Some(branch.to_owned());
+    }
+    on
+}
+
+/// Fast-forward a branch to the Hub's copy if it is strictly behind. Git keeps local changes
+/// and refuses if they overlap; then the worktree simply stays as it is.
 pub async fn catch_up(worktree: &Path, branch: &str) {
     if let Err(e) = git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE]).await {
         tracing::debug!(error = %e, "fetch before catching up failed");
         return;
     }
     let remote = format!("refs/remotes/{TURNOUT_REMOTE}/{branch}");
-    if git_ok(worktree, &["merge-base", "--is-ancestor", &remote, "HEAD"]).await
-        || !git_ok(worktree, &["merge-base", "--is-ancestor", "HEAD", &remote]).await
+    let local = format!("refs/heads/{branch}");
+    if git_ok(worktree, &["merge-base", "--is-ancestor", &remote, &local]).await
+        || !git_ok(worktree, &["merge-base", "--is-ancestor", &local, &remote]).await
     {
         return;
     }
-    if let Err(e) = git(worktree, &["merge", "--ff-only", "--quiet", &remote]).await {
+    if let Err(e) = fast_forward(worktree, branch, &remote).await {
         tracing::warn!(%branch, error = %e, "worktree is behind the Hub and can't catch up");
     }
 }

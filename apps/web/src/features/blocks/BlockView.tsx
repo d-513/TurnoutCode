@@ -6,12 +6,13 @@ import type { Block, BlockAction, BlockDetail, HarnessKind, Node, Project } from
 import { errorMessage } from "../../api/client";
 import { blockAction, forceUnlock, loadBlock, loadEvents, loadNodes, loadProjects, notify, updateBlockHarness, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { HARNESSES, KIND_LABEL, NODE_TONE, shortId } from "../../lib/format";
+import { HARNESSES, harnessLabel, KIND_LABEL, NODE_TONE, shortId } from "../../lib/format";
 import { buildTimeline, pendingApprovals } from "../../lib/timeline";
 import { href, type BlockTab } from "../../lib/router";
+import { AgentLogo } from "../../components/AgentLogo";
 import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Segmented, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
-import { PrBadge, StatusBadge } from "../../components/status";
+import { PrBadge, StatusBadge, Uncommitted } from "../../components/status";
 import {
   IconAlert,
   IconBranch,
@@ -27,7 +28,6 @@ import {
   IconRefresh,
   IconServer,
   IconStop,
-  IconSwap,
   IconTerminal,
   IconUnlock,
   IconX,
@@ -50,6 +50,7 @@ const TAB_OF: Record<View, BlockTab> = { chat: "session", terminal: "terminal", 
 export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) {
   const detail = useApp((s) => s.details[blockId]);
   const events = useApp((s) => s.events[blockId] ?? EMPTY);
+  const dirty = useApp((s) => (detail ? s.graphs[detail.block.project_id]?.lanes.find((l) => l.branch === detail.block.branch)?.dirty : undefined));
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
@@ -108,14 +109,19 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
             </span>
           ) : null}
           {detail.pr ? <PrBadge pr={detail.pr} /> : null}
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" title="Agent">
+            <AgentLogo agent={b.harness} size={13} />
+            <span className="max-sm:sr-only">{harnessLabel(b.harness)}</span>
+          </span>
           <a
-            href={href({ name: "project", projectId: b.project_id })}
+            href={href({ name: "project", projectId: b.project_id, branch: b.branch })}
             className="inline-flex min-w-0 shrink-0 items-center gap-1.5 font-mono text-2xs text-muted transition-colors hover:text-fg"
             title="Show on the timeline"
           >
             <IconBranch size={12} className="shrink-0 text-faint" />
             <span className="max-w-56 truncate">{b.branch}</span>
           </a>
+          <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} />
           <a
             href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
             className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted transition-colors hover:text-fg"
@@ -351,7 +357,7 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
           "separator" as const,
           ...HARNESSES.filter((h) => h.kind !== b.harness).map((h) => ({
             label: `${hasSession ? "Hand off to" : "Switch to"} ${h.label}`,
-            icon: <IconSwap size={14} />,
+            icon: <AgentLogo agent={h.kind} size={14} />,
             onSelect: () => void switchAgent(h.kind),
           })),
         ]

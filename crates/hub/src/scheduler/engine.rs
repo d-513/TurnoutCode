@@ -119,23 +119,27 @@ impl Scheduler {
         b: &Block,
         lease: &BranchLease,
         queued_for: Option<NodeId>,
+        sandbox_only: bool,
     ) -> Option<NodeId> {
+        let allowed = |n: &Node| !sandbox_only || n.isolation_tier == IsolationTier::Sandboxed;
         if let Some(n) = queued_for
             .or(b.target_node_id)
             .filter(|n| !ctx.runs_no_chats(*n))
+            .filter(|n| ctx.runner(*n).is_none_or(allowed))
         {
             return ctx.runner(n).map(|n| n.id);
         }
         if let Some(h) = lease.holder_node_id
             && let Some(n) = ctx.runner(h)
             && supports_harness(n, b)
+            && allowed(n)
         {
             return Some(h);
         }
         let mut cands: Vec<&Node> = ctx
             .online
             .values()
-            .filter(|n| supports_harness(n, b))
+            .filter(|n| supports_harness(n, b) && allowed(n))
             .collect();
         cands.sort_by_key(|n| n.id);
         cands.first().map(|n| n.id)
@@ -149,7 +153,13 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease row vanished")))?;
         let entry = db::leases::queue_entry_for_block(db, b.id).await?;
         let Some(node) = self
-            .pick_node(ctx, b, &lease, entry.as_ref().map(|e| e.target_node_id))
+            .pick_node(
+                ctx,
+                b,
+                &lease,
+                entry.as_ref().map(|e| e.target_node_id),
+                db::blocks::sandbox_only(db, b.id).await?,
+            )
             .await
         else {
             return Ok(None); // no eligible node online: stay queued
@@ -226,6 +236,11 @@ impl Scheduler {
         db::leases::refresh_active_count(db, b.project_id, &b.branch, now).await?;
         db::leases::dequeue_block(db, b.id).await?;
         db::blocks::set_target(db, b.id, Some(node), now).await?;
+        // From here on it stays on this kind of node, unless the user moves it.
+        let sandboxed = db::nodes::get(db, node)
+            .await?
+            .is_some_and(|n| n.isolation_tier == IsolationTier::Sandboxed);
+        db::blocks::set_sandbox_only(db, b.id, sandboxed).await?;
         db::blocks::set_status(db, b.id, BlockStatus::Running, now).await?;
         self.emit_block(b.id).await;
         self.emit_lease(b.project_id, &b.branch).await;
@@ -260,6 +275,14 @@ impl Scheduler {
                 .await
         {
             tracing::warn!(project_id = %project.id, error = %e, "seeding initial commit failed");
+        }
+        // Branches only origin has so far: the node fetches from the Hub's.
+        for b in [Some(&block.branch), block.parent_branch.as_ref()] {
+            if let Some(b) = b
+                && let Err(e) = self.state.repos.ensure_local(project.id, b).await
+            {
+                tracing::warn!(project_id = %project.id, branch = %b, error = %e, "creating the Hub's copy failed");
+            }
         }
 
         // Deterministic port slot: reuse the branch workspace's slot or reserve a new one.

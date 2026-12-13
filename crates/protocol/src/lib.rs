@@ -18,6 +18,7 @@
 //!
 //! Change policy (Phase 2): additive-only. See `AGENTS.md` -> "Shared contracts".
 
+pub mod agent_setup;
 pub mod api;
 pub mod cas;
 pub mod config;

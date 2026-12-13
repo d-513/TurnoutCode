@@ -111,38 +111,57 @@ pub async fn diff_stats(dir: &Path) -> anyhow::Result<(i64, i64, i64, String)> {
     Ok((files, add, del, stat))
 }
 
-/// Commit everything in the worktree (unsigned, hooks skipped: nobody is there to answer a
-/// prompt) and return the tip. Clean worktree: no commit. Refuses while a merge/rebase is
-/// unfinished or another branch is checked out, where a commit would record the wrong thing.
-pub async fn commit_all(dir: &Path, branch: &str, message: &str) -> anyhow::Result<String> {
-    let on = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+/// Checked-out branch; `None` on a detached `HEAD`.
+pub async fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .await
-        .unwrap_or_default();
-    anyhow::ensure!(
-        on == branch,
-        "{} is not on {branch} but on {}",
-        dir.display(),
-        if on.is_empty() {
-            "a detached commit"
-        } else {
-            &on
-        }
-    );
-    if is_clean(dir).await? {
-        return head_commit(dir).await;
-    }
+        .ok()
+        .filter(|b| !b.is_empty())
+}
+
+/// The operation that was started in this worktree and not completed.
+pub async fn unfinished(dir: &Path) -> Option<&'static str> {
     for (path, what) in [
         ("MERGE_HEAD", "merge"),
         ("rebase-merge", "rebase"),
         ("rebase-apply", "rebase"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
     ] {
-        let p = git(dir, &["rev-parse", "--git-path", path]).await?;
-        anyhow::ensure!(
-            !dir.join(p).exists(),
+        if let Ok(p) = git(dir, &["rev-parse", "--git-path", path]).await
+            && dir.join(p).exists()
+        {
+            return Some(what);
+        }
+    }
+    None
+}
+
+/// Commit everything in the worktree (unsigned, hooks skipped: nobody is there to answer a
+/// prompt) and return the tip of `branch`. Clean worktree: no commit. Refuses while a
+/// merge/rebase is unfinished or there are changes on another branch, where a commit would
+/// record the wrong thing.
+pub async fn commit_all(dir: &Path, branch: &str, message: &str) -> anyhow::Result<String> {
+    if let Some(what) = unfinished(dir).await {
+        anyhow::bail!(
             "a {what} is unfinished in {}; complete or abort it first",
             dir.display()
         );
+    }
+    let clean = is_clean(dir).await?;
+    let on = current_branch(dir).await;
+    if on.as_deref() != Some(branch) {
+        anyhow::ensure!(
+            clean,
+            "{} is not on {branch} but on {}, and has uncommitted changes; commit them there first",
+            dir.display(),
+            on.as_deref().unwrap_or("a detached commit")
+        );
+        // What was done there belongs to that branch; this one has nothing left over.
+        let tip = format!("refs/heads/{branch}^{{commit}}");
+        return git(dir, &["rev-parse", "--verify", "--quiet", &tip]).await;
+    }
+    if clean {
+        return head_commit(dir).await;
     }
     git(dir, &["add", "--all"]).await?;
     if git_ok(dir, &["diff", "--cached", "--quiet"]).await {
@@ -185,8 +204,14 @@ mod tests {
         );
         assert_eq!(git(d, &["ls-files"]).await.unwrap(), ".gitignore\na");
         assert_eq!(commit_all(d, "feat", "again").await.unwrap(), first);
-        // Not the branch we were asked about.
+        // Not the branch we were asked about: there is none, then one with nothing left.
         assert!(commit_all(d, "main", "x").await.is_err());
+        git(d, &["branch", "idle"]).await.unwrap();
+        assert_eq!(commit_all(d, "idle", "x").await.unwrap(), first);
+        w("a", "2\n");
+        let e = commit_all(d, "idle", "x").await.unwrap_err();
+        assert!(e.to_string().contains("not on idle but on feat"), "{e}");
+        w("a", "1\n");
 
         // An unfinished merge must not be committed with conflict markers in it.
         git(d, &["checkout", "-q", "-b", "other"]).await.unwrap();

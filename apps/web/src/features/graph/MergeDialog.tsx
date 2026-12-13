@@ -4,14 +4,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { BranchCompare, FileChange, MergeBranchesResponse, Project, UncommittedWork } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { mergeBranches, pushBranch } from "../../store/app";
-import { navigate } from "../../lib/router";
+import { mergeBranches, pushBranch, useApp } from "../../store/app";
 import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Picker } from "../../components/Popover";
-import { IconAlert, IconArrowRight, IconArrowUp, IconBranch, IconCheckCircle, IconMerge, IconSparkle } from "../../components/icons";
+import { branchOptions } from "./ChatComposer";
+import { AgentOptions, AgentStarted, count, Note, Ref, useAgentChoice } from "./Reconcile";
+import { IconArrowRight, IconArrowUp, IconBranch, IconCheckCircle, IconMerge, IconSparkle } from "../../components/icons";
 
 const MAX_ROWS = 8;
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function MergeDialog({
   project,
@@ -33,6 +33,9 @@ export function MergeDialog({
   const [busy, setBusy] = useState<"merge" | "agent" | "push" | null>(null);
   const [done, setDone] = useState<MergeBranchesResponse | null>(null);
   const [pushed, setPushed] = useState(false);
+  const [choice, setChoice] = useAgentChoice(project.id, head);
+  const lanes = useApp((s) => s.graphs[project.id]?.lanes);
+  const baseBehind = lanes?.find((l) => l.branch === base)?.behind_origin ?? 0;
 
   useEffect(() => {
     let stale = false;
@@ -51,11 +54,13 @@ export function MergeDialog({
     setBusy(withAgent ? "agent" : "merge");
     setError(null);
     try {
-      const res = await mergeBranches(project.id, { head, base, resolve_with_agent: withAgent });
-      if (res.chat) {
-        onClose();
-        navigate({ name: "block", blockId: res.chat.id, tab: "session" });
-      } else if (res.outcome === "conflicts") {
+      const res = await mergeBranches(project.id, {
+        head,
+        base,
+        resolve_with_agent: withAgent,
+        ...(withAgent ? { harness: choice.harness, auto_finish: choice.autoFinish } : {}),
+      });
+      if (res.outcome === "conflicts" && !res.chat) {
         // Committing the leftover changes revealed conflicts the preview couldn't know about.
         setCompare(await api.compareBranches(project.id, head, base));
       } else {
@@ -68,7 +73,22 @@ export function MergeDialog({
     }
   };
 
+  if (done?.chat) {
+    return (
+      <AgentStarted
+        chat={done.chat}
+        autoFinish={choice.autoFinish}
+        onClose={onClose}
+        what={
+          <>
+            It is working out how <Ref>{head}</Ref> and <Ref>{base}</Ref> fit together, on <Ref>{head}</Ref>.
+          </>
+        }
+      />
+    );
+  }
   if (done) {
+    const canPush = !!project.origin_url && !pushed && !baseBehind;
     const merged = done.outcome === "merged";
     return (
       <Modal
@@ -76,10 +96,10 @@ export function MergeDialog({
         onClose={onClose}
         footer={
           <>
-            <Button variant={merged && project.origin_url && !pushed ? "ghost" : "primary"} onClick={onClose}>
+            <Button variant={merged && canPush ? "ghost" : "primary"} onClick={onClose}>
               Done
             </Button>
-            {merged && project.origin_url && !pushed ? (
+            {merged && canPush ? (
               <Button
                 variant="primary"
                 icon={<IconArrowUp size={14} />}
@@ -114,9 +134,11 @@ export function MergeDialog({
                 .{" "}
                 {pushed
                   ? "Origin is up to date."
-                  : project.origin_url
-                    ? "So far only here in Turnout. Push it to update origin."
-                    : null}
+                  : baseBehind
+                    ? "Origin has newer commits, so pull them before you push."
+                    : project.origin_url
+                      ? "So far only here in Turnout. Push it to update origin."
+                      : null}
               </>
             ) : (
               <>
@@ -134,7 +156,7 @@ export function MergeDialog({
   const nothing = compare?.status === "up_to_date" && !work.some((u) => u.branch === head);
   const blocked = compare?.blocked ?? null;
   const canMerge = !!compare && !blocked && !nothing;
-  const options = (not: string) => branches.filter((b) => b !== not).map((b) => ({ value: b, label: b }));
+  const options = (not: string) => branchOptions(branches.filter((b) => b !== not), lanes);
 
   return (
     <Modal
@@ -148,7 +170,7 @@ export function MergeDialog({
           </Button>
           {conflicts ? (
             <Button variant="primary" icon={<IconSparkle size={14} />} busy={busy === "agent"} disabled={!canMerge} onClick={() => void merge(true)}>
-              Resolve with an agent
+              Let an agent merge them
             </Button>
           ) : (
             <Button variant="primary" icon={<IconMerge size={14} />} busy={busy === "merge"} disabled={!canMerge} onClick={() => void merge(false)}>
@@ -184,8 +206,8 @@ export function MergeDialog({
             </p>
           ) : conflicts ? (
             <Note tone="warn">
-              Both branches changed the same lines in {count(compare.conflicts.length, "file")}. An agent can sort it out on <Ref>{head}</Ref>; you
-              review the result, and approving it finishes the merge.
+              Both branches changed the same lines in {count(compare.conflicts.length, "file")}, so this needs someone to look at both. An agent can do that
+              on <Ref>{head}</Ref>. <Ref>{base}</Ref> stays as it is until the merge is finished.
             </Note>
           ) : (
             <p className="text-sm text-muted">
@@ -194,8 +216,10 @@ export function MergeDialog({
             </p>
           )}
 
+          {conflicts && !blocked ? <AgentOptions choice={choice} onChange={setChoice} /> : null}
+
           {conflicts ? (
-            <Section title="Conflicts">
+            <Section title="Changed on both sides">
               <Rows items={compare.conflicts} render={(f) => <span className="truncate font-mono text-xs text-warn">{f}</span>} />
             </Section>
           ) : null}
@@ -217,19 +241,6 @@ export function MergeDialog({
         </div>
       )}
     </Modal>
-  );
-}
-
-function Ref({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-[0.92em] text-fg">{children}</span>;
-}
-
-function Note({ tone, children }: { tone: "warn" | "muted"; children: ReactNode }) {
-  return (
-    <div role="status" className="flex items-start gap-2 text-sm leading-relaxed text-muted">
-      <IconAlert size={15} className={tone === "warn" ? "mt-[3px] shrink-0 text-warn" : "mt-[3px] shrink-0 text-faint"} />
-      <span className="min-w-0">{children}</span>
-    </div>
   );
 }
 

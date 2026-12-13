@@ -399,6 +399,34 @@ pub async fn latest_snapshot(
     .transpose()
 }
 
+/// The newest snapshot of every branch, without its manifest.
+pub async fn latest_snapshots(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<Vec<CasSnapshotMeta>, sqlx::Error> {
+    // SQLite: with MAX(), the other columns are from the row that has the maximum.
+    sqlx::query(
+        "SELECT branch, MAX(seq) AS seq, lease_epoch, base_commit, created_by_node, created_at \
+         FROM cas_snapshots WHERE project_id = ? GROUP BY branch",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok(CasSnapshotMeta {
+            project_id,
+            branch: r.try_get("branch")?,
+            seq: r.try_get("seq")?,
+            lease_epoch: r.try_get("lease_epoch")?,
+            base_commit: r.try_get("base_commit")?,
+            created_by_node: parse_opt("created_by_node", r.try_get("created_by_node")?)?,
+            created_at: r.try_get("created_at")?,
+        })
+    })
+    .collect()
+}
+
 /// Null `created_by_node` references to a removed node.
 pub async fn clear_snapshot_node(
     e: impl SqliteExecutor<'_>,

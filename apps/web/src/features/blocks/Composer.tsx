@@ -1,16 +1,16 @@
 // Docked prompt composer: auto-growing textarea (Enter / ⌘↵ send, Shift+Enter newline) with a
 // compact bottom bar for the agent (handoff), permission mode and plan indicator.
 // OWNER: W5 (Team B — session workspace).
-import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { Block, HarnessKind, PermissionMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { blockAction, handleServerEvent, notify, sendPrompt, updateBlockHarness } from "../../store/app";
 import { HARNESSES, harnessLabel } from "../../lib/format";
+import { AgentLogo } from "../../components/AgentLogo";
 import { Badge, Button, cx, Kbd, Modal, Spinner } from "../../components/ui";
+import { PromptArea } from "../../components/form";
 import { Picker } from "../../components/Popover";
-import { IconArrowUp, IconLock, IconSparkle, IconSwap } from "../../components/icons";
-
-const MAX_H = 240;
+import { IconArrowUp, IconLock, IconSwap } from "../../components/icons";
 
 const PERMISSION: { mode: PermissionMode; label: string; hint: string }[] = [
   { mode: "ask", label: "Ask first", hint: "Agent asks before edits and commands" },
@@ -31,15 +31,6 @@ export function Composer({
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const ta = useRef<HTMLTextAreaElement>(null);
-
-  // Auto-grow up to MAX_H, then scroll.
-  useLayoutEffect(() => {
-    const el = ta.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(MAX_H, el.scrollHeight)}px`;
-  }, [text]);
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -56,14 +47,6 @@ export function Composer({
     }
   }
 
-  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-    if (e.metaKey || e.ctrlKey || !e.shiftKey) {
-      e.preventDefault();
-      void submit();
-    }
-  };
-
   const canSend = !disabled && !!text.trim();
 
   return (
@@ -71,20 +54,17 @@ export function Composer({
       <div
         className={cx(
           "mx-auto max-w-3xl rounded-xl border border-line-strong bg-raised shadow-card transition-[border-color,box-shadow] duration-150",
-          "focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_rgb(59_130_246/0.14)]",
+          "has-[textarea:focus]:border-accent has-[textarea:focus]:shadow-(--focus-field)",
           disabled && "opacity-60",
         )}
       >
-        <textarea
-          ref={ta}
-          aria-label="Prompt"
-          rows={1}
+        <PromptArea
           value={text}
+          onValue={setText}
+          onSubmit={() => void submit()}
           disabled={disabled}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
           placeholder={placeholder ?? "Ask the agent to build, fix or explain something…"}
-          className="block max-h-60 min-h-11 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13px] leading-relaxed text-fg placeholder:text-ghost focus:outline-none disabled:cursor-not-allowed"
+          className="min-h-11 px-3.5 pt-3 pb-1.5 text-[13px]"
         />
         <div className="flex items-center gap-1 px-2 pb-2">
           <AgentPicker block={block} hasSession={hasSession} />
@@ -101,7 +81,7 @@ export function Composer({
             type="submit"
             variant={canSend ? "accent" : "secondary"}
             size="sm"
-            className="ml-auto size-7 px-0 sm:ml-1"
+            className="ml-auto size-7 px-0 pointer-coarse:size-10 sm:ml-1"
             busy={busy}
             disabled={!canSend}
             aria-label="Send"
@@ -134,10 +114,11 @@ export function AgentPicker({ block, hasSession }: { block: Block; hasSession: b
     <>
       <Picker
         label="Agent"
-        icon={busy ? <Spinner size={12} /> : <IconSparkle size={13} />}
+        className="pointer-coarse:h-10"
+        icon={busy ? <Spinner size={12} /> : <AgentLogo agent={block.harness} size={13} />}
         value={block.harness}
         disabled={busy || block.status === "merged"}
-        options={HARNESSES.map((h) => ({ value: h.kind, label: h.label }))}
+        options={HARNESSES.map((h) => ({ value: h.kind, label: h.label, icon: <AgentLogo agent={h.kind} size={14} /> }))}
         onChange={(h) => void onPick(h)}
       />
       {handoffTo ? <HandoffModal block={block} to={handoffTo} onClose={() => setHandoffTo(null)} /> : null}
@@ -162,6 +143,7 @@ function PermissionPicker({ block }: { block: Block }) {
   return (
     <Picker
       label="Access"
+      className="pointer-coarse:h-10"
       icon={<IconLock size={12} />}
       value={block.permission_mode}
       disabled={busy || block.status === "merged"}

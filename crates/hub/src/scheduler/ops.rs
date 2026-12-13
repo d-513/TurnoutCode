@@ -2,18 +2,20 @@
 
 use super::{Scheduler, engine::Action};
 use crate::{
-    crypto, db,
+    branches, crypto, db,
+    db::branches::BranchRow,
     error::{ApiErr, ApiResult},
+    git::refs::name_clash,
 };
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 use turnout_protocol::{
     api::{DependsOn, JoinTokenResponse, ProvisionRequest},
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockDependency, BlockKind, BlockStatus, BranchLease, HarnessKind, IsolationTier,
-        Node, NodeCapabilities, NodeStatus, PermissionMode, SessionEvent, SessionEventType,
-        SessionPayload,
+        Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
+        SessionEventType, SessionPayload,
     },
     now_ms,
     rpc::{DaemonResponse, HubRequest, ProviderOp},
@@ -59,6 +61,7 @@ pub fn validate_branch(b: &str) -> ApiResult<()> {
         || b.contains("//")
         || b.contains("@{")
         || b == "@"
+        || b == "HEAD"
         || b.split('/').any(|c| c.starts_with('.') || c.is_empty())
         || b.chars().any(|c| {
             c.is_control()
@@ -191,10 +194,43 @@ impl Scheduler {
                 .map_or(IsolationTier::Host, |n| n.isolation_tier)
                 .default_permission_mode()
         });
-        let parent_branch = nb.parent_branch.clone().or_else(|| {
-            (nb.branch != project.default_branch).then(|| project.default_branch.clone())
-        });
+        // "Any node" on a branch that was worked on in a sandbox stays in sandboxes.
+        let sandbox_only = match &target {
+            Some(n) => n.isolation_tier == IsolationTier::Sandboxed,
+            None => match db::blocks::list_for_branch(db, nb.project_id, &nb.branch)
+                .await?
+                .last()
+            {
+                Some(b) => db::blocks::sandbox_only(db, b.id).await?,
+                None => false,
+            },
+        };
         let now = now_ms();
+        let known = db::branches::get(db, project.id, &nb.branch).await?;
+        let parent_branch = nb
+            .parent_branch
+            .clone()
+            .or_else(|| known.as_ref().and_then(|k| k.parent_branch.clone()))
+            .or_else(|| {
+                (nb.branch != project.default_branch).then(|| project.default_branch.clone())
+            });
+        // The chat creates this branch.
+        let new_branch = (known.is_none()
+            && nb.branch != project.default_branch
+            && self
+                .state
+                .repos
+                .tip(project.id, &nb.branch)
+                .await?
+                .is_none()
+            && db::blocks::list_for_branch(db, project.id, &nb.branch)
+                .await?
+                .is_empty())
+        .then(|| BranchRow {
+            branch: nb.branch.clone(),
+            parent_branch: parent_branch.clone(),
+            created_at: now,
+        });
         let block = Block {
             id: BlockId::new(),
             project_id: nb.project_id,
@@ -215,6 +251,10 @@ impl Scheduler {
         };
         let mut tx = db::begin_write(db).await?;
         db::blocks::insert(&mut *tx, &block).await?;
+        db::blocks::set_sandbox_only(&mut *tx, block.id, sandbox_only).await?;
+        if let Some(b) = &new_branch {
+            db::branches::insert(&mut *tx, project.id, b).await?;
+        }
         for d in &nb.depends_on {
             db::blocks::insert_dep(
                 &mut *tx,
@@ -247,6 +287,58 @@ impl Scheduler {
         } else {
             self.block(block.id).await
         }
+    }
+
+    /// `POST /projects/{id}/branches`: a branch without a chat.
+    pub async fn create_branch(&self, project: &Project, name: &str, from: &str) -> ApiResult<()> {
+        let (p, repos, db) = (project.id, &self.state.repos, &self.state.db);
+        let (name, from) = (name.trim(), from.trim());
+        validate_branch(name)?;
+        validate_branch(from)?;
+        let tips = repos.branch_tips(p).await?;
+        let names: BTreeSet<String> = tips
+            .heads
+            .keys()
+            .chain(tips.origin.keys())
+            .cloned()
+            .collect();
+        if names.contains(name) {
+            let place = if tips.heads.contains_key(name) {
+                ""
+            } else {
+                " on origin"
+            };
+            return Err(ApiErr::Conflict(format!("{name} already exists{place}")));
+        }
+        if let Some(other) = name_clash(&names, name) {
+            return Err(ApiErr::Conflict(format!(
+                "Git can't have both {name} and {other}. Choose another name."
+            )));
+        }
+        if !db::blocks::list_for_branch(db, p, name).await?.is_empty() {
+            return Err(ApiErr::Conflict(format!(
+                "a chat is already creating {name}"
+            )));
+        }
+        let start = tips
+            .heads
+            .get(from)
+            .or_else(|| tips.origin.get(from))
+            .ok_or_else(|| ApiErr::NotFound(format!("branch {from}")))?;
+        repos
+            .create_branch(p, name, &start.sha, false)
+            .await
+            .map_err(|e| ApiErr::Conflict(format!("creating {name} failed: {e:#}")))?;
+        let row = BranchRow {
+            branch: name.to_owned(),
+            parent_branch: Some(from.to_owned()),
+            created_at: now_ms(),
+        };
+        // Left over from an earlier branch of that name?
+        db::branches::delete(db, p, name).await?;
+        db::branches::insert(db, p, &row).await?;
+        branches::changed(&self.state, p);
+        Ok(())
     }
 
     /// `BlockAction::Run`.
@@ -409,15 +501,16 @@ impl Scheduler {
                 b.status
             )));
         }
-        let merged = approve && self.finish_merge_request(&b).await?;
+        let finished = match approve {
+            true => self.finish_merge_request(&b).await?,
+            false => None,
+        };
         {
             let _g = self.lock.lock().await;
-            let next = if merged {
-                BlockStatus::Merged
-            } else if approve {
-                BlockStatus::Completed
-            } else {
-                BlockStatus::Failed
+            let next = match finished {
+                Some(s) => s,
+                None if approve => BlockStatus::Completed,
+                None => BlockStatus::Failed,
             };
             db::blocks::set_status(db, id, next, now_ms()).await?;
             self.emit_block(id).await;
@@ -716,11 +809,15 @@ impl Scheduler {
         let db = &self.state.db;
         let (old_holder, new_epoch, actions) = {
             let _g = self.lock.lock().await;
-            if let Some(n) = grant_to {
-                db::nodes::get(db, n)
-                    .await?
-                    .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
-            }
+            let grant_tier = match grant_to {
+                Some(n) => Some(
+                    db::nodes::get(db, n)
+                        .await?
+                        .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?
+                        .isolation_tier,
+                ),
+                None => None,
+            };
             let now = now_ms();
             let mut tx = db::begin_write(db).await?;
             let mut lease = db::leases::get(&mut *tx, project_id, branch)
@@ -748,6 +845,10 @@ impl Scheduler {
                     db::blocks::set_status(&mut *tx, b.id, BlockStatus::QueuedForLease, now)
                         .await?;
                     db::blocks::set_target(&mut *tx, b.id, grant_to, now).await?;
+                    if let Some(t) = grant_tier {
+                        let sandboxed = t == IsolationTier::Sandboxed;
+                        db::blocks::set_sandbox_only(&mut *tx, b.id, sandboxed).await?;
+                    }
                     requeued.push(b.id);
                 }
             }

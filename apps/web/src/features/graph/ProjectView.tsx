@@ -1,18 +1,17 @@
-// Project page: a full-bleed horizontal branch timeline with branch-anchored chat creation.
+// Project page: the branch timeline, the All branches panel, and refreshing from origin.
 // OWNER: W5 (Team 2).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { href } from "../../lib/router";
-import { loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
+import { loadGraph, loadNodes, loadProjects, notify, syncProject, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { PageHeader } from "../../components/Layout";
 import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, railVar } from "../../components/ui";
+import { relativeTime } from "../../lib/format";
 import { IconBranch, IconEye, IconEyeOff, IconPlus, IconRefresh } from "../../components/icons";
 import { BranchGraph, type ComposerState } from "./BranchGraph";
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-export function ProjectView({ projectId }: { projectId: string }) {
+export function ProjectView({ projectId, branch }: { projectId: string; branch?: string }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const projectsLoaded = useApp((s) => s.projects !== null);
   const graph = useApp((s) => s.graphs[projectId]);
@@ -22,6 +21,8 @@ export function ProjectView({ projectId }: { projectId: string }) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [panel, setPanel] = useState(false);
+  const synced = useApp((s) => s.synced[projectId]);
   const autoOpened = useRef(false);
 
   const refresh = () => {
@@ -35,11 +36,12 @@ export function ProjectView({ projectId }: { projectId: string }) {
     setBusy(true);
     setError(null);
     try {
-      await api.syncProject(projectId);
+      await syncProject(projectId);
+      setBusy(false);
     } catch (e) {
-      notify("error", `Sync: ${errorMessage(e)}`);
+      notify("error", `Refresh: ${errorMessage(e)}`);
+      refresh();
     }
-    refresh();
   };
   useEffect(() => {
     if (!projectsLoaded) loadProjects().catch(() => {});
@@ -62,13 +64,13 @@ export function ProjectView({ projectId }: { projectId: string }) {
   const settledCount = graph?.lanes.reduce((n, l) => n + l.blocks.filter((b) => settled.has(b.id)).length, 0) ?? 0;
   const branchCount = graph ? Math.max(graph.lanes.length, 1) : 0;
 
-  // Empty project: the composer is already open on the default branch — just start typing.
+  // Nothing but a default branch: the composer is already open on it, just start typing.
   useEffect(() => {
-    if (graph && project && chatCount === 0 && !autoOpened.current) {
+    if (graph && project && chatCount === 0 && branchCount === 1 && !autoOpened.current) {
       autoOpened.current = true;
       openComposer();
     }
-  }, [graph, project, chatCount, openComposer]);
+  }, [graph, project, chatCount, branchCount, openComposer]);
 
   if (projectsLoaded && !project) {
     return (
@@ -92,7 +94,6 @@ export function ProjectView({ projectId }: { projectId: string }) {
     <div className="flex h-full flex-col">
       <PageHeader
         title={project?.name ?? "…"}
-        subtitle={graph ? `${plural(branchCount, "branch", "branches")} · ${plural(chatCount, "chat", "chats")}` : undefined}
         actions={
           <>
             {settledCount ? (
@@ -106,15 +107,24 @@ export function ProjectView({ projectId }: { projectId: string }) {
                 {hideSettled ? <IconEyeOff size={15} /> : <IconEye size={15} />}
               </IconButton>
             ) : null}
-            <IconButton
-              label={origin ? "Sync with origin" : "Refresh"}
-              tooltip={false}
-              title={origin ? `Fetch from ${origin}` : "Refresh"}
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<IconRefresh size={14} className={busy ? "animate-spin" : undefined} />}
+              aria-label={origin ? "Refresh from origin" : "Refresh"}
+              title={origin ? `Get the latest branches from ${origin}${synced ? `. Last synced ${relativeTime(synced)}.` : ". Opening the project does this by itself."}` : "Refresh"}
               onClick={() => void (origin ? sync() : refresh())}
               disabled={busy}
             >
-              <IconRefresh size={15} className={busy ? "animate-spin" : undefined} />
-            </IconButton>
+              <span className="max-md:hidden">
+                {busy ? "Refreshing" : "Refresh"}
+                {origin && synced && !busy ? <span className="ml-1.5 font-normal text-faint">synced {relativeTime(synced)}</span> : null}
+              </span>
+            </Button>
+            <Button size="sm" icon={<IconBranch size={13} />} aria-pressed={panel} aria-label={`All branches (${branchCount})`} onClick={() => setPanel((p) => !p)} className={panel ? "bg-active!" : undefined}>
+              <span className="max-sm:hidden">Branches</span>
+              <span className="text-faint tabular-nums">{branchCount}</span>
+            </Button>
             <ButtonLink href={href({ name: "new-chat", projectId })} size="sm" variant="primary" className="max-md:hidden">
               <IconPlus size={13} />
               New chat
@@ -137,6 +147,9 @@ export function ProjectView({ projectId }: { projectId: string }) {
               hideSettled={hideSettled}
               composer={composer}
               onComposerChange={setComposer}
+              branch={branch}
+              panel={panel}
+              onPanelChange={setPanel}
             />
             {chatCount === 0 && !composer ? (
               <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center p-6">
@@ -166,20 +179,21 @@ export function ProjectView({ projectId }: { projectId: string }) {
   );
 }
 
-/** Loading state shaped like the timeline: a few horizontal tracks with node placeholders. */
+/** Loading state shaped like the timeline: the spine, and branches that start and end along it. */
 function TimelineSkeleton() {
   return (
-    <div className="dot-grid h-full overflow-hidden" aria-busy="true" aria-label="Loading branches">
-      <div className="h-[34px] border-b border-line" />
-      {[0, 1, 2].map((i) => (
-        <div key={i} className="relative flex h-[76px] items-center border-b border-line-soft">
-          <div className="flex h-full w-[152px] shrink-0 items-center border-r border-line px-3 sm:w-[236px]">
-            <Skeleton className="h-6" style={{ width: `${70 - i * 14}%` }} />
-          </div>
-          <span aria-hidden className="absolute right-0 h-0.5 rounded-full opacity-25" style={{ left: 180 + i * 120, background: railVar(i === 0 ? 0 : i) }} />
-          {[0, 1, 2].slice(0, 3 - i).map((j) => (
-            <Skeleton key={j} className="relative ml-10 h-10 w-40 rounded-lg first:ml-16" style={{ marginLeft: j === 0 ? 64 + i * 120 : 40 }} />
-          ))}
+    <div className="h-full overflow-hidden" aria-busy="true" aria-label="Loading branches">
+      <div className="h-9 border-b border-line" />
+      {[
+        [0, 100],
+        [12, 38],
+        [34, 100],
+        [58, 100],
+      ].map(([from, to], i) => (
+        <div key={i} className="relative h-[82px]">
+          <Skeleton className="absolute top-3 h-4 w-28" style={{ left: `calc(${from}% + 12px)` }} />
+          <span aria-hidden className="absolute top-[52px] h-0.5 rounded-full opacity-25" style={{ left: `${from}%`, right: `${100 - to}%`, background: railVar(i) }} />
+          <Skeleton className="absolute top-8 h-10 w-44 rounded-lg" style={{ left: `${from + 10}%` }} />
         </div>
       ))}
     </div>

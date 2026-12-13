@@ -1,10 +1,12 @@
 // Status indicators shared by the dashboard, graph and session views. OWNER: W5 (design system).
 // All badges are quiet tinted chips (see `Badge`); color always comes from a `Tone`.
-import type { BlockStatus, BranchLane, BranchLease, GithubPr, NodeStatus } from "../bindings";
+import type { BlockStatus, BranchLane, BranchLease, GithubPr, NodeStatus, ProjectId, UncommittedInfo } from "../bindings";
 import type { ConnectionStatus } from "../api/ws";
-import { STATUS_LABEL, STATUS_TONE, shortId, type Tone } from "../lib/format";
+import { relativeTime, STATUS_LABEL, STATUS_TONE, shortId, type Tone } from "../lib/format";
+import { href } from "../lib/router";
+import { useApp } from "../store/app";
 import { Badge, cx, Dot, toneText } from "./ui";
-import { IconArrowDown, IconArrowUp, IconPR, IconQuarantine, IconServer } from "./icons";
+import { IconAlert, IconArrowDown, IconArrowUp, IconPR, IconQuarantine, IconServer, IconUncommitted } from "./icons";
 
 const CI_TONE: Record<string, Tone> = { pending: "warn", success: "ok", failure: "err" };
 const PR_TONE: Record<GithubPr["state"], Tone> = { draft: "muted", open: "info", merged: "merge", closed: "err" };
@@ -163,5 +165,82 @@ export function QuarantineBadge() {
       <IconQuarantine size={11} />
       Recovered
     </Badge>
+  );
+}
+
+// --- uncommitted work -------------------------------------------------------------------
+
+const files = (n: number) => `${n} uncommitted file${n === 1 ? "" : "s"}`;
+
+/** One line about uncommitted work, for places that only take text (picker hints). */
+export function uncommittedText(d: UncommittedInfo, now = Date.now()): string {
+  const where = d.node_name ? ` on ${d.node_name}${d.node_online ? "" : " (offline)"}` : "";
+  return `${files(d.files)}${where}, ${relativeTime(d.synced_at, now)}`;
+}
+
+/**
+ * The one signal for work that is not committed yet: a dashed, open circle (the same mark the timeline
+ * draws at the tip) and the number of files. Links to the changes, unless it sits in another link.
+ * `count`: just the number, for dense lists. `label`: plus the word. `line`: plus the node and how fresh it is.
+ */
+export function Uncommitted({
+  dirty: d,
+  projectId,
+  branch,
+  size = "label",
+  link = true,
+  className,
+}: {
+  dirty: UncommittedInfo | null | undefined;
+  projectId: ProjectId;
+  branch: string;
+  size?: "count" | "label" | "line";
+  link?: boolean;
+  className?: string;
+}) {
+  const nodes = useApp((s) => s.nodes);
+  if (!d || d.files <= 0) return null;
+  const node = d.node_name ? nodes?.find((n) => n.name === d.node_name) : undefined;
+  const online = node ? node.status === "online" || node.status === "draining" : d.node_online;
+  const name = d.node_name ?? "its node";
+  const title = `${files(d.files)} on ${name}, synced ${relativeTime(d.synced_at)}.${online ? "" : ` ${name} is offline, so anything newer is not here yet.`}`;
+  const body = (
+    <>
+      <IconUncommitted size={12} className="shrink-0" />
+      {size === "count" ? (
+        <span className="tabular-nums">{d.files}</span>
+      ) : size === "label" ? (
+        <span className="whitespace-nowrap">{d.files} uncommitted</span>
+      ) : (
+        <span className="min-w-0 truncate">
+          {files(d.files)} <span className="text-muted">on {name}, {relativeTime(d.synced_at)}</span>
+        </span>
+      )}
+      {online ? null : (
+        <span className="inline-flex shrink-0 items-center gap-1">
+          <IconAlert size={11} />
+          {size === "count" ? null : "offline"}
+        </span>
+      )}
+    </>
+  );
+  const cls = cx("inline-flex min-w-0 items-center gap-1 text-2xs font-medium text-warn", size !== "line" && "shrink-0", className);
+  if (!link) {
+    return (
+      <span data-testid="uncommitted" role="img" aria-label={title} title={title} className={cls}>
+        {body}
+      </span>
+    );
+  }
+  return (
+    <a
+      data-testid="uncommitted"
+      href={href({ name: "code", projectId, branch, view: "changes" })}
+      aria-label={`${title} See the changes`}
+      title={title}
+      className={cx(cls, "rounded underline-offset-2 hover:underline")}
+    >
+      {body}
+    </a>
   );
 }

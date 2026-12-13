@@ -595,7 +595,7 @@ pub async fn run(
             let (send, recv) = conn.open_bi().await?;
             let hello = Hello {
                 protocol_version: PROTOCOL_VERSION,
-                daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                daemon_version: turnout_protocol::rpc::daemon_version(env!("CARGO_PKG_VERSION")),
                 node_id,
                 join_token,
                 name: params.name.clone(),

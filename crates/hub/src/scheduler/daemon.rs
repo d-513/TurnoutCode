@@ -2,7 +2,7 @@
 
 use super::{Scheduler, api_to_rpc, ops::NewBlock, rpc_err};
 use crate::{
-    crypto, db,
+    branches, crypto, db,
     db::leases::LeaseHold,
     error::{ApiErr, ApiResult},
 };
@@ -303,6 +303,7 @@ impl Scheduler {
         detail: Option<String>,
     ) -> ApiResult<()> {
         let db = &self.state.db;
+        let mut finish = false;
         let changed = {
             let _g = self.lock.lock().await;
             let b = db::blocks::get(db, bid)
@@ -326,6 +327,14 @@ impl Scheduler {
                         && db::leases::get_hold(db, bid).await?.is_none()
                     {
                         None // already parked at an approval gate
+                    } else if b.kind == BlockKind::Merge
+                        && db::merges::request_for(db, bid)
+                            .await?
+                            .is_some_and(|r| r.auto_finish)
+                    {
+                        // Stays `running` until the merge is done or needs the user.
+                        finish = true;
+                        Some(BlockStatus::Running)
                     } else {
                         let gated = b.kind == BlockKind::Merge
                             || db::blocks::children_of(db, bid)
@@ -363,6 +372,10 @@ impl Scheduler {
                 .await?
                 .map_or_else(|| "A chat".into(), |b| b.title);
             self.notice(NoticeLevel::Error, format!("\"{title}\" stopped: {d}"));
+        }
+        if finish {
+            // Asks the node that is waiting for this very event to be handled.
+            self.finish_merge_soon(bid, Duration::ZERO);
         }
         if changed {
             self.schedule().await?;
@@ -414,7 +427,34 @@ impl Scheduler {
                 self.schedule_soon(Duration::from_millis(0));
                 Ok(HubResponse::Lease(lease))
             }
+            DaemonRequest::FetchHarnessProfileOf { harness } => {
+                let profile_id = db::harness::binding_for(db, harness)
+                    .await
+                    .map_err(|e| api_to_rpc(e.into()))?
+                    .ok_or_else(|| {
+                        rpc_err(codes::NOT_FOUND, format!("harness profile for {harness}"))
+                    })?;
+                Box::pin(
+                    self.handle_request(node_id, DaemonRequest::FetchHarnessProfile { profile_id }),
+                )
+                .await
+            }
             DaemonRequest::FetchHarnessProfile { profile_id } => {
+                // An agent in a sandbox can ask as its node: only logins its chats use.
+                let sandbox = db::nodes::get(db, node_id)
+                    .await
+                    .map_err(|e| api_to_rpc(e.into()))?
+                    .is_none_or(|n| n.isolation_tier == IsolationTier::Sandboxed);
+                if sandbox
+                    && !db::harness::used_on_node(db, profile_id, node_id)
+                        .await
+                        .map_err(|e| api_to_rpc(e.into()))?
+                {
+                    return Err(rpc_err(
+                        codes::NOT_FOUND,
+                        format!("no chat on this node uses profile {profile_id}"),
+                    ));
+                }
                 let blob = db::harness::get_blob(db, profile_id)
                     .await
                     .map_err(|e| api_to_rpc(e.into()))?
@@ -502,6 +542,7 @@ impl Scheduler {
         db::leases::save(&mut *tx, &lease).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         self.emit_lease(project_id, &manifest.branch).await;
+        branches::changed(&self.state, project_id);
         Ok(manifest.seq)
     }
 
@@ -703,6 +744,16 @@ impl Scheduler {
                 });
                 self.store_reconciled(&mut l, node_id, &head_commit, manifest, now)
                     .await?;
+                // The node has pushed its commits to a side ref: make them a branch.
+                if !head_commit.is_empty()
+                    && let Err(e) = self
+                        .state
+                        .repos
+                        .create_branch(project_id, &q, &head_commit, false)
+                        .await
+                {
+                    tracing::warn!(branch = %q, error = %e, "quarantined commits are not on the Hub");
+                }
                 (
                     ReconcileOutcome::Quarantined {
                         branch: q.clone(),
@@ -792,6 +843,7 @@ impl Scheduler {
         db::leases::save(&mut *tx, l).await?;
         tx.commit().await?;
         self.emit_lease(l.project_id, &l.branch).await;
+        branches::changed(&self.state, l.project_id);
         Ok(())
     }
 }

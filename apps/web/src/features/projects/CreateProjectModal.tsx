@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage } from "../../api/client";
 import { createProject } from "../../store/app";
-import { Button, cx, ErrorLine, Field, Input, Modal, Monogram, Segmented, Spinner } from "../../components/ui";
+import { Button, cx, ErrorLine, Modal, Monogram, Segmented, Spinner } from "../../components/ui";
+import { Field, PathInput, TextField } from "../../components/form";
 import { IconAlert, IconBranch, IconCheckCircle, IconFolder, IconGlobe } from "../../components/icons";
 import { navigate } from "../../lib/router";
 import { inspectLocalDir, isTauri, pickFolder, type LocalDirInfo } from "../../lib/tauri";
@@ -44,6 +45,8 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
   const desktop = isTauri();
   const [source, setSource] = useState<Source>("remote");
   const [origin, setOrigin] = useState("");
+  // Complain about the address only once the user is done typing it.
+  const [originLeft, setOriginLeft] = useState(false);
   const [localPath, setLocalPath] = useState("");
   const [inspect, setInspect] = useState<Inspect>({ state: "idle" });
   const [name, setName] = useState("");
@@ -84,7 +87,9 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
   const slug = githubSlug(origin);
   // On desktop we can verify the folder; elsewhere the Hub validates the path on submit.
   const localReady = !!path && (!desktop || (info !== null && isImportable(info)));
-  const canSubmit = !!effectiveName.trim() && (!local || localReady);
+  const originBad = !local && !!origin.trim() && (/\s/.test(origin.trim()) || !/[:/]/.test(origin));
+  const originError = originBad && originLeft ? "That is not a Git address. Use something like https://github.com/acme/api." : null;
+  const canSubmit = !!effectiveName.trim() && (local ? localReady : !originBad);
 
   async function browse() {
     try {
@@ -154,75 +159,55 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
           >
             {(id) => (
               <>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id={id}
-                    className="min-w-0 flex-1 font-mono text-xs"
-                    placeholder="/Users/you/code/my-app"
-                    autoComplete="off"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    value={localPath}
-                    onChange={(e) => setLocalPath(e.target.value)}
-                  />
-                  {desktop ? (
-                    <Button variant="secondary" icon={<IconFolder size={13} />} onClick={() => void browse()} className="shrink-0">
-                      Browse…
-                    </Button>
-                  ) : null}
-                </div>
+                <PathInput
+                  id={id}
+                  placeholder="/Users/you/code/my-app"
+                  value={localPath}
+                  onValue={setLocalPath}
+                  onBrowse={desktop ? () => void browse() : undefined}
+                />
                 {desktop && path ? <LocalStatus inspect={inspect} info={info} onUseRoot={setLocalPath} /> : null}
               </>
             )}
           </Field>
         ) : (
-          <Field label="Origin URL" hint="GitHub or any Git remote. Leave empty to start a fresh repository.">
-            {(id) => (
-              <Input
-                id={id}
-                className="font-mono text-xs"
-                placeholder="git@github.com:acme/api.git"
-                autoComplete="off"
-                spellCheck={false}
-                value={origin}
-                onChange={(e) => setOrigin(e.target.value)}
-              />
-            )}
+          <Field label="Origin URL" optional hint="GitHub or any Git remote. Leave empty to start a fresh repository." error={originError}>
+            <TextField
+              mono
+              inputMode="url"
+              placeholder="git@github.com:acme/api.git"
+              value={origin}
+              onBlur={() => setOriginLeft(true)}
+              onValue={setOrigin}
+            />
           </Field>
         )}
 
-        <Field label="Project name">
-          {(id) => (
-            <Input
-              id={id}
+        <div className="grid gap-x-4 sm:grid-cols-2">
+          <Field label="Project name">
+            <TextField
               placeholder="api"
               autoComplete="off"
               spellCheck={false}
               value={effectiveName}
-              onChange={(e) => {
+              onValue={(v) => {
                 setNameTouched(true);
-                setName(e.target.value);
+                setName(v);
               }}
             />
-          )}
-        </Field>
-        <Field label="Default branch" hint={local ? "Detected from the repository when empty." : "Detected from origin when empty."}>
-          {(id) => (
-            <Input
-              id={id}
-              className="font-mono text-xs"
+          </Field>
+          <Field label="Default branch" optional hint={local ? "Empty: the one checked out there." : "Empty: what origin says, or main."} className="mb-4!">
+            <TextField
+              mono
               placeholder="main"
-              autoComplete="off"
-              spellCheck={false}
               value={effectiveBranch}
-              onChange={(e) => {
+              onValue={(v) => {
                 setBranchTouched(true);
-                setBranch(e.target.value);
+                setBranch(v);
               }}
             />
-          )}
-        </Field>
+          </Field>
+        </div>
 
         {/* Live preview of the project row this creates. */}
         <div className="mt-1 flex items-center gap-3 rounded-lg bg-bg/60 px-3 py-2.5 ring-1 ring-inset ring-line" aria-hidden>

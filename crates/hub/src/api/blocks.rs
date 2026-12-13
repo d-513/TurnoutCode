@@ -19,7 +19,7 @@ use turnout_protocol::{
         UpdateBlockRequest,
     },
     ids::{BlockId, ProjectId},
-    model::{Block, BlockStatus, SessionEvent},
+    model::{Block, BlockStatus, IsolationTier, SessionEvent},
     now_ms,
 };
 
@@ -160,7 +160,7 @@ pub async fn update(
         }
         b.permission_mode = m;
     }
-    let mut retarget = false;
+    let mut retarget = None;
     if let Some(n) = req.target_node_id
         && Some(n) != b.target_node_id
     {
@@ -169,19 +169,20 @@ pub async fn update(
                 "cannot move a running block; cancel it first".into(),
             ));
         }
-        db::nodes::get(&state.db, n)
+        let node = db::nodes::get(&state.db, n)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
         b.target_node_id = Some(n);
-        retarget = true;
+        retarget = Some(node.isolation_tier == IsolationTier::Sandboxed);
     }
     b.updated_at = now_ms();
     db::blocks::save(&state.db, &b).await?;
-    if retarget {
+    if let Some(sandboxed) = retarget {
+        db::blocks::set_sandbox_only(&state.db, b.id, sandboxed).await?;
         db::leases::dequeue_block(&state.db, b.id).await?;
     }
     sched.emit_block(b.id).await;
-    if retarget && b.status == BlockStatus::QueuedForLease {
+    if retarget.is_some() && b.status == BlockStatus::QueuedForLease {
         sched.schedule().await?;
     }
     Ok(Json(block(&state, &id).await?))

@@ -3,17 +3,19 @@ import type {
   BlockAction,
   BlockId,
   CreateBlockRequest,
+  CreateBranchRequest,
   CreateProjectRequest,
   MergeBranchesRequest,
   NoticeLevel,
   PrAction,
   ProjectId,
+  PullBranchRequest,
   ServerEvent,
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
 import { connectEvents } from "../api/ws";
 import { createStore, useStore } from "./store";
-import { initialState, mergeEvents, pushNotice, reduceServerEvent, type AppState } from "./reducer";
+import { initialState, mergeEvents, pushNotice, reduceServerEvent, upsertLane, type AppState } from "./reducer";
 
 export const appStore = createStore<AppState>(initialState(getToken()));
 
@@ -46,8 +48,26 @@ async function guarded<T>(p: Promise<T>, what: string): Promise<T> {
 export function handleServerEvent(ev: ServerEvent) {
   set((s) => reduceServerEvent(s, ev));
   if ((ev.type === "origin_updated" || ev.type === "branches_changed") && appStore.get().graphs[ev.project_id]) {
-    void loadGraph(ev.project_id).catch(() => {});
+    reloadGraph(ev.project_id);
   }
+}
+
+/** Branch events come in bursts (a fetch can move hundreds): one request at a time, then one more. */
+const reloading = new Map<ProjectId, { again: boolean }>();
+function reloadGraph(id: ProjectId) {
+  const busy = reloading.get(id);
+  if (busy) {
+    busy.again = true;
+    return;
+  }
+  const run = { again: false };
+  reloading.set(id, run);
+  void loadGraph(id)
+    .catch(() => {})
+    .finally(() => {
+      reloading.delete(id);
+      if (run.again) reloadGraph(id);
+    });
 }
 
 /** Connect the realtime stream; refetches loaded views after a reconnect. */
@@ -126,6 +146,25 @@ export async function mergeBranches(projectId: ProjectId, req: MergeBranchesRequ
   return res;
 }
 
+/** Create a branch without starting a chat on it. */
+export async function createBranch(projectId: ProjectId, req: CreateBranchRequest) {
+  const lane = await api.createBranch(projectId, req);
+  set((s) => (s.graphs[projectId] ? { ...s, graphs: { ...s.graphs, [projectId]: upsertLane(s.graphs[projectId], lane) } } : s));
+  return lane;
+}
+/** Bring what is on origin into the branch. */
+export async function pullBranch(projectId: ProjectId, req: PullBranchRequest) {
+  const res = await api.pullBranch(projectId, req);
+  if (res.chat) handleServerEvent({ type: "block_upserted", block: res.chat });
+  if (res.outcome !== "conflicts") await loadGraph(projectId).catch(() => {});
+  return res;
+}
+/** Fetch from origin (and pull requests) now, then reload the branches. */
+export async function syncProject(projectId: ProjectId) {
+  await api.syncProject(projectId);
+  set((s) => ({ ...s, synced: { ...s.synced, [projectId]: Date.now() } }));
+  return loadGraph(projectId);
+}
 export async function pushBranch(projectId: ProjectId, branch: string) {
   const res = await guarded(api.pushBranch(projectId, branch), `Push ${branch}`);
   notify("info", `Pushed ${branch} to origin`);

@@ -18,7 +18,6 @@ import {
   useState,
   type AnchorHTMLAttributes,
   type ButtonHTMLAttributes,
-  type ComponentProps,
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -28,10 +27,9 @@ import {
 import type { Tone } from "../lib/format";
 import { IconAlert, IconCheck, IconCopy, IconX } from "./icons";
 import { Popover } from "./Popover";
+import { cx } from "../lib/cx";
 
-export function cx(...c: (string | false | null | undefined)[]): string {
-  return c.filter(Boolean).join(" ");
-}
+export { cx };
 
 // --- tones ------------------------------------------------------------------------------
 
@@ -422,7 +420,9 @@ export function Modal({
       }
     };
     window.addEventListener("keydown", onKey);
-    (ref.current?.querySelector<HTMLElement>("[autofocus],input,textarea,select") ?? ref.current)?.focus();
+    // `autoFocus` inside the dialog has already run; otherwise start in the first field.
+    if (!ref.current?.contains(document.activeElement))
+      (ref.current?.querySelector<HTMLElement>(":is(input, textarea):not(:disabled, [readonly])") ?? ref.current)?.focus();
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
@@ -460,7 +460,7 @@ export function Modal({
         </header>
         <div className="overflow-y-auto px-5 pb-4">{children}</div>
         {footer ? (
-          <footer className="flex items-center justify-end gap-2 rounded-b-xl border-t border-line bg-bg/40 px-5 py-3">
+          <footer className="form-actions rounded-b-xl border-t border-line bg-bg/40 px-5 py-3">
             {footer}
           </footer>
         ) : null}
@@ -647,7 +647,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             className={cx(
               "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
-              size === "sm" ? "h-6 px-2.5 text-xs" : "h-7 px-3 text-sm",
+              size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-9" : "h-7 px-3 text-sm pointer-coarse:h-9",
               on ? "bg-active text-fg shadow-[0_1px_2px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.06)]" : o.disabled ? "cursor-not-allowed text-ghost" : "text-muted hover:text-fg",
             )}
           >
@@ -691,103 +691,9 @@ export function TabBar({
 }
 
 // --- forms ------------------------------------------------------------------------------
+// The controls live in ./form. These names stay for existing views.
 
-export function Field({
-  label,
-  hint,
-  error,
-  children,
-  className,
-}: {
-  label: string;
-  hint?: ReactNode;
-  error?: string | null;
-  children: (id: string) => ReactNode;
-  className?: string;
-}) {
-  const id = useId();
-  return (
-    <div className={cx("mb-3.5", className)}>
-      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-muted">
-        {label}
-      </label>
-      {children(id)}
-      {error ? (
-        <p className="mt-1.5 text-2xs text-err">{error}</p>
-      ) : hint ? (
-        <p className="mt-1.5 text-2xs text-faint">{hint}</p>
-      ) : null}
-    </div>
-  );
-}
-
-export const inputCls = cx(
-  "w-full rounded-md bg-black/25 text-sm text-fg ring-1 ring-inset ring-line-strong placeholder:text-ghost",
-  "transition-[box-shadow,background-color] duration-150",
-  "hover:ring-white/20 focus:bg-black/35 focus:ring-accent/70 focus:outline-none focus:shadow-[0_0_0_3px_rgb(59_130_246/0.18)]",
-  "disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:ring-err/60",
-);
-
-export function Input({ className, ...props }: ComponentProps<"input">) {
-  return <input {...props} className={cx(inputCls, "h-8 px-2.5", className)} />;
-}
-
-export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
-  return <textarea {...props} className={cx(inputCls, "min-h-20 resize-y px-2.5 py-2 leading-relaxed", className)} />;
-}
-
-const CHEVRON =
-  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 10 4 4 4-4'/%3E%3C/svg%3E\")";
-
-export function Select({ children, className, style, ...props }: ComponentProps<"select">) {
-  return (
-    <select
-      {...props}
-      style={{ backgroundImage: CHEVRON, backgroundRepeat: "no-repeat", backgroundPosition: "right 6px center", ...style }}
-      className={cx(inputCls, "h-8 appearance-none pr-7 pl-2.5", className)}
-    >
-      {children}
-    </select>
-  );
-}
-
-/** Accessible on/off toggle. */
-export function Switch({
-  checked,
-  onChange,
-  label,
-  disabled,
-  id,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label?: string;
-  disabled?: boolean;
-  id?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      id={id}
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cx(
-        "relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-45",
-        checked ? "bg-accent" : "bg-white/[0.12]",
-      )}
-    >
-      <span
-        className={cx(
-          "inline-block size-3.5 rounded-full bg-white shadow-[0_1px_2px_rgb(0_0_0/0.4)] transition-transform duration-150 ease-snappy",
-          checked ? "translate-x-4" : "translate-x-0.5",
-        )}
-      />
-    </button>
-  );
-}
+export { Field, Select, Switch, TextArea as Textarea, TextField as Input } from "./form";
 
 // --- feedback ---------------------------------------------------------------------------
 

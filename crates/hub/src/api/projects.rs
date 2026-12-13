@@ -2,7 +2,7 @@
 
 use super::{body, parse_id};
 use crate::{
-    db,
+    branches, db,
     error::{ApiErr, ApiResult},
     git,
     github::{self, GithubApi, RepoRef},
@@ -14,12 +14,13 @@ use axum::{
     Extension, Json,
     extract::{Path, Query, State, rejection::JsonRejection},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 use turnout_protocol::{
     api::{
-        BranchCompare, BranchGraph, BranchLane, CreateProjectRequest, ForceUnlockRequest,
-        MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
-        ProjectSyncResponse, PushBranchRequest, PushBranchResponse, UpdateProjectRequest,
+        BranchCompare, BranchGraph, BranchLane, CreateBranchRequest, CreateProjectRequest,
+        ForceUnlockRequest, MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
+        ProjectSyncResponse, PullBranchRequest, PushBranchRequest, PushBranchResponse,
+        UpdateProjectRequest,
     },
     events::{NoticeLevel, ServerEvent},
     ids::ProjectId,
@@ -213,11 +214,12 @@ pub async fn push(
     let req = body(req)?;
     let p = project(&state, &id).await?;
     validate_branch(&req.branch)?;
-    state
-        .repos
-        .push_origin(p.id, &req.branch)
-        .await
-        .map_err(|e| ApiErr::Conflict(format!("{e:#}")))?;
+    if let Err(e) = state.repos.push_origin(p.id, &req.branch).await {
+        // If origin is ahead, show by how much.
+        branches::refresh_now(&state, p.id);
+        return Err(ApiErr::Conflict(format!("{e:#}")));
+    }
+    branches::changed(&state, p.id);
     let commit = state
         .repos
         .rev_parse(p.id, &format!("refs/heads/{}", req.branch))
@@ -281,7 +283,7 @@ pub async fn sync(
         out.updated_prs = report.updated_prs;
     }
     if sp.origin_url.is_some() {
-        out.updated_branches = github::refresh_origin(&state, &sp)
+        out.updated_branches = branches::refresh(&state, &sp)
             .await
             .map_err(|e| ApiErr::Conflict(format!("git fetch origin failed: {e}")))?
             .into_iter()
@@ -296,87 +298,37 @@ pub async fn graph(
     Path(id): Path<String>,
 ) -> ApiResult<Json<BranchGraph>> {
     let p = project(&state, &id).await?;
-    let db = &state.db;
-    let blocks = db::blocks::list_for_project(db, p.id).await?;
-    let dependencies = db::blocks::deps_for_project(db, p.id).await?;
-    let leases = db::leases::list_for_project(db, p.id).await?;
-    let prs = db::prs::list_for_project(db, p.id).await?;
-    let heads = state.repos.list_branches(p.id).await.unwrap_or_default();
-    let origin = state
-        .repos
-        .list_refs(p.id, "refs/remotes/origin/")
-        .await
-        .unwrap_or_default();
-    let merges = db::merges::list_for_project(db, p.id).await?;
+    // Answers with what is known; `BranchesChanged` follows if origin has news.
+    branches::refresh_soon(&state, &p);
+    Ok(Json(branches::graph(&state, &p).await?))
+}
 
-    // Lane order: default branch, then by first appearance.
-    let mut order: Vec<String> = vec![p.default_branch.clone()];
-    let mut by_branch: BTreeMap<String, Vec<Block>> = BTreeMap::new();
-    for b in blocks {
-        if !order.contains(&b.branch) {
-            order.push(b.branch.clone());
-        }
-        by_branch.entry(b.branch.clone()).or_default().push(b);
-    }
-    for l in &leases {
-        if !order.contains(&l.branch) {
-            order.push(l.branch.clone());
-        }
-    }
-    let mut lanes = Vec::with_capacity(order.len());
-    for branch in order {
-        let blocks = by_branch.remove(&branch).unwrap_or_default();
-        let parent_branch = blocks.iter().find_map(|b| b.parent_branch.clone());
-        let lease: Option<BranchLease> = leases.iter().find(|l| l.branch == branch).cloned();
-        let pr: Option<GithubPr> = {
-            let mut c: Vec<&GithubPr> = prs.iter().filter(|pr| pr.branch == branch).collect();
-            c.sort_by_key(|pr| {
-                (
-                    !matches!(
-                        pr.state,
-                        turnout_protocol::model::PrState::Open
-                            | turnout_protocol::model::PrState::Draft
-                    ),
-                    -pr.updated_at,
-                )
-            });
-            c.first().map(|pr| (*pr).clone())
-        };
-        let (behind_origin, ahead_origin) = state
-            .repos
-            .behind_ahead(p.id, &branch)
-            .await
-            .unwrap_or((0, 0));
-        // Merged only as long as nothing was added to the branch afterwards.
-        let merged_into = merges
-            .iter()
-            .rev()
-            .find(|m| m.merge.head == branch)
-            .filter(|m| branch != p.default_branch && heads.get(&branch) == Some(&m.head_commit))
-            .map(|m| m.merge.clone());
-        lanes.push(BranchLane {
-            merged_into,
-            on_origin: origin.contains_key(&branch),
-            branch,
-            parent_branch,
-            blocks,
-            lease,
-            pr,
-            behind_origin,
-            ahead_origin,
-            on_hub: false,
-            tip: None,
-            dirty: None,
-            created_at: None,
-            last_activity_at: 0,
-        });
-    }
-    Ok(Json(BranchGraph {
-        project_id: p.id,
-        lanes,
-        dependencies,
-        branches: heads.into_keys().collect(),
-    }))
+/// Create a branch without starting a chat.
+pub async fn create_branch(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<CreateBranchRequest>, JsonRejection>,
+) -> ApiResult<Json<BranchLane>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    sched.create_branch(&p, &req.name, &req.from).await?;
+    let lanes = branches::graph(&state, &p).await?.lanes;
+    let lane = lanes.into_iter().find(|l| l.branch == req.name.trim());
+    lane.map(Json)
+        .ok_or_else(|| ApiErr::NotFound(format!("branch {}", req.name)))
+}
+
+/// Bring `origin/<branch>` into the branch.
+pub async fn pull(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<PullBranchRequest>, JsonRejection>,
+) -> ApiResult<Json<MergeBranchesResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.pull_branch(p.id, req).await?))
 }
 
 pub async fn prs(

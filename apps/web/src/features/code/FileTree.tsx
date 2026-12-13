@@ -1,8 +1,9 @@
 // Left side of the code browser: "Go to file" and the folder tree.
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { CodeEntry } from "../../bindings";
-import { cx, Dot, inputCls, Kbd, toneText } from "../../components/ui";
-import { IconChevron, IconFile, IconFolder, IconSearch } from "../../components/icons";
+import { cx, Dot, toneText } from "../../components/ui";
+import { SearchInput } from "../../components/form";
+import { IconChevron, IconFile, IconFolder } from "../../components/icons";
 import { ChangeMark, plural, VirtualRows } from "./parts";
 import { ancestors, baseName, buildTree, CHANGE, flatten, searchFiles, type Match, type TreeRow } from "./tree";
 
@@ -53,17 +54,15 @@ export function FileTree({
     } else if (e.key === "Enter" && matches[cursor]) {
       open(matches[cursor].entry.path);
       input.current?.blur();
-    } else if (e.key === "Escape") {
-      if (query) setQuery("");
-      else input.current?.blur();
+    } else if (e.key === "Escape" && !query) {
+      input.current?.blur();
     }
   };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="relative shrink-0 p-2">
-        <IconSearch size={13} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-faint" />
-        <input
+      <div className="shrink-0 p-2">
+        <SearchInput
           ref={input}
           role="combobox"
           aria-label="Go to file"
@@ -71,22 +70,15 @@ export function FileTree({
           aria-controls={listId}
           aria-activedescendant={q && matches[cursor] ? `${listId}-${cursor}` : undefined}
           placeholder="Go to file"
+          shortcut="T"
+          className="text-xs"
           value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
+          onValue={(v) => {
+            setQuery(v);
             setCursor(0);
           }}
           onKeyDown={onKey}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoComplete="off"
-          className={cx(inputCls, "h-8 pr-8 pl-7 text-xs max-md:h-9")}
         />
-        {!query ? (
-          <span aria-hidden className="absolute top-1/2 right-3.5 -translate-y-1/2 max-md:hidden">
-            <Kbd>T</Kbd>
-          </span>
-        ) : null}
       </div>
       {q ? (
         matches.length ? (

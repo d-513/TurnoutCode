@@ -1,0 +1,550 @@
+//! Branches of a mirror in bulk, and where `refs/remotes/origin/*` comes from.
+//!
+//! # What "origin" is
+//!
+//! Usually the project's remote, fetched as is. If the project was imported from a folder on
+//! this computer, `origin` is **that folder plus its own remote**: the branches the folder
+//! has, and the branches only its remote (say GitHub) has. That is what `git switch <b>`
+//! would give in the folder. Where both have a branch, the folder's counts, even if it is
+//! behind: pushing goes to the folder, so that is what ahead/behind must compare with.
+//!
+//! The folder is only ever read. Its branches, its remote-tracking refs and what its remote
+//! has right now (fetched by the Hub, as the user, without prompts) go to
+//! `refs/turnout/folder/{heads,tracking,remote}/*` in the mirror, and
+//! `refs/remotes/origin/*` is composed from them. Its remote can't be reached: the last
+//! successful fetch counts, or, if there never was one, the tracking refs.
+
+use super::{RepoStore, browse::parse_log, check_branch, git_in, local_repo_path};
+use futures::{StreamExt, TryStreamExt};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::io::AsyncWriteExt;
+use turnout_protocol::{api::CommitInfo, ids::ProjectId};
+
+/// Longest a fetch or push may take.
+const NET_TIMEOUT: Duration = Duration::from_secs(300);
+/// Git processes at once while counting commits.
+const PARALLEL: usize = 8;
+const ORIGIN: &str = "refs/remotes/origin/";
+/// Not offered to nodes.
+pub const FOLDER_REFS: &str = "refs/turnout/folder";
+
+/// Every branch of a mirror with its latest commit (`on_origin` not filled in).
+#[derive(Clone, Debug, Default)]
+pub struct Tips {
+    pub heads: BTreeMap<String, CommitInfo>,
+    pub origin: BTreeMap<String, CommitInfo>,
+}
+
+/// What a fetch changed in `refs/remotes/origin/*`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// New or moved branches with their new commit.
+    pub updated: Vec<(String, String)>,
+    /// Deleted branches with their last commit.
+    pub removed: Vec<(String, String)>,
+}
+
+impl Fetched {
+    pub fn is_empty(&self) -> bool {
+        self.updated.is_empty() && self.removed.is_empty()
+    }
+
+    fn between(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> Self {
+        let pairs = |a: &BTreeMap<String, String>, keep: &dyn Fn(&str, &String) -> bool| {
+            a.iter()
+                .filter(|(b, sha)| keep(b, sha))
+                .map(|(b, sha)| (b.clone(), sha.clone()))
+                .collect()
+        };
+        Self {
+            updated: pairs(after, &|b, sha| before.get(b) != Some(sha)),
+            removed: pairs(before, &|b, _| !after.contains_key(b)),
+        }
+    }
+}
+
+/// Remote of a local folder.
+struct FolderRemote {
+    name: String,
+    url: String,
+    ssh_command: Option<String>,
+}
+
+/// `a` and `a/b` can't both be branches.
+pub fn name_clash<'a>(names: &'a BTreeSet<String>, name: &str) -> Option<&'a String> {
+    let below = format!("{name}/");
+    let mut at = 0;
+    while let Some(i) = name[at..].find('/') {
+        if let Some(n) = names.get(&name[..at + i]) {
+            return Some(n);
+        }
+        at += i + 1;
+    }
+    names
+        .range(below.clone()..)
+        .next()
+        .filter(|n| n.starts_with(&below))
+}
+
+impl RepoStore {
+    /// One git process, however many branches there are.
+    pub async fn branch_tips(&self, project_id: ProjectId) -> anyhow::Result<Tips> {
+        let out = self
+            .git_raw(
+                project_id,
+                None,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)%00%(parent)%00%(authorname)%00\
+                     %(committerdate:unix)%00%(contents)%00",
+                    "refs/heads/",
+                    ORIGIN,
+                ],
+                None,
+            )
+            .await?;
+        let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+        let mut tips = Tips::default();
+        for f in fields.chunks_exact(6) {
+            let name = String::from_utf8_lossy(f[0]);
+            let name = name.trim_start();
+            let (map, branch) = if let Some(b) = name.strip_prefix("refs/heads/") {
+                (&mut tips.heads, b)
+            } else if let Some(b) = name.strip_prefix(ORIGIN).filter(|b| *b != "HEAD") {
+                (&mut tips.origin, b)
+            } else {
+                continue;
+            };
+            map.insert(branch.to_owned(), parse_log(&f[1..]));
+        }
+        Ok(tips)
+    }
+
+    /// [`RepoStore::behind_ahead`] of every branch in `tips.heads`. Counts depend on commits
+    /// only, so they are remembered; commits are only walked for pairs never seen before.
+    pub async fn behind_ahead_all(
+        &self,
+        project_id: ProjectId,
+        tips: &Tips,
+    ) -> anyhow::Result<HashMap<String, (i64, i64)>> {
+        let mut h = DefaultHasher::new();
+        for c in tips.origin.values() {
+            c.sha.hash(&mut h);
+        }
+        let all_origin = format!("all:{:x}", h.finish());
+        let mut out = HashMap::with_capacity(tips.heads.len());
+        let mut todo = Vec::new();
+        {
+            let known = self.counts.lock().expect("counts lock");
+            for (branch, c) in &tips.heads {
+                let other = tips.origin.get(branch).map_or(&all_origin, |o| &o.sha);
+                if *other == c.sha {
+                    out.insert(branch.clone(), (0, 0));
+                } else {
+                    let key = (c.sha.clone(), other.clone());
+                    match known.get(&key) {
+                        Some(n) => {
+                            out.insert(branch.clone(), *n);
+                        }
+                        None => todo.push((branch.clone(), key)),
+                    }
+                }
+            }
+        }
+        let counted: Vec<_> = futures::stream::iter(todo)
+            .map(|(branch, key)| async move {
+                let n = self.behind_ahead(project_id, &branch).await?;
+                anyhow::Ok((branch, key, n))
+            })
+            .buffer_unordered(PARALLEL)
+            .try_collect()
+            .await?;
+        let mut known = self.counts.lock().expect("counts lock");
+        if known.len() > 50_000 {
+            known.clear();
+        }
+        for (branch, key, n) in counted {
+            out.insert(branch, n);
+            known.insert(key, n);
+        }
+        Ok(out)
+    }
+
+    /// Make sure the Hub has `branch` itself, starting from `origin/<branch>`. `false`: it
+    /// exists nowhere.
+    pub async fn ensure_local(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<bool> {
+        check_branch(branch)?;
+        let head = format!("refs/heads/{branch}");
+        if self.rev_parse(project_id, &head).await?.is_some() {
+            return Ok(true);
+        }
+        let Some(sha) = self
+            .rev_parse(project_id, &format!("{ORIGIN}{branch}"))
+            .await?
+        else {
+            return Ok(false);
+        };
+        if let Err(e) = self.create_branch(project_id, branch, &sha, false).await {
+            // Somebody else was faster?
+            if self.rev_parse(project_id, &head).await?.is_none() {
+                return Err(e);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Latest commit of the Hub's copy, else of origin's.
+    pub async fn tip(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<Option<String>> {
+        check_branch(branch)?;
+        for prefix in ["refs/heads/", ORIGIN] {
+            let sha = self
+                .rev_parse(project_id, &format!("{prefix}{branch}"))
+                .await?;
+            if sha.is_some() {
+                return Ok(sha);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The branch that `branch` was most likely started from: the one it has the fewest
+    /// commits on top of. Ties go to `prefer`.
+    pub async fn closest_branch(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        prefer: &str,
+    ) -> anyhow::Result<Option<String>> {
+        check_branch(branch)?;
+        let out = self
+            .git(
+                project_id,
+                &[
+                    "for-each-ref",
+                    &format!("--format=%(ahead-behind:refs/heads/{branch}) %(refname)"),
+                    "refs/heads/",
+                ],
+            )
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(3, ' ');
+                let ahead: u64 = it.next()?.parse().ok()?;
+                let behind: u64 = it.next()?.parse().ok()?;
+                let name = it.next()?.strip_prefix("refs/heads/")?;
+                (name != branch).then_some((behind, name != prefer, ahead, name))
+            })
+            .min()
+            .map(|(.., name)| name.to_owned()))
+    }
+
+    /// Which of `paths` have conflict markers in `commit` that `before` didn't have.
+    pub async fn conflict_markers(
+        &self,
+        project_id: ProjectId,
+        commit: &str,
+        before: &str,
+        paths: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        let marked = async |rev: &str| {
+            let mut cmd = self.base_cmd(project_id);
+            cmd.env("GIT_LITERAL_PATHSPECS", "1")
+                .args(["grep", "-I", "-l", "-z", "-E", "^(<{7}|>{7}) ", rev, "--"])
+                .args(paths);
+            let out = cmd.output().await?;
+            anyhow::ensure!(
+                matches!(out.status.code(), Some(0 | 1)),
+                "git grep failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            let prefix = format!("{rev}:");
+            anyhow::Ok(
+                String::from_utf8_lossy(&out.stdout)
+                    .split('\0')
+                    .filter_map(|l| l.strip_prefix(&prefix).map(str::to_owned))
+                    .collect::<BTreeSet<_>>(),
+            )
+        };
+        let now = marked(commit).await?;
+        if now.is_empty() {
+            return Ok(vec![]);
+        }
+        let old = marked(before).await?;
+        Ok(now.difference(&old).cloned().collect())
+    }
+
+    /// Run a git command that talks to another computer: never asks anything, gives up on
+    /// its own. Returns stdout and stderr together on failure.
+    pub(super) async fn net(
+        &self,
+        project_id: ProjectId,
+        config: &[(&str, &str)],
+        ssh_command: Option<&str>,
+        args: &[&str],
+    ) -> anyhow::Result<String> {
+        let mut config = config.to_vec();
+        // Stalled, not just slow.
+        config.extend([("http.lowSpeedLimit", "500"), ("http.lowSpeedTime", "30")]);
+        let mut cmd = self.cmd_with(project_id, &config);
+        cmd.env("GIT_ASKPASS", "")
+            .env("GCM_INTERACTIVE", "never")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        // ssh would ask on the terminal the Hub was started from.
+        let ssh = match ssh_command {
+            Some(c) => Some(c.to_owned()),
+            None => match std::env::var("GIT_SSH_COMMAND") {
+                Ok(c) => Some(c),
+                Err(_) => {
+                    self.git_opt(project_id, &["config", "core.sshCommand"])
+                        .await?
+                }
+            },
+        };
+        let ssh = ssh.unwrap_or_else(|| "ssh".into());
+        let program = ssh.split_whitespace().next().unwrap_or_default();
+        if Path::new(program).file_name().is_some_and(|n| n == "ssh") {
+            cmd.env(
+                "GIT_SSH_COMMAND",
+                format!("{ssh} -o BatchMode=yes -o ConnectTimeout=15"),
+            );
+        } else if ssh_command.is_some() {
+            cmd.env("GIT_SSH_COMMAND", ssh);
+        }
+        let what = args.first().copied().unwrap_or_default();
+        let out = tokio::time::timeout(NET_TIMEOUT, cmd.args(args).output())
+            .await
+            .map_err(|_| anyhow::anyhow!("git {what} took too long"))??;
+        if !out.status.success() {
+            let text = [&out.stderr[..], &out.stdout[..]]
+                .map(|b| String::from_utf8_lossy(b).trim().to_owned())
+                .join("\n");
+            anyhow::bail!("git {what} failed ({}): {}", out.status, text.trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    async fn fetch(
+        &self,
+        project_id: ProjectId,
+        remote: &str,
+        config: &[(&str, &str)],
+        ssh_command: Option<&str>,
+        specs: &[&str],
+    ) -> anyhow::Result<()> {
+        let mut args = vec![
+            "fetch",
+            "--prune",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            // Only the refs asked for, not the remote's configured ones as well.
+            "--refmap=",
+            remote,
+        ];
+        args.extend(specs);
+        self.net(project_id, config, ssh_command, &args)
+            .await
+            .map(drop)
+    }
+
+    /// Update `refs/remotes/origin/*` from `origin`; branches deleted there disappear. For a
+    /// folder on this computer this doesn't use the network, see [`Self::fetch_folder_remote`].
+    pub async fn fetch_origin(&self, project_id: ProjectId) -> anyhow::Result<Fetched> {
+        let before = self.list_refs(project_id, ORIGIN).await?;
+        let Some(folder) = self.origin_folder(project_id).await? else {
+            self.fetch(
+                project_id,
+                "origin",
+                &[],
+                None,
+                &["+refs/heads/*:refs/remotes/origin/*"],
+            )
+            .await?;
+            let after = self.list_refs(project_id, ORIGIN).await?;
+            return Ok(Fetched::between(&before, &after));
+        };
+        let heads = format!("+refs/heads/*:{FOLDER_REFS}/heads/*");
+        let mut specs = vec![heads.as_str()];
+        let tracking;
+        if let Some(r) = folder_remote(&folder).await? {
+            tracking = format!("+refs/remotes/{}/*:{FOLDER_REFS}/tracking/*", r.name);
+            specs.push(&tracking);
+        }
+        self.fetch(project_id, "origin", &[], None, &specs).await?;
+        self.compose_folder_origin(project_id, &before).await
+    }
+
+    /// Ask the remote of the folder a project was imported from for its branches. `None`:
+    /// the project's origin isn't a folder, or the folder has no remote.
+    pub async fn fetch_folder_remote(
+        &self,
+        project_id: ProjectId,
+    ) -> anyhow::Result<Option<Fetched>> {
+        let Some(folder) = self.origin_folder(project_id).await? else {
+            return Ok(None);
+        };
+        let remote_refs = format!("{FOLDER_REFS}/remote/");
+        let Some(r) = folder_remote(&folder).await? else {
+            return Ok(None);
+        };
+        // The folder got another remote: forget what the old one had.
+        let id = blake3::hash(r.url.as_bytes()).to_hex()[..16].to_owned();
+        let key = "turnout.folderRemote";
+        if self.git_opt(project_id, &["config", key]).await?.as_ref() != Some(&id) {
+            let old = self.list_refs(project_id, &remote_refs).await?;
+            let script: String = old
+                .keys()
+                .map(|b| format!("delete {remote_refs}{b}\n"))
+                .collect();
+            self.update_refs(project_id, script).await?;
+            self.git(project_id, &["config", key, &id]).await?;
+        }
+        // The URL goes through the environment, it may contain a password.
+        self.fetch(
+            project_id,
+            "turnout-folder",
+            &[("remote.turnout-folder.url", &r.url)],
+            r.ssh_command.as_deref(),
+            &[&format!("+refs/heads/*:{remote_refs}*")],
+        )
+        .await?;
+        let before = self.list_refs(project_id, ORIGIN).await?;
+        Ok(Some(self.compose_folder_origin(project_id, &before).await?))
+    }
+
+    async fn origin_folder(&self, project_id: ProjectId) -> anyhow::Result<Option<PathBuf>> {
+        Ok(self
+            .git_opt(project_id, &["remote", "get-url", "origin"])
+            .await?
+            .and_then(|u| local_repo_path(&u)))
+    }
+
+    async fn compose_folder_origin(
+        &self,
+        project_id: ProjectId,
+        before: &BTreeMap<String, String>,
+    ) -> anyhow::Result<Fetched> {
+        let part = async |p: &str| {
+            self.list_refs(project_id, &format!("{FOLDER_REFS}/{p}/"))
+                .await
+        };
+        let mut want = part("heads").await?;
+        let mut theirs = part("remote").await?;
+        if theirs.is_empty() {
+            theirs = part("tracking").await?;
+        }
+        let names: BTreeSet<String> = want.keys().cloned().collect();
+        for (b, sha) in theirs {
+            if name_clash(&names, &b).is_none() {
+                want.entry(b).or_insert(sha);
+            }
+        }
+        let diff = Fetched::between(before, &want);
+        // Deletions first: `a` may have become `a/b`.
+        let script = |list: &[(String, String)], del: bool| -> String {
+            list.iter()
+                .map(|(b, sha)| match del {
+                    true => format!("delete {ORIGIN}{b}\n"),
+                    false => format!("update {ORIGIN}{b} {sha}\n"),
+                })
+                .collect()
+        };
+        self.update_refs(project_id, script(&diff.removed, true))
+            .await?;
+        self.update_refs(project_id, script(&diff.updated, false))
+            .await?;
+        Ok(diff)
+    }
+
+    /// `git update-ref --stdin`: all or nothing.
+    async fn update_refs(&self, project_id: ProjectId, script: String) -> anyhow::Result<()> {
+        if script.is_empty() {
+            return Ok(());
+        }
+        let mut child = self
+            .base_cmd(project_id)
+            .args(["update-ref", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped");
+        // A failed write means git exited early: its stderr says why.
+        let _ = stdin.write_all(script.as_bytes()).await;
+        drop(stdin);
+        let out = child.wait_with_output().await?;
+        anyhow::ensure!(
+            out.status.success(),
+            "git update-ref failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(())
+    }
+}
+
+/// The remote a folder's branches come from: `origin`, else the one its current branch
+/// follows, else its only one.
+async fn folder_remote(folder: &Path) -> anyhow::Result<Option<FolderRemote>> {
+    let remotes = git_in(folder, &["remote"]).await?.unwrap_or_default();
+    let remotes: Vec<&str> = remotes.lines().collect();
+    let name = if remotes.contains(&"origin") {
+        "origin".to_owned()
+    } else {
+        let head = git_in(folder, &["symbolic-ref", "-q", "--short", "HEAD"])
+            .await?
+            .unwrap_or_default();
+        let followed = git_in(folder, &["config", &format!("branch.{head}.remote")])
+            .await?
+            .filter(|r| remotes.contains(&r.as_str()));
+        match (followed, &remotes[..]) {
+            (Some(r), _) => r,
+            (None, [only]) => (*only).to_owned(),
+            _ => return Ok(None),
+        }
+    };
+    let Some(url) = git_in(folder, &["remote", "get-url", &name]).await? else {
+        return Ok(None);
+    };
+    let before_slash = url.split('/').next().unwrap_or_default();
+    let url = if url.contains("://") || before_slash.contains(':') || url.starts_with('/') {
+        url
+    } else {
+        folder.join(url).display().to_string()
+    };
+    Ok(Some(FolderRemote {
+        name,
+        url,
+        ssh_command: git_in(folder, &["config", "core.sshCommand"]).await?,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_clash() {
+        let names: BTreeSet<String> = ["a", "b/c/d", "e-f"].map(str::to_owned).into();
+        for (n, clash) in [
+            ("a/x", Some("a")),
+            ("a/x/y", Some("a")),
+            ("b", Some("b/c/d")),
+            ("b/c", Some("b/c/d")),
+            ("b/c/x", None),
+            ("e", None),
+            ("a", None),
+        ] {
+            assert_eq!(name_clash(&names, n).map(String::as_str), clash, "{n}");
+        }
+    }
+}

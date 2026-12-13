@@ -2,8 +2,9 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { errorMessage } from "../../api/client";
 import { login, loginWithToken } from "../../store/app";
-import { Button, ErrorLine, Field, Input, Segmented } from "../../components/ui";
-import { IconEye, IconEyeOff, IconKey, IconLock, TurnoutLogo } from "../../components/icons";
+import { Button, ErrorLine, Segmented } from "../../components/ui";
+import { Field, SecretInput, TextField } from "../../components/form";
+import { IconKey, IconLock, TurnoutLogo } from "../../components/icons";
 
 type Mode = "password" | "token";
 
@@ -12,7 +13,6 @@ export function Login() {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [token, setTokenValue] = useState("");
-  const [reveal, setReveal] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +33,8 @@ export function Login() {
       if (mode === "password") await login(username.trim(), password);
       else await loginWithToken(token.trim());
     } catch (err) {
-      setError(errorMessage(err));
+      const msg = errorMessage(err);
+      setError(msg !== "unauthorized" ? msg : mode === "password" ? "Wrong username or password" : "The Hub does not accept this token");
     } finally {
       setBusy(false);
     }
@@ -81,43 +82,18 @@ export function Login() {
           {mode === "password" ? (
             <>
               <Field label="Username">
-                {(id) => (
-                  <Input
-                    id={id}
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    className="h-9"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                  />
-                )}
+                <TextField autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onValue={setUsername} />
               </Field>
               <Field label="Password" hint={capsLock ? <span className="text-warn">Caps Lock is on</span> : undefined}>
-                {(id) => (
-                  <div className="relative">
-                    <Input
-                      id={id}
-                      ref={passwordRef}
-                      type={reveal ? "text" : "password"}
-                      autoComplete="current-password"
-                      className="h-9 pr-9"
-                      value={password}
-                      onKeyUp={onKey}
-                      onKeyDown={onKey}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      aria-label={reveal ? "Hide password" : "Show password"}
-                      aria-pressed={reveal}
-                      onClick={() => setReveal((r) => !r)}
-                      className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-faint transition-colors hover:text-fg"
-                    >
-                      {reveal ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-                    </button>
-                  </div>
-                )}
+                <SecretInput
+                  ref={passwordRef}
+                  what="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onKeyUp={onKey}
+                  onKeyDown={onKey}
+                  onValue={setPassword}
+                />
               </Field>
             </>
           ) : (
@@ -130,19 +106,7 @@ export function Login() {
                 </>
               }
             >
-              {(id) => (
-                <Input
-                  id={id}
-                  ref={tokenRef}
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="Paste token"
-                  className="h-9 font-mono text-xs"
-                  value={token}
-                  onChange={(e) => setTokenValue(e.target.value)}
-                />
-              )}
+              <SecretInput ref={tokenRef} what="token" placeholder="Paste token" className="font-mono text-xs" value={token} onValue={setTokenValue} />
             </Field>
           )}
 

@@ -14,18 +14,18 @@
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
-//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `gemini` -> `gemini --experimental-acp`,
+//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `gemini` -> `gemini --experimental-acp` | npx, `antigravity` -> `agy acp`,
 //! `ollama` / `llama_cpp` / `lm_studio` -> `opencode acp`.
 
 use crate::{hub_client::HubLink, local_cache::LocalCache, runner::profile::MaterializedProfile};
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client,
+    AcpAgent, AcpAgentConfig, Agent, Client, UntypedMessage,
     schema::ProtocolVersion,
     v1::{
         ConnectionTo,
         schema::{
             CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
-            PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            NewSessionResponse, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
             RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionNotification, SetSessionModeRequest, TextContent,
         },
@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use turnout_protocol::{
+    agent_setup,
     ids::{BlockId, SessionEventId},
     model::{BlockKind, BlockStatus, HarnessKind, PermissionMode, SessionEvent, SessionPayload},
     now_ms,
@@ -180,39 +181,87 @@ pub fn map_update(v: &serde_json::Value, titles: &mut HashMap<String, String>) -
     }
 }
 
-/// Convert profile `{"mcpServers": {name: {command, args, env} | {type:"http", url, headers}}}`
-/// into ACP `McpServer`s. Invalid entries are skipped (logged).
-pub fn mcp_servers_from_profile(v: &serde_json::Value) -> Vec<McpServer> {
+/// Convert profile `{"mcpServers": {name: definition}}`, in any agent's dialect
+/// (`agent_setup::canonical_mcp`), into ACP `McpServer`s. `${NAME}` is filled in by `lookup`,
+/// which agents only do for their own files. `caps` are the agent's `mcpCapabilities`: one
+/// server it can't reach would make it refuse the whole session. The second list says which
+/// servers were left out and why.
+pub fn mcp_servers_from_profile(
+    v: &serde_json::Value,
+    caps: &serde_json::Value,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<McpServer>, Vec<String>) {
+    let (mut out, mut skipped) = (Vec::new(), Vec::new());
     let Some(map) = v.get("mcpServers").and_then(|m| m.as_object()) else {
-        return Vec::new();
+        return (out, skipped);
     };
-    let kv = |o: Option<&serde_json::Value>| -> Vec<serde_json::Value> {
-        o.and_then(|e| e.as_object())
-            .map(|e| {
-                e.iter()
-                    .map(|(k, v)| serde_json::json!({"name": k, "value": v.as_str().unwrap_or_default()}))
-                    .collect()
+    let fill =
+        |v: &serde_json::Value| agent_setup::expand_vars(v.as_str().unwrap_or_default(), lookup);
+    let kv = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+        v.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| serde_json::json!({"name": k, "value": fill(v)}))
+            .collect()
+    };
+    for (name, def) in map {
+        let Some(def) = agent_setup::canonical_mcp(def) else {
+            skipped.push(format!("{name}: it has neither a command nor a URL"));
+            continue;
+        };
+        if def["disabled"] == true {
+            continue;
+        }
+        let json = if def["url"].is_string() {
+            let ty = def["type"].as_str().unwrap_or("http");
+            if caps[ty] != true {
+                skipped.push(format!("{name}: this agent can't connect to {ty} servers"));
+                continue;
+            }
+            serde_json::json!({"type": ty, "name": name, "url": fill(&def["url"]), "headers": kv(&def["headers"])})
+        } else {
+            let args: Vec<String> = def["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(fill)
+                .collect();
+            serde_json::json!({
+                "name": name,
+                "command": fill(&def["command"]),
+                "args": args,
+                "env": kv(&def["env"]),
             })
-            .unwrap_or_default()
-    };
-    map.iter()
-        .filter_map(|(name, cfg)| {
-            let json = if let Some(url) = cfg.get("url").and_then(|u| u.as_str()) {
-                let ty = cfg.get("type").and_then(|t| t.as_str()).unwrap_or("http");
-                serde_json::json!({"type": ty, "name": name, "url": url, "headers": kv(cfg.get("headers"))})
-            } else {
-                serde_json::json!({
-                    "name": name,
-                    "command": cfg.get("command").cloned().unwrap_or_default(),
-                    "args": cfg.get("args").cloned().unwrap_or_else(|| serde_json::json!([])),
-                    "env": kv(cfg.get("env")),
-                })
-            };
-            serde_json::from_value(json)
-                .map_err(|e| tracing::warn!(server = %name, error = %e, "skipping MCP server"))
-                .ok()
-        })
-        .collect()
+        };
+        match serde_json::from_value(json) {
+            Ok(s) => out.push(s),
+            // Not the error: it could quote a value.
+            Err(_) => skipped.push(format!("{name}: its definition is not valid")),
+        }
+    }
+    (out, skipped)
+}
+
+/// `session/new` fields that append `text` to the agent's system prompt, or `None` if it
+/// doesn't say it can do that.
+fn instruction_params(
+    harness: HarnessKind,
+    caps: &serde_json::Value,
+    text: &str,
+) -> Option<serde_json::Value> {
+    if harness == HarnessKind::Antigravity {
+        return (caps["_meta"]["antigravity"]["systemPrompt"]["append"] == true).then(
+            || serde_json::json!({"_meta": {"antigravity": {"systemPrompt": {"append": text}}}}),
+        );
+    }
+    if caps["sessionCapabilities"]["systemPrompt"].is_object() {
+        return Some(serde_json::json!({
+            "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": text}]}
+        }));
+    }
+    // What Claude's adapter took before there was a standard field.
+    (harness == HarnessKind::ClaudeCode)
+        .then(|| serde_json::json!({"_meta": {"systemPrompt": {"append": text}}}))
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +291,10 @@ pub fn harness_command(kind: HarnessKind) -> String {
             "npx -y @agentclientprotocol/claude-agent-acp",
         ),
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
-        HarnessKind::Gemini => "gemini --experimental-acp".into(),
+        HarnessKind::Gemini => first(
+            &["gemini --experimental-acp"],
+            "npx -y @google/gemini-cli --experimental-acp",
+        ),
         HarnessKind::Antigravity => "agy acp".into(),
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
             "opencode acp".into()
@@ -251,14 +303,27 @@ pub fn harness_command(kind: HarnessKind) -> String {
 }
 
 /// Session mode ids to request for a permission profile (first one the agent offers wins).
+///
+/// Claude: `default acceptEdits plan auto bypassPermissions`; codex: `read-only
+/// workspace-write agent agent-full-access`; gemini: `default autoEdit yolo plan`;
+/// agy: `default accept-edits auto plan`; opencode: `build plan`.
 pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'static str] {
     if plan_mode {
         return &["plan", "read-only", "readonly"];
     }
     match mode {
-        PermissionMode::Bypass => &["bypassPermissions", "full-access", "yolo"],
-        PermissionMode::Auto => &["acceptEdits", "auto", "default"],
-        PermissionMode::Ask => &[],
+        PermissionMode::Bypass => &[
+            "bypassPermissions",
+            "agent-full-access",
+            "full-access",
+            "yolo",
+            // agy has no such mode: it is started with a flag instead.
+            "auto",
+        ],
+        PermissionMode::Auto => &["acceptEdits", "accept-edits", "autoEdit", "auto", "default"],
+        // Not simply "leave it": the user's own settings, or codex by default, may let the
+        // agent decide for itself. codex asks before edits only in `read-only`.
+        PermissionMode::Ask => &["default", "read-only"],
     }
 }
 
@@ -437,7 +502,7 @@ impl AcpManager {
         let this = self.clone();
         let turn_tx = self.turn_tx.clone();
         tokio::spawn(async move {
-            let block_id = start.block_id;
+            let (block_id, harness) = (start.block_id, start.harness);
             let result =
                 run_session(start, rx, emitter.clone(), broker, busy.clone(), turn_tx).await;
             // Only forget the handle if it is still ours (not replaced by a restart).
@@ -461,6 +526,14 @@ impl AcpManager {
                         text.push_str(
                             "\n\nThe agent isn't logged in on this node. Add a login under \
                              Settings → Agents, then retry.",
+                        );
+                    }
+                    if runs_local_models(harness) && text.contains("No models are available") {
+                        text.push_str(
+                            "\n\nopencode, which runs local models, has no model configured \
+                             here. Add your local model to ~/.config/opencode/opencode.json on \
+                             this computer (for a sandbox: Settings → Agents → Files), then \
+                             retry. Turnout turns off its free cloud models, so nothing was sent.",
                         );
                     }
                     emitter
@@ -526,6 +599,7 @@ impl AcpManager {
         self: &Arc<Self>,
         block_id: BlockId,
         to: HarnessKind,
+        profile: Option<Arc<MaterializedProfile>>,
         context: String,
         fallback: Option<AcpStart>,
     ) -> anyhow::Result<()> {
@@ -543,6 +617,7 @@ impl AcpManager {
             .await;
         let mut next = prev;
         next.harness = to;
+        next.profile = profile;
         next.command = None;
         next.initial_prompt = None;
         next.handoff_context = Some(context);
@@ -552,6 +627,13 @@ impl AcpManager {
 
 /// Build the agent process: `sh -c 'unset …; cd "$0" && exec "$@"' <cwd> <cmd...>` so the CLI
 /// starts in the workspace (ACP's `AcpAgentConfig` has no cwd) and without our own secrets.
+fn runs_local_models(kind: HarnessKind) -> bool {
+    matches!(
+        kind,
+        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio
+    )
+}
+
 fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
     let cmdline = start
         .command
@@ -577,12 +659,34 @@ fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         .arg(parsed.command().display().to_string())
         .args(parsed.arguments().iter().cloned())
         .envs(parsed.environment().clone());
+    if start.harness == HarnessKind::Gemini {
+        // Else it silently ignores the project's GEMINI.md and every MCP server in a folder
+        // nobody has "trusted" in its terminal UI.
+        cfg = cfg.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
+    }
+    if runs_local_models(start.harness) {
+        // Without a configured model opencode falls back to a free *cloud* one, so a chat the
+        // user believes to be local would send the code away.
+        cfg = cfg.env("OPENCODE_DISABLE_FREE_MODELS", "1");
+    }
+    if start.harness == HarnessKind::Antigravity && start.command.is_none() {
+        // `agy` finds its files through `$HOME` only.
+        if let Some(dir) = start.profile.as_ref().and_then(|p| p.dir.as_ref()) {
+            cfg = cfg.arg(format!("--gemini_dir={}", dir.join(".gemini").display()));
+        }
+        if start.permission_mode == PermissionMode::Bypass && !start.plan_mode {
+            cfg = cfg.arg("--dangerously-skip-permissions");
+        }
+    }
     cfg = cfg.envs(start.env.iter().cloned());
     if let Some(p) = &start.profile {
         cfg = cfg.envs(p.env.iter().cloned());
     }
     Ok(AcpAgent::new(cfg))
 }
+
+/// ACP's error code for "log in first".
+const AUTH_REQUIRED: i32 = -32000;
 
 #[derive(Default)]
 struct TurnState {
@@ -616,12 +720,6 @@ async fn run_session(
     let n_emitter = emitter.clone();
     let p_emitter = emitter.clone();
     let p_state = state.clone();
-
-    let mcp = start
-        .profile
-        .as_ref()
-        .map(|p| mcp_servers_from_profile(&p.mcp_servers))
-        .unwrap_or_default();
 
     Client
         .v1()
@@ -696,13 +794,72 @@ async fn run_session(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
-            cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+            // As plain JSON: these types don't have every capability agents announce.
+            let init = cx
+                .send_request(UntypedMessage::new(
+                    "initialize",
+                    InitializeRequest::new(ProtocolVersion::V1),
+                )?)
                 .block_task()
                 .await?;
-            let session = cx
-                .send_request(NewSessionRequest::new(start.cwd.clone()).mcp_servers(mcp))
+            let caps = &init["agentCapabilities"];
+            let profile = start.profile.as_deref();
+            let private = crate::child_env::private_names();
+            let lookup = |name: &str| {
+                let own = profile.and_then(|p| p.env.iter().find(|(k, _)| k == name));
+                own.map(|(_, v)| v.clone()).or_else(|| {
+                    (!private.iter().any(|p| p == name))
+                        .then(|| std::env::var(name).ok())
+                        .flatten()
+                })
+            };
+            let no_servers = serde_json::Value::Null;
+            let (mcp, skipped) = mcp_servers_from_profile(
+                profile.map_or(&no_servers, |p| &p.mcp_servers),
+                &caps["mcpCapabilities"],
+                &lookup,
+            );
+            if !skipped.is_empty() {
+                emitter
+                    .note("mcp", "Some MCP servers were left out", false, skipped.join("\n"))
+                    .await;
+            }
+            let mut params =
+                serde_json::to_value(NewSessionRequest::new(start.cwd.clone()).mcp_servers(mcp))
+                    .unwrap_or_default();
+            let instructions = profile.and_then(|p| p.session_instructions.as_deref());
+            // For agents that take none with the session: at the top of the first prompt.
+            let mut preamble = None;
+            if let Some(text) = instructions {
+                match instruction_params(harness, caps, text) {
+                    Some(serde_json::Value::Object(extra)) => {
+                        if let Some(p) = params.as_object_mut() {
+                            p.extend(extra);
+                        }
+                    }
+                    _ => preamble = Some(format!("## Instructions from the user\n\n{text}\n\n")),
+                }
+            }
+            let new_session = || UntypedMessage::new("session/new", params.clone());
+            let mut session = cx.send_request(new_session()?).block_task().await;
+            // `agy` ignores a key until asked to use it. Only then, so a Google login wins.
+            if let Err(e) = &session
+                && harness == HarnessKind::Antigravity
+                && i32::from(e.code) == AUTH_REQUIRED
+                && let Some(method) = [("GEMINI_API_KEY", "gemini-api-key"), ("AGY_ADC_AUTH", "agent-platform")]
+                    .into_iter()
+                    .find_map(|(var, method)| lookup(var).filter(|v| !v.is_empty()).map(|_| method))
+            {
+                cx.send_request(UntypedMessage::new(
+                    "authenticate",
+                    serde_json::json!({ "methodId": method }),
+                )?)
                 .block_task()
                 .await?;
+                session = cx.send_request(new_session()?).block_task().await;
+            }
+            let session: NewSessionResponse = serde_json::from_value(session?)
+                .map_err(agent_client_protocol::Error::into_internal_error)?;
             let sid = session.session_id.clone();
             if let Some(modes) = &session.modes {
                 let wanted = preferred_modes(start.permission_mode, start.plan_mode);
@@ -732,7 +889,7 @@ async fn run_session(
                 queue.push_back(p);
             }
             loop {
-                let text = match queue.pop_front() {
+                let mut text = match queue.pop_front() {
                     Some(t) => t,
                     None => {
                         if cmd_rx.is_empty() {
@@ -745,6 +902,9 @@ async fn run_session(
                         }
                     }
                 };
+                if let Some(p) = preamble.take() {
+                    text.insert_str(0, &p);
+                }
                 busy.store(true, Ordering::SeqCst);
                 // The Hub records every user prompt itself (create / `POST .../prompt`);
                 // re-emitting it here would duplicate it in the timeline.
@@ -866,17 +1026,27 @@ mod tests {
     fn mcp_profile_conversion() {
         let v = json!({"mcpServers": {
             "fs": {"command": "mcp-fs", "args": ["/tmp"], "env": {"A": "1"}},
-            "web": {"type": "http", "url": "http://localhost:1234/mcp"}
+            "web": {"type": "http", "url": "http://localhost:1234/mcp", "headers": {"A": "Bearer ${T}"}},
+            "old": {"type": "sse", "url": "http://localhost:1234/sse"},
+            "off": {"command": "x", "enabled": false},
+            "bad": {"note": "?"}
         }});
-        let servers = mcp_servers_from_profile(&v);
+        let get = |n: &str| (n == "T").then(|| "t0k".to_owned());
+        let caps = json!({"http": true});
+        let (servers, mut skipped) = mcp_servers_from_profile(&v, &caps, &get);
+        skipped.sort();
         assert_eq!(servers.len(), 2);
+        assert!(skipped.len() == 2 && skipped[0].starts_with("bad") && skipped[1].contains("sse"));
         let j = serde_json::to_value(&servers).unwrap();
         let s = j.to_string();
         assert!(
-            s.contains("mcp-fs") && s.contains("http://localhost:1234/mcp"),
+            s.contains("mcp-fs")
+                && s.contains("Bearer t0k")
+                && s.contains("http://localhost:1234/mcp"),
             "{s}"
         );
-        assert!(mcp_servers_from_profile(&serde_json::Value::Null).is_empty());
+        let none = mcp_servers_from_profile(&serde_json::Value::Null, &caps, &get);
+        assert!(none.0.is_empty() && none.1.is_empty());
     }
 
     #[test]
@@ -886,7 +1056,46 @@ mod tests {
             "bypassPermissions"
         );
         assert_eq!(preferred_modes(PermissionMode::Auto, true)[0], "plan");
-        assert!(preferred_modes(PermissionMode::Ask, false).is_empty());
+        // What each agent offers -> what Ask / Auto / Bypass / plan pick.
+        let pick = |offered: &[&str], mode, plan| {
+            preferred_modes(mode, plan)
+                .iter()
+                .find(|w| offered.contains(w))
+                .copied()
+        };
+        for (offered, want) in [
+            (
+                &[
+                    "default",
+                    "acceptEdits",
+                    "plan",
+                    "auto",
+                    "bypassPermissions",
+                ][..],
+                ["default", "acceptEdits", "bypassPermissions", "plan"],
+            ),
+            (
+                &["read-only", "workspace-write", "agent", "agent-full-access"],
+                ["read-only", "", "agent-full-access", "read-only"],
+            ),
+            (
+                &["default", "autoEdit", "yolo", "plan"],
+                ["default", "autoEdit", "yolo", "plan"],
+            ),
+            (
+                &["default", "accept-edits", "auto", "plan"],
+                ["default", "accept-edits", "auto", "plan"],
+            ),
+        ] {
+            let got = [
+                (PermissionMode::Ask, false),
+                (PermissionMode::Auto, false),
+                (PermissionMode::Bypass, false),
+                (PermissionMode::Auto, true),
+            ]
+            .map(|(m, plan)| pick(offered, m, plan).unwrap_or(""));
+            assert_eq!(got, want);
+        }
         let req: RequestPermissionRequest = serde_json::from_value(json!({
             "sessionId": "s",
             "toolCall": {"toolCallId": "t1"},
@@ -922,9 +1131,6 @@ mod tests {
         // SAFETY: test-only env mutation of a variable no other test reads.
         unsafe { std::env::set_var("TURNOUT_HARNESS_CMD_LM_STUDIO", "my-agent --acp") };
         assert_eq!(harness_command(HarnessKind::LmStudio), "my-agent --acp");
-        assert_eq!(
-            harness_command(HarnessKind::Gemini),
-            "gemini --experimental-acp"
-        );
+        assert!(harness_command(HarnessKind::Gemini).ends_with(" --experimental-acp"));
     }
 }

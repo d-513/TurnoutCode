@@ -3,12 +3,13 @@ import { useSyncExternalStore } from "react";
 
 export type Route =
   | { name: "projects" }
-  | { name: "project"; projectId: string }
-  | { name: "new-chat"; projectId: string }
+  | { name: "project"; projectId: string; branch?: string }
+  | { name: "new-chat"; projectId: string; branch?: string }
   | ({ name: "code"; projectId: string } & CodeLocation)
   | { name: "block"; blockId: string; tab: BlockTab }
   | { name: "nodes" }
-  | { name: "settings"; tab?: SettingsTab };
+  /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. */
+  | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean };
 
 /** Code browser position, kept in the URL so it can be linked and Back works. */
 export type CodeLocation = {
@@ -41,7 +42,10 @@ function codeQuery({ branch, view, version, commit, path }: CodeLocation): strin
 export function parseRoute(full: string): Route {
   const [hash, search = ""] = full.split("?", 2);
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
-  if (parts[0] === "projects" && parts[1] && parts[2] === "new") return { name: "new-chat", projectId: parts[1] };
+  if (parts[0] === "projects" && parts[1] && parts[2] === "new") {
+    const branch = new URLSearchParams(search).get("branch");
+    return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}) };
+  }
   if (parts[0] === "projects" && parts[1] && parts[2] === "code") {
     const q = new URLSearchParams(search);
     const view = q.get("view");
@@ -55,7 +59,10 @@ export function parseRoute(full: string): Route {
       path: q.get("path") ?? undefined,
     };
   }
-  if (parts[0] === "projects" && parts[1]) return { name: "project", projectId: parts[1] };
+  if (parts[0] === "projects" && parts[1]) {
+    const branch = new URLSearchParams(search).get("branch");
+    return { name: "project", projectId: parts[1], ...(branch ? { branch } : {}) };
+  }
   if (parts[0] === "blocks" && parts[1]) {
     const tab = TABS.includes(parts[2] as BlockTab) ? (parts[2] as BlockTab) : "session";
     return { name: "block", blockId: parts[1], tab };
@@ -63,6 +70,7 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "nodes") return { name: "nodes" };
   if (parts[0] === "settings") {
     const tab = SETTINGS_TABS.find((t) => t === parts[1]);
+    if (tab === "agents" && parts[2]) return { name: "settings", tab, agent: parts[2], ...(parts[3] === "compare" && { compare: true }) };
     return tab ? { name: "settings", tab } : { name: "settings" };
   }
   return { name: "projects" };
@@ -74,9 +82,9 @@ export function href(r: Route): string {
     case "projects":
       return "#/projects";
     case "project":
-      return `#/projects/${e(r.projectId)}`;
+      return `#/projects/${e(r.projectId)}${r.branch ? `?branch=${e(r.branch)}` : ""}`;
     case "new-chat":
-      return `#/projects/${e(r.projectId)}/new`;
+      return `#/projects/${e(r.projectId)}/new${r.branch ? `?branch=${e(r.branch)}` : ""}`;
     case "code":
       return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
     case "block":
@@ -84,6 +92,7 @@ export function href(r: Route): string {
     case "nodes":
       return "#/nodes";
     case "settings":
+      if (r.tab === "agents" && r.agent) return `#/settings/agents/${e(r.agent)}${r.compare ? "/compare" : ""}`;
       return r.tab ? `#/settings/${r.tab}` : "#/settings";
   }
 }

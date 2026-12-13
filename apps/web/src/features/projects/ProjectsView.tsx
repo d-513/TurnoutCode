@@ -7,7 +7,8 @@ import { deleteProject, loadGraph, loadProjects, notify, renameProject, useApp }
 import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch, relativeTime } from "../../lib/format";
 import { PageHeader } from "../../components/Layout";
-import { Button, cx, Dot, EmptyState, ErrorLine, Field, IconButton, Input, Menu, Modal, Monogram, Skeleton } from "../../components/ui";
+import { Button, cx, Dot, EmptyState, ErrorLine, IconButton, Menu, Modal, Monogram, Skeleton } from "../../components/ui";
+import { Field, TextField } from "../../components/form";
 import { BehindBadge, CiDot, PrBadge, QuarantineBadge, StatusDot } from "../../components/status";
 import { IconBranch, IconCheck, IconChevron, IconPlus, IconPR, IconProjects, IconRefresh, IconTool, IconTrash } from "../../components/icons";
 import { CreateProjectModal } from "./CreateProjectModal";
@@ -232,7 +233,7 @@ function RenameModal({ project, onClose }: { project: Project; onClose: () => vo
     >
       <form id="rename-project" onSubmit={submit} className="pt-1">
         <Field label="Project name" error={error} className="mb-0">
-          {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus spellCheck={false} />}
+          <TextField value={name} onValue={setName} onFocus={(e) => e.target.select()} autoComplete="off" spellCheck={false} />
         </Field>
       </form>
     </Modal>

@@ -483,15 +483,19 @@ pub mod bootstrap {
 set -e
 export DEBIAN_FRONTEND=noninteractive HOME=/root
 has() { command -v "$1" >/dev/null 2>&1; }
-has git && { has claude-agent-acp || has claude-code-acp; } && exit 0
+has_claude() { has claude-agent-acp || has claude-code-acp; }
+if has git && has_claude; then
+  # Pre-baked template: what follows is a bonus, so don't wait for a network it may not have.
+  getent hosts antigravity.google >/dev/null 2>&1 || exit 0
+fi
 for i in $(seq 60); do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
-if ! has git || ! has curl || ! has rg; then
+if ! has git || ! has curl || { ! has rg && ! has_claude; }; then
   has apt-get || { echo "no apt-get here: use a Debian/Ubuntu image, or bake in git and an agent" >&2; exit 1; }
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends git ca-certificates curl ripgrep procps >/dev/null
 fi
 major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-if [ "$major" -lt 22 ]; then
+if [ "$major" -lt 22 ] && ! has_claude; then
   case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) echo "no Node build for $(uname -m)" >&2; exit 1 ;; esac
   base=https://nodejs.org/dist/latest-v24.x
   tmp=$(mktemp -d); cd "$tmp"
@@ -502,7 +506,16 @@ if [ "$major" -lt 22 ]; then
   tar -xzf "$file" -C /usr/local --strip-components=1 --no-same-owner
   cd /; rm -rf "$tmp"
 fi
-npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
+has_claude || npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
+# Antigravity: the official installer, which checks the download's SHA-512. Chats with the
+# other agents work without it.
+if ! has agy && has bash; then
+  tmp=$(mktemp -d)
+  { curl -fsSL --retry 3 --max-time 60 -o "$tmp/install.sh" https://antigravity.google/cli/install.sh &&
+    timeout 300 bash "$tmp/install.sh" --dir /usr/local/bin >/dev/null 2>&1; } ||
+    echo "Antigravity could not be installed" >&2
+  rm -rf "$tmp"
+fi
 "#;
 
     /// `TURNOUT_GUEST_DAEMON`, this very process if it is `turnoutd`, a `turnoutd` next to

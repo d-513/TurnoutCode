@@ -8,6 +8,7 @@ import { setPageBackdrop } from "../../lib/tauri";
 import { isLocalHub, previewUrl } from "../../lib/preview";
 import { href } from "../../lib/router";
 import { Button, Dot, EmptyState, IconButton, Segmented, Tooltip } from "../../components/ui";
+import { TextField } from "../../components/form";
 import { IconExternal, IconGlobe, IconMonitor, IconRefresh } from "../../components/icons";
 
 export type PreviewMode = "web" | "desktop";
@@ -31,7 +32,11 @@ export function PreviewPane({
 }) {
   const [domain, setDomain] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-  const url = project ? previewUrl(block, project, domain) : null;
+  const base = project ? previewUrl(block, project, domain) : null;
+  // The page to show. What the app navigates to by itself is invisible from here (other origin).
+  const [path, setPath] = useState("");
+  const [typed, setTyped] = useState("");
+  const url = base && base + path;
 
   useEffect(() => {
     if (!isLocalHub()) api.getHubSettings().then((h) => setDomain(h.preview_domain), () => {});
@@ -52,7 +57,7 @@ export function PreviewPane({
     <div className="flex h-full min-h-0 flex-1 flex-col bg-bg p-2 md:p-3">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-card">
         {/* Browser chrome */}
-        <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-line px-2">
+        <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-line px-2 max-sm:flex-wrap max-sm:py-1.5">
           <Segmented<PreviewMode>
             label="Preview source"
             value={mode}
@@ -67,12 +72,35 @@ export function PreviewPane({
               <IconButton label="Reload preview" size="xs" disabled={!url || !live} onClick={() => setNonce((n) => n + 1)}>
                 <IconRefresh size={13} />
               </IconButton>
-              <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-black/25 px-2.5 ring-1 ring-inset ring-line">
-                <Dot tone={live ? "ok" : "muted"} className="size-1.5" label={live ? "Preview live" : "No preview running"} />
-                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted" title={url ?? undefined}>
-                  {url ? <UrlText url={url} /> : "Resolving preview address…"}
-                </span>
-              </div>
+              <form
+                className="min-w-0 flex-1 max-sm:order-last max-sm:basis-full"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!base) return;
+                  // Accept a pasted full address of this preview too.
+                  const next = (typed.startsWith(base) ? typed.slice(base.length) : typed).trim().replace(/^\/+/, "");
+                  setTyped(next);
+                  if (next === path) setNonce((n) => n + 1);
+                  else setPath(next);
+                }}
+              >
+                <TextField
+                  mono
+                  inputMode="url"
+                  enterKeyHint="go"
+                  aria-label="Page path"
+                  className="text-2xs"
+                  title={url ?? undefined}
+                  readOnly={!base}
+                  icon={<Dot tone={live ? "ok" : "muted"} className="size-1.5" label={live ? "Preview live" : "No preview running"} />}
+                  prefix={base ? <UrlText url={base} /> : "Resolving preview address…"}
+                  value={typed}
+                  onValue={setTyped}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setTyped(path);
+                  }}
+                />
+              </form>
               {url ? (
                 <Tooltip content="Open in new tab">
                   <a

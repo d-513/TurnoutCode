@@ -70,9 +70,9 @@ function Authed() {
       {route.name === "projects" ? (
         <ProjectsView />
       ) : route.name === "project" ? (
-        <ProjectView key={route.projectId} projectId={route.projectId} />
+        <ProjectView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "new-chat" ? (
-        <NewChatView key={route.projectId} projectId={route.projectId} />
+        <NewChatView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "code" ? (
         <CodeView key={route.projectId} projectId={route.projectId} loc={route} />
       ) : route.name === "block" ? (

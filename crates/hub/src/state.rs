@@ -6,7 +6,7 @@
 //! * W2 (`scheduler`) implements [`DaemonHandler`] and drives nodes through
 //!   [`crate::transport::NodeRegistry`].
 
-use crate::{config::HubConfig, git::RepoStore, transport::NodeRegistry};
+use crate::{branches::Branches, config::HubConfig, git::RepoStore, transport::NodeRegistry};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -29,6 +29,8 @@ pub struct AppState {
     pub repos: RepoStore,
     /// Authoritative BLAKE3 CAS vault (`<data_dir>/vault`).
     pub vault: BlobStore,
+    /// Branch bookkeeping that needn't survive a restart.
+    pub branches: Branches,
 }
 
 impl AppState {

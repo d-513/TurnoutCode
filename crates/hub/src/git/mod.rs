@@ -8,27 +8,35 @@
 //!   `origin` is only ever *pushed* on explicit user action ([`RepoStore::push_origin`]).
 //!
 //! `behind/ahead` badges compare `refs/heads/<b>` with `refs/remotes/origin/<b>`.
-//! [`RepoStore::sync_heads_from_origin`] fast-forwards (or creates) heads that are strictly
-//! behind origin and not leased by a node; diverged heads are never touched.
+//! [`RepoStore::sync_heads_from_origin`] fast-forwards heads that are strictly behind origin
+//! and not leased by a node; diverged heads are never touched. Branches only origin has get
+//! their head when something starts on them ([`RepoStore::ensure_local`]).
+//! What `origin` means for a project imported from a local folder: see [`refs`].
 //!
 //! GitHub credentials (if any, [`RepoStore::set_github_token`]) are passed to `git` through
 //! `GIT_CONFIG_*` env vars (never argv, never logged).
 
 pub mod browse;
+pub mod refs;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 use tokio::process::Command;
 use turnout_protocol::{api::FileChange, ids::ProjectId, rpc::GitService};
+
+/// `(commit, other commit)` -> `(behind, ahead)`.
+type Counts = HashMap<(String, String), (i64, i64)>;
 
 #[derive(Clone)]
 pub struct RepoStore {
     root: PathBuf,
     github_token: Arc<RwLock<Option<String>>>,
+    /// See [`RepoStore::behind_ahead_all`].
+    counts: Arc<Mutex<Counts>>,
 }
 
 impl std::fmt::Debug for RepoStore {
@@ -79,6 +87,7 @@ impl RepoStore {
         Self {
             root,
             github_token: Arc::new(RwLock::new(None)),
+            counts: Default::default(),
         }
     }
 
@@ -103,6 +112,11 @@ impl RepoStore {
     }
 
     fn base_cmd(&self, project_id: ProjectId) -> Command {
+        self.cmd_with(project_id, &[])
+    }
+
+    /// Git in the project's bare repo, with extra `config` (passed through the environment).
+    fn cmd_with(&self, project_id: ProjectId, config: &[(&str, &str)]) -> Command {
         let mut cmd = Command::new("git");
         cmd.arg("--git-dir")
             .arg(self.bare_path(project_id))
@@ -110,14 +124,22 @@ impl RepoStore {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        if let Some(token) = self.github_token.read().expect("token lock").as_deref() {
+        let token = self.github_token.read().expect("token lock").clone();
+        let auth = token.map(|token| {
             let basic = base64_encode(format!("x-access-token:{token}").as_bytes());
-            cmd.env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraheader")
-                .env(
-                    "GIT_CONFIG_VALUE_0",
-                    format!("AUTHORIZATION: basic {basic}"),
-                );
+            format!("AUTHORIZATION: basic {basic}")
+        });
+        let auth = auth
+            .as_deref()
+            .map(|a| ("http.https://github.com/.extraheader", a));
+        let mut n = 0;
+        for (k, v) in config.iter().copied().chain(auth) {
+            cmd.env(format!("GIT_CONFIG_KEY_{n}"), k)
+                .env(format!("GIT_CONFIG_VALUE_{n}"), v);
+            n += 1;
+        }
+        if n > 0 {
+            cmd.env("GIT_CONFIG_COUNT", n.to_string());
         }
         cmd
     }
@@ -153,7 +175,7 @@ impl RepoStore {
     /// `url` may be a remote URL or an existing local repo (`/abs/path`, `file:///abs/path`,
     /// see [`local_repo_path`]); local repos are validated first.
     /// Idempotent: an existing repo only gets its `origin` URL updated. After the initial
-    /// fetch, missing heads are created from origin and `HEAD` points at origin's default.
+    /// fetch, `HEAD` points at origin's default branch, the only one that gets a head here.
     pub async fn init_bare(
         &self,
         project_id: ProjectId,
@@ -203,6 +225,7 @@ impl RepoStore {
             self.fetch_origin(project_id).await?;
             if let Some(default) = self.origin_default_branch(project_id).await? {
                 self.set_head(project_id, &default).await?;
+                self.ensure_local(project_id, &default).await?;
             }
             self.sync_heads_from_origin(project_id, &HashSet::new())
                 .await?;
@@ -221,7 +244,8 @@ impl RepoStore {
         project_id: ProjectId,
         default_branch: &str,
     ) -> anyhow::Result<Option<String>> {
-        check_branch(default_branch)?;
+        // Only origin has it so far: that is the commit to start from.
+        self.ensure_local(project_id, default_branch).await?;
         let heads = self.list_refs(project_id, "refs/heads/").await?;
         if !heads.is_empty() {
             if heads.contains_key(default_branch)
@@ -230,6 +254,13 @@ impl RepoStore {
                 self.set_head(project_id, default_branch).await?;
             }
             return Ok(None);
+        }
+        if !self
+            .list_refs(project_id, "refs/remotes/origin/")
+            .await?
+            .is_empty()
+        {
+            return Ok(None); // there is history, just not on that branch
         }
         let empty_tree = self.git(project_id, &["mktree"]).await?;
         let sha = self
@@ -263,8 +294,14 @@ impl RepoStore {
         project_id: ProjectId,
     ) -> anyhow::Result<Option<String>> {
         let out = self
-            .git_opt(project_id, &["ls-remote", "--symref", "origin", "HEAD"])
-            .await?;
+            .net(
+                project_id,
+                &[],
+                None,
+                &["ls-remote", "--symref", "origin", "HEAD"],
+            )
+            .await
+            .ok();
         Ok(out.and_then(|o| {
             o.lines().find_map(|l| {
                 l.strip_prefix("ref: refs/heads/")
@@ -302,32 +339,6 @@ impl RepoStore {
         project_id: ProjectId,
     ) -> anyhow::Result<BTreeMap<String, String>> {
         self.list_refs(project_id, "refs/heads/").await
-    }
-
-    /// `git fetch origin --prune`; returns updated `(branch, new_head)` pairs (new or moved
-    /// `origin/<branch>` refs, sorted by branch).
-    pub async fn fetch_origin(
-        &self,
-        project_id: ProjectId,
-    ) -> anyhow::Result<Vec<(String, String)>> {
-        let before = self.list_refs(project_id, "refs/remotes/origin/").await?;
-        self.git(
-            project_id,
-            &[
-                "fetch",
-                "--prune",
-                "--quiet",
-                "--no-tags",
-                "origin",
-                "+refs/heads/*:refs/remotes/origin/*",
-            ],
-        )
-        .await?;
-        let after = self.list_refs(project_id, "refs/remotes/origin/").await?;
-        Ok(after
-            .into_iter()
-            .filter(|(b, sha)| before.get(b) != Some(sha))
-            .collect())
     }
 
     /// Fetch GitHub `refs/pull/<n>/head` into `refs/heads/<local_branch>` (PR checkout).
@@ -446,16 +457,21 @@ impl RepoStore {
         Ok(FastForward::FastForwarded { from, to })
     }
 
-    /// Apply [`Self::fast_forward_branch`] to every `origin/*` branch except `skip`
-    /// (leased branches: the holder's worktree must see a "behind origin" badge instead).
+    /// Apply [`Self::fast_forward_branch`] to every head that differs from origin's, except
+    /// `skip` (leased branches: the holder's worktree must see a "behind origin" badge
+    /// instead).
     pub async fn sync_heads_from_origin(
         &self,
         project_id: ProjectId,
         skip: &HashSet<String>,
     ) -> anyhow::Result<Vec<(String, FastForward)>> {
         let origin = self.list_refs(project_id, "refs/remotes/origin/").await?;
-        let mut out = Vec::with_capacity(origin.len());
-        for branch in origin.into_keys() {
+        let heads = self.list_refs(project_id, "refs/heads/").await?;
+        let mut out = Vec::new();
+        for (branch, sha) in heads {
+            if origin.get(&branch).is_none_or(|o| *o == sha) {
+                continue;
+            }
             let r = if skip.contains(&branch) {
                 FastForward::Skipped
             } else {
@@ -498,14 +514,44 @@ impl RepoStore {
         Ok(())
     }
 
-    pub async fn delete_branch(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
+    /// Delete `branch` if it is still at `commit`.
+    pub async fn delete_branch(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        commit: &str,
+    ) -> anyhow::Result<()> {
         check_branch(branch)?;
+        let r = format!("refs/heads/{branch}");
+        self.git(project_id, &["update-ref", "-d", &r, commit])
+            .await
+            .map(drop)
+    }
+
+    /// Move `branch` from `from` (what it must still be at) to `to`.
+    pub async fn advance_branch(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        from: &str,
+        to: &str,
+    ) -> anyhow::Result<()> {
+        check_branch(branch)?;
+        let r = format!("refs/heads/{branch}");
+        // The message matters: see `last_pushed`.
         self.git(
             project_id,
-            &["update-ref", "-d", &format!("refs/heads/{branch}")],
+            &["update-ref", "-m", "push: node", &r, to, from],
         )
-        .await?;
-        Ok(())
+        .await
+        .map(drop)
+    }
+
+    /// Delete any ref (full name).
+    pub async fn delete_ref(&self, project_id: ProjectId, name: &str) -> anyhow::Result<()> {
+        self.git(project_id, &["update-ref", "-d", name])
+            .await
+            .map(drop)
     }
 
     /// Offline reconciliation after Force Unlock (blueprint §6): park `commit` on
@@ -576,16 +622,15 @@ impl RepoStore {
         }
     }
 
-    /// Merge `head` into `base` (both local branches): fast-forward when possible, else a
-    /// merge commit. On conflicts nothing changes.
+    /// Merge `theirs` (a full ref or commit) into the branch `base`: fast-forward when
+    /// possible, else a merge commit. On conflicts nothing changes.
     pub async fn merge(
         &self,
         project_id: ProjectId,
-        head: &str,
+        theirs: &str,
         base: &str,
         message: &str,
     ) -> anyhow::Result<Merged> {
-        check_branch(head)?;
         check_branch(base)?;
         let base_ref = format!("refs/heads/{base}");
         let tip = async |r: &str| {
@@ -594,7 +639,7 @@ impl RepoStore {
                 .ok_or_else(|| anyhow::anyhow!("{r} does not exist"))
         };
         let ours = tip(&base_ref).await?;
-        let theirs = tip(&format!("refs/heads/{head}")).await?;
+        let theirs = tip(theirs).await?;
         if self.is_ancestor(project_id, &theirs, &ours).await? {
             return Ok(Merged::UpToDate);
         }
@@ -684,6 +729,12 @@ impl RepoStore {
     pub async fn push_origin(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
         check_branch(branch)?;
         let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        anyhow::ensure!(
+            self.rev_parse(project_id, &format!("refs/heads/{branch}"))
+                .await?
+                .is_some(),
+            "{branch} has nothing to push: the Hub has no commits of its own on it"
+        );
         let origin = self
             .git_opt(project_id, &["remote", "get-url", "origin"])
             .await?
@@ -695,7 +746,17 @@ impl RepoStore {
             args.push("--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack");
         }
         args.extend(["origin", &spec]);
-        self.git(project_id, &args).await?;
+        if let Err(e) = self.net(project_id, &[], None, &args).await {
+            let text = e.to_string();
+            // "fetch first": never seen that commit. "non-fast-forward": seen, not merged.
+            if text.contains("(fetch first)") || text.contains("(non-fast-forward)") {
+                anyhow::bail!(
+                    "origin has newer commits on {branch}. Pull them into the branch first, \
+                     then push again."
+                );
+            }
+            return Err(e);
+        }
         // Keep the mirror's view of origin in sync without a full fetch.
         if let Some(sha) = self
             .rev_parse(project_id, &format!("refs/heads/{branch}"))
@@ -781,6 +842,8 @@ impl RepoStore {
     ) -> Command {
         let mut cmd = Command::new("git");
         let sub = service.as_str().trim_start_matches("git-");
+        cmd.arg("-c")
+            .arg(format!("transfer.hideRefs={}", refs::FOLDER_REFS));
         cmd.arg(sub).arg("--stateless-rpc");
         if advertise_refs {
             cmd.arg("--advertise-refs");
@@ -1195,28 +1258,31 @@ mod tests {
         sh(&work, &["push", "-q", "origin", "feat/x"]).await;
         let updated = store.fetch_origin(pid).await.unwrap();
         assert_eq!(
-            updated,
+            updated.updated,
             vec![
                 ("feat/x".to_string(), fx.clone()),
                 ("main".to_string(), c2.clone())
             ]
         );
-        assert_eq!(store.fetch_origin(pid).await.unwrap(), vec![]);
+        assert!(store.fetch_origin(pid).await.unwrap().is_empty());
+        // Only origin has it: no head of our own yet.
+        assert_eq!(store.list_branches(pid).await.unwrap().len(), 1);
+        assert_eq!(store.behind_ahead(pid, "feat/x").await.unwrap(), (0, 0));
         assert_eq!(store.behind_ahead(pid, "main").await.unwrap(), (1, 0));
-        let skip: HashSet<String> = ["feat/x".to_string()].into();
+        let skip = HashSet::from(["main".to_string()]);
+        let res = store.sync_heads_from_origin(pid, &skip).await.unwrap();
+        assert_eq!(res, vec![("main".to_string(), FastForward::Skipped)]);
+        let skip = HashSet::new();
         let res = store.sync_heads_from_origin(pid, &skip).await.unwrap();
         assert_eq!(
             res,
-            vec![
-                ("feat/x".to_string(), FastForward::Skipped),
-                (
-                    "main".to_string(),
-                    FastForward::FastForwarded {
-                        from: c1.clone(),
-                        to: c2.clone()
-                    }
-                ),
-            ]
+            vec![(
+                "main".to_string(),
+                FastForward::FastForwarded {
+                    from: c1.clone(),
+                    to: c2.clone()
+                }
+            ),]
         );
         assert_eq!(
             store.fast_forward_branch(pid, "feat/x").await.unwrap(),
@@ -1287,7 +1353,7 @@ mod tests {
             Some(local.clone())
         );
         assert!(store.create_branch(pid, &q1, &c2, false).await.is_err());
-        store.delete_branch(pid, &q2).await.unwrap();
+        store.delete_branch(pid, &q2, &c2).await.unwrap();
         assert_eq!(store.rev_parse(pid, &q2).await.unwrap(), None);
 
         // Push a new hub-only branch to origin; it then has an upstream at the same commit.
@@ -1301,7 +1367,8 @@ mod tests {
         let upstream_sha = sh(&origin, &["rev-parse", "refs/heads/feat/new"]).await;
         assert_eq!(upstream_sha, local);
         // Non-fast-forward push to origin is refused.
-        assert!(store.push_origin(pid, "main").await.is_err());
+        let e = store.push_origin(pid, "main").await.unwrap_err();
+        assert!(e.to_string().contains("Pull them"), "{e}");
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@
 //! timestamps as Unix ms.
 
 pub mod blocks;
+pub mod branches;
 pub mod events;
 pub mod harness;
 pub mod join_tokens;

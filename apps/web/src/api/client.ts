@@ -4,6 +4,9 @@
 import type {
   AgentAccess,
   AgentConfigItem,
+  AgentEntryContent,
+  AgentEntryKind,
+  AgentSyncReport,
   ApiError,
   Block,
   BlockAction,
@@ -11,6 +14,7 @@ import type {
   BlockId,
   BranchCompare,
   BranchGraph,
+  BranchLane,
   BranchLease,
   CodeDiff,
   CodeFile,
@@ -18,6 +22,7 @@ import type {
   CodeVersion,
   CommitInfo,
   CreateBlockRequest,
+  CreateBranchRequest,
   CreateJoinTokenRequest,
   CreateProjectRequest,
   ForceUnlockRequest,
@@ -41,6 +46,7 @@ import type {
   ProjectSyncResponse,
   ProviderDiagnostic,
   ProvisionRequest,
+  PullBranchRequest,
   PushBranchResponse,
   SessionEvent,
   UpdateAgentAccessRequest,
@@ -140,6 +146,9 @@ export const api = {
     request<BranchCompare>("GET", `/projects/${enc(id)}/branches/compare${query({ head, base })}`),
   mergeBranches: (id: ProjectId, req: MergeBranchesRequest) =>
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/merge`, req),
+  createBranch: (id: ProjectId, req: CreateBranchRequest) => request<BranchLane>("POST", `/projects/${enc(id)}/branches`, req),
+  pullBranch: (id: ProjectId, req: PullBranchRequest) =>
+    request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/pull`, req),
   pushBranch: (id: ProjectId, branch: string) =>
     request<PushBranchResponse>("POST", `/projects/${enc(id)}/branches/push`, { branch }),
   codeTree: (id: ProjectId, ref: CodeRef) => request<CodeTree>("GET", `/projects/${enc(id)}/code/files${query(ref)}`),
@@ -182,6 +191,11 @@ export const api = {
   listAgentAccess: () => request<AgentAccess[]>("GET", "/agent-access"),
   updateAgentAccess: (harness: HarnessKind, req: UpdateAgentAccessRequest) =>
     request<AgentAccess>("PATCH", `/agent-access/${enc(harness)}`, req),
+  /** What every node has of this agent's setup, compared to Turnout. */
+  agentSync: (harness: HarnessKind) => request<AgentSyncReport>("GET", `/agent-access/${enc(harness)}/sync`),
+  /** One entry, from Turnout or from a node. Secrets come back as `•••`. */
+  agentEntry: (harness: HarnessKind, kind: AgentEntryKind, name: string, nodeId?: NodeId) =>
+    request<AgentEntryContent>("GET", `/agent-access/${enc(harness)}/entry${query({ kind, name, node_id: nodeId })}`),
 
   listHarnessProfiles: () => request<HarnessProfileMeta[]>("GET", "/harness-profiles"),
   upsertHarnessProfile: (req: UpsertHarnessProfileRequest) => request<HarnessProfileMeta>("POST", "/harness-profiles", req),

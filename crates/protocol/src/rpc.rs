@@ -18,7 +18,7 @@
 //! carried inside [`Json<T>`], which encodes them as a JSON string.
 
 use crate::{
-    api::{AgentConfigItem, ProviderDiagnostic},
+    api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, ProviderDiagnostic},
     cas::{BlobHash, CasManifest},
     config::RepoConfig,
     ids::{BlockId, HarnessProfileId, NodeId, ProjectId},
@@ -261,6 +261,10 @@ pub enum DaemonRequest {
         head_commit: String,
         manifest: Option<CasManifest>,
     },
+    /// The profile bound to an agent (handoff to another one). `not_found` if there is none.
+    FetchHarnessProfileOf {
+        harness: HarnessKind,
+    },
 }
 
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
@@ -396,6 +400,36 @@ pub enum HubRequest {
         harness: HarnessKind,
         paths: Vec<String>,
     },
+    /// What the agent has on this node, as hashes keyed with `nonce`
+    /// ([`crate::agent_setup`]). Since [`RPC_REVISION`] 2.
+    InspectAgentSetup {
+        harness: HarnessKind,
+        nonce: [u8; 32],
+    },
+    /// One of those entries, readable, with its secrets masked on the node. Since
+    /// [`RPC_REVISION`] 2.
+    ReadAgentEntry {
+        harness: HarnessKind,
+        kind: AgentEntryKind,
+        name: String,
+    },
+}
+
+/// Grows with every new [`HubRequest`] variant. A daemon that gets one it doesn't know drops
+/// the connection, so for variants that older sandboxes may lack the Hub checks
+/// [`rpc_revision`] of `Hello::daemon_version` first.
+pub const RPC_REVISION: u32 = 2;
+
+/// `Hello::daemon_version` for a daemon of version `version`.
+pub fn daemon_version(version: &str) -> String {
+    format!("{version}+rpc{RPC_REVISION}")
+}
+
+pub fn rpc_revision(daemon_version: &str) -> u32 {
+    daemon_version
+        .rsplit_once("+rpc")
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or(1)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -417,6 +451,25 @@ pub enum DaemonResponse {
     ProviderDiagnostics(Vec<ProviderDiagnostic>),
     AgentConfig(Vec<AgentConfigItem>),
     AgentConfigFiles(SecretFiles),
+    AgentSetup(AgentSetupScan),
+    AgentEntry(AgentEntryContent),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentSetupScan {
+    /// The agent's CLI is on `$PATH`.
+    pub installed: bool,
+    /// The node has a login of its own: a file, a variable or a keyring entry.
+    pub signed_in: bool,
+    pub entries: Vec<AgentSetupEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentSetupEntry {
+    pub kind: AgentEntryKind,
+    pub name: String,
+    /// `agent_setup::content_hash` / `mcp_hash`.
+    pub hash: String,
 }
 
 /// `(path, contents)` of config files that may hold credentials; `Debug` hides them.
@@ -438,6 +491,12 @@ mod tests {
         let bytes = postcard::to_stdvec(v).unwrap();
         let back: T = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(&back, v);
+    }
+
+    #[test]
+    fn daemon_versions_carry_the_rpc_revision() {
+        assert_eq!(rpc_revision(&daemon_version("0.1.0")), RPC_REVISION);
+        assert_eq!(rpc_revision("0.1.0"), 1);
     }
 
     #[test]

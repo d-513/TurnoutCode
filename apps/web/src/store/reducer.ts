@@ -33,6 +33,8 @@ export interface AppState {
   events: Record<BlockId, SessionEvent[]>;
   nodes: Node[] | null;
   prs: Record<ProjectId, GithubPr[]>;
+  /** When each project was last compared with its origin, as far as this window knows. */
+  synced: Record<ProjectId, number>;
   notices: Notice[];
 }
 
@@ -46,6 +48,7 @@ export const initialState = (token: string | null = null): AppState => ({
   events: {},
   nodes: null,
   prs: {},
+  synced: {},
   notices: [],
 });
 
@@ -70,6 +73,15 @@ function mapLanes(g: BranchGraph, f: (l: BranchLane) => BranchLane): BranchGraph
   return { ...g, lanes: g.lanes.map(f) };
 }
 
+/** Add or replace one branch (a freshly created one shows up without a reload). */
+export function upsertLane(g: BranchGraph, lane: BranchLane): BranchGraph {
+  return {
+    ...g,
+    lanes: upsertBy(g.lanes, lane, (l) => l.branch === lane.branch),
+    branches: g.branches && !g.branches.includes(lane.branch) ? [...g.branches, lane.branch] : g.branches,
+  };
+}
+
 function upsertBlockInGraph(g: BranchGraph, block: Block): BranchGraph {
   // Remove from any lane it used to live in (branch could have changed), then insert.
   let lanes = g.lanes.map((l) =>
@@ -79,7 +91,13 @@ function upsertBlockInGraph(g: BranchGraph, block: Block): BranchGraph {
   );
   if (lanes.some((l) => l.branch === block.branch)) {
     lanes = lanes.map((l) =>
-      l.branch === block.branch ? { ...l, blocks: upsertBy(l.blocks, block, (b) => b.id === block.id) } : l,
+      l.branch === block.branch
+        ? {
+            ...l,
+            blocks: upsertBy(l.blocks, block, (b) => b.id === block.id),
+            last_activity_at: Math.max(l.last_activity_at ?? 0, block.created_at, block.updated_at),
+          }
+        : l,
     );
   } else {
     lanes = [
@@ -92,6 +110,8 @@ function upsertBlockInGraph(g: BranchGraph, block: Block): BranchGraph {
         pr: null,
         behind_origin: 0,
         ahead_origin: 0,
+        created_at: block.created_at,
+        last_activity_at: Math.max(block.created_at, block.updated_at),
       },
     ];
   }

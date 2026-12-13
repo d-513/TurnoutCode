@@ -5,6 +5,7 @@ import type { BlockId } from "../../bindings";
 import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
 import { diffLineClass, splitInlineCode, splitMessage, type TimelineItem } from "../../lib/timeline";
+import { AgentLogo } from "../../components/AgentLogo";
 import { Badge, Button, CopyButton, cx, Dot, Spinner } from "../../components/ui";
 import {
   IconAlert,
@@ -114,9 +115,7 @@ function Item({ blockId, it }: { blockId: BlockId; it: TimelineItem }) {
       return (
         <div className="group/msg">
           <div className="mb-1.5 flex items-center gap-2 text-2xs text-faint">
-            <span className="flex size-4 items-center justify-center rounded-[4px] bg-accent/12 text-accent-soft ring-1 ring-inset ring-accent/25">
-              <IconSparkle size={10} />
-            </span>
+            <AgentLogo agent={it.payload.harness} size={14} />
             <span className="font-medium text-muted">{harnessLabel(it.payload.harness)}</span>
             <time className="opacity-0 transition-opacity group-hover/msg:opacity-100">{relativeTime(it.at)}</time>
           </div>

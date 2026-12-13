@@ -10,13 +10,14 @@
 //  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { Block, Project } from "../bindings";
+import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
 import { isTauri } from "../lib/tauri";
 import { STATUS_LABEL, STATUS_TONE } from "../lib/format";
 import { loadGraph, loadNodes, logout, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
+import { Uncommitted } from "./status";
 import { cx, Dot, IconButton, Kbd, Monogram, Tooltip } from "./ui";
 import { dragRegion, trafficLightInset, WindowControls } from "./WindowChrome";
 import {
@@ -379,10 +380,17 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
   const project = projects?.find((p) => p.id === projectId);
   const chats = useProjectChats(projectId);
   const { settled, settle, unsettle } = useSettled();
+  const lanes = useApp((s) => s.graphs[projectId]?.lanes);
   const [showSettled, setShowSettled] = useState(false);
   const [undo, setUndo] = useState<{ id: string; title: string } | null>(null);
 
   const activeChats = chats.filter((b) => !settled.has(b.id));
+  // Uncommitted work belongs to the branch, so only its newest chat says so.
+  const dirtyOn = new Map<string, UncommittedInfo>();
+  for (const l of lanes ?? []) {
+    const newest = l.dirty?.files ? activeChats.find((b) => b.branch === l.branch) : undefined;
+    if (newest) dirtyOn.set(newest.id, l.dirty!);
+  }
   const settledChats = chats.filter((b) => settled.has(b.id));
   const currentBlock = route.name === "block" ? route.blockId : null;
   const onTimeline = route.name === "project";
@@ -467,7 +475,7 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
           ) : activeChats.length ? (
             <ul className="flex flex-col gap-px">
               {activeChats.map((b) => (
-                <ChatRow key={b.id} block={b} active={b.id === currentBlock} collapsed={collapsed} onOpen={onClose} onSettle={() => doSettle(b)} />
+                <ChatRow key={b.id} block={b} dirty={dirtyOn.get(b.id)} active={b.id === currentBlock} collapsed={collapsed} onOpen={onClose} onSettle={() => doSettle(b)} />
               ))}
             </ul>
           ) : !collapsed ? (
@@ -616,6 +624,7 @@ function ProjectSwitcher({
 
 function ChatRow({
   block: b,
+  dirty,
   active,
   collapsed,
   settled,
@@ -624,6 +633,7 @@ function ChatRow({
   onRestore,
 }: {
   block: Block;
+  dirty?: UncommittedInfo;
   active: boolean;
   collapsed: boolean;
   settled?: boolean;
@@ -702,7 +712,10 @@ function ChatRow({
           <span className={cx("block truncate text-sm leading-[18px]", active ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
             {title}
           </span>
-          <span className={cx("block truncate font-mono text-[10.5px] leading-4", settled ? "text-ghost" : "text-faint")}>{b.branch}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={cx("truncate font-mono text-[10.5px] leading-4", settled ? "text-ghost" : "text-faint")}>{b.branch}</span>
+            <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
+          </span>
         </span>
       </a>
       {action}

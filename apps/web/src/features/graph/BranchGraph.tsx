@@ -1,182 +1,283 @@
-// Branch Timeline: a horizontal, scrollable git-network canvas. Time runs left → right, every
-// branch is a horizontal track with a sticky header on the left, forks and merge-backs are
-// smooth Bézier S-curves, and chats sit on their branch's rail at their point in time.
-// Layout math lives in lib/graphLayout.ts. OWNER: W5 (Team 2).
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import type { Block, BranchGraph as Graph, BranchLane, Node, Project } from "../../bindings";
-import { FORK_W, isMerged, layoutGraph, RULER_H, TRACK_H, type GraphLayout, type LaneLayout, type NodeLayout } from "../../lib/graphLayout";
-import { harnessLabel, isQuarantineBranch, KIND_LABEL, relativeTime, STATUS_LABEL, STATUS_TONE } from "../../lib/format";
+// The project timeline: a canvas you scroll through time. Branches take up room only while they live;
+// what is readable depends on the moment you look at (lib/graphLayout.ts has the rules and the maths).
+// Scrolling and row animation: useTimeline.ts. Names: BranchLabel.tsx. What a branch can do: branchActions.tsx.
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import type { Block, BranchGraph as Graph, Node, Project } from "../../bindings";
+import {
+  COMPOSER_H,
+  COMPOSER_W,
+  dayLabel,
+  FORK_W,
+  inView,
+  lastActivity,
+  layoutGraph,
+  MARK_BAND,
+  NODE_H,
+  railCurve,
+  RULER_H,
+  SETTLED_W,
+  TAIL_H,
+  TOP_PAD,
+  type GraphLayout,
+  type LaneLayout,
+  type Level,
+  type MarkLayout,
+  type NodeLayout,
+  type View,
+} from "../../lib/graphLayout";
+import { isQuarantineBranch, KIND_LABEL, relativeTime, STATUS_LABEL, STATUS_TONE } from "../../lib/format";
 import { href, navigate } from "../../lib/router";
-import { blockAction, forceUnlock, prAction, pushBranch } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { Button, cx, Dot, Menu, Modal, railVar, toneText, type MenuItem } from "../../components/ui";
-import { BehindBadge, LeaseBadge, PrBadge, QuarantineBadge } from "../../components/status";
-import { IconArrowDown, IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconCode, IconMerge, IconPlus, IconPR, IconRebase, IconUnlock } from "../../components/icons";
-import { PrActions, prCandidate } from "../projects/PrActions";
+import { AgentLogo } from "../../components/AgentLogo";
+import { cx, Dot, railVar, toneText } from "../../components/ui";
+import { IconArrowRight, IconCheck, IconPlus } from "../../components/icons";
+import { BranchLabel, branchFate } from "./BranchLabel";
+import { BranchPanel, type PanelScope } from "./BranchPanel";
+import { useBranchActions } from "./branchActions";
 import { ChatComposer } from "./ChatComposer";
-import { MergeDialog } from "./MergeDialog";
 import { branchNames } from "./NewChatView";
+import { useRows, useTimelineScroll, useTrackOffsets } from "./useTimeline";
 
 /** Which branch the composer is open on; bump `nonce` to re-focus it. */
 export type ComposerState = { branch: string; nonce: number };
 
-/** `color-mix` tint of a rail colour (for pills and soft fills). */
 const tint = (color: string, pct: number) => `color-mix(in oklab, ${color} ${pct}%, transparent)`;
 const laneColor = (l: LaneLayout) => (isQuarantineBranch(l.lane.branch) ? "var(--color-err)" : railVar(l.rail));
+/** Branches that are over keep a hint of their colour. */
+const quietColor = (l: LaneLayout) => `color-mix(in oklab, ${laneColor(l)} 45%, var(--color-ghost))`;
 
 /** Statuses that get a quiet grey dot on the timeline (no green orbs). */
 const CALM_STATUS = new Set<Block["status"]>(["completed", "planned", "blocked"]);
-
-/** Sticky header column width (CSS; the canvas coordinates don't depend on it). */
-const HEADER_COL = "w-[152px] sm:w-[236px]";
-/** Things that should never start a drag-pan. */
-const NO_PAN = "a,button,input,textarea,select,label,form,[role=dialog],[data-no-pan]";
+/** Below this there is no room for the message bar on the canvas; the New chat page opens instead. */
+const COMPOSER_MIN_VIEW = 700;
 
 export function BranchGraph({
   project,
   graph,
   nodes,
   hideSettled = false,
-  collapseDots = false,
   composer: controlled,
   onComposerChange,
+  branch,
+  panel = false,
+  onPanelChange,
   className,
 }: {
   project: Project;
   graph: Graph;
   nodes: Node[];
-  /** Remove settled chats from the canvas (otherwise they show as quiet dots). */
   hideSettled?: boolean;
-  /** Remove unconnected quiet (micro-dot) chats. */
-  collapseDots?: boolean;
   /** Controlled composer state (omit to let the graph manage it). */
   composer?: ComposerState | null;
   onComposerChange?: (c: ComposerState | null) => void;
+  /** Branch to open at, from the URL. */
+  branch?: string;
+  /** All branches panel. */
+  panel?: boolean;
+  onPanelChange?: (open: boolean) => void;
   className?: string;
 }) {
   const [inner, setInner] = useState<ComposerState | null>(null);
   const composer = controlled !== undefined ? controlled : inner;
   const setComposer = (c: ComposerState | null) => (onComposerChange ? onComposerChange(c) : setInner(c));
+  const composing = composer?.branch ?? null;
   const [fork, setFork] = useState<string | null>(null);
-  const composerBranch = composer?.branch ?? null;
+  const [selected, setSelected] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [scope, setScope] = useState<PanelScope | null>(null);
   const { settled, settle, unsettle } = useSettled();
-  const [unlocking, setUnlocking] = useState<BranchLane | null>(null);
-  const [merging, setMerging] = useState<{ head: string; base: string } | null>(null);
+  const now = useMinute();
 
+  const emphasised = useMemo(() => new Set([selected, composing].filter((b): b is string => !!b)), [selected, composing]);
+  const tracks = useRef<Map<string, number>>(new Map());
+  const [minWidth, setMinWidth] = useState(0);
   const layout = useMemo(
     () =>
       layoutGraph(graph, {
         defaultBranch: project.default_branch,
         settled,
         hideSettled,
-        collapseDots,
-        composer: composerBranch ? { branch: composerBranch, fork } : null,
+        pinned: emphasised,
+        composing,
+        previous: tracks.current,
+        minWidth,
+        now,
       }),
-    [graph, project.default_branch, settled, hideSettled, collapseDots, composerBranch, fork],
+    [graph, project.default_branch, settled, hideSettled, emphasised, composing, minWidth, now],
   );
+  useEffect(() => {
+    tracks.current = new Map(layout.lanes.map((l) => [l.lane.branch, l.track]));
+  }, [layout]);
+
+  // --- view ---------------------------------------------------------------------------------
+  const onTap = (target: Element) => {
+    const rail = target.closest("[data-rail]")?.getAttribute("data-rail");
+    setSelected(rail && rail !== selected && rail !== project.default_branch ? rail : null);
+  };
+  const { scrollerRef, view, scrolling, dragging, atNow, toNow, scrollToX, panHandlers } = useTimelineScroll(layout, onTap);
+  useLayoutEffect(() => setMinWidth(view.width), [view.width]);
+  const { levels, heights: target } = useRows(layout, view, scrolling, emphasised);
+  const pointerY = useRef<number | null>(null);
+  const top = TOP_PAD + (layout.marks.length ? MARK_BAND : 0);
+  const rows = useTrackOffsets(target, top, scrollerRef, pointerY);
+  const railY = (l: LaneLayout) => rows.rails[l.track] ?? top;
+
+  // --- selection ----------------------------------------------------------------------------
+  const reveal = useRef<string | null>(branch ?? null);
+  const show = useCallback((b: string) => {
+    reveal.current = b;
+    setSelected(b);
+  }, []);
+  useEffect(() => {
+    if (branch) show(branch);
+  }, [branch, show]);
+  useEffect(() => {
+    const i = reveal.current === null ? undefined : layout.byBranch.get(reveal.current);
+    if (i === undefined || !view.width) return;
+    const l = layout.lanes[i];
+    reveal.current = null;
+    if (l.state === "current" || l.state === "spine") toNow();
+    else scrollToX(l.spanEnd, 0.6);
+  });
+  // Once its row has its final height, make sure the selected branch isn't above or below the fold.
+  const settledRows = rows.heights.join() === target.join();
+  useEffect(() => {
+    const el = scrollerRef.current;
+    const l = selected === null ? undefined : layout.lanes[layout.byBranch.get(selected) ?? -1];
+    if (!el || !l || !settledRows || scrolling || !inView(l, view)) return;
+    const y = rows.tops[l.track];
+    const low = y + rows.heights[l.track] + RULER_H + 8 - el.clientHeight;
+    if (y - 8 < el.scrollTop) el.scrollTo?.({ top: Math.max(0, y - 8), behavior: "smooth" });
+    else if (low > el.scrollTop) el.scrollTo?.({ top: low, behavior: "smooth" });
+  }, [selected, settledRows, scrolling]);
+
+  // --- actions ------------------------------------------------------------------------------
+  const newChat = (b: string) => {
+    if (view.width && view.width < COMPOSER_MIN_VIEW) navigate({ name: "new-chat", projectId: project.id, branch: b });
+    else setComposer({ branch: b, nonce: (composer?.nonce ?? 0) + 1 });
+  };
+  // An open message bar moves along to the new branch, with what was typed in it.
+  const onCreated = (b: string) => {
+    show(b);
+    if (composer) setComposer({ branch: b, nonce: composer.nonce + 1 });
+  };
+  const actions = useBranchActions({ project, graph, nodes, onNewChat: newChat, onCreated });
   const nodeName = (id?: string | null) => nodes.find((n) => n.id === id)?.name;
   const branches = useMemo(() => branchNames(graph), [graph]);
-  // `branches` is what the repository really has; a lane whose first chat hasn't started yet isn't there.
-  const inRepo = useMemo(() => new Set(graph.branches ?? branches), [graph, branches]);
-  const mergeCandidate = [...inRepo].find((b) => b !== project.default_branch) ?? "";
-  const toggleComposer = (branch: string) =>
-    setComposer(composer?.branch === branch ? null : { branch, nonce: (composer?.nonce ?? 0) + 1 });
+  const openMark = (m: MarkLayout) => {
+    if (m.lanes.length === 1) return show(m.lanes[0].branch);
+    setScope({
+      branches: m.lanes.map((l) => l.branch),
+      label: `${m.lanes.length} quiet branches, last touched ${dayLabel(m.from, m.to, now).replace(/^(Today|Yesterday)$/, (s) => s.toLowerCase())}`,
+    });
+    onPanelChange?.(true);
+  };
 
-  const { scrollerRef, atEnd, dragging, toLatest, panHandlers } = useTimelineScroll(layout);
-  const { width, height } = layout;
+  // --- composer -------------------------------------------------------------------------------
+  const anchor = composing === null ? undefined : layout.lanes[layout.byBranch.get(composing) ?? 0];
+  const isFork = !!anchor && !!fork?.trim() && !layout.byBranch.has(fork);
+  const ghostY = rows.bottom + 34;
+  const composerY = anchor ? (isFork ? ghostY : railY(anchor)) : 0;
+  const composerW = Math.min(COMPOSER_W, (view.width || COMPOSER_W + 40) - 40);
+  const composerX = layout.nowX + 30;
+  const width = Math.max(layout.width, anchor ? composerX + composerW + 40 : 0);
+  const height = Math.max(rows.bottom + TAIL_H, anchor ? Math.max(4, composerY - COMPOSER_H / 2) + COMPOSER_H + 20 : 0);
+
+  // --- what is near the view ------------------------------------------------------------------
+  const near = (a: { left: number; right: number }) => inView(a, view, 240);
+  const drawn = layout.lanes.filter((l) => near(l) && (rows.heights[l.track] ?? 0) > 0.5);
+  const fateOf = (l: LaneLayout) => branchFate(l, lastActivity(l.lane));
+  const canvas = { layout, levels, rows, view, hovered, selected };
 
   return (
-    <div className={cx("relative min-h-0", className)} data-testid="branch-graph">
-      <div
-        ref={scrollerRef}
-        role="region"
-        aria-label="Branch timeline"
-        tabIndex={0}
-        className={cx(
-          "h-full overflow-auto overscroll-x-contain focus-visible:shadow-none",
-          dragging ? "cursor-grabbing select-none" : "cursor-grab",
-        )}
-        {...panHandlers}
-      >
-        <div className="relative flex min-h-full w-max min-w-full flex-col">
-          {/* Time ruler (sticky top) */}
-          <div className="sticky top-0 z-30 flex shrink-0" style={{ height: RULER_H }}>
-            <div className={cx("glass sticky left-0 z-10 flex shrink-0 items-center gap-1.5 border-r border-b border-line px-3 text-2xs font-medium text-faint", HEADER_COL)}>
-              <IconBranch size={12} />
-              <span className="truncate">
-                {layout.lanes.length} {layout.lanes.length === 1 ? "branch" : "branches"}
-              </span>
-            </div>
+    <div className={cx("flex min-h-0", className)} data-testid="branch-graph">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          ref={scrollerRef}
+          role="region"
+          aria-label="Branch timeline"
+          tabIndex={0}
+          className={cx("min-h-0 flex-1 overflow-auto overscroll-x-contain focus-visible:shadow-none", dragging ? "cursor-grabbing select-none" : "cursor-grab")}
+          {...panHandlers}
+          onMouseMove={(e) => {
+            pointerY.current = e.clientY - e.currentTarget.getBoundingClientRect().top - RULER_H;
+          }}
+          onMouseLeave={() => {
+            pointerY.current = null;
+          }}
+        >
+          <div className="relative flex min-h-full flex-col" style={{ width, minWidth: "100%" }}>
             <Ruler layout={layout} />
-          </div>
+            <div className="relative flex-1" style={{ minHeight: height }}>
+              <TimelineSvg {...canvas} height={height} railY={railY} composer={anchor ? { lane: anchor, y: composerY, x: composerX, fork: isFork ? ghostY : null } : null} />
 
-          {/* Tracks */}
-          <div className="flex flex-1" style={{ minHeight: height }}>
-            <div className={cx("sticky left-0 z-20 shrink-0 border-r border-line bg-bg/90 backdrop-blur-md", HEADER_COL)}>
-              {layout.lanes.map((l) => (
-                <LaneHeader
-                  key={l.lane.branch}
-                  project={project}
-                  layout={l}
-                  parentBranch={l.parent !== null ? layout.lanes[l.parent].lane.branch : null}
-                  isDefault={l.lane.branch === project.default_branch}
-                  composing={composerBranch === l.lane.branch}
-                  onCompose={() => toggleComposer(l.lane.branch)}
-                  onUnlock={() => setUnlocking(l.lane)}
-                  onMerge={(head, base) => setMerging({ head, base })}
-                  inRepo={inRepo.has(l.lane.branch)}
-                  mergeCandidate={mergeCandidate}
-                  nodeName={nodeName}
-                />
-              ))}
-              {layout.composer?.ghost ? <GhostHeader name={layout.composer.ghost.name} y={layout.composer.ghost.y} rail={layout.composer.rail} /> : null}
-            </div>
-
-            <div className="dot-grid relative shrink-0 grow" style={{ minWidth: width, minHeight: height }}>
-              {/* Track bands */}
-              {layout.lanes.map((l) => (
-                <div
-                  key={l.lane.branch}
-                  aria-hidden
-                  className={cx("absolute inset-x-0 border-b border-line-soft", l.index % 2 === 1 && "bg-white/[0.012]")}
-                  style={{ top: l.top, height: TRACK_H }}
-                />
-              ))}
-              <TimelineSvg layout={layout} />
-
-              {layout.nodes.map((n) =>
-                n.settled ? (
-                  <SettledNode key={n.block.id} n={n} lane={layout.lanes[n.lane]} onUnsettle={() => unsettle(n.block.id)} />
-                ) : (
-                  <SessionNode key={n.block.id} n={n} lane={layout.lanes[n.lane]} onSettle={() => settle(n.block.id)} />
-                ),
-              )}
-
-              {/* HEAD tips */}
-              {layout.lanes.map((l) =>
-                l.tipX === null ? null : (
-                  <TipButton
+              {/* Wider than the drawn line, so a rail is easy to point at */}
+              {drawn.map((l) =>
+                l.state === "spine" ? null : (
+                  <div
                     key={l.lane.branch}
-                    lane={l}
-                    active={composerBranch === l.lane.branch}
-                    onClick={() => toggleComposer(l.lane.branch)}
+                    data-rail={l.lane.branch}
+                    aria-hidden
+                    onMouseEnter={() => setHovered(l.lane.branch)}
+                    onMouseLeave={() => setHovered((h) => (h === l.lane.branch ? null : h))}
+                    className="absolute h-4 cursor-pointer"
+                    style={{ left: l.spanStart, width: l.spanEnd - l.spanStart, top: railY(l) - 8 }}
                   />
                 ),
               )}
 
-              {layout.composer ? (
-                <div
-                  data-no-pan
-                  className="absolute z-30"
-                  style={{ left: layout.composer.x, top: layout.composer.top, width: layout.composer.w, height: layout.composer.h }}
-                >
+              {layout.marks.filter((m) => near({ left: m.x, right: m.x })).map((m) => (
+                <Mark key={m.lanes[0].branch} mark={m} now={now} onOpen={() => openMark(m)} />
+              ))}
+
+              {drawn.map((l) => (
+                <BranchLabel
+                  key={l.lane.branch}
+                  project={project}
+                  layout={l}
+                  level={levels[l.index]}
+                  color={levels[l.index] === "quiet" ? quietColor(l) : laneColor(l)}
+                  top={(rows.tops[l.track] ?? top) + (levels[l.index] === "quiet" ? 0 : 2)}
+                  width={(l.state === "spine" ? width : Math.min(l.right, layout.width)) - l.spanStart}
+                  viewWidth={view.width}
+                  fate={fateOf(l)}
+                  selected={selected === l.lane.branch}
+                  composing={composing === l.lane.branch}
+                  hovered={hovered === l.lane.branch}
+                  actions={actions}
+                  nodeName={nodeName}
+                  onHover={(on) => setHovered((h) => (on ? l.lane.branch : h === l.lane.branch ? null : h))}
+                  onSelect={() => setSelected((s) => (s === l.lane.branch || l.state === "spine" ? null : l.lane.branch))}
+                  onCompose={() => (composing === l.lane.branch ? setComposer(null) : newChat(l.lane.branch))}
+                />
+              ))}
+
+              {layout.nodes.map((n) => {
+                const l = layout.lanes[n.lane];
+                if (!near({ left: n.x, right: n.x + n.w }) || (rows.heights[l.track] ?? 0) < 1) return null;
+                const y = railY(l);
+                return n.settled || levels[n.lane] === "quiet" ? (
+                  <ChatDot key={n.block.id} n={n} y={y} color={levels[n.lane] === "quiet" ? quietColor(l) : laneColor(l)} onUnsettle={() => unsettle(n.block.id)} />
+                ) : (
+                  <ChatCard key={n.block.id} n={n} y={y} color={laneColor(l)} onSettle={() => settle(n.block.id)} />
+                );
+              })}
+
+              {drawn.map((l) =>
+                l.state === "current" || l.state === "spine" ? (
+                  <TipButton key={l.lane.branch} lane={l} x={layout.nowX} y={railY(l)} active={composing === l.lane.branch} onClick={() => (composing === l.lane.branch ? setComposer(null) : newChat(l.lane.branch))} />
+                ) : null,
+              )}
+
+              {anchor ? (
+                <div data-no-pan className="absolute z-30" style={{ left: composerX, top: Math.max(4, composerY - COMPOSER_H / 2), width: composerW, height: COMPOSER_H }}>
                   <ChatComposer
                     variant="inline"
                     project={project}
-                    branch={layout.lanes[layout.composer.lane].lane.branch}
+                    branch={anchor.lane.branch}
                     branches={branches}
                     nodes={nodes}
-                    color={railVar(layout.composer.rail)}
+                    color={laneColor(anchor)}
                     focusKey={composer?.nonce}
                     onForkChange={setFork}
                     onClose={() => setComposer(null)}
@@ -187,192 +288,113 @@ export function BranchGraph({
             </div>
           </div>
         </div>
+
+        <Overview layout={layout} view={view} onJump={(x) => scrollerRef.current && (scrollerRef.current.scrollLeft = x - view.width / 2)} />
+
+        {!atNow ? (
+          <button
+            type="button"
+            onClick={toNow}
+            className="absolute right-4 bottom-12 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-full bg-overlay px-3.5 text-xs font-medium text-fg shadow-pop transition-colors hover:bg-hover pointer-coarse:h-10"
+          >
+            Now
+            <IconArrowRight size={13} />
+          </button>
+        ) : null}
       </div>
 
-      {!atEnd ? (
-        <button
-          type="button"
-          onClick={toLatest}
-          className="glass absolute right-4 bottom-4 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-fg shadow-pop ring-1 ring-line-strong ring-inset transition-colors hover:bg-white/[0.06]"
-        >
-          Latest
-          <IconArrowRight size={13} />
-        </button>
+      {panel ? (
+        <div className="max-lg:absolute max-lg:inset-0 max-lg:z-50 lg:w-[380px] lg:shrink-0 lg:border-l lg:border-line">
+          <BranchPanel
+            project={project}
+            graph={graph}
+            actions={actions}
+            scope={scope}
+            selected={selected}
+            onScope={setScope}
+            onShow={(b) => {
+              show(b);
+              if (window.matchMedia("(max-width: 1023px)").matches) onPanelChange?.(false);
+            }}
+            onClose={() => {
+              setScope(null);
+              onPanelChange?.(false);
+            }}
+          />
+        </div>
       ) : null}
-
-      {merging ? (
-        <MergeDialog project={project} head={merging.head} base={merging.base} branches={[...inRepo]} onClose={() => setMerging(null)} />
-      ) : null}
-      {unlocking?.lease ? (
-        <UnlockModal projectId={project.id} lane={unlocking} nodeName={nodeName} onClose={() => setUnlocking(null)} />
-      ) : null}
+      {actions.dialogs}
     </div>
   );
 }
 
-/** Lives outside the sticky header column so the fixed dialog isn't trapped by its backdrop filter. */
-function UnlockModal({
-  projectId,
-  lane,
-  nodeName,
-  onClose,
-}: {
-  projectId: string;
-  lane: BranchLane;
-  nodeName: (id?: string | null) => string | undefined;
-  onClose: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const lease = lane.lease!;
-  return (
-    <Modal
-      title={`Force unlock ${lane.branch}?`}
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            busy={busy}
-            onClick={async () => {
-              setBusy(true);
-              await forceUnlock(projectId, lane.branch).catch(() => {});
-              setBusy(false);
-              onClose();
-            }}
-          >
-            Force unlock
-          </Button>
-        </>
-      }
-    >
-      <p className="text-sm leading-relaxed text-muted">
-        {lane.branch} is checked out on <span className="text-fg">{nodeName(lease.holder_node_id) ?? lease.holder_node_id}</span>. Unlocking lets
-        another node continue from the last synced state. Use it when that node is gone for good or stuck.
-      </p>
-      <p className="mt-2 text-sm leading-relaxed text-muted">
-        If it comes back with work that was never synced, nothing is lost: that work gets its own branch,{" "}
-        <code className="font-mono text-fg">{lane.branch}-offline-&lt;node&gt;</code>, for you to merge.
-      </p>
-    </Modal>
-  );
-}
-
-// --- scrolling: drag-to-pan, wheel → horizontal, stick to latest ------------------------
-
-function useTimelineScroll(layout: GraphLayout) {
-  const scrollerRef = useRef<HTMLDivElement>(null);
-  const [atEnd, setAtEnd] = useState(true);
-  const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ x: number; y: number; left: number; top: number; id: number } | null>(null);
-  const stick = useRef(true); // follow the right edge until the user scrolls away
-
-  const measure = () => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const end = el.scrollLeft + el.clientWidth >= el.scrollWidth - 32;
-    stick.current = end;
-    setAtEnd(end);
-  };
-
-  // Initial load + every relayout: stay pinned to the latest activity if we were there.
-  useLayoutEffect(() => {
-    const el = scrollerRef.current;
-    if (el && stick.current) el.scrollLeft = el.scrollWidth;
-    measure();
-  }, [layout.width, layout.height]);
-
+/** The current time, once a minute: branches age and the ruler moves on while the page stays open. */
+function useMinute(): number {
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    const onScroll = () => measure();
-    const onWheel = (e: WheelEvent) => {
-      if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // pinch-zoom / native horizontal swipe
-      if ((e.target as Element | null)?.closest?.("[data-composer],[role=dialog]")) return;
-      const canScrollY = el.scrollHeight > el.clientHeight + 1;
-      if (!e.shiftKey && canScrollY) return; // let vertical wheel scroll the tracks
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
-      el.scrollLeft += e.deltaY * unit;
-      e.preventDefault();
-    };
-    const onResize = () => measure();
-    el.addEventListener("scroll", onScroll, { passive: true });
-    el.addEventListener("wheel", onWheel, { passive: false });
-    window.addEventListener("resize", onResize);
-    return () => {
-      el.removeEventListener("scroll", onScroll);
-      el.removeEventListener("wheel", onWheel);
-      window.removeEventListener("resize", onResize);
-    };
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
   }, []);
-
-  const toLatest = () => {
-    const el = scrollerRef.current;
-    if (el) el.scrollTo({ left: el.scrollWidth, behavior: "smooth" });
-  };
-
-  const end = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!drag.current || drag.current.id !== e.pointerId) return;
-    drag.current = null;
-    setDragging(false);
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
-  };
-  const panHandlers = {
-    onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (e.pointerType !== "mouse" || e.button !== 0) return; // touch/pen scroll natively
-      if ((e.target as Element).closest(NO_PAN)) return;
-      const el = e.currentTarget;
-      drag.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, id: e.pointerId };
-      setDragging(true);
-      el.setPointerCapture?.(e.pointerId);
-    },
-    onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => {
-      const d = drag.current;
-      if (!d || d.id !== e.pointerId) return;
-      e.currentTarget.scrollLeft = d.left - (e.clientX - d.x);
-      e.currentTarget.scrollTop = d.top - (e.clientY - d.y);
-    },
-    onPointerUp: end,
-    onPointerCancel: end,
-  };
-
-  return { scrollerRef, atEnd, dragging, toLatest, panHandlers };
+  return now;
 }
 
-// --- ruler + SVG layer ------------------------------------------------------------------
+// --- ruler, rails, curves ---------------------------------------------------------------------
 
+/** Day names stick to the left edge for as long as that day is in view. */
 function Ruler({ layout }: { layout: GraphLayout }) {
   return (
-    <div aria-hidden className="glass relative shrink-0 grow border-b border-line" style={{ minWidth: layout.width }}>
-      {layout.ticks.map((t) => (
-        <span key={`${t.label}-${t.x}`} className="absolute bottom-0 flex flex-col items-center" style={{ left: t.x, transform: "translateX(-50%)" }}>
-          <span
-            className={cx(
-              "font-mono text-[10px] whitespace-nowrap tabular-nums",
-              t.now ? "mb-0.5 inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-1.5 py-px font-sans font-medium text-fg ring-1 ring-line-strong ring-inset" : "mb-1.5 text-faint",
-            )}
-          >
-            {t.now ? <span className="size-1 rounded-full bg-accent-soft" /> : null}
-            {t.label}
-          </span>
-          <span className={cx("w-px", t.now ? "h-1.5 bg-fg/50" : "h-1 bg-faint/60")} />
+    <div aria-hidden className="sticky top-0 z-40 shrink-0 border-b border-line bg-bg" style={{ height: RULER_H }}>
+      {layout.hours.map((h) => (
+        <span key={h.x} className="absolute top-2 -translate-x-1/2 text-[10px] leading-4 text-faint tabular-nums" style={{ left: h.x }}>
+          {h.label}
         </span>
       ))}
+      {layout.ticks.map((t) => (
+        <span key={t.x} className="absolute inset-y-0" style={{ left: t.x, width: t.end - t.x }}>
+          {t.x ? <span className="absolute bottom-0 left-0 h-2 w-px bg-line-strong" /> : null}
+          <span className={cx("sticky left-2 z-10 mt-2 inline-block bg-linear-to-r from-bg from-70% to-transparent pr-8 pl-2 text-2xs leading-4 whitespace-nowrap", t.label === "Today" ? "font-medium text-fg" : "text-muted")}>{t.label}</span>
+        </span>
+      ))}
+      <span className="absolute bottom-0 z-20 flex -translate-x-1/2 flex-col items-center" style={{ left: layout.nowX }}>
+        <span className="rounded-full bg-fg px-1.5 text-[10px] leading-4 font-medium text-bg">Now</span>
+        <span className="h-1.5 w-px bg-fg" />
+      </span>
     </div>
   );
 }
 
-function TimelineSvg({ layout }: { layout: GraphLayout }) {
+function TimelineSvg({
+  layout,
+  levels,
+  rows,
+  view,
+  hovered,
+  selected,
+  height,
+  railY,
+  composer,
+}: {
+  layout: GraphLayout;
+  levels: Level[];
+  rows: { heights: number[] };
+  view: View;
+  hovered: string | null;
+  selected: string | null;
+  height: number;
+  railY: (l: LaneLayout) => number;
+  composer: { lane: LaneLayout; x: number; y: number; fork: number | null } | null;
+}) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const { width, height, lanes } = layout;
+  const { lanes, nowX } = layout;
+  const shown = (l: LaneLayout) => (rows.heights[l.track] ?? 0) > 0.5 && inView(l, view, 240);
+  const spine = lanes[0];
+  const placed = new Map(layout.nodes.map((n) => [n.block.id, n]));
+
   return (
-    <svg className="pointer-events-none absolute top-0 left-0 overflow-visible" width={width} height={height} aria-hidden>
+    <svg className="pointer-events-none absolute top-0 left-0 overflow-visible" width={layout.width} style={{ height: "100%", minHeight: height }} aria-hidden>
       <defs>
-        <linearGradient id={`${uid}-main`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2={layout.nowX} y2="0">
-          <stop offset="0" stopColor={railVar(0)} stopOpacity="0.08" />
-          <stop offset="0.18" stopColor={railVar(0)} stopOpacity="0.42" />
+        <linearGradient id={`${uid}-spine`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="180" y2="0">
+          <stop offset="0" stopColor={railVar(0)} stopOpacity="0.1" />
           <stop offset="1" stopColor={railVar(0)} stopOpacity="0.5" />
         </linearGradient>
         <marker id={`${uid}-arrow`} viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5" markerHeight="5" orient="auto">
@@ -383,137 +405,153 @@ function TimelineSvg({ layout }: { layout: GraphLayout }) {
         </marker>
       </defs>
 
-      {/* Time grid */}
-      {layout.ticks.map((t) => (
-        <line
-          key={`g-${t.label}-${t.x}`}
-          x1={t.x}
-          x2={t.x}
-          y1={0}
-          y2={height}
-          stroke={t.now ? "var(--color-fg)" : "white"}
-          strokeOpacity={t.now ? 0.14 : 0.045}
-          strokeDasharray={t.now ? "2 4" : undefined}
-        />
+      {layout.ticks.map((t) => (t.x ? <line key={t.x} x1={t.x} x2={t.x} y1={0} y2="100%" stroke="var(--color-line-soft)" /> : null))}
+      <line x1={nowX} x2={nowX} y1={0} y2="100%" stroke="var(--color-fg)" strokeOpacity={0.16} />
+
+      {/* Twigs: branches without a track, at the time of their last commit */}
+      {layout.marks.map((m) => (
+        <path key={m.x} data-testid="twig" d={railCurve(m.x - 22, railY(spine), m.x, TOP_PAD + 10)} fill="none" stroke="var(--color-ghost)" strokeOpacity={0.7} strokeWidth={1} />
       ))}
 
-      {/* Rails */}
-      {lanes.map((l) => {
-        const q = isQuarantineBranch(l.lane.branch);
-        const isMain = l.index === 0 && l.parent === null;
+      {[...lanes].reverse().map((l) => {
+        if (!shown(l)) return null;
+        const y = railY(l);
+        const quiet = levels[l.index] === "quiet";
+        const lit = hovered === l.lane.branch || selected === l.lane.branch;
+        const isSpine = l.state === "spine";
+        const recovered = isQuarantineBranch(l.lane.branch);
+        const line = {
+          fill: "none",
+          stroke: isSpine ? `url(#${uid}-spine)` : quiet && !lit ? quietColor(l) : laneColor(l),
+          strokeWidth: quiet ? 1.25 : 2,
+          strokeOpacity: lit || isSpine ? 1 : quiet ? 0.75 : 0.75,
+          strokeDasharray: recovered ? "3 4" : undefined,
+          strokeLinecap: "round" as const,
+        };
+        const dirty = !!l.lane.dirty?.files;
+        const end = l.state === "current" || isSpine ? nowX : l.spanEnd;
+        // The dashed stretch says "after the last commit"; days of it would shout.
+        const loose = dirty ? Math.max(l.workEnd, end - 120) : end;
+        const parent = l.parent === null ? null : lanes[l.parent];
+        const into = l.mergeTo === null ? null : lanes[l.mergeTo];
         return (
-          <line
-            key={l.lane.branch}
-            data-testid="rail"
-            x1={l.spanStart}
-            x2={l.spanEnd}
-            y1={l.y}
-            y2={l.y}
-            stroke={isMain ? `url(#${uid}-main)` : laneColor(l)}
-            strokeOpacity={q ? 0.6 : isMain ? 1 : 0.7}
-            strokeDasharray={q ? "3 4" : undefined}
-            strokeWidth={2}
-            strokeLinecap="round"
-          />
-        );
-      })}
-
-      {/* Forks out of parent rails, merge-backs into them */}
-      {layout.forks.map((f) => {
-        const child = lanes[f.to];
-        const q = isQuarantineBranch(child.lane.branch);
-        return (
-          <g key={`f-${f.from}-${f.to}`}>
-            <path
-              data-testid="fork"
-              d={f.path}
-              fill="none"
-              stroke={laneColor(child)}
-              strokeOpacity={q ? 0.6 : 0.7}
-              strokeDasharray={q ? "3 4" : undefined}
-              strokeWidth={2}
-              strokeLinecap="round"
-            />
-            <circle cx={child.spanStart - FORK_W} cy={lanes[f.from].y} r={3} fill="var(--color-bg)" stroke={laneColor(child)} strokeWidth={1.5} />
+          <g key={l.lane.branch} data-testid="rail" data-branch={l.lane.branch}>
+            {parent ? (
+              <>
+                <path data-testid="fork" d={railCurve(l.spanStart - FORK_W, railY(parent), l.spanStart, y)} {...line} />
+                <circle cx={l.spanStart - FORK_W} cy={railY(parent)} r={quiet ? 2 : 3} fill="var(--color-bg)" stroke={line.stroke} strokeWidth={1.5} />
+              </>
+            ) : null}
+            <line x1={l.spanStart} x2={isSpine ? loose : l.workEnd} y1={y} y2={y} {...line} />
+            {!isSpine && l.workEnd < loose ? <line x1={l.workEnd} x2={loose} y1={y} y2={y} {...line} strokeOpacity={0.3} /> : null}
+            {dirty ? (
+                <line data-testid="uncommitted-tip" x1={loose} x2={end} y1={y} y2={y} stroke="var(--color-warn)" strokeWidth={quiet ? 1.5 : 2} strokeDasharray="5 5" />
+            ) : null}
+            {into ? (
+              <>
+                <path data-testid="merge-edge" d={railCurve(l.spanEnd, y, l.spanEnd + FORK_W, railY(into))} {...line} />
+                <circle cx={l.spanEnd + FORK_W} cy={railY(into)} r={quiet ? 2.5 : 3.5} fill="var(--color-bg)" stroke={line.stroke} strokeWidth={1.5} />
+              </>
+            ) : null}
+            {l.state === "idle" ? (
+              <circle
+                cx={l.spanEnd + 4}
+                cy={y}
+                r={dirty ? 4.5 : 2.5}
+                fill="var(--color-bg)"
+                stroke={dirty ? "var(--color-warn)" : line.stroke}
+                strokeWidth={1.5}
+                strokeDasharray={dirty ? "2.4 2.3" : undefined}
+              />
+            ) : null}
           </g>
         );
       })}
-      {layout.merges.map((m) => {
-        const child = lanes[m.from];
-        return (
-          <g key={`m-${m.from}-${m.to}`}>
-            <path data-testid="merge-edge" d={m.path} fill="none" stroke={laneColor(child)} strokeOpacity={0.55} strokeWidth={2} strokeLinecap="round" />
-            <circle cx={child.spanEnd + FORK_W} cy={lanes[m.to].y} r={4} fill="var(--color-bg)" stroke="var(--color-merge)" strokeWidth={2} />
-          </g>
-        );
-      })}
 
-      {/* Live fork preview while naming a new branch */}
-      {layout.composer?.forkPath && layout.composer.ghost ? (
-        <g className="animate-fade-in">
+      {/* A chat that has to wait for another one */}
+      {layout.deps.map((d) => {
+        const a = placed.get(d.parent_block_id);
+        const b = placed.get(d.child_block_id);
+        if (!a || !b) return null;
+        const la = lanes[a.lane];
+        const lb = lanes[b.lane];
+        if (levels[a.lane] === "quiet" || levels[b.lane] === "quiet" || !shown(la) || !shown(lb)) return null;
+        const gate = d.require_approval;
+        return (
           <path
-            d={layout.composer.forkPath}
+            key={`${d.parent_block_id}-${d.child_block_id}`}
+            data-testid="dep-edge"
+            d={waitPath(a, railY(la), b, railY(lb))}
             fill="none"
-            stroke={railVar(layout.composer.rail)}
-            strokeOpacity={0.85}
-            strokeDasharray="4 4"
-            strokeWidth={2}
-            strokeLinecap="round"
+            stroke={gate ? "var(--color-warn)" : "var(--color-muted)"}
+            strokeOpacity={gate ? 0.75 : 0.5}
+            strokeDasharray={gate ? "4 3" : "2 3"}
+            strokeWidth={1.25}
+            markerEnd={`url(#${uid}-${gate ? "gate" : "arrow"})`}
           />
-          <line
-            x1={layout.composer.ghost.x1}
-            x2={layout.composer.ghost.x2}
-            y1={layout.composer.ghost.y}
-            y2={layout.composer.ghost.y}
-            stroke={railVar(layout.composer.rail)}
-            strokeOpacity={0.85}
-            strokeDasharray="4 4"
-            strokeWidth={2}
-          />
+        );
+      })}
+
+      {composer ? (
+        <g className="animate-fade-in" stroke={laneColor(composer.lane)} strokeOpacity={0.8} strokeDasharray="4 4" strokeWidth={2} fill="none">
+          {composer.fork !== null ? <path data-testid="fork-preview" d={railCurve(nowX - FORK_W, railY(composer.lane), nowX + 12, composer.fork)} /> : null}
+          <line x1={nowX + 12} x2={composer.x} y1={composer.y} y2={composer.y} />
         </g>
       ) : null}
-      {layout.composer ? (
-        <line
-          x1={layout.nowX + 12}
-          x2={layout.composer.x}
-          y1={layout.composer.ghost?.y ?? lanes[layout.composer.lane].y}
-          y2={layout.composer.ghost?.y ?? lanes[layout.composer.lane].y}
-          stroke={railVar(layout.composer.rail)}
-          strokeOpacity={0.5}
-          strokeDasharray="2 3"
-          strokeWidth={1.5}
-        />
-      ) : null}
-
-      {/* Dependency connectors (session → session) */}
-      {layout.edges.map((e) => (
-        <path
-          key={`${e.dep.parent_block_id}-${e.dep.child_block_id}`}
-          data-testid="dep-edge"
-          d={e.path}
-          fill="none"
-          stroke={e.dep.require_approval ? "var(--color-warn)" : "var(--color-muted)"}
-          strokeOpacity={e.dep.require_approval ? 0.75 : 0.45}
-          strokeDasharray={e.dep.require_approval ? "4 3" : "2 3"}
-          strokeWidth={1.25}
-          markerEnd={`url(#${uid}-${e.dep.require_approval ? "gate" : "arrow"})`}
-        />
-      ))}
     </svg>
   );
 }
 
-// --- nodes on the rails -----------------------------------------------------------------
+/** From one chat to the one waiting for it. */
+function waitPath(a: NodeLayout, ay: number, b: NodeLayout, by: number): string {
+  const half = (n: NodeLayout) => (n.settled ? SETTLED_W : NODE_H) / 2;
+  const right = a.x + a.w;
+  if (a.lane === b.lane) {
+    if (b.x - right < 80) return `M${right + 1},${ay} L${b.x - 1},${by}`;
+    const x1 = right - 14;
+    const x2 = b.x + 14;
+    return `M${x1},${ay + half(a)} C${x1 + 14},${ay + half(a) + 10} ${x2 - 14},${by + half(b) + 10} ${x2},${by + half(b)}`;
+  }
+  if (b.x >= right + 12) return railCurve(right, ay, b.x, by);
+  // Overlapping in time: leave and arrive vertically.
+  const down = by > ay;
+  const y1 = ay + (down ? half(a) : -half(a));
+  const y2 = by + (down ? -half(b) : half(b));
+  const x1 = a.x + a.w / 2;
+  const x2 = b.x + b.w / 2;
+  const k = (y2 - y1) * 0.55;
+  return `M${x1},${y1} C${x1},${y1 + k} ${x2},${y2 - k} ${x2},${y2}`;
+}
 
-function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; onSettle: () => void }) {
-  const b: Block = n.block;
+// --- on the canvas ----------------------------------------------------------------------------
+
+function Mark({ mark: m, now, onOpen }: { mark: MarkLayout; now: number; onOpen: () => void }) {
+  const n = m.lanes.length;
+  const when = dayLabel(m.from, m.to, now);
+  const label = n === 1 ? `${m.lanes[0].branch}, last touched ${when}` : `${n} quiet branches, last touched ${when}`;
+  return (
+    <button
+      type="button"
+      data-testid="mark"
+      aria-label={label}
+      title={n === 1 ? label : `${label}\n${m.lanes.slice(0, 6).map((l) => l.branch).join("\n")}${n > 6 ? `\nand ${n - 6} more` : ""}`}
+      onClick={onOpen}
+      className="absolute z-20 grid h-6 min-w-6 -translate-x-1/2 place-items-center rounded-full text-[10px] text-faint tabular-nums transition-colors hover:text-fg"
+      style={{ left: m.x, top: TOP_PAD - 2 }}
+    >
+      <span className={cx("grid place-items-center rounded-full bg-raised ring-1 ring-line-strong ring-inset", n === 1 ? "size-2" : "h-4 min-w-4 px-1")}>{n === 1 ? null : n}</span>
+    </button>
+  );
+}
+
+function ChatCard({ n, y, color, onSettle }: { n: NodeLayout; y: number; color: string; onSettle: () => void }) {
+  const b = n.block;
   const tone = STATUS_TONE[b.status];
-  const color = laneColor(lane);
   const waiting = b.status === "needs_approval";
   const card = n.weight === "card";
-  const box: CSSProperties = { left: n.x, top: n.y - n.h / 2, width: n.w, height: n.h };
+  const box: CSSProperties = { left: n.x, top: y - NODE_H / 2, width: n.w, height: NODE_H };
   const ring = waiting
-    ? `inset 2px 0 0 0 var(--color-warn), 0 0 0 1px ${tint("var(--color-warn)", 45)}, 0 0 0 4px ${tint("var(--color-warn)", 12)}`
+    ? `inset 2px 0 0 0 var(--color-warn), 0 0 0 1px ${tint("var(--color-warn)", 45)}`
     : `inset 2px 0 0 0 ${color}, var(--shadow-card)`;
 
   return (
@@ -525,8 +563,8 @@ function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; o
         data-weight={n.weight}
         data-testid="session"
         className={cx(
-          "flex h-full items-center gap-2 rounded-lg pr-2.5 pl-2.5 ring-1 ring-inset transition-[background-color,box-shadow,transform] duration-150",
-          "hover:-translate-y-px hover:bg-overlay focus-visible:ring-accent/70",
+          "flex h-full items-center gap-2 rounded-lg pr-2.5 pl-2.5 ring-1 ring-inset transition-[background-color,box-shadow] duration-150",
+          "hover:bg-overlay focus-visible:ring-accent/70",
           card ? "bg-overlay ring-line-strong" : "bg-raised ring-line hover:ring-line-strong",
         )}
         style={{ boxShadow: ring }}
@@ -539,7 +577,7 @@ function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; o
             {b.kind !== "chat" ? (
               <span
                 data-testid="kind-tag"
-                className="inline-flex h-3.5 shrink-0 items-center rounded-[4px] px-1 text-[9.5px] leading-none font-medium tracking-wide text-muted ring-1 ring-line-strong ring-inset"
+                className="inline-flex h-3.5 shrink-0 items-center rounded-[4px] px-1 text-[9.5px] leading-none font-medium text-muted ring-1 ring-line-strong ring-inset"
               >
                 {KIND_LABEL[b.kind]}
               </span>
@@ -552,11 +590,11 @@ function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; o
                 <span className="text-ok/60">+{b.lines_added}</span> <span className="text-err/60">−{b.lines_deleted}</span>
               </span>
             ) : (
-              <span className="shrink-0 truncate text-muted">{harnessLabel(b.harness)}</span>
+              <AgentLogo agent={b.harness} size={12} title />
             )}
             <span aria-hidden className="text-ghost">·</span>
             <time className="shrink-0 tabular-nums" dateTime={new Date(b.updated_at).toISOString()}>
-              {relativeTime(b.updated_at)}
+              {relativeTime(b.updated_at).replace(/ ago$/, "")}
             </time>
           </span>
         </span>
@@ -566,7 +604,7 @@ function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; o
         aria-label="Settle chat"
         title="Settle chat"
         onClick={onSettle}
-        className="absolute -top-2 -right-2 grid size-5 place-items-center rounded-full bg-overlay text-muted opacity-0 shadow-pop ring-1 ring-line-strong ring-inset transition-[opacity,color] duration-150 group-hover/node:opacity-100 hover:text-ok focus-visible:opacity-100 [@media(hover:none)]:opacity-70"
+        className="absolute -top-2 -right-2 grid size-5 place-items-center rounded-full bg-overlay text-muted opacity-0 shadow-pop transition-[opacity,color] duration-150 group-hover/node:opacity-100 hover:text-ok focus-visible:opacity-100 [@media(hover:none)]:hidden"
       >
         <IconCheck size={11} />
       </button>
@@ -574,35 +612,42 @@ function SessionNode({ n, lane, onSettle }: { n: NodeLayout; lane: LaneLayout; o
   );
 }
 
-function SettledNode({ n, lane, onUnsettle }: { n: NodeLayout; lane: LaneLayout; onUnsettle: () => void }) {
+/** A settled chat, or any chat on a quiet branch. Its title shows on hover and focus. */
+function ChatDot({ n, y, color, onUnsettle }: { n: NodeLayout; y: number; color: string; onUnsettle: () => void }) {
   const b = n.block;
-  const color = laneColor(lane);
+  const tone = STATUS_TONE[b.status];
   return (
-    <div className="group/node absolute z-10 hover:z-20 focus-within:z-20" style={{ left: n.x, top: n.y - n.h / 2, width: n.w, height: n.h }}>
+    <div className="group/node absolute z-10 hover:z-40 focus-within:z-40" style={{ left: n.x, top: y - SETTLED_W / 2, width: SETTLED_W, height: SETTLED_W }}>
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
-        aria-label={`${b.title} — Settled`}
+        aria-label={`${b.title} — ${n.settled ? "Settled" : STATUS_LABEL[b.status]}`}
         data-weight={n.weight}
-        data-settled
+        data-settled={n.settled || undefined}
         data-testid="session"
-        className="grid size-full place-items-center rounded-full bg-bg transition-transform duration-150 hover:scale-125"
-        style={{ boxShadow: `0 0 0 3px var(--color-bg), inset 0 0 0 1.5px ${tint(color, 55)}` }}
+        className="grid size-full place-items-center rounded-full transition-transform duration-150 hover:scale-125"
       >
-        <span className="size-1 rounded-full bg-faint" />
+        <span
+          className={cx("size-[9px] rounded-full", n.settled && "bg-bg")}
+          style={n.settled ? { boxShadow: `0 0 0 2px var(--color-bg), inset 0 0 0 1.5px ${tint(color, 60)}` } : { background: CALM_STATUS.has(b.status) ? color : `var(--color-${tone})`, boxShadow: "0 0 0 2px var(--color-bg)" }}
+        />
       </a>
-      <div className="pointer-events-none absolute bottom-full left-1/2 mb-2.5 flex -translate-x-1/2 items-center gap-2 rounded-md bg-overlay py-1 pr-1 pl-2 text-2xs whitespace-nowrap opacity-0 shadow-pop transition-opacity duration-150 group-focus-within/node:pointer-events-auto group-focus-within/node:opacity-100 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
+      <div className="pointer-events-none absolute top-full left-1/2 mt-1.5 flex -translate-x-1/2 items-center gap-2 rounded-md bg-overlay py-1 pr-1.5 pl-2 text-2xs whitespace-nowrap opacity-0 shadow-pop transition-opacity duration-150 group-focus-within/node:pointer-events-auto group-focus-within/node:opacity-100 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
         <span className="max-w-56 truncate text-fg">{b.title}</span>
         <span className="text-faint">{relativeTime(b.updated_at)}</span>
-        <button type="button" onClick={onUnsettle} className="rounded px-1.5 py-0.5 text-muted ring-1 ring-line ring-inset hover:text-fg">
-          Unsettle
-        </button>
+        {n.settled ? (
+          <button type="button" onClick={onUnsettle} className="rounded px-1.5 py-0.5 text-muted ring-1 ring-line ring-inset hover:text-fg">
+            Unsettle
+          </button>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function TipButton({ lane: l, active, onClick }: { lane: LaneLayout; active: boolean; onClick: () => void }) {
-  const color = laneColor(l);
+/** Where the branch is now. Open and dashed when there is work after the last commit. */
+function TipButton({ lane: l, x, y, active, onClick }: { lane: LaneLayout; x: number; y: number; active: boolean; onClick: () => void }) {
+  const dirty = !!l.lane.dirty?.files;
+  const color = dirty ? "var(--color-warn)" : laneColor(l);
   return (
     <button
       type="button"
@@ -610,13 +655,15 @@ function TipButton({ lane: l, active, onClick }: { lane: LaneLayout; active: boo
       title={`New chat on ${l.lane.branch}`}
       aria-expanded={active}
       onClick={onClick}
-      className="group/tip absolute z-10 grid size-6 place-items-center rounded-full transition-transform duration-150 hover:scale-110"
+      className="absolute z-10 grid size-6 place-items-center rounded-full border-[1.5px] transition-transform duration-150 hover:scale-110"
       style={{
-        left: l.tipX! - 12,
-        top: l.y - 12,
+        left: x - 12,
+        top: y - 12,
         color: active ? "var(--color-bg)" : color,
         background: active ? color : "var(--color-bg)",
-        boxShadow: `0 0 0 3px var(--color-bg), inset 0 0 0 1.5px ${color}`,
+        borderColor: color,
+        borderStyle: dirty ? "dashed" : "solid",
+        boxShadow: "0 0 0 3px var(--color-bg)",
       }}
     >
       <IconPlus size={12} />
@@ -624,189 +671,45 @@ function TipButton({ lane: l, active, onClick }: { lane: LaneLayout; active: boo
   );
 }
 
-// --- sticky branch headers --------------------------------------------------------------
+// --- the whole timeline at a glance -------------------------------------------------------------
 
-function GhostHeader({ name, y, rail }: { name: string; y: number; rail: number }) {
-  const color = railVar(rail);
+/** All of the project's time in one strip. Drag the window to move through it. */
+function Overview({ layout, view, onJump }: { layout: GraphLayout; view: View; onJump: (x: number) => void }) {
+  if (!view.width || layout.width < view.width * 1.5) return null;
+  const k = view.width / layout.width;
+  const step = Math.min(3, 20 / Math.max(1, layout.tracks));
+  const jump = (e: React.PointerEvent<SVGSVGElement>) => onJump((e.clientX - e.currentTarget.getBoundingClientRect().left) / k);
   return (
-    <div aria-hidden className="absolute inset-x-0 flex animate-fade-in items-center px-3" style={{ top: y - TRACK_H / 2, height: TRACK_H }}>
-      <span
-        className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 font-mono text-xs text-muted"
-        style={{ outline: `1px dashed ${tint(color, 70)}`, outlineOffset: -1 }}
-      >
-        <IconBranch size={12} className="shrink-0" style={{ color }} />
-        <span className="truncate">{name}</span>
-      </span>
-      <span className="ml-2 hidden shrink-0 text-2xs text-faint sm:inline">new branch</span>
-    </div>
-  );
-}
-
-function LaneHeader({
-  project,
-  layout: l,
-  parentBranch,
-  isDefault,
-  composing,
-  onCompose,
-  onUnlock,
-  onMerge,
-  inRepo,
-  mergeCandidate,
-  nodeName,
-}: {
-  project: Project;
-  layout: LaneLayout;
-  parentBranch: string | null;
-  isDefault: boolean;
-  composing: boolean;
-  onCompose: () => void;
-  onUnlock: () => void;
-  onMerge: (head: string, base: string) => void;
-  /** The branch has commits on the Hub, so it can be merged and pushed. */
-  inRepo: boolean;
-  /** Branch to suggest when merging *into* this one ("" = none). */
-  mergeCandidate: string;
-  nodeName: (id?: string | null) => string | undefined;
-}) {
-  const lane: BranchLane = l.lane;
-  const quarantine = isQuarantineBranch(lane.branch);
-  const color = laneColor(l);
-  const latest = [...lane.blocks].sort((a, b) => b.updated_at - a.updated_at)[0];
-  const running = lane.blocks.filter((b) => b.status === "running").length;
-  const waiting = lane.blocks.filter((b) => b.status === "needs_approval").length;
-  const merged = isMerged(lane);
-  const target = quarantine ? lane.branch.replace(/-offline-[^/]+$/, "") : (lane.parent_branch ?? project.default_branch);
-  const canMerge = !isDefault && inRepo && !merged;
-  const canPush = inRepo && !!project.origin_url && (!lane.on_origin || lane.ahead_origin > 0);
-
-  const items: MenuItem[] = [];
-  if (inRepo) {
-    items.push({
-      label: "Browse code",
-      icon: <IconCode size={14} />,
-      onSelect: () => navigate({ name: "code", projectId: project.id, branch: lane.branch }),
-    });
-  }
-  if (!isDefault && inRepo) {
-    items.push({ label: `Merge into ${target}…`, icon: <IconMerge size={14} />, onSelect: () => onMerge(lane.branch, target) });
-    items.push({ label: `Update from ${target}…`, icon: <IconArrowDown size={14} />, onSelect: () => onMerge(target, lane.branch) });
-  } else if (isDefault && inRepo) {
-    items.push({ label: "Merge a branch into this…", icon: <IconMerge size={14} />, onSelect: () => onMerge(mergeCandidate, lane.branch), disabled: !mergeCandidate });
-  }
-  if (project.origin_url && inRepo) {
-    items.push({
-      label: lane.on_origin ? "Push to origin" : "Publish to origin",
-      icon: <IconArrowUp size={14} />,
-      disabled: !canPush,
-      onSelect: () => void pushBranch(project.id, lane.branch).catch(() => {}),
-    });
-  }
-  const prSource = prCandidate(lane);
-  if (project.github_owner && !isDefault && !merged && prSource && (!lane.pr || lane.pr.state === "closed")) {
-    items.push({
-      label: "Open pull request",
-      icon: <IconPR size={14} />,
-      onSelect: () => void prAction(project.id, { push_and_open: { block_id: prSource.id, draft: false } }, "Open pull request").catch(() => {}),
-    });
-  }
-  if (lane.behind_origin > 0 && latest) {
-    items.push({
-      label: "Rebase onto origin",
-      icon: <IconRebase size={14} />,
-      onSelect: () => void blockAction(latest.id, { action: "rebase" }).catch(() => {}),
-    });
-  }
-  if (lane.lease?.holder_node_id) {
-    if (items.length) items.push("separator");
-    items.push({ label: "Force unlock…", icon: <IconUnlock size={14} />, onSelect: onUnlock });
-  }
-
-  return (
-    <div
-      className="group/lane absolute inset-x-0 outline-none"
-      style={{ top: l.top, height: TRACK_H }}
-      data-testid="lane"
-      data-branch={lane.branch}
-      tabIndex={-1}
+    <svg
+      aria-hidden
+      data-testid="overview"
+      width={view.width}
+      height={32}
+      className="shrink-0 cursor-ew-resize touch-none border-t border-line bg-bg"
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        jump(e);
+      }}
+      onPointerMove={(e) => e.buttons & 1 && jump(e)}
     >
-      <span aria-hidden className="absolute inset-y-3 left-0 w-[3px] rounded-r-full" style={{ background: color, opacity: quarantine ? 0.7 : 0.85 }} />
-      <div className="flex h-full min-w-0 flex-col justify-center gap-1.5 pr-2 pl-3" style={{ paddingLeft: 12 + Math.min(l.depth, 3) * 8 }}>
-        {/* Line 1: branch pill + new chat */}
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 font-mono text-xs font-medium"
-            style={{ color: quarantine ? "var(--color-err)" : "var(--color-fg)", background: tint(color, 11), boxShadow: `inset 0 0 0 1px ${tint(color, 26)}` }}
-            title={parentBranch ? `${lane.branch} — from ${parentBranch}` : lane.branch}
-          >
-            <IconBranch size={12} className="shrink-0" style={{ color }} />
-            <span className="truncate">{lane.branch}</span>
-          </span>
-          <span className="flex-1" />
-          {items.length ? <Menu label={`Actions for ${lane.branch}`} size="xs" items={items} /> : null}
-          <button
-            type="button"
-            aria-label={`New chat on ${lane.branch}`}
-            aria-expanded={composing}
-            title={`New chat on ${lane.branch}`}
-            onClick={onCompose}
-            className={cx(
-              // Phones: the tip's + does the same, and the name needs the room.
-              "grid size-6 shrink-0 place-items-center rounded-md ring-1 ring-inset transition-colors max-sm:hidden",
-              composing ? "bg-white/[0.08] text-fg ring-line-strong" : "text-muted ring-line hover:bg-white/[0.05] hover:text-fg hover:ring-line-strong",
-            )}
-          >
-            <IconPlus size={13} />
-          </button>
-        </div>
-
-        {/* Line 2: state, and the next thing to do with the branch */}
-        <div className="flex h-5 min-w-0 items-center gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-            {running ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info" title={`${running} running`}>
-                <Dot tone="info" pulse className="size-1.5" />
-                {running}
-              </span>
-            ) : null}
-            {waiting ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-warn" title={`${waiting} waiting for approval`}>
-                <Dot tone="warn" className="size-1.5" />
-                {waiting}
-              </span>
-            ) : null}
-            {merged ? (
-              <span className="inline-flex min-w-0 items-center gap-1 text-2xs text-merge" title={lane.merged_into ? `Merged ${relativeTime(lane.merged_into.merged_at)}` : undefined}>
-                <IconMerge size={11} className="shrink-0" />
-                <span className="truncate">Merged{lane.merged_into ? ` into ${lane.merged_into.base}` : ""}</span>
-              </span>
-            ) : null}
-            {quarantine && !merged ? <QuarantineBadge /> : null}
-            {lane.pr ? <PrBadge pr={lane.pr} /> : null}
-            <BehindBadge lane={lane} />
-            {!merged && lane.lease ? <LeaseBadge lease={lane.lease} nodeName={nodeName(lane.lease.holder_node_id)} /> : null}
-            {!merged && !lane.lease && !lane.pr && !quarantine && !running && !waiting ? (
-              <span className="truncate text-2xs text-faint">{isDefault ? "Default branch" : parentBranch ? `from ${parentBranch}` : "No chats yet"}</span>
-            ) : null}
-          </div>
-          {lane.pr && lane.pr.state !== "closed" ? <PrActions projectId={project.id} lane={lane} compact className="flex-nowrap! max-sm:hidden" /> : null}
-          {canMerge ? (
-            <Button size="xs" className="h-5!" icon={<IconMerge size={11} />} aria-label={`Merge ${lane.branch} into ${target}`} title={`Merge into ${target}`} onClick={() => onMerge(lane.branch, target)}>
-              Merge
-            </Button>
-          ) : isDefault && canPush && lane.ahead_origin > 0 ? (
-            <Button
-              size="xs"
-              className="h-5!"
-              icon={<IconArrowUp size={11} />}
-              title={`Push ${lane.ahead_origin} commits to origin`}
-              onClick={() => void pushBranch(project.id, lane.branch).catch(() => {})}
-            >
-              Push {lane.ahead_origin}
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    </div>
+      <rect x={view.left * k} y={0} width={Math.max(12, view.width * k)} height={32} fill="white" fillOpacity={0.06} />
+      <line x1={view.left * k + 0.5} x2={view.left * k + 0.5} y1={0} y2={32} stroke="var(--color-line-strong)" />
+      <line x1={(view.left + view.width) * k - 0.5} x2={(view.left + view.width) * k - 0.5} y1={0} y2={32} stroke="var(--color-line-strong)" />
+      {layout.marks.map((m) => (
+        <circle key={m.x} cx={m.x * k} cy={4} r={m.lanes.length > 5 ? 1.5 : 1} fill="var(--color-ghost)" />
+      ))}
+      {layout.lanes.map((l) => (
+        <line
+          key={l.lane.branch}
+          x1={l.spanStart * k}
+          x2={Math.max(l.spanStart * k + 1, Math.min(l.spanEnd, layout.nowX) * k)}
+          y1={9 + l.track * step}
+          y2={9 + l.track * step}
+          stroke={l.state === "idle" || l.state === "merged" ? quietColor(l) : laneColor(l)}
+          strokeOpacity={0.8}
+          strokeWidth={Math.min(1.5, step)}
+        />
+      ))}
+    </svg>
   );
 }

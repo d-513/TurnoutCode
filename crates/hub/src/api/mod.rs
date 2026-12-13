@@ -51,6 +51,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         )
         .route(routes::PROJECT_COMPARE, get(projects::compare))
         .route(routes::PROJECT_MERGE, post(projects::merge))
+        .route(routes::PROJECT_BRANCHES, post(projects::create_branch))
+        .route(routes::PROJECT_PULL, post(projects::pull))
         .route(routes::PROJECT_PUSH, post(projects::push))
         .route(routes::PROJECT_CODE_FILES, get(code::files))
         .route(routes::PROJECT_CODE_FILE, get(code::file))
@@ -80,6 +82,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_AGENT_CONFIG_IMPORT, post(access::import))
         .route(routes::AGENT_ACCESS, get(access::list))
         .route(routes::AGENT_ACCESS_HARNESS, patch(access::update))
+        .route(routes::AGENT_ACCESS_SYNC, get(access::sync))
+        .route(routes::AGENT_ACCESS_ENTRY, get(access::entry))
         .route(
             routes::HARNESS_PROFILES,
             get(harness::list).post(harness::upsert),

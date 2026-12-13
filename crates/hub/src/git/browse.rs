@@ -71,9 +71,27 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// `[sha, parents, author, unix seconds, message]`.
+pub(super) fn parse_log(f: &[&[u8]]) -> CommitInfo {
+    let message = lossy(f[4]);
+    let (subject, body) = message
+        .trim()
+        .split_once('\n')
+        .unwrap_or((message.trim(), ""));
+    CommitInfo {
+        sha: lossy(f[0]),
+        subject: subject.trim().to_owned(),
+        body: body.trim().to_owned(),
+        author: lossy(f[2]),
+        committed_at: lossy(f[3]).parse::<i64>().unwrap_or_default() * 1000,
+        parents: lossy(f[1]).split_whitespace().map(str::to_owned).collect(),
+        on_origin: false,
+    }
+}
+
 impl RepoStore {
     /// Like `git`, but raw bytes in and out.
-    async fn git_raw(
+    pub(super) async fn git_raw(
         &self,
         project_id: ProjectId,
         scratch: Option<&Scratch>,
@@ -245,25 +263,7 @@ impl RepoStore {
             )
             .await?;
         let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
-        Ok(fields
-            .chunks_exact(5)
-            .map(|f| {
-                let message = lossy(f[4]);
-                let (subject, body) = message
-                    .trim()
-                    .split_once('\n')
-                    .unwrap_or((message.trim(), ""));
-                CommitInfo {
-                    sha: lossy(f[0]),
-                    subject: subject.trim().to_owned(),
-                    body: body.trim().to_owned(),
-                    author: lossy(f[2]),
-                    committed_at: lossy(f[3]).parse::<i64>().unwrap_or_default() * 1000,
-                    parents: lossy(f[1]).split_whitespace().map(str::to_owned).collect(),
-                    on_origin: false,
-                }
-            })
-            .collect())
+        Ok(fields.chunks_exact(5).map(parse_log).collect())
     }
 
     /// Commits reachable from `tip` that origin lacks: compared with `origin/<branch>`, or

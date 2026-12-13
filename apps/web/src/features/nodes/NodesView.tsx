@@ -7,6 +7,7 @@ import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp }
 import { harnessLabel, KIND_LABEL, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
 import { PageHeader } from "../../components/Layout";
+import { AgentLogo } from "../../components/AgentLogo";
 import { Badge, Button, cx, EmptyState, ErrorLine, IconButton, Modal, Skeleton } from "../../components/ui";
 import { NodeStatusBadge, StatusDot } from "../../components/status";
 import { IconChevron, IconCpu, IconMonitor, IconPause, IconPlus, IconRefresh, IconServer, IconTrash } from "../../components/icons";
@@ -268,6 +269,7 @@ function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: N
           {r.harnesses.length ? (
             r.harnesses.map((h) => (
               <Pill key={h} title={harnessLabel(h)}>
+                <AgentLogo agent={h} size={11} className="mr-1.5" />
                 {AGENT_CLI[h] ?? h}
               </Pill>
             ))

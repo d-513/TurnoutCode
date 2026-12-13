@@ -4,14 +4,17 @@
 // Both define the chat right in the bar: mode, branch (existing, or a new one and where it
 // starts from), agent, access and node.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { CreateBlockRequest, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
+import type { BranchLane, CreateBlockRequest, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
-import { createBlock } from "../../store/app";
+import { createBlock, useApp } from "../../store/app";
 import { HARNESSES, harnessLabel } from "../../lib/format";
 import { navigate } from "../../lib/router";
+import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { Picker, type PickerOption } from "../../components/Popover";
-import { IconArrowRight, IconArrowUp, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconSparkle, IconX } from "../../components/icons";
+import { PromptArea } from "../../components/form/prompt";
+import { Uncommitted, uncommittedText } from "../../components/status";
+import { IconArrowRight, IconArrowUp, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
@@ -29,6 +32,16 @@ export function normalizeBranchName(raw: string): string {
     .replace(/\.{2,}/g, ".")
     .replace(/^[-/.]+|[/.]+$/g, "")
     .replace(/\.lock$/, "");
+}
+
+/** Branches for a `Picker`. Each says when it has uncommitted work, or only exists on origin. */
+export function branchOptions(names: string[], lanes: BranchLane[] | undefined): PickerOption<string>[] {
+  const byName = new Map(lanes?.map((l) => [l.branch, l]));
+  return names.map((b) => {
+    const l = byName.get(b);
+    const hint = l?.dirty?.files ? uncommittedText(l.dirty) : l?.on_hub === false && l.on_origin ? "Only on origin so far" : undefined;
+    return { value: b, label: b, hint, icon: l?.dirty?.files ? <IconUncommitted size={13} className="text-warn" /> : undefined };
+  });
 }
 
 /** Session modes offered by the composer (subset of `BlockKind`; merges are started elsewhere). */
@@ -88,6 +101,9 @@ function remembered(): Remembered {
     return fallback;
   }
 }
+
+/** The agent chosen last time in the message bar. */
+export const lastAgent = (): HarnessKind => remembered().harness;
 
 const isUp = (n: Node) => n.status === "online";
 
@@ -152,6 +168,9 @@ export function ChatComposer({
     return [project.default_branch, ...rest];
   }, [branches, project.default_branch]);
   const isNew = !known.includes(branch);
+  const lanes = useApp((s) => s.graphs[project.id]?.lanes);
+  const options = useMemo(() => branchOptions(known, lanes), [known, lanes]);
+  const dirty = isNew ? null : lanes?.find((l) => l.branch === branch)?.dirty;
 
   const runners = nodes.filter((n) => n.capabilities.runner);
   const nodeId = runners.some((n) => n.id === node) ? node : "";
@@ -175,14 +194,6 @@ export function ChatComposer({
     ref.current?.focus();
     ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [initialBranch, focusKey]);
-
-  // Grow with the text, then scroll.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !page) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(360, el.scrollHeight)}px`;
-  }, [prompt, page]);
 
   const forkCb = useRef(onForkChange);
   useEffect(() => {
@@ -210,21 +221,11 @@ export function ChatComposer({
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && onClose) {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void submit();
-    }
+    if (e.key !== "Escape" || !onClose) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onClose();
   };
-
-  const branchOptions = (isNew ? [branch, ...known] : known).map((b) => ({
-    value: b,
-    label: b,
-    hint: b === branch && isNew ? "New branch" : undefined,
-  }));
 
   return (
     <form
@@ -241,20 +242,18 @@ export function ChatComposer({
       )}
       style={color ? { boxShadow: `inset 2px 0 0 0 ${color}, var(--shadow-card)` } : undefined}
     >
-      <textarea
+      <PromptArea
         ref={ref}
         value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
+        onValue={setPrompt}
+        onSubmit={() => void submit()}
         onKeyDown={onKey}
-        rows={page ? 3 : undefined}
-        aria-label="Prompt"
+        maxHeight={page ? 360 : 60}
+        rows={page ? 3 : 2}
         placeholder={
           mode === "plan" ? "What should the agent plan?" : mode === "task" ? "What should the agent get done?" : "Ask for a change, a fix or an explanation…"
         }
-        className={cx(
-          "min-h-0 w-full resize-none bg-transparent leading-relaxed text-fg placeholder:text-faint focus:outline-none",
-          page ? "px-4 pt-3.5 pb-1 text-base" : "flex-1 px-3 pt-2.5 text-sm",
-        )}
+        className={page ? "px-4 pt-3.5 pb-1 text-base" : "min-h-0 flex-1 px-3 pt-2.5 text-sm"}
       />
       {error ? (
         <p role="alert" className="px-3.5 pb-1 text-xs text-err">
@@ -269,7 +268,7 @@ export function ChatComposer({
             mono
             icon={<IconBranch size={13} style={color ? { color } : undefined} />}
             value={branch}
-            options={branchOptions}
+            options={isNew ? [{ value: branch, label: branch, hint: "New branch" }, ...options] : options}
             onChange={setBranch}
             placeholder="Find or name a new branch"
             create={{
@@ -294,19 +293,21 @@ export function ChatComposer({
                 mono
                 value={base}
                 display={`from ${base}`}
-                options={known.map((b) => ({ value: b, label: b }))}
+                options={options}
                 searchable
                 onChange={setBase}
               />
             </span>
           ) : null}
+          <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
           <Picker
             label="Agent"
-            icon={<IconSparkle size={13} />}
+            icon={<AgentLogo agent={harness} size={13} />}
             value={harness}
             options={HARNESSES.map((h) => ({
               value: h.kind,
               label: h.label,
+              icon: <AgentLogo agent={h.kind} size={14} />,
               hint: has(h.kind) ? undefined : nodeId ? "Not installed on the chosen node" : "Not installed on any online node",
             }))}
             onChange={(v) => remember({ harness: v })}

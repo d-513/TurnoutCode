@@ -158,6 +158,21 @@ impl HubHandler for Node {
                 .and_then(|h| agent_config::read(&h, harness, &paths))
                 .map(|f| DaemonResponse::AgentConfigFiles(SecretFiles(f)))
                 .map_err(|e| rpc_err(codes::NOT_FOUND, e)),
+            HubRequest::InspectAgentSetup { harness, nonce } => {
+                let home = agent_config::home()
+                    .ok_or_else(|| rpc_err(codes::NOT_FOUND, "no home directory"))?;
+                let scan = agent_config::inspect(home, harness, nonce).await;
+                Ok(DaemonResponse::AgentSetup(scan))
+            }
+            HubRequest::ReadAgentEntry {
+                harness,
+                kind,
+                name,
+            } => agent_config::home()
+                .ok_or_else(|| anyhow::anyhow!("no home directory"))
+                .and_then(|h| agent_config::read_entry(&h, harness, kind, &name))
+                .map(DaemonResponse::AgentEntry)
+                .map_err(|e| rpc_err(codes::NOT_FOUND, e)),
             other => match &self.runner {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(

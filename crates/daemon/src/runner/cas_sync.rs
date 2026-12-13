@@ -5,11 +5,11 @@
 //! Sync flow for `(project, branch)` (serialized per key):
 //! 1. snapshot the worktree into the local blob store with `seq = latest_seq + 1`;
 //! 2. skip if identical to the last synced manifest (ignoring `seq`);
-//! 3. online: `git push turnout HEAD:refs/heads/<branch>` (so `base_commit` exists on the
-//!    Hub), upload missing blobs, `CommitCasSnapshot`. `stale_epoch` -> lease revoked;
+//! 3. online: push `<branch>` (so `base_commit` exists on the Hub; if the worktree was
+//!    switched away from it, `HEAD` goes to `refs/turnout/worktree/<branch>`), upload missing blobs, `CommitCasSnapshot`. `stale_epoch` -> lease revoked;
 //! 4. offline: record locally (`local_leases.offline = 1`) for reconnect reconciliation.
 
-use super::git::{git, head_commit};
+use super::git::{current_branch, git, git_ok, head_commit};
 use super::workspace::{TURNOUT_REMOTE, read_repo_config};
 use crate::hub_client::{HubLink, HubOffline, is_stale_epoch};
 use crate::local_cache::{LocalCache, LocalLease};
@@ -71,18 +71,20 @@ pub struct LeaseRevoked {
     pub branch: String,
 }
 
-struct Watch {
+pub(super) struct Watch {
     // Dropping the watcher stops OS notifications.
-    _watcher: notify::RecommendedWatcher,
-    cancel: CancellationToken,
+    pub(super) _watcher: notify::RecommendedWatcher,
+    pub(super) cancel: CancellationToken,
 }
 
 pub struct CasSync {
     store: BlobStore,
-    link: HubLink,
-    cache: LocalCache,
-    debounce: Duration,
+    pub(super) link: HubLink,
+    pub(super) cache: LocalCache,
+    pub(super) debounce: Duration,
     watchers: Mutex<HashMap<Key, Watch>>,
+    /// Per repository, see [`super::publish`].
+    pub(super) ref_watchers: Mutex<HashMap<PathBuf, Watch>>,
     locks: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -94,6 +96,7 @@ impl CasSync {
             cache,
             debounce,
             watchers: Default::default(),
+            ref_watchers: Default::default(),
             locks: Default::default(),
         }
     }
@@ -102,7 +105,7 @@ impl CasSync {
         &self.store
     }
 
-    fn lock_for(&self, key: &Key) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn lock_for(&self, key: &Key) -> Arc<tokio::sync::Mutex<()>> {
         self.locks
             .lock()
             .unwrap()
@@ -240,7 +243,19 @@ impl CasSync {
         }
     }
 
-    /// `git push turnout HEAD:refs/heads/<branch>` when HEAD moved since the last push.
+    /// Commit this node last pushed to `branch`.
+    pub(super) async fn last_push(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Option<String>> {
+        self.cache
+            .meta_get(&last_push_key(project_id, branch))
+            .await
+    }
+
+    /// Push `branch` to the Hub if it moved since the last push. Only what is on the branch:
+    /// an agent may have switched its worktree to something else.
     pub async fn push_branch(
         &self,
         project_id: ProjectId,
@@ -258,11 +273,23 @@ impl CasSync {
             // Unborn HEAD: no commits to push yet (dirty files travel via CAS).
             return Ok(());
         }
+        let local = format!("refs/heads/{branch}");
+        let head = if current_branch(worktree).await.as_deref() == Some(branch) {
+            head
+        } else {
+            self.push_other_head(project_id, branch, worktree, &head)
+                .await;
+            let args = ["rev-parse", "--verify", "--quiet", &local];
+            match git(worktree, &args).await {
+                Ok(tip) => tip,
+                Err(_) => return Ok(()), // renamed or deleted
+            }
+        };
         let pkey = last_push_key(project_id, branch);
         if self.cache.meta_get(&pkey).await?.as_deref() == Some(head.as_str()) {
             return Ok(());
         }
-        let refspec = format!("HEAD:refs/heads/{branch}");
+        let refspec = format!("{local}:{local}");
         let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &refspec];
         if let Err(e) = git(worktree, &push).await {
             // Amended or rebased: replace what we pushed ourselves, but only if that is
@@ -285,6 +312,25 @@ impl CasSync {
             tracing::info!(%branch, "history was rewritten; replaced the branch on the hub");
         }
         self.cache.meta_set(&pkey, &head).await
+    }
+
+    /// The worktree of `branch` has something else checked out. Uncommitted work is synced
+    /// relative to that commit, so the Hub (and the next node) must have it.
+    async fn push_other_head(&self, p: ProjectId, branch: &str, worktree: &Path, head: &str) {
+        let side = format!("refs/turnout/worktree/{branch}");
+        let key = last_push_key(p, &side);
+        if matches!(self.cache.meta_get(&key).await, Ok(Some(h)) if h == head) {
+            return;
+        }
+        let spec = format!("+HEAD:{side}");
+        let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &spec];
+        let res = match git(worktree, &push).await {
+            Ok(_) => self.cache.meta_set(&key, head).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = res {
+            tracing::warn!(%branch, error = %e, "saving the checked-out commit failed");
+        }
     }
 
     /// Upload every blob the Hub vault lacks.
@@ -328,17 +374,20 @@ impl CasSync {
                 "worktree is dirty; refusing to move to base_commit {}",
                 manifest.base_commit
             );
-            git(
-                worktree,
-                &[
-                    "checkout",
-                    "--quiet",
-                    "-B",
-                    &manifest.branch,
-                    &manifest.base_commit,
-                ],
-            )
-            .await?;
+            let base = manifest.base_commit.as_str();
+            if !git_ok(worktree, &["cat-file", "-e", &format!("{base}^{{commit}}")]).await {
+                git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE, base]).await?;
+            }
+            // Not on the branch: the snapshot is from a worktree that was switched to
+            // something else. Moving the branch there would push those commits to it.
+            let theirs = format!("refs/remotes/{TURNOUT_REMOTE}/{}", manifest.branch);
+            let elsewhere = git_ok(worktree, &["rev-parse", "--verify", "--quiet", &theirs]).await
+                && !git_ok(worktree, &["merge-base", "--is-ancestor", base, &theirs]).await;
+            let args = match elsewhere {
+                true => vec!["checkout", "--quiet", "--detach", base],
+                false => vec!["checkout", "--quiet", "-B", &manifest.branch, base],
+            };
+            git(worktree, &args).await?;
         }
         let hashes: Vec<BlobHash> = manifest.blob_hashes().into_iter().cloned().collect();
         for h in self.store.missing(&hashes).await {
@@ -711,5 +760,80 @@ mod tests {
             SyncOutcome::Offline(12)
         );
         assert_eq!(cache.offline_leases().await.unwrap().len(), 1);
+    }
+
+    /// An agent switched the worktree: its commits must not end up on the workspace's branch,
+    /// and nothing may be lost.
+    #[tokio::test]
+    async fn a_switched_worktree_never_pushes_to_the_wrong_branch() {
+        use crate::runner::workspace::{self, tests::init_repo};
+        let tmp = tempfile::tempdir().unwrap();
+        let (hub, wt) = (tmp.path().join("hub"), tmp.path().join("wt"));
+        init_repo(&wt).await;
+        let run = async |dir: &Path, args: &[&str]| git(dir, args).await.unwrap();
+        run(&wt, &["init", "-q", "--bare", hub.to_str().unwrap()]).await;
+        run(
+            &wt,
+            &["remote", "add", TURNOUT_REMOTE, hub.to_str().unwrap()],
+        )
+        .await;
+        let cache = LocalCache::in_memory().await.unwrap();
+        let link = HubLink::new(cache.clone());
+        let store = BlobStore::open(tmp.path().join("blobs")).await.unwrap();
+        let cas = CasSync::new(store, link, cache, Duration::from_millis(50));
+        let p = ProjectId::new();
+        let first = run(&wt, &["rev-parse", "HEAD"]).await;
+        cas.push_branch(p, "main", &wt).await.unwrap();
+
+        run(&wt, &["checkout", "-q", "-b", "other"]).await;
+        run(&wt, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]).await;
+        let other = run(&wt, &["rev-parse", "HEAD"]).await;
+        cas.push_branch(p, "main", &wt).await.unwrap();
+        assert_eq!(run(&hub, &["rev-parse", "main"]).await, first);
+        let side = "refs/turnout/worktree/main";
+        assert_eq!(run(&hub, &["rev-parse", side]).await, other);
+
+        // Uncommitted work keeps the worktree where it is; otherwise it goes back.
+        tokio::fs::write(wt.join("README.md"), "wip\n")
+            .await
+            .unwrap();
+        let on = workspace::return_to_branch(&wt, "main").await;
+        assert_eq!(on.as_deref(), Some("other"));
+        run(&wt, &["checkout", "-q", "README.md"]).await;
+
+        // Meanwhile `main` can move without touching the files of `other`.
+        let tree = run(&wt, &["rev-parse", "HEAD^{tree}"]).await;
+        let next = run(&wt, &["commit-tree", "-m", "n", "-p", &first, &tree]).await;
+        workspace::fast_forward(&wt, "main", &next).await.unwrap();
+        assert_eq!(run(&wt, &["rev-parse", "HEAD"]).await, other);
+        assert!(workspace::fast_forward(&wt, "main", &other).await.is_err());
+        cas.push_branch(p, "main", &wt).await.unwrap();
+        assert_eq!(run(&hub, &["rev-parse", "main"]).await, next);
+
+        let on = workspace::return_to_branch(&wt, "main").await;
+        assert_eq!(on.as_deref(), Some("main"));
+        // Commits on no branch stay checked out.
+        run(&wt, &["checkout", "-q", "--detach"]).await;
+        run(&wt, &["commit", "-q", "--allow-empty", "-m", "loose"]).await;
+        assert_eq!(workspace::return_to_branch(&wt, "main").await, None);
+
+        // Taking over such a snapshot elsewhere doesn't move the branch either.
+        let there = tmp.path().join("there");
+        run(&hub, &["symbolic-ref", "HEAD", "refs/heads/main"]).await;
+        let clone = ["clone", "-q", "-o", TURNOUT_REMOTE];
+        let clone = [
+            &clone[..],
+            &[hub.to_str().unwrap(), there.to_str().unwrap()],
+        ]
+        .concat();
+        run(tmp.path(), &clone).await;
+        let m = CasManifest {
+            branch: "main".into(),
+            base_commit: other.clone(),
+            ..Default::default()
+        };
+        cas.hydrate(&there, &m).await.unwrap();
+        assert_eq!(run(&there, &["rev-parse", "HEAD"]).await, other);
+        assert_eq!(run(&there, &["rev-parse", "main"]).await, next);
     }
 }

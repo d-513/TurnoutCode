@@ -6,7 +6,7 @@ import { PageHeader } from "../../components/Layout";
 import { Skeleton } from "../../components/ui";
 import { ChatComposer } from "./ChatComposer";
 
-export function NewChatView({ projectId }: { projectId: string }) {
+export function NewChatView({ projectId, branch }: { projectId: string; branch?: string }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const projectsLoaded = useApp((s) => s.projects !== null);
   const graph = useApp((s) => s.graphs[projectId]);
@@ -38,8 +38,8 @@ export function NewChatView({ projectId }: { projectId: string }) {
             <h2 className="mb-4 px-1 text-xl font-semibold text-fg">What's next for {project.name}?</h2>
             <ChatComposer
               project={project}
-              branch={project.default_branch}
-              branches={graph ? branchNames(graph) : []}
+              branch={branch ?? project.default_branch}
+              branches={graph ? branchNames(graph) : branch ? [branch] : []}
               nodes={nodes ?? []}
               variant="page"
             />
