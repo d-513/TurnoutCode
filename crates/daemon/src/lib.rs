@@ -23,6 +23,7 @@
 
 pub mod agent_config;
 pub mod capabilities;
+pub mod child_env;
 pub mod config;
 pub mod enroll;
 pub mod hub_client;
@@ -46,6 +47,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     use std::sync::Arc;
     // In-app settings (`<home>/settings.json`) override env/CLI values.
     let cfg = cfg.with_saved_settings();
+    cfg.ensure_has_role()?;
     tokio::fs::create_dir_all(&cfg.home).await?;
     let settings = Arc::new(config::SettingsStore::new(&cfg, true));
     let ipc_server = ipc::IpcServer::bind(&cfg.socket_path())
@@ -65,6 +67,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         home = %cfg.home.display(),
         %endpoint_id,
         runner = !cfg.no_runner,
+        provider = !cfg.no_provider,
         providers = providers.len(),
         harnesses = ?capabilities.runner.as_ref().map(|r| &r.harnesses),
         cpus = host.cpus,
@@ -235,5 +238,15 @@ mod tests {
         handle.stop().await.unwrap();
         assert!(!ipc::probe(&cfg.socket_path()).await);
         assert!(!cfg.socket_path().exists());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_start_without_a_role() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cfg = DaemonConfig::for_home(home.path());
+        cfg.no_runner = true;
+        cfg.no_provider = true;
+        let err = run(cfg, CancellationToken::new()).await.unwrap_err();
+        assert!(err.to_string().contains("run chats"), "{err}");
     }
 }

@@ -86,6 +86,9 @@ pub struct Scheduler {
     /// live `Prompt`), so resumes don't replay prompts. Lost on restart, where the
     /// "since last agent message" rule applies alone.
     delivered: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
+    /// Failed blocks the user retried: send the last prompt again even if the agent had
+    /// started answering it.
+    replay: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// One merge at a time ([`merge`]). Held across daemon RPCs, unlike `lock`.
     merge_lock: Arc<Mutex<()>>,
 }
@@ -114,6 +117,7 @@ impl Scheduler {
             transfers: Default::default(),
             backoff: Default::default(),
             delivered: Default::default(),
+            replay: Default::default(),
             merge_lock: Default::default(),
         }
     }

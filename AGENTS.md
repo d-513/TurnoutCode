@@ -66,6 +66,7 @@ TurnoutCode/
 ├── Cargo.toml / Cargo.lock    # Rust workspace; desktop excluded from default-members
 ├── .env.example / .env        # dev config + credentials (.env gitignored)
 ├── docs/V1_Blueprint.md       # product spec
+├── docs/Environments.md       # PROPOSAL (not built): dependencies, dotfiles, Nix; what `.turnout.toml` does today
 ├── migrations/
 │   ├── hub/0001_init.sql            # blueprint §9 schema verbatim (minus PRAGMAs)
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
@@ -80,23 +81,23 @@ TurnoutCode/
 │   ├── cas/        # turnout-cas — store (BlobStore, `<root>/<hex[0..2]>/<hex>`), walker (git status -z),
 │   │                 snapshot (worktree -> CasManifest), hydrate (manifest -> worktree); tests/roundtrip.rs
 │   ├── hub/        # turnout-hub (lib + bin)
-│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings}.rs   # settings = effective HubConfig + hub_settings overrides
-│   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access}.rs   # axum handlers (router in mod.rs)
+│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code}.rs   # settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
+│   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges}.rs
 │   │   ├── src/scheduler/{mod,engine,ops,daemon,merge}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
-│   │   ├── src/git/mod.rs                                   # RepoStore (bare mirrors)
+│   │   ├── src/git/{mod,browse}.rs                          # RepoStore (bare mirrors); browse = tree/blob/log/diff reads
 │   │   ├── src/github/{mod,client}.rs                       # ETag PR/CI sync, PR actions, GithubApi seam
 │   │   └── tests/{core_tests,integration_tests}.rs          # W2 API/scheduler; W3 iroh/git/proxy end-to-end
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
-│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config}.rs,
+│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,pty,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
 │   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
     └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
-        components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes,settings}/,
+        components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,code,nodes,settings}/,
         features/settings/{SettingsView,AgentSettings}.tsx (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,preview,router,timeline,tauri}.ts,
         store/{app,reducer,settled,store}.ts, test/, types/
 ```
@@ -114,7 +115,11 @@ nodes, tip `+` buttons). Chats start two ways through one component, `ChatCompos
 Agent / Access / Node pickers inside the message bar; `chatRequest` builds the body; choices remembered in localStorage
 `turnout.composer.v1`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut
 `C`). Each branch row has a Merge button and a `⋯` menu (merge, update from, push, PR, rebase, force unlock);
-`MergeDialog.tsx` previews and runs merges. **Project-locked sidebar** (`components/Layout.tsx`): outside a project it shows
+`MergeDialog.tsx` previews and runs merges. **Nodes page** (`features/nodes/`, `nodeTree.ts::groupNodes`): a node has one or both roles. *Runners* = computers where chats run
+directly; *Sandbox providers* = computers that launch sandboxes, which are drawn inside them. A computer with both roles is listed in both
+sections, cross-linked. Chats only ever run on runners, so pickers never offer a provider-only node. Offline computers can be removed.
+**Code page** (`features/code/CodeView.tsx`, `#/projects/:id/code?branch=&view=&version=&commit=&path=`): Files / Commits / Changes, `Local`
+(Hub's tip + uncommitted work) or `Origin`. **Project-locked sidebar** (`components/Layout.tsx`): outside a project it shows
 Projects/Nodes/Settings; inside a project (`useActiveProjectId`) the project switcher, Timeline, New chat, active chats and
 a collapsed `Settled (N)` drawer. There is one top bar: `PageHeader` portals its actions into it. On the desktop that bar is also the title bar
 (`WindowChrome.tsx`: `dragRegion()`, `WindowControls`), so a new full-screen view needs `PageHeader` or `BareTitleBar`.
@@ -179,6 +184,19 @@ Merging (`hub/src/scheduler/merge.rs`, `git::RepoStore`): `GET/POST /projects/{i
 its bare mirror (fast-forward or merge commit); idle uncommitted work is committed first (`HubRequest::CommitBranch`), running chats
 and offline nodes block with a reason. Conflicts change nothing; `resolve_with_agent` starts a `merge` chat on `head` that ends in
 `needs_approval`, and approving it finishes the merge (refused while it still conflicts). Nothing reaches `origin` without `push`.
+Code browser (`hub/src/code.rs`, `api/code.rs`): `GET /projects/{id}/code/{files,file,commits,diff}` and `POST …/code/refresh` (asks the
+branch's node to sync, waits ≤20 s). `local` = the Hub's branch tip with the latest snapshot laid over it; snapshot entries that were committed
+since are dropped. `origin` = `refs/remotes/origin/*`. Env files are listed, their contents are never returned.
+Node roles: `--no-runner` / `--no-provider`, or `run_chats` / `launch_sandboxes` in `settings.json` (settings win; sandboxes are always
+runner-only; a node with neither refuses to start). `pick_node` ignores a pin to an online node without a runner.
+Repo setup (`daemon/src/runner/mod.rs::run_setup`): `setup_cmd` runs in the workspace before the first prompt, once per workspace, again after a
+failure or when the command changes; the agent starts even if it fails. Output, a broken `.turnout.toml` and agent crashes are Turnout **notes**:
+`ToolCall` events with `raw.turnout` (`SessionEmitter::note`), never `AgentMsg` (the Hub reads an `AgentMsg` as "prompt answered").
+Retry after `failed` resends the last prompt (`Scheduler::replay`).
+Workspaces: sandboxes keep one clone per branch, `<code_root>/<repo>-turnout/<slug>`. Commits sync without a file change (the watcher also watches
+the git dir's `logs/`); a rewritten branch is pushed to the Hub with `--force-with-lease`.
+Child processes (`daemon/src/child_env.rs`): agents, terminals and setup never inherit `TURNOUT_*` or anything else defined in Turnout's `.env`
+that is Turnout's own (`GITHUB_TOKEN`, `DATABASE_URL`, `RUST_LOG`). A new kind of child process must do the same.
 Agent setup (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`): `GET /agent-access`, `PATCH /agent-access/{harness}` (null removes
 an entry) edit the encrypted harness profiles and only ever return names. `GET /nodes/{id}/agent-config` +
 `POST …/agent-config/import` copy an allow-listed set of config files from a node. Env goes to every node, files only to sandboxed ones.
@@ -261,6 +279,7 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 | `DATABASE_URL` | Hub SQLite (Makefile forces absolute `.dev/hub/hub.db`) |
 | `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_GITHUB_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub config (`crates/hub/src/config.rs`) |
 | `TURNOUT_HOME`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `<TURNOUT_HOME>/settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
+| `TURNOUT_NO_RUNNER`, `TURNOUT_NO_PROVIDER` | daemon role: `1` = never run chats / never launch sandboxes (default: both) |
 | `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`; `runner/acp.rs`) |
@@ -290,6 +309,13 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Runner / provider roles, code browser, repo setup** — Nodes page and Settings split by role; provider-only and runner-only nodes; Code page;
+  `docs/Environments.md`. Fixed: a second branch in one sandbox worked on the first one's branch; agents and terminals inherited Turnout's own
+  secrets; `setup_cmd` never ran; plain and amended commits did not sync; Retry sent no prompt; a failed destroy left a sandbox stuck; chats
+  pinned to a node that stopped running chats waited forever. Verified live with a scripted ACP agent: provider-only node → Incus container →
+  two branches, uncommitted work moving from the computer into it, the Code page in Chromium. **Not tested:** a logged-in Claude chat in a
+  sandbox, Firecracker, Proxmox, macOS.
 
 * **Standalone desktop, working previews** — the desktop app no longer needs Vite (start page → Hub-served UI, least-privilege capability for
   that origin); `make app`. Previews never worked out of the box (no port in the URL, unresolvable `turnout.local`): now `*.localhost`,

@@ -25,6 +25,8 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
   worktree_pattern: "/Users/me/code/<repo>-turnout/<branch>",
   hub_url: "http://localhost:7878",
   cas_debounce_ms: 2000,
+  run_chats: true,
+  launch_sandboxes: true,
   home_dir: "/Users/me/.turnout",
   settings_path: "/Users/me/.turnout/settings.json",
   saved: {},
@@ -71,6 +73,29 @@ describe("SettingsView — This computer", () => {
     expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
     expect(appStore.get().notices.at(-1)?.message).toBe("Local settings saved");
     expect((screen.getByLabelText("Node name") as HTMLInputElement).value).toBe("studio");
+  });
+
+  it("switches the two roles separately and keeps at least one on", async () => {
+    const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>
+      args ? local({ ...(args.patch as LocalSettingsPatch), restart_required: true }) : local(),
+    );
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    render(<SettingsView tab="local" />);
+    const chats = (await screen.findByRole("switch", { name: "Run chats" })) as HTMLButtonElement;
+    const sandboxes = screen.getByRole("switch", { name: "Launch sandboxes" }) as HTMLButtonElement;
+    await userEvent.click(chats);
+    expect(chats.getAttribute("aria-checked")).toBe("false");
+    expect(sandboxes.disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { run_chats: false } }));
+    expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
+  });
+
+  it("hides the roles when the local daemon doesn't know them", async () => {
+    (window as Win).__TAURI_INTERNALS__ = { invoke: async () => local({ run_chats: undefined, launch_sandboxes: undefined }) };
+    render(<SettingsView tab="local" />);
+    await screen.findByLabelText("Node name");
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 });
 

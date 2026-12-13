@@ -192,6 +192,70 @@ export type CasSnapshotMeta = {
 /**  `github_prs.ci_status` */
 export type CiStatus = "pending" | "success" | "failure";
 
+export type CodeDiff = {
+	/**  The commit shown; `None` for uncommitted work. */
+	commit?: CommitInfo | null,
+	files: FileDiff[],
+	/**  `files` was cut off. */
+	truncated: boolean,
+};
+
+/**  One file. Directories are implied by `/` in `path`. */
+export type CodeEntry = {
+	path: string,
+	/**  Bytes; `None` for submodules. */
+	size?: number | null,
+	/**  Uncommitted change compared to the commit. `None`: as committed. Deleted files are listed. */
+	change?: FileStatus | null,
+};
+
+export type CodeFile = {
+	path: string,
+	size: number,
+	/**  `None` when binary, too large, or withheld (`env`). */
+	text?: string | null,
+	binary: boolean,
+	too_large: boolean,
+	change?: FileStatus | null,
+};
+
+export type CodeTree = {
+	/**  Commit the files are from. `None`: the branch has no such version (never pushed). */
+	commit?: CommitInfo | null,
+	/**  Sorted by path. */
+	entries: CodeEntry[],
+	/**  `entries` was cut off. */
+	truncated: boolean,
+	/**  Only for `local`, when there is any. */
+	uncommitted?: UncommittedInfo | null,
+	/**  The branch exists on `origin`. */
+	has_origin: boolean,
+	/**  Commits here that `origin` lacks, and the other way round. */
+	ahead: number,
+	behind: number,
+};
+
+/**  Which version of a branch to show. */
+export type CodeVersion = 
+/**  What the agents have: the Hub's branch tip plus the last synced uncommitted work. */
+"local" | 
+/**  What `origin` (e.g. GitHub) had at the last fetch or push. */
+"origin";
+
+export type CommitInfo = {
+	sha: string,
+	/**  First line of the message. */
+	subject: string,
+	/**  The rest of it (may be empty). */
+	body: string,
+	author: string,
+	/**  Unix ms. */
+	committed_at: number,
+	parents: string[],
+	/**  Reachable from this branch on `origin` (always true for the `origin` version). */
+	on_origin: boolean,
+};
+
 export type CreateBlockRequest = {
 	title: string,
 	kind: BlockKind,
@@ -234,6 +298,22 @@ export type FileChange = {
 	added?: number | null,
 	deleted?: number | null,
 };
+
+export type FileDiff = {
+	path: string,
+	/**  For renames. */
+	old_path?: string | null,
+	status: FileStatus,
+	added: number,
+	deleted: number,
+	binary: boolean,
+	/**  Unified diff hunks, starting at the first `@@`. `None`: binary or too large. */
+	patch?: string | null,
+};
+
+export type FileStatus = "added" | "modified" | "deleted" | "renamed" | 
+/**  Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents. */
+"env";
 
 export type ForceUnlockRequest = {
 	branch: string,
@@ -491,6 +571,10 @@ export type PushBranchResponse = {
 	commit: string,
 };
 
+export type RefreshCodeRequest = {
+	branch: string,
+};
+
 export type RepoConfig = {
 	/**  Run on cold VM / fresh worktree, e.g. `pnpm install --frozen-lockfile`. */
 	setup_cmd?: string | null,
@@ -547,6 +631,16 @@ stat: string;
 patch?: string | null } | { type: "handoff"; from: HarnessKind; to: HarnessKind; 
 /**  Synthesized Handoff Context Block (goal, decisions, diff stat, recent turns). */
 context: string } | { type: "approval_req"; request_id: string; title: string; options: string[] } | { type: "approval_res"; request_id: string; choice: string };
+
+/**  Uncommitted work included in a `local` version. */
+export type UncommittedInfo = {
+	/**  Changed files (without `env` ones). */
+	files: number,
+	/**  Node it was synced from. */
+	node_name?: string | null,
+	node_online: boolean,
+	synced_at: number,
+};
 
 /**  Work in a branch's worktree that is not committed yet. */
 export type UncommittedWork = {

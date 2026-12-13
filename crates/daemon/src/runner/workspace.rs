@@ -180,14 +180,14 @@ impl WorkspaceManager {
     pub fn workspace_path(&self, project: &Project, branch: &str) -> PathBuf {
         let roots = self.roots();
         match self.kind() {
-            WorkspaceKind::Worktree => match &roots.worktree_root {
+            // A sandbox has one clone per branch: branches run side by side there too.
+            WorkspaceKind::Worktree | WorkspaceKind::Clone => match &roots.worktree_root {
                 Some(wt) => wt.join(repo_dir_name(project)).join(branch_slug(branch)),
                 None => roots
                     .code_root
                     .join(format!("{}-turnout", repo_dir_name(project)))
                     .join(branch_slug(branch)),
             },
-            WorkspaceKind::Clone => roots.code_root.join(repo_dir_name(project)),
         }
     }
 
@@ -223,11 +223,22 @@ impl WorkspaceManager {
         base_branch: Option<&str>,
         slot_hint: Option<u16>,
         remote_url: Option<&str>,
-        repo_cfg: Option<&RepoConfig>,
     ) -> anyhow::Result<WorkspaceInfo> {
         let _guard = self.lock.lock().await;
-        let path = self.workspace_path(project, branch);
         let existing = self.cache.workspace(project.id, branch).await?;
+        let path = match &existing {
+            // Sandboxes from before clones were per branch: stay where the work is, but only
+            // for the branch that is really checked out there.
+            Some(w)
+                if w.kind == WorkspaceKind::Clone
+                    && git(Path::new(&w.path), &["symbolic-ref", "--short", "HEAD"])
+                        .await
+                        .is_ok_and(|b| b == branch) =>
+            {
+                PathBuf::from(&w.path)
+            }
+            _ => self.workspace_path(project, branch),
+        };
 
         let slot_id = match &existing {
             Some(w) => w.slot_id,
@@ -270,16 +281,6 @@ impl WorkspaceManager {
                 kind: info.kind,
             })
             .await?;
-
-        if created {
-            let cfg = match repo_cfg {
-                Some(c) => Some(c.clone()),
-                None => read_repo_config(&path).await,
-            };
-            if let Some(cmd) = cfg.and_then(|c| c.setup_cmd) {
-                run_setup_cmd(&path, &cmd, &info.env()).await?;
-            }
-        }
         Ok(info)
     }
 
@@ -610,38 +611,62 @@ async fn checkout_branch(
     Ok(())
 }
 
-pub async fn read_repo_config(worktree: &Path) -> Option<RepoConfig> {
-    let s = tokio::fs::read_to_string(worktree.join(REPO_CONFIG_FILE))
-        .await
-        .ok()?;
-    match RepoConfig::from_toml_str(&s) {
-        Ok(c) => Some(c),
-        Err(e) => {
-            tracing::warn!(error = %e, "invalid {REPO_CONFIG_FILE}");
-            None
-        }
+/// The branch's `.turnout.toml`; defaults when there is none. `Err` says what is wrong with it.
+pub async fn load_repo_config(worktree: &Path) -> Result<RepoConfig, String> {
+    match tokio::fs::read_to_string(worktree.join(REPO_CONFIG_FILE)).await {
+        Ok(s) => RepoConfig::from_toml_str(&s).map_err(|e| e.to_string()),
+        Err(_) => Ok(RepoConfig::default()),
     }
 }
 
-/// Run `.turnout.toml` `setup_cmd` via `sh -c` in the workspace with its port env.
-pub async fn run_setup_cmd(dir: &Path, cmd: &str, env: &[(String, String)]) -> anyhow::Result<()> {
+/// Like [`load_repo_config`] where nobody is there to tell.
+pub async fn read_repo_config(worktree: &Path) -> Option<RepoConfig> {
+    load_repo_config(worktree)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "invalid {REPO_CONFIG_FILE}"))
+        .ok()
+}
+
+/// Run `.turnout.toml` `setup_cmd` via `sh -c` in the workspace with its port env. Returns the
+/// end of its output, or of its errors. Dropping the future kills it.
+pub async fn run_setup_cmd(
+    dir: &Path,
+    cmd: &str,
+    env: &[(String, String)],
+) -> Result<String, String> {
     tracing::info!(dir = %dir.display(), cmd, "running setup_cmd");
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
+    let mut c = tokio::process::Command::new("sh");
+    // One pipe for both streams keeps them in order.
+    c.arg("-c").arg("exec 2>&1; eval \"$0\"").arg(cmd);
+    for k in crate::child_env::private_names() {
+        c.env_remove(k);
+    }
+    let out = c
         .current_dir(dir)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
-        .await?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "setup_cmd `{cmd}` failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        .await
+        .map_err(|e| e.to_string())?;
+    let text = tail(&String::from_utf8_lossy(&out.stdout), 8 * 1024);
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{text}\n({})", out.status).trim_start().to_owned())
     }
-    Ok(())
+}
+
+fn tail(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut at = s.len() - max;
+    while !s.is_char_boundary(at) {
+        at += 1;
+    }
+    format!("…{}", &s[at..])
 }
 
 #[cfg(test)]
@@ -726,10 +751,7 @@ pub(crate) mod tests {
         let mgr = WorkspaceManager::new(code_root.clone(), IsolationTier::Host, cache);
         let p = project("demo", &origin);
 
-        let ws = mgr
-            .ensure(&p, "feat/x", None, Some(3), None, None)
-            .await
-            .unwrap();
+        let ws = mgr.ensure(&p, "feat/x", None, Some(3), None).await.unwrap();
         assert!(ws.created);
         assert_eq!(ws.slot_id, 3);
         assert_eq!(ws.kind, WorkspaceKind::Worktree);
@@ -753,7 +775,11 @@ pub(crate) mod tests {
                 .unwrap(),
             "feat/x"
         );
-        // setup_cmd ran with the workspace port env.
+        // setup_cmd sees the workspace port env.
+        let cfg = load_repo_config(&ws.path).await.unwrap();
+        run_setup_cmd(&ws.path, cfg.setup_cmd.as_deref().unwrap(), &ws.env())
+            .await
+            .unwrap();
         assert_eq!(
             tokio::fs::read_to_string(ws.path.join(".setup-ran"))
                 .await
@@ -761,26 +787,80 @@ pub(crate) mod tests {
                 .trim(),
             "10300"
         );
-
-        // Idempotent: same path/slot, not re-created.
-        let again = mgr
-            .ensure(&p, "feat/x", None, Some(9), None, None)
+        let err = run_setup_cmd(&ws.path, "echo out; echo oops >&2; exit 3", &[])
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("out\noops") && err.contains('3'), "{err}");
+        tokio::fs::write(ws.path.join(REPO_CONFIG_FILE), "setup = 1")
             .await
             .unwrap();
+        assert!(
+            load_repo_config(&ws.path)
+                .await
+                .unwrap_err()
+                .contains("setup")
+        );
+
+        // Idempotent: same path/slot, not re-created.
+        let again = mgr.ensure(&p, "feat/x", None, Some(9), None).await.unwrap();
         assert!(!again.created);
         assert_eq!(again.slot_id, 3);
 
         // Second branch: hint 3 is taken -> lowest free slot.
-        let ws2 = mgr
-            .ensure(&p, "feat/y", None, Some(3), None, None)
-            .await
-            .unwrap();
+        let ws2 = mgr.ensure(&p, "feat/y", None, Some(3), None).await.unwrap();
         assert_eq!(ws2.slot_id, 1);
         assert_ne!(ws2.path, ws.path);
 
         mgr.remove(&p, "feat/y").await.unwrap();
         assert!(!ws2.path.exists());
         assert!(mgr.get(p.id, "feat/y").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sandbox_branches_get_their_own_clone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let code_root = tmp.path().join("code");
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr = WorkspaceManager::new(code_root.clone(), IsolationTier::Sandboxed, cache.clone());
+        let p = project("demo", &origin);
+        let head = async |path: &Path| git(path, &["branch", "--show-current"]).await.unwrap();
+
+        // Old layout: the project's only clone, shared by two branches.
+        let old = code_root.join("demo");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "-o",
+                TURNOUT_REMOTE,
+                &origin.display().to_string(),
+                &old.display().to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+        git(&old, &["switch", "-q", "-c", "feat/a"]).await.unwrap();
+        for (branch, slot_id) in [("feat/a", 1), ("feat/b", 2)] {
+            cache
+                .upsert_workspace(&LocalWorkspace {
+                    project_id: p.id,
+                    branch: branch.into(),
+                    path: old.display().to_string(),
+                    slot_id,
+                    kind: WorkspaceKind::Clone,
+                })
+                .await
+                .unwrap();
+        }
+        let a = mgr.ensure(&p, "feat/a", None, None, None).await.unwrap();
+        let b = mgr.ensure(&p, "feat/b", None, None, None).await.unwrap();
+        assert_eq!(a.path, old);
+        assert_ne!(b.path, old);
+        assert_eq!(head(&a.path).await, "feat/a");
+        assert_eq!(head(&b.path).await, "feat/b");
     }
 
     #[tokio::test]
@@ -799,10 +879,7 @@ pub(crate) mod tests {
         );
 
         mgr.set_roots(code_root.clone(), Some(wt_root.clone()));
-        let ws = mgr
-            .ensure(&p, "feat/x", None, None, None, None)
-            .await
-            .unwrap();
+        let ws = mgr.ensure(&p, "feat/x", None, None, None).await.unwrap();
         assert!(ws.created);
         assert_eq!(ws.path, wt_root.join("demo").join(branch_slug("feat/x")));
         assert!(ws.path.join(".git").exists());
@@ -866,7 +943,7 @@ pub(crate) mod tests {
             assert!(mgr.code_root().is_absolute());
             let p = project("demo", &origin);
             let ws = mgr
-                .ensure(&p, "feat/r", None, None, Some(&url), None)
+                .ensure(&p, "feat/r", None, None, Some(&url))
                 .await
                 .unwrap();
             assert!(ws.path.is_absolute() && ws.path.starts_with(&abs_root));
@@ -901,7 +978,7 @@ pub(crate) mod tests {
                 tokio::fs::write(dir.join("junk.txt"), "x").await.unwrap();
             }
             let ws = mgr
-                .ensure(&p, "feat/j", None, None, Some(&url), None)
+                .ensure(&p, "feat/j", None, None, Some(&url))
                 .await
                 .unwrap();
             assert!(ws.created);
@@ -930,7 +1007,7 @@ pub(crate) mod tests {
             let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
             let p = project("demo", &origin);
             let ws = mgr
-                .ensure(&p, "feat/u", None, None, Some(&url1), None)
+                .ensure(&p, "feat/u", None, None, Some(&url1))
                 .await
                 .unwrap();
             assert!(ws.created);
@@ -941,15 +1018,14 @@ pub(crate) mod tests {
             let cache = LocalCache::in_memory().await.unwrap();
             let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
             let again = mgr
-                .ensure(&p, "feat/u", None, None, Some(&url2), None)
+                .ensure(&p, "feat/u", None, None, Some(&url2))
                 .await
                 .unwrap();
             assert!(!again.created, "{tier:?}");
             assert_eq!(again.path, ws.path);
             assert!(again.path.join("dirty.txt").exists());
-            let anchor = mgr.anchor_path(&p);
             assert_eq!(
-                git(&anchor, &["remote", "get-url", TURNOUT_REMOTE])
+                git(&ws.path, &["remote", "get-url", TURNOUT_REMOTE])
                     .await
                     .unwrap(),
                 url2
@@ -968,7 +1044,7 @@ pub(crate) mod tests {
         let mgr = WorkspaceManager::new(tmp.path().join("code"), IsolationTier::Sandboxed, cache);
         let p = project("demo", &origin);
         let ws = mgr
-            .ensure(&p, "main", None, None, Some(&url), None)
+            .ensure(&p, "main", None, None, Some(&url))
             .await
             .unwrap();
         tokio::fs::write(ws.path.join("foreign.txt"), "x")
@@ -979,7 +1055,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let again = mgr
-            .ensure(&p, "main", None, None, Some(&url), None)
+            .ensure(&p, "main", None, None, Some(&url))
             .await
             .unwrap();
         assert!(again.created);
@@ -1005,10 +1081,7 @@ pub(crate) mod tests {
             LocalCache::in_memory().await.unwrap(),
         );
         let p = project("demo", &origin);
-        let main = mgr
-            .ensure(&p, "main", None, None, None, None)
-            .await
-            .unwrap();
+        let main = mgr.ensure(&p, "main", None, None, None).await.unwrap();
         assert_eq!(
             git(&main.path, &["branch", "--show-current"])
                 .await
@@ -1016,7 +1089,7 @@ pub(crate) mod tests {
             "main"
         );
         let feat = mgr
-            .ensure(&p, "feat/a", Some("main"), None, None, None)
+            .ensure(&p, "feat/a", Some("main"), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1054,7 +1127,7 @@ pub(crate) mod tests {
             );
             for branch in ["main", "feat/b"] {
                 let ws = mgr
-                    .ensure(&p, branch, Some("main"), None, None, None)
+                    .ensure(&p, branch, Some("main"), None, None)
                     .await
                     .unwrap_or_else(|e| panic!("{tier:?} {branch}: {e:#}"));
                 assert_eq!(
@@ -1064,9 +1137,6 @@ pub(crate) mod tests {
                     branch
                 );
                 assert_eq!(super::super::git::head_commit(&ws.path).await.unwrap(), "");
-                if tier == IsolationTier::Sandboxed {
-                    break; // one clone per project: second branch would switch it
-                }
             }
         }
     }
@@ -1081,11 +1151,11 @@ pub(crate) mod tests {
         let p = project("demo", &origin);
         let url = origin.display().to_string();
         let ws = mgr
-            .ensure(&p, "feat/z", None, None, Some(&url), None)
+            .ensure(&p, "feat/z", None, None, Some(&url))
             .await
             .unwrap();
         assert_eq!(ws.kind, WorkspaceKind::Clone);
-        assert_eq!(ws.path, tmp.path().join("code/demo"));
+        assert!(ws.path.starts_with(tmp.path().join("code/demo-turnout")));
         assert_eq!(
             git(&ws.path, &["remote", "get-url", TURNOUT_REMOTE])
                 .await

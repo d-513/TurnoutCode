@@ -610,7 +610,7 @@ function MoreGlyph() {
 
 // --- segmented control / tabs --------------------------------------------------------------
 
-export type SegmentOption<T extends string> = { value: T; label: ReactNode; icon?: ReactNode; title?: string };
+export type SegmentOption<T extends string> = { value: T; label: ReactNode; icon?: ReactNode; title?: string; disabled?: boolean };
 
 /** Pill-style segmented control (role=tablist). Use for view modes and small tab sets. */
 export function Segmented<T extends string>({
@@ -643,11 +643,12 @@ export function Segmented<T extends string>({
             role="tab"
             aria-selected={on}
             title={o.title}
+            disabled={o.disabled}
             onClick={() => onChange(o.value)}
             className={cx(
               "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
               size === "sm" ? "h-6 px-2.5 text-xs" : "h-7 px-3 text-sm",
-              on ? "bg-active text-fg shadow-[0_1px_2px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.06)]" : "text-muted hover:text-fg",
+              on ? "bg-active text-fg shadow-[0_1px_2px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.06)]" : o.disabled ? "cursor-not-allowed text-ghost" : "text-muted hover:text-fg",
             )}
           >
             {o.icon}

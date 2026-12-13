@@ -44,7 +44,7 @@ pub fn parse_github(url: &str) -> Option<(String, String)> {
     Some((owner.to_owned(), repo.to_owned()))
 }
 
-async fn project(state: &AppState, id: &str) -> ApiResult<Project> {
+pub(super) async fn project(state: &AppState, id: &str) -> ApiResult<Project> {
     let id: ProjectId = parse_id(id, "project")?;
     db::projects::get(&state.db, id)
         .await?

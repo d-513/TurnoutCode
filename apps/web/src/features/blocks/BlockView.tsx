@@ -18,6 +18,7 @@ import {
   IconCamera,
   IconChat,
   IconCheck,
+  IconCode,
   IconGlobe,
   IconGraph,
   IconMerge,
@@ -114,6 +115,14 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
           >
             <IconBranch size={12} className="shrink-0 text-faint" />
             <span className="max-w-56 truncate">{b.branch}</span>
+          </a>
+          <a
+            href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
+            className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted transition-colors hover:text-fg"
+            title={`Browse the code on ${b.branch}`}
+          >
+            <IconCode size={12} className="shrink-0 text-faint" />
+            Code
           </a>
           <NodePill node={node} fallbackId={b.target_node_id ?? null} />
           {b.kind !== "chat" ? <span className="shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span> : null}

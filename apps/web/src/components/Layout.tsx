@@ -2,7 +2,7 @@
 //  Navigation hierarchy:
 //   • Top level (`#/projects`, `#/nodes`, `#/settings`): sidebar shows Projects / Nodes / Settings + a quick project list.
 //   • Inside a project (`#/projects/:id`, `#/blocks/:id`): the sidebar locks into that project —
-//     project switcher, Timeline, `+ New chat`, the project's active chats (newest first, settle on
+//     project switcher, Timeline, Code, `+ New chat`, the project's active chats (newest first, settle on
 //     hover), a collapsed "Settled (N)" group, and a quiet utility footer (Hub, Nodes, Settings, sign out).
 //  Health indicators stay calm (muted) when healthy; only anomalies (reconnecting/offline) get colour.
 //  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
@@ -24,6 +24,7 @@ import {
   IconCheck,
   IconChevron,
   IconChevronUpDown,
+  IconCode,
   IconGraph,
   IconLogout,
   IconMenu,
@@ -48,7 +49,7 @@ export function requestNewChat(projectId: string) {
 }
 
 /** True while typing somewhere, so single-key shortcuts stay out of the way. */
-function isTyping(e: KeyboardEvent): boolean {
+export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest(".xterm,[role=dialog],[role=listbox],[role=menu]"));
 }
@@ -64,7 +65,7 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" || route.name === "code" ? route.projectId : fromBlock;
 }
 
 type Section = "projects" | "nodes" | "settings";
@@ -411,6 +412,9 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
         <nav className="flex flex-col gap-px pt-1" aria-label="Project">
           <NavItem to={href({ name: "project", projectId })} active={onTimeline} collapsed={collapsed} icon={<IconGraph size={16} />}>
             Timeline
+          </NavItem>
+          <NavItem to={href({ name: "code", projectId })} active={route.name === "code"} collapsed={collapsed} icon={<IconCode size={16} />}>
+            Code
           </NavItem>
           <NavItem
             to={href({ name: "new-chat", projectId })}
@@ -854,10 +858,11 @@ function Breadcrumbs({ trail }: { trail: Crumb[] }) {
 
 function BottomNav({ route, projectId, onOpenChats }: { route: Route; projectId?: string; onOpenChats: () => void }) {
   if (projectId) {
-    // Locked into the project: Timeline / Chats (drawer) / New chat; leave via the drawer's switcher.
+    // Locked into the project: Timeline / Code / Chats (drawer) / New chat; leave via the drawer's switcher.
     return (
-      <nav aria-label="Tabs" className="glass pb-safe z-30 grid shrink-0 grid-cols-3 border-t border-line md:hidden">
+      <nav aria-label="Tabs" className="glass pb-safe z-30 grid shrink-0 grid-cols-4 border-t border-line md:hidden">
         <TabLink to={href({ name: "project", projectId })} active={route.name === "project"} icon={<IconGraph size={19} />} label="Timeline" />
+        <TabLink to={href({ name: "code", projectId })} active={route.name === "code"} icon={<IconCode size={19} />} label="Code" />
         <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" />
         <TabLink to={href({ name: "new-chat", projectId })} active={route.name === "new-chat"} icon={<IconPlus size={19} />} label="New chat" />
       </nav>

@@ -44,6 +44,13 @@ impl PassCtx {
             .get(&id)
             .filter(|n| n.capabilities.runner.is_some())
     }
+
+    /// Online, but set up to only launch sandboxes: a chat waiting for it would never start.
+    fn runs_no_chats(&self, id: NodeId) -> bool {
+        self.online
+            .get(&id)
+            .is_some_and(|n| n.capabilities.runner.is_none())
+    }
 }
 
 fn supports_harness(n: &Node, b: &Block) -> bool {
@@ -113,7 +120,10 @@ impl Scheduler {
         lease: &BranchLease,
         queued_for: Option<NodeId>,
     ) -> Option<NodeId> {
-        if let Some(n) = queued_for.or(b.target_node_id) {
+        if let Some(n) = queued_for
+            .or(b.target_node_id)
+            .filter(|n| !ctx.runs_no_chats(*n))
+        {
             return ctx.runner(n).map(|n| n.id);
         }
         if let Some(h) = lease.holder_node_id
@@ -152,7 +162,7 @@ impl Scheduler {
             if q.block_id == b.id {
                 break;
             }
-            if q.target_node_id != node && ctx.online.contains_key(&q.target_node_id) {
+            if q.target_node_id != node && ctx.runner(q.target_node_id).is_some() {
                 ahead = true;
                 break;
             }
@@ -305,13 +315,19 @@ impl Scheduler {
             .filter(|e| e.seq > delivered)
             .collect();
 
-        let prompts: Vec<&str> = pending
+        let mut prompts: Vec<&str> = pending
             .iter()
             .filter_map(|e| match &e.payload {
                 SessionPayload::UserPrompt { text } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
+        if self.replay.lock().unwrap().remove(&block.id) && prompts.is_empty() {
+            prompts.extend(events.iter().rev().find_map(|e| match &e.payload {
+                SessionPayload::UserPrompt { text } => Some(text.as_str()),
+                _ => None,
+            }));
+        }
         let handoff_context = pending.iter().rev().find_map(|e| match &e.payload {
             SessionPayload::Handoff { context, .. } => Some(context.clone()),
             _ => None,

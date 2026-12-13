@@ -17,6 +17,7 @@ import {
   Input,
   Segmented,
   Skeleton,
+  Switch,
 } from "../../components/ui";
 import {
   IconAlert,
@@ -128,7 +129,8 @@ function LoadingGroup() {
 
 // --- this computer ---------------------------------------------------------------------
 
-type LocalDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: string };
+type TextDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: string };
+type LocalDraft = TextDraft & { run_chats: boolean; launch_sandboxes: boolean };
 
 const draftOf = (s: LocalSettings): LocalDraft => ({
   node_name: s.node_name,
@@ -136,6 +138,8 @@ const draftOf = (s: LocalSettings): LocalDraft => ({
   worktree_root: s.worktree_root ?? "",
   hub_url: s.hub_url ?? "",
   cas_debounce_ms: String(s.cas_debounce_ms),
+  run_chats: s.run_chats ?? true,
+  launch_sandboxes: s.launch_sandboxes ?? true,
 });
 
 /** Only the fields the user changed. Empty string / `0` clears an override (daemon contract). */
@@ -147,6 +151,8 @@ function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
   if (d.worktree_root.trim() !== base.worktree_root) p.worktree_root = d.worktree_root.trim();
   if (d.hub_url.trim() !== base.hub_url) p.hub_url = d.hub_url.trim();
   if (d.cas_debounce_ms.trim() !== base.cas_debounce_ms) p.cas_debounce_ms = Number(d.cas_debounce_ms.trim() || 0);
+  if (d.run_chats !== base.run_chats) p.run_chats = d.run_chats;
+  if (d.launch_sandboxes !== base.launch_sandboxes) p.launch_sandboxes = d.launch_sandboxes;
   return p;
 }
 
@@ -182,7 +188,7 @@ function LocalNodeSettings() {
   const patch = diffPatch(settings, draft);
   const dirty = Object.keys(patch).length > 0;
   const debounceBad = draft.cas_debounce_ms.trim() !== "" && !/^\d+$/.test(draft.cas_debounce_ms.trim());
-  const set = (k: keyof LocalDraft) => (v: string) => setDraft((d) => (d ? { ...d, [k]: v } : d));
+  const set = (k: keyof TextDraft) => (v: string) => setDraft((d) => (d ? { ...d, [k]: v } : d));
 
   const save = async (p: LocalSettingsPatch, msg: string) => {
     setSaving(true);
@@ -206,7 +212,23 @@ function LocalNodeSettings() {
     }
   };
 
-  const reset = (k: keyof LocalSettingsPatch) =>
+  const role = (k: "run_chats" | "launch_sandboxes", other: boolean, label: string, hint: string) => (
+    <div className="flex items-center justify-between gap-6 px-4 py-3.5">
+      <label htmlFor={`ls-${k}`} className="min-w-0">
+        <span className="block text-sm font-medium text-fg">{label}</span>
+        <span className="mt-0.5 block text-xs leading-relaxed text-muted">{!other ? `${hint} Stays on while the other is off.` : hint}</span>
+      </label>
+      <Switch
+        id={`ls-${k}`}
+        label={label}
+        checked={draft[k]}
+        disabled={saving || (draft[k] && !other)}
+        onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
+      />
+    </div>
+  );
+
+  const reset = (k: keyof TextDraft) =>
     settings.saved[k] !== undefined ? (
       <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save({ [k]: k === "cas_debounce_ms" ? 0 : "" }, "Reset to default")}>
         Reset
@@ -221,11 +243,19 @@ function LocalNodeSettings() {
 
       {settings.restart_required ? (
         <Notice>
-          Node name, Hub URL, or debounce changes take effect after restarting the daemon; folder changes apply to new workspaces immediately.
+          Some changes take effect after restarting the daemon: quit Turnout from its tray icon and open it again, or restart turnoutd if you run it
+          yourself.
         </Notice>
       ) : null}
 
       <ErrorLine error={error} />
+
+      {settings.run_chats === undefined ? null : (
+        <Group title="What this computer does" description="Two separate jobs. The Nodes page lists it under each one that is on.">
+          {role("run_chats", draft.launch_sandboxes, "Run chats", "Agents work directly on this computer, next to your files.")}
+          {role("launch_sandboxes", draft.run_chats, "Launch sandboxes", "Create containers and VMs for agents to work in. Needs Incus, Proxmox or Firecracker.")}
+        </Group>
+      )}
 
       <Group title="Folders" description="Where project checkouts and branch worktrees live on this device.">
         <Row label="Projects folder" hint="Each project is cloned to <folder>/<repo>." htmlFor="ls-code-root">

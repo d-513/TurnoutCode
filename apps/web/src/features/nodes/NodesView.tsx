@@ -1,16 +1,16 @@
-// Nodes infrastructure: host → child VM tree, capabilities, providers, active sessions and
-// lifecycle actions (provision, drain, destroy). OWNER: W5 (Team C).
+// Nodes page, split by role: runners (where chats run) and sandbox providers with their
+// sandboxes inside. A computer doing both is listed in both, each time for that role only.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Block, HarnessKind, Node } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
-import { harnessLabel, KIND_LABEL, NODE_TONE, relativeTime, shortId } from "../../lib/format";
+import { harnessLabel, KIND_LABEL, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
 import { PageHeader } from "../../components/Layout";
-import { Badge, Button, cx, Dot, EmptyState, ErrorLine, IconButton, Modal, Skeleton } from "../../components/ui";
+import { Badge, Button, cx, EmptyState, ErrorLine, IconButton, Modal, Skeleton } from "../../components/ui";
 import { NodeStatusBadge, StatusDot } from "../../components/status";
 import { IconChevron, IconCpu, IconMonitor, IconPause, IconPlus, IconRefresh, IconServer, IconTrash } from "../../components/icons";
-import { activeSessionsByNode, buildNodeTree, descendantCount, type NodeTreeEntry } from "./nodeTree";
+import { activeSessionsByNode, groupNodes } from "./nodeTree";
 import { JoinTokenModal, PROVIDER_LABEL, ProvisionModal } from "./NodeModals";
 
 /** Harness → the CLI binary people know it by. */
@@ -23,17 +23,14 @@ const AGENT_CLI: Record<HarnessKind, string> = {
   lm_studio: "lms",
 };
 
-type Actions = {
-  onProvision: (n: Node) => void;
-  onDestroy: (n: Node) => void;
-};
+type Roles = { chats: boolean; sandboxes: boolean };
 
 export function NodesView() {
   const nodes = useApp((s) => s.nodes);
   const graphs = useApp((s) => s.graphs);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [joining, setJoining] = useState(false);
+  const [adding, setAdding] = useState<Roles | null>(null);
   const [provisionOn, setProvisionOn] = useState<Node | null>(null);
   const [destroying, setDestroying] = useState<Node | null>(null);
 
@@ -43,262 +40,276 @@ export function NodesView() {
     loadNodes()
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
-    // Active sessions are derived from branch graphs (lease holders).
+    // Running chats are derived from branch graphs (lease holders).
     loadProjects()
       .then((ps) => ps.forEach((p) => void loadGraph(p.id).catch(() => {})))
       .catch(() => {});
   };
   useEffect(refresh, []);
 
-  const tree = useMemo(() => buildNodeTree(nodes ?? []), [nodes]);
+  const { runners, providers, orphans } = useMemo(() => groupNodes(nodes ?? []), [nodes]);
   const active = useMemo(() => activeSessionsByNode(Object.values(graphs)), [graphs]);
   const online = nodes?.filter((n) => n.status === "online").length ?? 0;
-  const actions: Actions = { onProvision: setProvisionOn, onDestroy: setDestroying };
+  const isProvider = (n: Node) => providers.some((p) => p.node.id === n.id);
+  const couldProvide = runners.filter((n) => n.status === "online" && !isProvider(n));
 
-  const addNode = (
-    <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={() => setJoining(true)}>
-      Add node
-    </Button>
-  );
+  const sandbox = (n: Node) => <RunnerCard key={n.id} node={n} sandbox chats={active.get(n.id) ?? []} onDestroy={() => setDestroying(n)} />;
 
   return (
     <>
       <PageHeader
         title="Nodes"
-        subtitle={nodes ? `${online} of ${nodes.length} online` : undefined}
+        subtitle={nodes?.length ? `${online} of ${nodes.length} online` : undefined}
         actions={
           <>
             <IconButton label="Refresh" tooltip={false} title="Refresh" onClick={refresh} disabled={busy}>
               <IconRefresh size={15} className={busy ? "animate-spin" : undefined} />
             </IconButton>
-            {addNode}
+            <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={() => setAdding({ chats: true, sandboxes: false })}>
+              Add node
+            </Button>
           </>
         }
       />
-      <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-7">
+      <div className="mx-auto w-full max-w-5xl px-4 py-5 md:px-8 md:py-7">
         <ErrorLine error={error} />
-        {nodes?.length ? (
-          <p className="mb-5 max-w-2xl text-sm leading-relaxed text-pretty text-muted">
-            Nodes are the machines your agents work on. On a <span className="text-fg">host</span>, agents run as you, next to your own files. A{" "}
-            <span className="text-fg">sandbox</span> is a container or virtual machine on a host, where an agent can do anything without touching the
-            rest of the computer.
-          </p>
-        ) : null}
-        {nodes === null && !error ? (
-          <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading nodes">
-            <Skeleton className="h-28 rounded-xl" />
-            <Skeleton className="ml-8 h-20 rounded-xl" />
-          </div>
-        ) : nodes?.length === 0 ? (
-          <EmptyState
-            icon={<IconServer size={18} />}
-            title="No nodes connected"
-            description={
-              <>
-                Agents need a machine to work on. The desktop app adds the computer it runs on by itself; for any other, use Add node.
-              </>
-            }
-            action={addNode}
-          />
+        {nodes === null ? (
+          error ? null : (
+            <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading nodes">
+              <Skeleton className="h-28 rounded-xl" />
+              <Skeleton className="h-40 rounded-xl" />
+            </div>
+          )
         ) : (
-          <ul className="flex flex-col gap-4" aria-label="Nodes">
-            {tree.map((t) => (
-              <NodeBranch key={t.node.id} entry={t} active={active} actions={actions} />
-            ))}
-          </ul>
+          <>
+            <Section title="Runners" description="Computers where chats run directly, as you and next to your own files.">
+              {runners.length ? (
+                <div className="flex flex-col gap-3">
+                  {runners.map((n) => (
+                    <RunnerCard
+                      key={n.id}
+                      node={n}
+                      alsoProvider={isProvider(n)}
+                      chats={active.get(n.id) ?? []}
+                      onDestroy={n.status === "offline" ? () => setDestroying(n) : undefined}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  compact
+                  icon={<IconMonitor size={18} />}
+                  title="No runners"
+                  description={
+                    providers.some((p) => p.sandboxes.length) || orphans.length
+                      ? "Chats run only in the sandboxes below. Add a runner to also run them directly on a computer."
+                      : "Chats need somewhere to run. The Turnout desktop app makes its own computer a runner; on any other, run one command."
+                  }
+                  action={
+                    <Button size="sm" onClick={() => setAdding({ chats: true, sandboxes: false })}>
+                      Add runner
+                    </Button>
+                  }
+                />
+              )}
+            </Section>
+
+            <Section
+              title="Sandbox providers"
+              description="Computers that launch sandboxes: containers and VMs with a runner inside, kept apart from your own files."
+            >
+              {providers.length ? (
+                <div className="flex flex-col gap-3">
+                  {providers.map((p) => (
+                    <ProviderCard
+                      key={p.node.id}
+                      node={p.node}
+                      count={p.sandboxes.length}
+                      alsoRunner={runners.includes(p.node)}
+                      onProvision={() => setProvisionOn(p.node)}
+                      onRemove={p.node.status === "offline" && !runners.includes(p.node) ? () => setDestroying(p.node) : undefined}
+                    >
+                      {p.sandboxes.map(sandbox)}
+                    </ProviderCard>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  compact
+                  icon={<IconServer size={18} />}
+                  title="No sandbox providers"
+                  description="Optional. With one, agents can work in a sandbox and do anything there without touching your files. The computer needs Incus (the easiest), Proxmox or Firecracker."
+                  action={
+                    <Button size="sm" onClick={() => setAdding({ chats: false, sandboxes: true })}>
+                      Add provider
+                    </Button>
+                  }
+                />
+              )}
+              {couldProvide.length ? (
+                <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
+                  Already connected, but not a provider:
+                  {couldProvide.map((n) => (
+                    <TextButton key={n.id} onClick={() => setProvisionOn(n)}>
+                      What is missing on {n.name}?
+                    </TextButton>
+                  ))}
+                </p>
+              ) : null}
+            </Section>
+
+            {orphans.length ? (
+              <Section title="Sandboxes without a provider" description="The computer that launched them is no longer connected to this Hub.">
+                <div className="flex flex-col gap-3">{orphans.map(sandbox)}</div>
+              </Section>
+            ) : null}
+          </>
         )}
       </div>
 
-      {joining ? <JoinTokenModal nodes={nodes ?? []} onClose={() => setJoining(false)} /> : null}
+      {adding ? <JoinTokenModal roles={adding} onClose={() => setAdding(null)} /> : null}
       {provisionOn ? <ProvisionModal host={provisionOn} onClose={() => setProvisionOn(null)} /> : null}
       {destroying ? <DestroyModal node={destroying} onClose={() => setDestroying(null)} /> : null}
     </>
   );
 }
 
-// --- tree ---------------------------------------------------------------------------------
-
-/** Vertical offset from a child's top edge to the middle of its card header (elbow height). */
-const ELBOW = "h-[34px]";
-
-function NodeBranch({ entry, active, actions, last }: { entry: NodeTreeEntry; active: Map<string, Block[]>; actions: Actions; last?: boolean }) {
-  const nested = last !== undefined;
+function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   return (
-    <li className={cx("relative", nested && "pt-2 pl-6")}>
-      {nested ? (
-        <>
-          {/* Hairline connectors: a rounded elbow into this card, plus a straight rail to later siblings. */}
-          <span aria-hidden className={cx("absolute top-0 left-0 w-4 rounded-bl-md border-b border-l border-line-strong", ELBOW)} />
-          {!last ? <span aria-hidden className="absolute top-0 bottom-0 left-0 border-l border-line-strong" /> : null}
-        </>
-      ) : null}
-      <NodeCard node={entry.node} sessions={active.get(entry.node.id) ?? []} childCount={descendantCount(entry)} actions={actions} />
-      {entry.children.length ? (
-        <ul className="ml-[29px]" aria-label={`Nodes on ${entry.node.name}`}>
-          {entry.children.map((c, i) => (
-            <NodeBranch key={c.node.id} entry={c} active={active} actions={actions} last={i === entry.children.length - 1} />
-          ))}
-        </ul>
-      ) : null}
-    </li>
+    <section aria-label={title} className="mb-10 last:mb-0">
+      <h2 className="text-base font-semibold text-fg">{title}</h2>
+      <p className="mt-0.5 mb-3.5 max-w-2xl text-sm text-pretty text-muted">{description}</p>
+      {children}
+    </section>
   );
 }
 
-// --- card ---------------------------------------------------------------------------------
-
-function NodeCard({ node, sessions, childCount, actions }: { node: Node; sessions: Block[]; childCount: number; actions: Actions }) {
-  const r = node.capabilities.runner;
-  const providers = node.capabilities.providers;
-  const tone = node.status === "offline" ? "err" : NODE_TONE[node.status];
-  const sandboxed = node.isolation_tier === "sandboxed";
-  const live = node.status === "online" || node.status === "draining";
-  const dim = node.status === "offline" || node.status === "destroying";
-  const canProvision = !sandboxed && node.status === "online";
-  const canDestroy = sandboxed && node.status !== "destroying";
-  const Glyph = sandboxed ? IconCpu : IconServer;
-
+function TextButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <article
-      data-testid="node-card"
-      aria-label={node.name}
-      className={cx(
-        "overflow-hidden rounded-xl border bg-surface shadow-card transition-colors duration-150",
-        dim ? "border-line-soft bg-surface/60" : "border-line hover:border-line-strong",
-      )}
-    >
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-        <span className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-raised text-muted ring-1 ring-inset ring-line">
-          <Glyph size={15} />
-          {/* Healthy is the default: no dot. Only anomalies (offline, draining, provisioning…) mark the glyph. */}
-          {node.status !== "online" ? (
-            <Dot tone={tone} pulse={node.status === "provisioning"} className="absolute -right-0.5 -bottom-0.5 size-2 ring-2 ring-surface" />
-          ) : null}
-        </span>
+    <button type="button" onClick={onClick} className="rounded-sm text-left text-muted underline decoration-line-strong underline-offset-2 hover:text-fg">
+      {children}
+    </button>
+  );
+}
 
-        <div className={cx("min-w-0 flex-1", dim && "opacity-70")}>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <h2 className="truncate text-sm font-semibold text-fg">{node.name}</h2>
-            <Badge size="xs" tone={sandboxed ? "merge" : "muted"} title={sandboxed ? "Isolated from its host" : "Agents run directly on this computer"}>
-              {sandboxed ? "Sandbox" : "Host"}
-            </Badge>
-            {node.provider_instance ? (
-              <span className="truncate font-mono text-2xs text-faint" title="Provider instance">
-                {node.provider_instance}
-              </span>
-            ) : null}
-          </div>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-2xs text-faint tabular-nums">
-            {r ? (
-              <>
-                <span className="text-muted">{r.os}</span>
-                <span aria-hidden>·</span>
-                <span className="text-muted">{r.arch}</span>
-                {r.git_version ? (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span>git {r.git_version}</span>
-                  </>
-                ) : null}
-              </>
-            ) : (
-              <span title="Started with --no-runner: provider only, never runs sessions">No runner</span>
-            )}
-            {childCount ? (
-              <>
-                <span aria-hidden>·</span>
-                <span>
-                  {childCount} sandbox{childCount === 1 ? "" : "es"}
-                </span>
-              </>
-            ) : null}
-          </p>
+// --- cards --------------------------------------------------------------------------------
+
+type Role = "runner" | "provider";
+const cardId = (role: Role, n: Node) => `${role}-${n.id}`;
+
+/** Moves to the card of the same computer in the other section. */
+function jump(role: Role, n: Node) {
+  const el = document.getElementById(cardId(role, n));
+  el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  el?.focus({ preventScroll: true });
+}
+
+const isDim = (n: Node) => n.status === "offline" || n.status === "destroying";
+
+function CardHeader({ node, icon, tags, meta, title }: { node: Node; icon: ReactNode; tags?: ReactNode; meta: ReactNode; title?: string }) {
+  const live = node.status === "online" || node.status === "draining";
+  return (
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+      <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-raised text-muted ring-1 ring-inset ring-line">
+        {icon}
+      </span>
+      <div className={cx("min-w-0 flex-1", isDim(node) && "opacity-70")}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 className="truncate text-sm font-semibold text-fg">{node.name}</h3>
+          {tags}
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-faint" title={title}>
+          {meta}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {node.status === "provisioning" ? null : (
           <span className="hidden text-2xs text-faint sm:inline" title={new Date(node.last_seen_at).toLocaleString()}>
             {live ? "Seen" : "Last seen"} {relativeTime(node.last_seen_at)}
           </span>
-          <NodeStatusBadge status={node.status} />
-        </div>
-      </header>
+        )}
+        <NodeStatusBadge status={node.status} />
+      </div>
+    </header>
+  );
+}
 
-      {/* Capabilities */}
-      <dl className={cx("grid gap-x-6 gap-y-3 border-t border-line px-4 py-3 text-xs sm:grid-cols-[1.4fr_1fr_1fr]", dim && "opacity-70")}>
-        <Spec label="Agents">
-          {r?.harnesses.length ? (
+const cardCls = (dim: boolean) =>
+  cx("overflow-hidden rounded-xl border shadow-card outline-none transition-colors focus-visible:border-line-strong", dim ? "border-line-soft bg-surface/60" : "border-line bg-surface");
+
+/** A place where chats run: a computer itself, or a sandbox. */
+function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: Node; chats: Block[]; sandbox?: boolean; alsoProvider?: boolean; onDestroy?: () => void }) {
+  const r = node.capabilities.runner;
+  const tech = [node.endpoint_id ? `Endpoint ${node.endpoint_id}` : null, r?.git_version ? `git ${r.git_version}` : null].filter(Boolean).join(", ");
+  const canDestroy = !!onDestroy && node.status !== "destroying";
+  return (
+    <article id={cardId("runner", node)} tabIndex={-1} data-testid="runner-card" aria-label={`Runner ${node.name}`} className={cardCls(isDim(node))}>
+      <CardHeader
+        node={node}
+        icon={sandbox ? <IconCpu size={15} /> : <IconMonitor size={15} />}
+        tags={sandbox ? <Badge size="xs" tone="merge">Sandbox</Badge> : null}
+        title={tech || undefined}
+        meta={
+          <>
+            <span>{r ? `${r.os} ${r.arch}` : node.status === "provisioning" ? "Starting; it connects by itself when ready" : "No runner has connected from it"}</span>
+            {sandbox && node.provider_instance ? (
+              <span className="min-w-0 truncate font-mono text-2xs">{node.provider_instance}</span>
+            ) : null}
+            {alsoProvider ? (
+              <TextButton onClick={() => jump("provider", node)}>Also launches sandboxes</TextButton>
+            ) : null}
+          </>
+        }
+      />
+      {r ? (
+        <div className={cx("flex flex-wrap items-center gap-1.5 border-t border-line px-4 py-2.5 text-xs", isDim(node) && "opacity-70")}>
+          <span className="mr-1 text-faint">Agents</span>
+          {r.harnesses.length ? (
             r.harnesses.map((h) => (
               <Pill key={h} title={harnessLabel(h)}>
                 {AGENT_CLI[h] ?? h}
               </Pill>
             ))
           ) : (
-            <span className="text-faint">None detected</span>
+            <span className="text-warn">None installed</span>
           )}
-          {r?.gui ? (
-            <Badge size="xs" tone="info" title="Headless GUI stack (VNC) available">
+          {r.gui ? (
+            <Badge size="xs" tone="info" title="Has a virtual screen agents can open apps on">
               <IconMonitor size={10} />
               GUI
             </Badge>
           ) : null}
-        </Spec>
-        {sandboxed ? null : (
-        <Spec label="Sandboxes through">
-          {providers.length ? (
-            providers.map((p) => (
-              <Badge key={p.kind} size="xs" tone="accent" title={p.detail ? `${PROVIDER_LABEL[p.kind]} · ${p.detail}` : PROVIDER_LABEL[p.kind]}>
-                {PROVIDER_LABEL[p.kind]}
-              </Badge>
-            ))
-          ) : (
-            <button type="button" className="text-faint underline decoration-line-strong underline-offset-2 hover:text-fg" onClick={() => actions.onProvision(node)} disabled={!canProvision}>
-              Not set up
-            </button>
-          )}
-        </Spec>
-        )}
-        <Spec label="Endpoint">
-          <span className="truncate font-mono text-2xs text-muted" title={node.endpoint_id ?? undefined}>
-            {node.endpoint_id ? shortId(node.endpoint_id, 16) : "—"}
-          </span>
-        </Spec>
-      </dl>
-
-      {/* Active sessions */}
-      {sessions.length ? (
-        <div className="border-t border-line py-1">
-          <p className="px-4 pt-1.5 pb-0.5 text-2xs font-medium text-faint">
-            Active sessions <span className="tabular-nums">{sessions.length}</span>
-          </p>
-          <ul>
-            {sessions.map((b) => (
-              <li key={b.id}>
-                <a
-                  href={href({ name: "block", blockId: b.id, tab: "session" })}
-                  className="group/s flex h-8 items-center gap-2.5 px-4 text-xs transition-colors hover:bg-white/[0.025]"
-                >
-                  <StatusDot status={b.status} />
-                  <span className="w-11 shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span>
-                  <span className="min-w-0 flex-1 truncate text-fg">{b.title}</span>
-                  <span className="hidden max-w-[40%] truncate font-mono text-2xs text-faint sm:inline">{b.branch}</span>
-                  <IconChevron size={12} className="shrink-0 text-ghost transition-colors group-hover/s:text-muted" />
-                </a>
-              </li>
-            ))}
-          </ul>
         </div>
       ) : null}
 
-      {canProvision || node.status === "online" || canDestroy ? (
-        <footer className="flex flex-wrap items-center gap-1.5 border-t border-line bg-bg/30 px-3 py-2">
-          {canProvision ? (
-            <Button size="sm" variant="secondary" icon={<IconPlus size={13} />} onClick={() => actions.onProvision(node)}>
-              New sandbox
-            </Button>
-          ) : null}
-          {node.status === "online" ? <DrainButton node={node} /> : null}
+      {chats.length ? (
+        <ul className="border-t border-line py-1" aria-label={`Running chats on ${node.name}`}>
+          {chats.map((b) => (
+            <li key={b.id}>
+              <a
+                href={href({ name: "block", blockId: b.id, tab: "session" })}
+                className="group/s flex h-8 items-center gap-2.5 px-4 text-xs transition-colors hover:bg-white/[0.025]"
+              >
+                <StatusDot status={b.status} />
+                <span className="w-11 shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span>
+                <span className="min-w-0 flex-1 truncate text-fg">{b.title}</span>
+                <span className="hidden max-w-[40%] truncate font-mono text-2xs text-faint sm:inline">{b.branch}</span>
+                <IconChevron size={12} className="shrink-0 text-ghost transition-colors group-hover/s:text-muted" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {r || canDestroy ? (
+        <footer className="flex min-h-11 flex-wrap items-center gap-1.5 border-t border-line bg-bg/30 py-2 pr-3 pl-4">
+          <span className="mr-auto text-xs text-faint tabular-nums">
+            {r ? (chats.length ? `${chats.length} running chat${chats.length === 1 ? "" : "s"}` : "No running chats") : null}
+          </span>
+          {r && node.status === "online" ? <DrainButton node={node} /> : null}
           {canDestroy ? (
-            <Button size="sm" variant="ghost" className="ml-auto text-err hover:bg-err/10 hover:text-err" icon={<IconTrash size={13} />} onClick={() => actions.onDestroy(node)}>
-              Destroy
+            <Button size="sm" variant="ghost" className="text-err hover:bg-err/10 hover:text-err" icon={<IconTrash size={13} />} onClick={onDestroy}>
+              {node.parent_node_id ? "Destroy" : "Remove"}
             </Button>
           ) : null}
         </footer>
@@ -307,12 +318,61 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
   );
 }
 
-function Spec({ label, children }: { label: string; children: ReactNode }) {
+/** A computer that launches sandboxes, with its sandboxes inside. */
+function ProviderCard({ node, count, alsoRunner, onProvision, onRemove, children }: { node: Node; count: number; alsoRunner: boolean; onProvision: () => void; onRemove?: () => void; children: ReactNode }) {
+  const kinds = node.capabilities.providers;
+  const online = node.status === "online";
   return (
-    <div className="min-w-0">
-      <dt className="mb-1 text-2xs text-faint">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-1">{children}</dd>
-    </div>
+    <article id={cardId("provider", node)} tabIndex={-1} data-testid="provider-card" aria-label={`Provider ${node.name}`} className={cardCls(isDim(node))}>
+      <CardHeader
+        node={node}
+        icon={<IconServer size={15} />}
+        tags={kinds.map((p) => (
+          <Badge key={p.kind} size="xs" tone="accent" title={p.detail ?? undefined}>
+            {PROVIDER_LABEL[p.kind]}
+          </Badge>
+        ))}
+        meta={
+          alsoRunner ? (
+            <TextButton onClick={() => jump("runner", node)}>Also runs chats directly</TextButton>
+          ) : (
+            <span>Runs no chats itself, only in its sandboxes</span>
+          )
+        }
+      />
+      <div className="border-t border-line bg-bg/40 p-3">
+        {kinds.length ? (
+          <div className="flex min-h-7 items-center justify-between gap-2 pl-1">
+            <span className="text-xs text-faint tabular-nums">{count ? `${count} sandbox${count === 1 ? "" : "es"}` : "No sandboxes yet"}</span>
+            {isDim(node) ? null : (
+              <Button
+                size="sm"
+                icon={<IconPlus size={13} />}
+                disabled={!online}
+                title={online ? undefined : "Draining: no new sandboxes until this node reconnects"}
+                onClick={onProvision}
+              >
+                New sandbox
+              </Button>
+            )}
+          </div>
+        ) : online ? (
+          <p className="px-1 text-xs leading-relaxed text-warn">
+            Can't launch sandboxes: no usable Incus, Proxmox or Firecracker was found. <TextButton onClick={onProvision}>What is missing?</TextButton>
+          </p>
+        ) : (
+          <p className="px-1 text-xs text-faint">Nothing to launch sandboxes with was found when it last connected.</p>
+        )}
+        {count ? <div className="mt-2.5 flex flex-col gap-2.5">{children}</div> : null}
+      </div>
+      {onRemove ? (
+        <footer className="flex min-h-11 items-center justify-end border-t border-line bg-bg/30 py-2 pr-3 pl-4">
+          <Button size="sm" variant="ghost" className="text-err hover:bg-err/10 hover:text-err" icon={<IconTrash size={13} />} onClick={onRemove}>
+            Remove
+          </Button>
+        </footer>
+      ) : null}
+    </article>
   );
 }
 
@@ -350,12 +410,14 @@ function DrainButton({ node }: { node: Node }) {
   );
 }
 
+/** Destroys a sandbox, or forgets a computer that is gone. */
 function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sandbox = !!node.parent_node_id;
   return (
     <Modal
-      title={`Destroy ${node.name}?`}
+      title={`${sandbox ? "Destroy" : "Remove"} ${node.name}?`}
       onClose={onClose}
       size="sm"
       footer={
@@ -378,17 +440,25 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
               }
             }}
           >
-            Destroy sandbox
+            {sandbox ? "Destroy sandbox" : "Remove node"}
           </Button>
         </>
       }
     >
       <ErrorLine error={error} />
-      <p className="text-sm leading-relaxed text-muted">
-        This deletes{" "}
-        {node.provider_instance ? <code className="rounded bg-white/[0.06] px-1 font-mono text-xs text-fg">{node.provider_instance}</code> : "this machine"}.
-        Commits and synced changes are safe in the Hub. Anything the sandbox hasn't synced yet is lost.
-      </p>
+      {sandbox ? (
+        <p className="text-sm leading-relaxed text-muted">
+          This deletes{" "}
+          {node.provider_instance ? <code className="rounded bg-white/[0.06] px-1 font-mono text-xs text-fg">{node.provider_instance}</code> : "the sandbox"}.
+          Commits and synced changes are safe in the Hub. Anything the sandbox hasn't synced yet is lost.
+        </p>
+      ) : (
+        <p className="text-sm leading-relaxed text-muted">
+          The Hub forgets this computer; nothing on it is deleted. Chats that were waiting for it run on another node. If it starts Turnout again, it
+          joins as a new node.
+          {node.isolation_tier === "sandboxed" ? " If this sandbox still exists, delete it on the computer that launched it." : null}
+        </p>
+      )}
     </Modal>
   );
 }

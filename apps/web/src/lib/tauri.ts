@@ -10,6 +10,8 @@ export type LocalSettingsSaved = Partial<{
   worktree_root: string;
   hub_url: string;
   cas_debounce_ms: number;
+  run_chats: boolean;
+  launch_sandboxes: boolean;
 }>;
 
 /** Effective local node (daemon) settings plus where they are stored. */
@@ -22,6 +24,9 @@ export type LocalSettings = {
   worktree_pattern: string;
   hub_url: string | null;
   cas_debounce_ms: number;
+  /** Roles of this node. At least one is on. Missing when the local daemon predates them. */
+  run_chats?: boolean;
+  launch_sandboxes?: boolean;
   home_dir: string;
   settings_path: string;
   saved: LocalSettingsSaved;

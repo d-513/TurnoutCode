@@ -249,6 +249,11 @@ export const IconFile = (p: P) => (
     <path d="M14 3v5h5" />
   </Svg>
 );
+export const IconCode = (p: P) => (
+  <Svg {...p}>
+    <path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14" />
+  </Svg>
+);
 export const IconFolder = IconProjects;
 export const IconServer = (p: P) => (
   <Svg {...p}>

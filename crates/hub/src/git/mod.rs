@@ -14,6 +14,8 @@
 //! GitHub credentials (if any, [`RepoStore::set_github_token`]) are passed to `git` through
 //! `GIT_CONFIG_*` env vars (never argv, never logged).
 
+pub mod browse;
+
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},

@@ -62,6 +62,15 @@ pub struct Runner {
     pub cas: Arc<CasSync>,
     pub git_proxy: GitProxy,
     blocks: Mutex<HashMap<BlockId, BlockState>>,
+    /// Chats whose `setup_cmd` is running; their agent starts afterwards.
+    setups: Arc<Mutex<HashMap<BlockId, Setup>>>,
+}
+
+#[derive(Default)]
+struct Setup {
+    cancel: CancellationToken,
+    /// Prompts that arrived meanwhile.
+    prompts: Vec<String>,
 }
 
 impl Runner {
@@ -94,6 +103,7 @@ impl Runner {
             )),
             git_proxy,
             blocks: Default::default(),
+            setups: Default::default(),
         });
         // Agents die with the daemon. Without this their chats would say "running" forever,
         // and keep their branches from being merged.
@@ -131,7 +141,7 @@ impl Runner {
     fn is_branch_busy(&self, project_id: ProjectId, branch: &str) -> bool {
         self.blocks_on(project_id, branch)
             .iter()
-            .any(|b| self.acp.is_busy(*b))
+            .any(|b| self.acp.is_busy(*b) || self.setups.lock().unwrap().contains_key(b))
     }
 
     fn worktree_of(&self, project_id: ProjectId, branch: &str) -> Option<PathBuf> {
@@ -239,7 +249,6 @@ impl Runner {
                 block.parent_branch.as_deref(),
                 Some(spec.slot_id),
                 Some(&remote),
-                Some(&spec.repo_config),
             )
             .await?;
         let latest = spec.restore_snapshot.as_ref().map(|m| m.seq).unwrap_or(0);
@@ -304,6 +313,10 @@ impl Runner {
                 acp: acp_start.clone(),
             },
         );
+        if let Some((cmd, key)) = self.pending_setup(&acp_start.cwd, &emitter).await? {
+            self.run_setup(cmd, key, acp_start, emitter);
+            return Ok(());
+        }
         if let Err(e) = self.acp.start(acp_start).await {
             emitter
                 .status(
@@ -316,7 +329,93 @@ impl Runner {
         Ok(())
     }
 
+    /// The branch's `setup_cmd` unless this very command already succeeded in this checkout,
+    /// and the key to remember that under.
+    async fn pending_setup(
+        &self,
+        cwd: &std::path::Path,
+        emitter: &SessionEmitter,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        let cfg = match workspace::load_repo_config(cwd).await {
+            Ok(c) => c,
+            Err(e) => {
+                let title = ".turnout.toml has a mistake, so it was ignored";
+                emitter.note("config", title, false, e).await;
+                return Ok(None);
+            }
+        };
+        let Some(cmd) = cfg.setup_cmd.filter(|c| !c.trim().is_empty()) else {
+            return Ok(None);
+        };
+        // The inode tells a checkout from a later one at the same path.
+        let inode = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(cwd)?)
+            }
+            #[cfg(not(unix))]
+            0
+        };
+        let key = format!("setup:{}:{inode}", cwd.display());
+        let done = self.cache.meta_get(&key).await?;
+        Ok((done.as_deref() != Some(cmd.as_str())).then_some((cmd, key)))
+    }
+
+    /// Run `setup_cmd`, then start the agent. In the background: installs can take far longer
+    /// than the Hub waits for `StartBlock`. The agent starts even if setup fails, since it can
+    /// often fix that; the chat shows what happened and the next one tries again.
+    fn run_setup(&self, cmd: String, key: String, start: AcpStart, emitter: SessionEmitter) {
+        let id = start.block_id;
+        let setup = Setup::default();
+        let cancel = setup.cancel.clone();
+        self.setups.lock().unwrap().insert(id, setup);
+        let (setups, acp, cache) = (self.setups.clone(), self.acp.clone(), self.cache.clone());
+        tokio::spawn(async move {
+            use turnout_protocol::model::BlockStatus;
+            let title = format!("Setup: {cmd}");
+            emitter.status(BlockStatus::Running, None).await;
+            emitter
+                .note_status("setup", &title, "in_progress", String::new())
+                .await;
+            let result = tokio::select! {
+                r = workspace::run_setup_cmd(&start.cwd, &cmd, &start.env) => r,
+                () = cancel.cancelled() => return,
+            };
+            match result {
+                Ok(out) => {
+                    emitter.note("setup", &title, true, out).await;
+                    if let Err(e) = cache.meta_set(&key, &cmd).await {
+                        tracing::warn!(error = %e, "remembering setup failed");
+                    }
+                }
+                Err(out) => emitter.note("setup", &title, false, out).await,
+            }
+            if setups.lock().unwrap().get(&id).is_none() {
+                return; // stopped in the meantime
+            }
+            let started = acp.start(start).await;
+            let Some(queued) = setups.lock().unwrap().remove(&id) else {
+                acp.stop(id);
+                return;
+            };
+            if let Err(e) = started {
+                emitter
+                    .status(BlockStatus::Failed, Some(format!("{e:#}")))
+                    .await;
+                return;
+            }
+            for p in queued.prompts {
+                if let Err(e) = acp.prompt(id, p) {
+                    tracing::warn!(error = %e, "queued prompt lost");
+                }
+            }
+        });
+    }
+
     fn stop_block(&self, block_id: BlockId) {
+        if let Some(s) = self.setups.lock().unwrap().remove(&block_id) {
+            s.cancel.cancel();
+        }
         self.acp.stop(block_id);
         self.ptys.close_block(block_id);
         self.blocks.lock().unwrap().remove(&block_id);
@@ -337,6 +436,10 @@ impl Runner {
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::Prompt { block_id, text } => {
+                if let Some(s) = self.setups.lock().unwrap().get_mut(&block_id) {
+                    s.prompts.push(text);
+                    return Ok(DaemonResponse::Ack);
+                }
                 if !self.acp.is_running(block_id) {
                     // Session ended (e.g. task finished): restart with this prompt.
                     let b = self.block(block_id).ok_or_else(|| {
@@ -392,6 +495,10 @@ impl Runner {
                     .worktree_path(project_id, &branch)
                     .await
                     .map_err(not_found)?;
+                // The proxy's port changes on every daemon start.
+                workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
+                    .await
+                    .map_err(internal)?;
                 let out = self
                     .cas
                     .sync_now(project_id, &branch, &wt)
@@ -421,6 +528,9 @@ impl Runner {
                     .await
                     .map_err(not_found)?;
                 self.stop_branch(project_id, &branch);
+                workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
+                    .await
+                    .map_err(internal)?;
                 let out = self
                     .cas
                     .sync_now(project_id, &branch, &wt)

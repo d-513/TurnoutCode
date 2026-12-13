@@ -11,6 +11,7 @@ import { ProjectsView } from "./features/projects/ProjectsView";
 import { NewChatView } from "./features/graph/NewChatView";
 import { ProjectView } from "./features/graph/ProjectView";
 import { BlockView } from "./features/blocks/BlockView";
+import { CodeView } from "./features/code/CodeView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
 
@@ -59,6 +60,8 @@ function Authed() {
       crumbs.push({ label: block?.title || "Chat" });
     } else if (route.name === "new-chat") {
       crumbs.push({ label: "New chat" });
+    } else if (route.name === "code") {
+      crumbs.push({ label: "Code" });
     }
   }
 
@@ -70,6 +73,8 @@ function Authed() {
         <ProjectView key={route.projectId} projectId={route.projectId} />
       ) : route.name === "new-chat" ? (
         <NewChatView key={route.projectId} projectId={route.projectId} />
+      ) : route.name === "code" ? (
+        <CodeView key={route.projectId} projectId={route.projectId} loc={route} />
       ) : route.name === "block" ? (
         <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} />
       ) : route.name === "settings" ? (

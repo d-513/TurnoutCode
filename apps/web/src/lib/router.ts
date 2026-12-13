@@ -5,9 +5,20 @@ export type Route =
   | { name: "projects" }
   | { name: "project"; projectId: string }
   | { name: "new-chat"; projectId: string }
+  | ({ name: "code"; projectId: string } & CodeLocation)
   | { name: "block"; blockId: string; tab: BlockTab }
   | { name: "nodes" }
   | { name: "settings"; tab?: SettingsTab };
+
+/** Code browser position, kept in the URL so it can be linked and Back works. */
+export type CodeLocation = {
+  branch?: string;
+  view?: "files" | "commits" | "changes";
+  version?: "local" | "origin";
+  /** A commit: its diff in `commits`, its files in `files`. */
+  commit?: string;
+  path?: string;
+};
 
 export type SettingsTab = "agents" | "hub" | "local";
 const SETTINGS_TABS: SettingsTab[] = ["agents", "hub", "local"];
@@ -15,9 +26,35 @@ const SETTINGS_TABS: SettingsTab[] = ["agents", "hub", "local"];
 export type BlockTab = "session" | "terminal" | "preview" | "desktop";
 const TABS: BlockTab[] = ["session", "terminal", "preview", "desktop"];
 
-export function parseRoute(hash: string): Route {
+/** `#/projects/:id/code?branch=feat/x&view=commits`; defaults are left out. */
+function codeQuery({ branch, view, version, commit, path }: CodeLocation): string {
+  const q = new URLSearchParams();
+  if (branch) q.set("branch", branch);
+  if (view && view !== "files") q.set("view", view);
+  if (version && version !== "local") q.set("version", version);
+  if (commit) q.set("commit", commit);
+  if (path) q.set("path", path);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export function parseRoute(full: string): Route {
+  const [hash, search = ""] = full.split("?", 2);
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] === "projects" && parts[1] && parts[2] === "new") return { name: "new-chat", projectId: parts[1] };
+  if (parts[0] === "projects" && parts[1] && parts[2] === "code") {
+    const q = new URLSearchParams(search);
+    const view = q.get("view");
+    return {
+      name: "code",
+      projectId: parts[1],
+      branch: q.get("branch") ?? undefined,
+      view: view === "commits" || view === "changes" ? view : "files",
+      version: q.get("version") === "origin" ? "origin" : "local",
+      commit: q.get("commit") ?? undefined,
+      path: q.get("path") ?? undefined,
+    };
+  }
   if (parts[0] === "projects" && parts[1]) return { name: "project", projectId: parts[1] };
   if (parts[0] === "blocks" && parts[1]) {
     const tab = TABS.includes(parts[2] as BlockTab) ? (parts[2] as BlockTab) : "session";
@@ -40,6 +77,8 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}`;
     case "new-chat":
       return `#/projects/${e(r.projectId)}/new`;
+    case "code":
+      return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
     case "block":
       return r.tab === "session" ? `#/blocks/${e(r.blockId)}` : `#/blocks/${e(r.blockId)}/${r.tab}`;
     case "nodes":

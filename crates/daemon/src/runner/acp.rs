@@ -53,6 +53,8 @@ use turnout_protocol::{
 pub struct SessionEmitter {
     block_id: BlockId,
     seq: Arc<AtomicI64>,
+    /// Tells this run's [`Self::note`]s from those of earlier ones.
+    notes_id: i64,
     link: HubLink,
     cache: LocalCache,
 }
@@ -63,6 +65,7 @@ impl SessionEmitter {
         Ok(Self {
             block_id,
             seq: Arc::new(AtomicI64::new(start)),
+            notes_id: start,
             link,
             cache,
         })
@@ -81,6 +84,24 @@ impl SessionEmitter {
             tracing::warn!(error = %e, "caching session event failed");
         }
         self.link.emit(DaemonEvent::SessionEvent(Json(ev))).await;
+    }
+
+    /// Something Turnout itself did or noticed, shown in the chat. Not an `AgentMsg`: the Hub
+    /// takes those as the answer to the prompt and wouldn't send it again on retry.
+    /// The UI knows these by `raw.turnout` (EventStream.tsx). Same `what` = same entry.
+    pub async fn note(&self, what: &str, title: &str, ok: bool, output: String) {
+        self.note_status(what, title, if ok { "completed" } else { "failed" }, output)
+            .await;
+    }
+
+    pub async fn note_status(&self, what: &str, title: &str, status: &str, output: String) {
+        self.emit(SessionPayload::ToolCall {
+            tool_call_id: format!("turnout-{what}-{}", self.notes_id),
+            title: title.to_owned(),
+            status: status.to_owned(),
+            raw: serde_json::json!({ "turnout": what, "output": output }),
+        })
+        .await;
     }
 
     pub async fn status(&self, status: BlockStatus, detail: Option<String>) {
@@ -416,7 +437,6 @@ impl AcpManager {
         let turn_tx = self.turn_tx.clone();
         tokio::spawn(async move {
             let block_id = start.block_id;
-            let harness = start.harness;
             let result =
                 run_session(start, rx, emitter.clone(), broker, busy.clone(), turn_tx).await;
             // Only forget the handle if it is still ours (not replaced by a restart).
@@ -435,7 +455,7 @@ impl AcpManager {
                 }
                 Err(e) => {
                     tracing::warn!(%block_id, error = %e, "acp session failed");
-                    let mut text = format!("This chat stopped: {e:#}");
+                    let mut text = format!("{e:#}");
                     if text.contains("Authentication required") {
                         text.push_str(
                             "\n\nThe agent isn't logged in on this node. Add a login under \
@@ -443,7 +463,7 @@ impl AcpManager {
                         );
                     }
                     emitter
-                        .emit(SessionPayload::AgentMsg { text, harness })
+                        .note("stopped", "The agent stopped", false, text)
                         .await;
                     emitter
                         .status(BlockStatus::Failed, Some(format!("{e:#}")))
@@ -529,8 +549,8 @@ impl AcpManager {
     }
 }
 
-/// Build the agent process: `sh -c 'cd "$0" && exec "$@"' <cwd> <cmd...>` so the CLI
-/// starts in the workspace (ACP's `AcpAgentConfig` has no cwd).
+/// Build the agent process: `sh -c 'unset …; cd "$0" && exec "$@"' <cwd> <cmd...>` so the CLI
+/// starts in the workspace (ACP's `AcpAgentConfig` has no cwd) and without our own secrets.
 fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
     let cmdline = start
         .command
@@ -539,9 +559,19 @@ fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
     let parsed = AcpAgent::from_str(&cmdline)
         .map_err(|e| anyhow::anyhow!("invalid harness command {cmdline:?}: {e}"))?
         .into_config();
+    let mut given: Vec<&String> = start.env.iter().map(|(k, _)| k).collect();
+    if let Some(p) = &start.profile {
+        given.extend(p.env.iter().map(|(k, _)| k));
+    }
+    let ident = |k: &String| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let unset: String = crate::child_env::private_names()
+        .iter()
+        .filter(|k| ident(k) && !given.contains(k))
+        .map(|k| format!("unset {k}; "))
+        .collect();
     let mut cfg = AcpAgentConfig::new("sh")
         .arg("-c")
-        .arg("cd \"$0\" && exec \"$@\"")
+        .arg(format!("{unset}cd \"$0\" && exec \"$@\""))
         .arg(start.cwd.display().to_string())
         .arg(parsed.command().display().to_string())
         .args(parsed.arguments().iter().cloned())

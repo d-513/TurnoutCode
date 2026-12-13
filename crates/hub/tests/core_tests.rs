@@ -49,6 +49,8 @@ const ADMIN_PW: &str = "hunter2";
 struct MockDispatch {
     sent: Mutex<Vec<(NodeId, HubRequest)>>,
     fail: Mutex<HashSet<NodeId>>,
+    /// Runs when the next `HubRequest::Snapshot` arrives, like the node's sync would.
+    on_snapshot: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
 }
 
 impl MockDispatch {
@@ -76,7 +78,14 @@ impl Dispatch for MockDispatch {
             HubRequest::Snapshot { .. } => DaemonResponse::Snapshotted { seq: 1 },
             _ => DaemonResponse::Ack,
         };
+        let sync = match &req {
+            HubRequest::Snapshot { .. } => self.on_snapshot.lock().unwrap().take(),
+            _ => None,
+        };
         self.sent.lock().unwrap().push((node_id, req));
+        if let Some(sync) = sync {
+            sync.await;
+        }
         if self.fail.lock().unwrap().contains(&node_id) {
             return Err(RpcError {
                 code: rpc_error_codes::INTERNAL.into(),
@@ -2424,6 +2433,44 @@ async fn destroying_a_node_requeues_its_blocks() {
 }
 
 #[tokio::test]
+async fn failed_destroy_leaves_the_sandbox_as_it_was() {
+    let h = harness().await;
+    let parent = h.runner("host").await;
+    let child = h.runner("box").await;
+    let mut n = db::nodes::get(&h.state.db, child).await.unwrap().unwrap();
+    n.parent_node_id = Some(parent);
+    n.provider_instance = Some("inst-1".into());
+    db::nodes::upsert(&h.state.db, &n).await.unwrap();
+    h.mock.fail.lock().unwrap().insert(parent);
+    assert!(h.sched.destroy(child).await.is_err());
+    let n = db::nodes::get(&h.state.db, child).await.unwrap().unwrap();
+    assert_eq!(n.status, NodeStatus::Online);
+}
+
+#[tokio::test]
+async fn chats_move_off_a_node_that_stopped_running_chats() {
+    let h = harness().await;
+    let old = h.runner("old").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/d", Some(old)).await;
+    h.status(old, b.id, BlockStatus::Completed).await;
+    // The computer comes back as a provider only.
+    let mut n = db::nodes::get(&h.state.db, old).await.unwrap().unwrap();
+    n.capabilities = provider_caps();
+    db::nodes::upsert(&h.state.db, &n).await.unwrap();
+    let c = h.new_block(p, "feat/d", Some(old)).await;
+    assert_eq!(c.status, BlockStatus::QueuedForLease);
+
+    let new = h.runner("new").await;
+    h.sched.schedule().await.unwrap();
+    let c = h.block(c.id).await;
+    assert_eq!(
+        (c.status, c.target_node_id),
+        (BlockStatus::Running, Some(new))
+    );
+}
+
+#[tokio::test]
 async fn tick_expires_stale_nodes() {
     let h = harness().await;
     let n = h.runner("n").await;
@@ -2917,4 +2964,633 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
         assert_eq!(s.patch("/agent-access/claude_code", bad).await.0, 400);
     }
     assert_eq!(s.patch("/agent-access/nope", json!({})).await.0, 400);
+}
+
+// ---------------------------------------------------------------------------
+// Code browser
+// ---------------------------------------------------------------------------
+
+/// A project whose `main` is checked out on a node that syncs snapshots.
+struct Code {
+    h: H,
+    s: Srv,
+    p: ProjectId,
+    node: NodeId,
+    epoch: i64,
+}
+
+impl Code {
+    async fn new(files: &[(&str, &str)]) -> Self {
+        let h = harness().await;
+        let s = h.serve().await;
+        let p = api_project(&s).await;
+        push_commit(&h, p, "main", "main", files).await;
+        let node = h.runner("laptop").await;
+        let chat = h.new_block(p, "main", Some(node)).await;
+        h.status(node, chat.id, BlockStatus::Completed).await;
+        let epoch = h.lease(p, "main").await.lease_epoch;
+        Self {
+            h,
+            s,
+            p,
+            node,
+            epoch,
+        }
+    }
+
+    async fn manifest(
+        &self,
+        base: &str,
+        files: &[(&str, &[u8])],
+        deleted: &[&str],
+        env: &[(&str, &[u8])],
+    ) -> CasManifest {
+        let mut m = CasManifest {
+            branch: "main".into(),
+            base_commit: base.into(),
+            deleted: deleted.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        for (path, data) in files {
+            m.files
+                .insert(path.to_string(), self.h.put_blob(data).await);
+        }
+        for (path, data) in env {
+            m.env_files
+                .insert(path.to_string(), self.h.put_blob(data).await);
+        }
+        m
+    }
+
+    async fn snapshot(&self, base: &str, files: &[(&str, &[u8])], deleted: &[&str]) {
+        let m = self.manifest(base, files, deleted, &[]).await;
+        self.h
+            .sched
+            .commit_cas(self.node, self.p, self.epoch, m)
+            .await
+            .unwrap();
+    }
+
+    async fn tip(&self, branch: &str) -> String {
+        self.h.state.repos.list_branches(self.p).await.unwrap()[branch].clone()
+    }
+
+    async fn get(&self, what: &str) -> Value {
+        let (st, v) = self.try_get(what).await;
+        assert_eq!(st, 200, "{what}: {v}");
+        v
+    }
+
+    async fn try_get(&self, what: &str) -> (u16, Value) {
+        self.s
+            .get(&format!("/projects/{}/code/{what}", self.p))
+            .await
+    }
+
+    /// `path:change` of every changed file, then the count of uncommitted ones.
+    async fn changes(&self) -> (Vec<String>, u64) {
+        let t = self.get("files?branch=main").await;
+        (changed(&t), t["uncommitted"]["files"].as_u64().unwrap_or(0))
+    }
+
+    async fn text(&self, path: &str) -> Value {
+        self.get(&format!("file?branch=main&path={path}")).await["text"].clone()
+    }
+}
+
+fn changed(tree: &Value) -> Vec<String> {
+    tree["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| !e["change"].is_null())
+        .map(|e| {
+            format!(
+                "{}:{}",
+                e["path"].as_str().unwrap(),
+                e["change"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn code_shows_uncommitted_work_over_the_tip() {
+    let c = Code::new(&[
+        ("a.txt", "one\ntwo\n"),
+        ("gone.txt", "bye\n"),
+        ("same.txt", "same\n"),
+        ("z.txt", "z\n"),
+    ])
+    .await;
+    let tip = c.tip("main").await;
+    let big = vec![b'x'; 11 * 1024 * 1024];
+    let long = "line\n".repeat(80_000);
+    let m = c
+        .manifest(
+            &tip,
+            &[
+                ("a.txt", b"one\n2\n"),
+                ("same.txt", b"same\n"), // e.g. chmod +x
+                ("new dir/new.txt", b"hello"),
+                ("bin", b"\x00\x01"),
+                ("latin1.txt", b"caf\xe9\n"),
+                ("big", &big),
+                ("long.txt", long.as_bytes()),
+            ],
+            &["gone.txt"],
+            &[(".env", b"TOKEN=hunter2\n")],
+        )
+        .await;
+    c.h.sched.commit_cas(c.node, c.p, c.epoch, m).await.unwrap();
+
+    let t = c.get("files?branch=main").await;
+    assert_eq!(
+        changed(&t),
+        [
+            ".env:env",
+            "a.txt:modified",
+            "big:added",
+            "bin:added",
+            "gone.txt:deleted",
+            "latin1.txt:added",
+            "long.txt:added",
+            "new dir/new.txt:added",
+        ]
+    );
+    assert_eq!(t["entries"].as_array().unwrap().len(), 10);
+    assert_eq!(t["commit"]["sha"], json!(tip));
+    assert_eq!(t["commit"]["on_origin"], false);
+    assert_eq!(t["uncommitted"]["files"], 7);
+    assert_eq!(t["uncommitted"]["node_name"], "laptop");
+    assert_eq!(t["uncommitted"]["node_online"], true);
+
+    assert_eq!(c.text("a.txt").await, "one\n2\n");
+    assert_eq!(c.text("z.txt").await, "z\n");
+    assert_eq!(c.text("new%20dir/new.txt").await, "hello");
+    let f = c.get("file?branch=main&path=gone.txt").await;
+    assert_eq!(
+        (&f["text"], &f["change"]),
+        (&json!("bye\n"), &json!("deleted"))
+    );
+    for p in ["bin", "latin1.txt"] {
+        let f = c.get(&format!("file?branch=main&path={p}")).await;
+        assert_eq!((&f["binary"], &f["text"]), (&json!(true), &Value::Null));
+    }
+    let f = c.get("file?branch=main&path=big").await;
+    assert_eq!((&f["too_large"], &f["text"]), (&json!(true), &Value::Null));
+
+    // The committed version is one query away.
+    let f = c.get(&format!("file?commit={tip}&path=a.txt")).await;
+    assert_eq!(
+        (&f["text"], &f["change"]),
+        (&json!("one\ntwo\n"), &Value::Null)
+    );
+
+    let (st, d) = c.try_get("diff?branch=main").await;
+    assert_eq!(st, 200);
+    let by: std::collections::HashMap<&str, &Value> = d["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f))
+        .collect();
+    assert_eq!(by.len(), 7);
+    assert_eq!(by["a.txt"]["patch"], "@@ -1,2 +1,2 @@\n one\n-two\n+2\n");
+    assert_eq!(
+        (&by["a.txt"]["added"], &by["a.txt"]["deleted"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(
+        by["new dir/new.txt"]["patch"],
+        "@@ -0,0 +1 @@\n+hello\n\\ No newline at end of file\n"
+    );
+    assert_eq!(by["gone.txt"]["status"], "deleted");
+    assert_eq!(by["gone.txt"]["patch"], "@@ -1 +0,0 @@\n-bye\n");
+    assert_eq!(by["bin"]["binary"], true);
+    assert_eq!(by["latin1.txt"]["binary"], true);
+    assert_eq!(by["big"]["patch"], Value::Null);
+    assert_eq!(
+        (&by["long.txt"]["patch"], &by["long.txt"]["added"]),
+        (&Value::Null, &json!(80_000))
+    );
+    assert_eq!(by["long.txt"]["binary"], false);
+
+    // `.env`: listed, never shown.
+    let f = c.get("file?branch=main&path=.env").await;
+    assert_eq!(f["change"], "env");
+    assert_eq!((&f["text"], &f["size"]), (&Value::Null, &json!(14)));
+    assert!(!d.to_string().contains("hunter2") && !t.to_string().contains("hunter2"));
+    let (st, _) = c.try_get("file?branch=main&version=origin&path=.env").await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn code_never_shows_committed_work_as_uncommitted() {
+    let c = Code::new(&[("a.txt", "1\n"), ("b.txt", "1\n"), ("c.txt", "1\n")]).await;
+    let base = c.tip("main").await;
+    c.snapshot(
+        &base,
+        &[
+            ("a.txt", b"2\n"),
+            ("b.txt", b"wip\n"),
+            ("c.txt", b"real\n"),
+            ("new.txt", b"n\n"),
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(c.changes().await.1, 4);
+
+    // The node commits three of them (one edited once more) and pushes; its next snapshot
+    // isn't here yet.
+    let commit = [("a.txt", "2\n"), ("b.txt", "done\n"), ("new.txt", "n\n")];
+    push_commit(&c.h, c.p, "main", "main", &commit).await;
+    assert_eq!(c.changes().await, (vec!["c.txt:modified".into()], 1));
+    assert_eq!(c.text("b.txt").await, "done\n");
+    assert_eq!(c.text("c.txt").await, "real\n");
+    let d = c.get("diff?branch=main").await;
+    assert_eq!(d["files"].as_array().unwrap().len(), 1);
+
+    // Then commits the rest, and changes it again: still nothing uncommitted.
+    push_commit(&c.h, c.p, "main", "main", &[("c.txt", "real\n")]).await;
+    push_commit(&c.h, c.p, "main", "main", &[("c.txt", "1\n")]).await;
+    assert_eq!(c.changes().await, (vec![], 0));
+    let t = c.get("files?branch=main").await;
+    assert_eq!(t["uncommitted"], Value::Null);
+    assert_eq!(c.get("diff?branch=main").await["files"], json!([]));
+}
+
+#[tokio::test]
+async fn code_keeps_uncommitted_work_when_the_hub_moves_the_branch() {
+    let lines = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
+    let c = Code::new(&[
+        ("both.txt", &lines("1", "8")),
+        ("clash.txt", "x\n"),
+        ("mine.txt", "x\n"),
+    ])
+    .await;
+    let base = c.tip("main").await;
+    push_commit(
+        &c.h,
+        c.p,
+        "feat",
+        "main",
+        &[
+            ("both.txt", &lines("feat", "8")),
+            ("clash.txt", "feat\n"),
+            ("feat.txt", "feat\n"),
+        ],
+    )
+    .await;
+    // Merged on the Hub; the worktree on the node stays on `base` with changes in it.
+    c.h.state
+        .repos
+        .merge(c.p, "feat", "main", "Merge feat")
+        .await
+        .unwrap();
+    c.snapshot(
+        &base,
+        &[
+            ("both.txt", lines("1", "mine").as_bytes()),
+            ("clash.txt", b"mine\n"),
+            ("mine.txt", b"mine\n"),
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        c.changes().await.0,
+        [
+            "both.txt:modified",
+            "clash.txt:modified",
+            "mine.txt:modified"
+        ]
+    );
+    assert_eq!(c.text("both.txt").await, lines("feat", "mine"));
+    assert_eq!(c.text("clash.txt").await, "mine\n");
+    assert_eq!(c.text("feat.txt").await, "feat\n");
+    let d = c.get("diff?branch=main").await;
+    assert_eq!(
+        (&d["files"][0]["added"], &d["files"][0]["deleted"]),
+        (&json!(1), &json!(1)),
+        "{d}"
+    );
+
+    // Unknown base: show rather than hide.
+    c.snapshot(&"1".repeat(40), &[("mine.txt", b"?\n")], &["nope"])
+        .await;
+    assert_eq!(c.changes().await, (vec!["mine.txt:modified".into()], 1));
+}
+
+#[tokio::test]
+async fn code_diffs_commits_including_root_merge_and_odd_files() {
+    let c = Code::new(&[("a.txt", "1\n")]).await;
+    push_commit(&c.h, c.p, "feat", "main", &[("f.txt", "f\n")]).await;
+    push_commit(&c.h, c.p, "main", "main", &[("a.txt", "2\n")]).await;
+    c.h.state
+        .repos
+        .merge(c.p, "feat", "main", "Merge feat\n\nThe body\nhas lines")
+        .await
+        .unwrap();
+
+    let log = c.get("commits?branch=main").await;
+    let log = log.as_array().unwrap();
+    assert_eq!(log.len(), 5);
+    assert_eq!(log[0]["subject"], "Merge feat");
+    assert_eq!(log[0]["body"], "The body\nhas lines");
+    assert_eq!(log[0]["parents"].as_array().unwrap().len(), 2);
+    assert!(log[0]["committed_at"].as_i64().unwrap() > 1_600_000_000_000);
+    let page = c.get("commits?branch=main&skip=1&limit=2").await;
+    assert_eq!(page, json!([log[1], log[2]]));
+    let of = c
+        .get(&format!(
+            "commits?commit={}",
+            log[4]["sha"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(of, json!([log[4]]));
+
+    let diff = async |sha: &Value| {
+        let sha = sha.as_str().unwrap().to_owned();
+        c.get(&format!("diff?commit={}", &sha[..10])).await
+    };
+    // Merge: against the first parent.
+    let d = diff(&log[0]["sha"]).await;
+    assert_eq!(d["commit"]["sha"], log[0]["sha"]);
+    assert_eq!(d["files"].as_array().unwrap().len(), 1);
+    assert_eq!(d["files"][0]["path"], "f.txt");
+    // Root (an empty commit here).
+    assert_eq!(diff(&log[4]["sha"]).await["files"], json!([]));
+
+    // Another root with files, a rename, a symlink that replaces a file, a submodule and
+    // names that look like options or pathspecs.
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let long = "some\nlonger\ntext\nto\nfind\nthe\nrename\n";
+    git(d, &["init", "-q", "-b", "odd"]).await;
+    std::fs::write(d.join("old"), long).unwrap();
+    std::fs::write(d.join("file"), "x\n").unwrap();
+    std::fs::write(d.join(":(glob)*"), "colon\n").unwrap();
+    std::fs::write(d.join("-x"), "dash\n").unwrap();
+    git(d, &["add", "-A"]).await;
+    git(d, &["commit", "-qm", "root"]).await;
+    let root = git(d, &["rev-parse", "HEAD"]).await.trim().to_owned();
+    git(d, &["mv", "old", "zażółć"]).await;
+    std::fs::remove_file(d.join("file")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", d.join("file")).unwrap();
+    git(d, &["add", "-A"]).await;
+    let sub = format!("160000,{root},sub");
+    git(d, &["update-index", "--add", "--cacheinfo", &sub]).await;
+    git(d, &["commit", "-qm", "odd"]).await;
+    let bare = c.h.state.repos.bare_path(c.p).display().to_string();
+    git(d, &["push", "-q", &bare, "odd"]).await;
+
+    let r = c.get(&format!("diff?commit={root}")).await;
+    assert_eq!(r["files"].as_array().unwrap().len(), 4);
+    assert!(
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "added")
+    );
+    let r = c.get(&format!("diff?commit={}", c.tip("odd").await)).await;
+    let files = r["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "{r}");
+    assert_eq!(files[0]["path"], "file");
+    assert_eq!(files[0]["status"], "modified");
+    let patch = files[0]["patch"].as_str().unwrap();
+    assert!(
+        patch.contains("-x") && patch.contains("+/etc/passwd"),
+        "{patch}"
+    );
+    assert_eq!(
+        (&files[1]["path"], &files[1]["added"]),
+        (&json!("sub"), &json!(1))
+    );
+    assert_eq!(files[2]["path"], "zażółć");
+    assert_eq!(files[2]["old_path"], "old");
+    assert_eq!(files[2]["status"], "renamed");
+
+    let t = c.get("files?branch=odd").await;
+    assert_eq!(t["entries"].as_array().unwrap().len(), 5);
+    let text =
+        async |path: &str| c.get(&format!("file?branch=odd&path={path}")).await["text"].clone();
+    assert_eq!(text("file").await, "/etc/passwd");
+    assert_eq!(text("-x").await, "dash\n");
+    assert_eq!(text(":(glob)*").await, "colon\n");
+    assert_eq!(text("sub").await, format!("Subproject commit {root}\n"));
+}
+
+#[tokio::test]
+async fn code_compares_with_origin() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]).await;
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(repo, &["add", "-A"]).await;
+    git(repo, &["commit", "-qm", "first"]).await;
+    let (_, p) = s
+        .post(
+            "/projects",
+            json!({"name": "app", "origin_url": repo.display().to_string()}),
+        )
+        .await;
+    let p: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    push_commit(&h, p, "main", "main", &[("a.txt", "two\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("b.txt", "b\n")]).await;
+    let get = async |what: &str| {
+        let (st, v) = s.get(&format!("/projects/{p}/code/{what}")).await;
+        assert_eq!(st, 200, "{what}: {v}");
+        v
+    };
+    let state = |t: &Value| {
+        (
+            t["has_origin"].as_bool().unwrap(),
+            t["ahead"].as_i64().unwrap(),
+            t["behind"].as_i64().unwrap(),
+            t["commit"]["on_origin"].as_bool(),
+        )
+    };
+    assert_eq!(
+        state(&get("files?branch=main").await),
+        (true, 1, 0, Some(false))
+    );
+    let origin = get("files?branch=main&version=origin").await;
+    assert_eq!(state(&origin), (true, 1, 0, Some(true)));
+    assert_eq!(origin["commit"]["subject"], "first");
+    let f = get("file?branch=main&version=origin&path=a.txt").await;
+    assert_eq!(f["text"], "one\n");
+    assert_eq!(get("file?branch=main&path=a.txt").await["text"], "two\n");
+    let flags = |l: Value| -> Vec<bool> {
+        l.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["on_origin"].as_bool().unwrap())
+            .collect()
+    };
+    assert_eq!(flags(get("commits?branch=main").await), [false, true]);
+    assert_eq!(
+        flags(get("commits?branch=main&version=origin").await),
+        [true]
+    );
+
+    // Never pushed: nothing on the origin side, but shared history counts as pushed.
+    assert_eq!(
+        state(&get("files?branch=feat").await),
+        (false, 2, 0, Some(false))
+    );
+    assert_eq!(
+        flags(get("commits?branch=feat").await),
+        [false, false, true]
+    );
+    let t = get("files?branch=feat&version=origin").await;
+    assert_eq!((&t["commit"], &t["entries"]), (&Value::Null, &json!([])));
+    assert_eq!(get("commits?branch=feat&version=origin").await, json!([]));
+
+    // origin moves on.
+    std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+    git(repo, &["add", "-A"]).await;
+    git(repo, &["commit", "-qm", "second"]).await;
+    h.state.repos.fetch_origin(p).await.unwrap();
+    assert_eq!(
+        state(&get("files?branch=main").await),
+        (true, 1, 1, Some(false))
+    );
+}
+
+#[tokio::test]
+async fn code_refuses_bad_queries_and_survives_missing_things() {
+    let c = Code::new(&[("a.txt", "1\n")]).await;
+    // Exists in the mirror, but no ref leads to it.
+    let bare = c.h.state.repos.bare_path(c.p);
+    let lost = git(
+        &bare,
+        &["commit-tree", "-m", "secret", "refs/heads/main^{tree}"],
+    )
+    .await;
+    let lost = lost.trim();
+    let blob = git(&bare, &["rev-parse", "main:a.txt"]).await;
+    let tip = c.tip("main").await;
+    for (q, want) in [
+        (format!("files?commit={lost}"), 404),
+        (format!("diff?commit={}", &lost[..12]), 404),
+        (format!("commits?commit={lost}"), 404),
+        (format!("file?commit={lost}&path=a.txt"), 404),
+        (format!("files?commit={}", blob.trim()), 404),
+        ("files?commit=main".into(), 400),
+        ("files?commit=--all".into(), 400),
+        (format!("files?commit={tip}:a.txt"), 400),
+        ("files".into(), 400),
+        ("diff".into(), 400),
+        ("files?branch=main&version=nope".into(), 400),
+        ("files?branch=--output=x".into(), 400),
+        ("files?branch=a..b".into(), 400),
+        ("commits?branch=main%5E".into(), 400),
+        (format!("diff?commit={tip}&branch=-x"), 400),
+        ("file?branch=main".into(), 400),
+        ("file?branch=main&path=../a.txt".into(), 400),
+        ("file?branch=main&path=/etc/passwd".into(), 400),
+        ("file?branch=main&path=x/./y".into(), 400),
+        ("file?branch=main&path=.git/config".into(), 400),
+        ("file?branch=main&path=nope".into(), 404),
+        ("file?branch=nope&path=a.txt".into(), 404),
+    ] {
+        let (st, v) = c.try_get(&q).await;
+        assert_eq!(st, want, "{q}: {v}");
+    }
+
+    // Unknown branch, and a project without a mirror: empty, not an error.
+    let bare_less = c.h.project().await;
+    for base in [
+        format!("/projects/{}/code", c.p),
+        format!("/projects/{bare_less}/code"),
+    ] {
+        let (st, t) = c.s.get(&format!("{base}/files?branch=nope")).await;
+        assert_eq!((st, &t["entries"]), (200, &json!([])), "{t}");
+        assert_eq!(t["commit"], Value::Null);
+        let (st, l) = c.s.get(&format!("{base}/commits?branch=nope")).await;
+        assert_eq!((st, l), (200, json!([])));
+        let (st, d) = c.s.get(&format!("{base}/diff?branch=nope")).await;
+        assert_eq!((st, &d["files"]), (200, &json!([])));
+    }
+    let (st, _) =
+        c.s.get(&format!("/projects/{bare_less}/code/files?commit={tip}"))
+            .await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn code_limits_the_number_of_files_in_a_diff() {
+    let c = Code::new(&[("a.txt", "1\n")]).await;
+    let names: Vec<String> = (0..310).map(|i| format!("f{i:03}")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x\n"[..])).collect();
+    let base = c.tip("main").await;
+    c.snapshot(&base, &files, &[]).await;
+    let check = |d: Value| {
+        assert_eq!(d["files"].as_array().unwrap().len(), 300);
+        assert_eq!(d["truncated"], true);
+        assert_eq!(d["files"][299]["patch"], "@@ -0,0 +1 @@\n+x\n");
+    };
+    check(c.get("diff?branch=main").await);
+    assert_eq!(c.changes().await.1, 310);
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x\n")).collect();
+    push_commit(&c.h, c.p, "main", "main", &files).await;
+    check(c.get(&format!("diff?commit={}", c.tip("main").await)).await);
+    assert_eq!(c.changes().await.1, 0);
+}
+
+#[tokio::test]
+async fn code_refresh_asks_the_node_to_sync() {
+    let c = Code::new(&[("a.txt", "1\n")]).await;
+    let base = c.tip("main").await;
+    let m = c.manifest(&base, &[("a.txt", b"fresh\n")], &[], &[]).await;
+    let (sched, node, p, epoch) = (c.h.sched.clone(), c.node, c.p, c.epoch);
+    *c.h.mock.on_snapshot.lock().unwrap() = Some(Box::pin(async move {
+        sched.commit_cas(node, p, epoch, m).await.unwrap();
+    }));
+    let url = format!("/projects/{p}/code/refresh");
+    let refresh = async |branch: &str| c.s.post(&url, json!({"branch": branch})).await;
+    let asked = || {
+        c.h.mock
+            .take()
+            .iter()
+            .any(|(n, r)| *n == node && matches!(r, HubRequest::Snapshot { .. }))
+    };
+    c.h.mock.take();
+    let (st, t) = refresh("main").await;
+    assert_eq!(st, 200, "{t}");
+    assert_eq!(changed(&t), ["a.txt:modified"]);
+    assert!(asked());
+
+    // The node fails, then goes away: show what we have.
+    c.h.mock.fail.lock().unwrap().insert(node);
+    assert_eq!(changed(&refresh("main").await.1), ["a.txt:modified"]);
+    assert!(asked());
+    c.h.sched.node_disconnected(node).await;
+    let (st, t) = refresh("main").await;
+    assert_eq!((st, changed(&t)), (200, vec!["a.txt:modified".to_string()]));
+    assert_eq!(t["uncommitted"]["node_online"], false);
+    assert!(!asked());
+
+    assert_eq!(refresh("nobody-has-it").await.0, 200);
+    assert_eq!(refresh("-x").await.0, 400);
+}
+
+#[tokio::test]
+async fn retry_sends_the_last_prompt_again() {
+    let h = harness().await;
+    let p = h.project().await;
+    let node = h.runner("laptop").await;
+    let b = h.new_block(p, "feat/retry", Some(node)).await;
+    h.sched.prompt(b.id, "do it".into()).await.unwrap();
+    h.status(node, b.id, BlockStatus::Failed).await;
+    h.mock.take();
+    h.sched.run(b.id).await.unwrap();
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1);
+    assert!(starts[0].1.prompt.as_deref().unwrap().contains("do it"));
 }

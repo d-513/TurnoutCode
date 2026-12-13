@@ -12,6 +12,11 @@ import type {
   BranchCompare,
   BranchGraph,
   BranchLease,
+  CodeDiff,
+  CodeFile,
+  CodeTree,
+  CodeVersion,
+  CommitInfo,
   CreateBlockRequest,
   CreateJoinTokenRequest,
   CreateProjectRequest,
@@ -109,6 +114,9 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 const enc = encodeURIComponent;
 
+/** Files to look at: the tip of `branch` in one `version`, or exactly `commit`. */
+export type CodeRef = { branch: string; version?: CodeVersion; commit?: string };
+
 function query(params: Record<string, string | number | null | undefined>): string {
   const q = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== null && v !== "")
@@ -134,6 +142,15 @@ export const api = {
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/merge`, req),
   pushBranch: (id: ProjectId, branch: string) =>
     request<PushBranchResponse>("POST", `/projects/${enc(id)}/branches/push`, { branch }),
+  codeTree: (id: ProjectId, ref: CodeRef) => request<CodeTree>("GET", `/projects/${enc(id)}/code/files${query(ref)}`),
+  codeFile: (id: ProjectId, ref: CodeRef, path: string) =>
+    request<CodeFile>("GET", `/projects/${enc(id)}/code/file${query({ ...ref, path })}`),
+  codeCommits: (id: ProjectId, ref: CodeRef, skip: number, limit: number) =>
+    request<CommitInfo[]>("GET", `/projects/${enc(id)}/code/commits${query({ ...ref, skip, limit })}`),
+  /** A commit's changes, or the branch's uncommitted ones when there is no `commit`. */
+  codeDiff: (id: ProjectId, ref: CodeRef) => request<CodeDiff>("GET", `/projects/${enc(id)}/code/diff${query(ref)}`),
+  /** Ask the node to sync its uncommitted work, then return the new `local` tree. */
+  refreshCode: (id: ProjectId, branch: string) => request<CodeTree>("POST", `/projects/${enc(id)}/code/refresh`, { branch }),
   listBlocks: (id: ProjectId, cursor?: string | null, limit?: number) =>
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>

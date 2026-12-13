@@ -123,6 +123,33 @@ describe("BranchGraph", () => {
     });
   });
 
+  it("offers only runners as nodes and says where each one is", async () => {
+    localStorage.clear();
+    const { g } = sample();
+    const runner = node().capabilities.runner;
+    const incus = [{ kind: "incus" as const }];
+    mockFetch({
+      "GET /projects": () => [project()],
+      "GET /nodes": () => [
+        node({ id: "srv", name: "server", capabilities: { runner: null, providers: incus } }),
+        node({ id: "box", name: "box", isolation_tier: "sandboxed", parent_node_id: "srv" }),
+        node({ id: "new", name: "starting", isolation_tier: "sandboxed", parent_node_id: "srv", status: "provisioning", capabilities: { runner: null, providers: [] } }),
+        node({ id: "pc", name: "pc", capabilities: { runner, providers: incus } }),
+        node({ id: "old", name: "old", status: "offline" }),
+      ],
+      "GET /projects/p1/graph": () => g,
+    });
+    render(<NewChatView projectId="p1" />);
+    await waitFor(() => expect(appStore.get().nodes).toHaveLength(5));
+    await userEvent.click(await screen.findByRole("button", { name: /^Node: / }));
+    const options = within(screen.getByRole("listbox", { name: "Node" })).getAllByRole("option");
+    expect(options.slice(1).map((o) => o.textContent)).toEqual([
+      "pcDirectly on pc, no isolation",
+      "oldDirectly on old, no isolation · offline",
+      "boxSandbox on server",
+    ]);
+  });
+
   it("a lane's New chat button starts a chat on that existing branch (no fork)", async () => {
     const fetch = mountProject();
     await screen.findByText("3 branches · 4 chats");

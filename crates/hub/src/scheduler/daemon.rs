@@ -340,6 +340,8 @@ impl Scheduler {
                     }
                 }
                 BlockStatus::Failed | BlockStatus::Merged => {
+                    // Whatever it was given may never have been worked on.
+                    self.delivered.lock().unwrap().remove(&bid);
                     self.release_hold(bid).await?;
                     Some(status)
                 }

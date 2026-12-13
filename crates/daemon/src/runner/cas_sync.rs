@@ -262,17 +262,28 @@ impl CasSync {
         if self.cache.meta_get(&pkey).await?.as_deref() == Some(head.as_str()) {
             return Ok(());
         }
-        git(
-            worktree,
-            &[
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &refspec];
+        if let Err(e) = git(worktree, &push).await {
+            // Amended or rebased: replace what we pushed ourselves, but only if that is
+            // still what the Hub has (nothing was merged into it meanwhile).
+            let Some(last) = self.cache.meta_get(&pkey).await? else {
+                return Err(e);
+            };
+            let lease = format!("--force-with-lease=refs/heads/{branch}:{last}");
+            let force = [
                 "push",
                 "--quiet",
                 "--no-verify",
+                &lease,
                 TURNOUT_REMOTE,
-                &format!("HEAD:refs/heads/{branch}"),
-            ],
-        )
-        .await?;
+                &refspec,
+            ];
+            if git(worktree, &force).await.is_err() {
+                return Err(e);
+            }
+            tracing::info!(%branch, "history was rewritten; replaced the branch on the hub");
+        }
         self.cache.meta_set(&pkey, &head).await
     }
 
@@ -429,15 +440,27 @@ impl CasSync {
         let (tx, rx) = mpsc::unbounded_channel::<()>();
         let root = worktree.to_path_buf();
         let filter_root = root.clone();
+        // Committing changes no file in the worktree, only Git's own log of HEAD.
+        let head_log = git_dir(&root).join("logs");
+        let log = head_log.clone();
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res
-                    && ev.paths.iter().any(|p| is_relevant(&filter_root, p))
+                    && ev
+                        .paths
+                        .iter()
+                        .any(|p| p.starts_with(&log) || is_relevant(&filter_root, p))
                 {
                     let _ = tx.send(());
                 }
             })?;
         notify::Watcher::watch(&mut watcher, &root, notify::RecursiveMode::Recursive)?;
+        if !head_log.starts_with(&root)
+            && let Err(e) =
+                notify::Watcher::watch(&mut watcher, &head_log, notify::RecursiveMode::NonRecursive)
+        {
+            tracing::warn!(%branch, error = %e, "can't watch for commits");
+        }
         let cancel = CancellationToken::new();
         let this = self.clone();
         let branch_s = branch.to_owned();
@@ -483,6 +506,15 @@ impl CasSync {
 }
 
 /// Ignore `.git/` internals (except `HEAD`/`index`, which change on commit/add).
+/// `.git` of a clone, or what the `.git` file of a worktree points at.
+fn git_dir(worktree: &Path) -> PathBuf {
+    let dot = worktree.join(".git");
+    match std::fs::read_to_string(&dot) {
+        Ok(s) => worktree.join(s.trim().trim_start_matches("gitdir:").trim()),
+        Err(_) => dot,
+    }
+}
+
 pub fn is_relevant(root: &Path, p: &Path) -> bool {
     let rel = p.strip_prefix(root).unwrap_or(p);
     let comps: Vec<_> = rel.components().collect();

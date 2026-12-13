@@ -3,7 +3,7 @@
 //  * `page`: the New chat page (`NewChatView`).
 // Both define the chat right in the bar: mode, branch (existing, or a new one and where it
 // starts from), agent, access and node.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { CreateBlockRequest, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { createBlock } from "../../store/app";
@@ -11,7 +11,8 @@ import { HARNESSES, harnessLabel } from "../../lib/format";
 import { navigate } from "../../lib/router";
 import { Button, cx, IconButton } from "../../components/ui";
 import { Picker, type PickerOption } from "../../components/Popover";
-import { IconArrowRight, IconArrowUp, IconBranch, IconLock, IconServer, IconSparkle, IconX } from "../../components/icons";
+import { IconArrowRight, IconArrowUp, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconSparkle, IconX } from "../../components/icons";
+import { groupNodes } from "../nodes/nodeTree";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
 export function chatTitle(prompt: string): string {
@@ -89,6 +90,24 @@ function remembered(): Remembered {
 }
 
 const isUp = (n: Node) => n.status === "online";
+
+/** Where a chat can run: computers themselves first, then sandboxes by provider. */
+export function runnerOptions(nodes: Node[]): PickerOption<string>[] {
+  const { runners, providers, orphans } = groupNodes(nodes);
+  const option = (n: Node, where: string, icon: ReactNode) => ({
+    value: n.id,
+    label: n.name,
+    icon,
+    hint: isUp(n) ? where : `${where} · ${n.status}`,
+    disabled: !isUp(n),
+  });
+  const sandbox = (n: Node, where: string) => (n.capabilities.runner ? [option(n, where, <IconCpu size={13} />)] : []);
+  return [
+    ...runners.map((n) => option(n, `Directly on ${n.name}, no isolation`, <IconMonitor size={13} />)),
+    ...providers.flatMap((p) => p.sandboxes.flatMap((n) => sandbox(n, `Sandbox on ${p.node.name}`))),
+    ...orphans.flatMap((n) => sandbox(n, "Sandbox")),
+  ];
+}
 
 export function ChatComposer({
   project,
@@ -304,13 +323,8 @@ export function ChatComposer({
             icon={<IconServer size={13} />}
             value={nodeId}
             options={[
-              { value: "", label: "Any node", hint: "Stays where the branch already is, otherwise picks a free one" },
-              ...runners.map((n) => ({
-                value: n.id as string,
-                label: n.name,
-                hint: isUp(n) ? (n.isolation_tier === "sandboxed" ? "Sandbox" : "Your computer, no isolation") : n.status,
-                disabled: !isUp(n),
-              })),
+              { value: "", label: "Any node", icon: <IconServer size={13} />, hint: "Stays where the branch already is, otherwise picks a free one" },
+              ...runnerOptions(nodes),
             ]}
             onChange={(v) => remember({ node: v })}
           />

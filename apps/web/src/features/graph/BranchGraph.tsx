@@ -6,12 +6,12 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import type { Block, BranchGraph as Graph, BranchLane, Node, Project } from "../../bindings";
 import { FORK_W, isMerged, layoutGraph, RULER_H, TRACK_H, type GraphLayout, type LaneLayout, type NodeLayout } from "../../lib/graphLayout";
 import { harnessLabel, isQuarantineBranch, KIND_LABEL, relativeTime, STATUS_LABEL, STATUS_TONE } from "../../lib/format";
-import { href } from "../../lib/router";
+import { href, navigate } from "../../lib/router";
 import { blockAction, forceUnlock, prAction, pushBranch } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { Button, cx, Dot, Menu, Modal, railVar, toneText, type MenuItem } from "../../components/ui";
 import { BehindBadge, LeaseBadge, PrBadge, QuarantineBadge } from "../../components/status";
-import { IconArrowDown, IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconMerge, IconPlus, IconPR, IconRebase, IconUnlock } from "../../components/icons";
+import { IconArrowDown, IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconCode, IconMerge, IconPlus, IconPR, IconRebase, IconUnlock } from "../../components/icons";
 import { PrActions, prCandidate } from "../projects/PrActions";
 import { ChatComposer } from "./ChatComposer";
 import { MergeDialog } from "./MergeDialog";
@@ -681,6 +681,13 @@ function LaneHeader({
   const canPush = inRepo && !!project.origin_url && (!lane.on_origin || lane.ahead_origin > 0);
 
   const items: MenuItem[] = [];
+  if (inRepo) {
+    items.push({
+      label: "Browse code",
+      icon: <IconCode size={14} />,
+      onSelect: () => navigate({ name: "code", projectId: project.id, branch: lane.branch }),
+    });
+  }
   if (!isDefault && inRepo) {
     items.push({ label: `Merge into ${target}…`, icon: <IconMerge size={14} />, onSelect: () => onMerge(lane.branch, target) });
     items.push({ label: `Update from ${target}…`, icon: <IconArrowDown size={14} />, onSelect: () => onMerge(target, lane.branch) });

@@ -9,6 +9,7 @@
 
 mod access;
 mod blocks;
+mod code;
 pub mod harness;
 mod nodes;
 mod projects;
@@ -51,6 +52,11 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECT_COMPARE, get(projects::compare))
         .route(routes::PROJECT_MERGE, post(projects::merge))
         .route(routes::PROJECT_PUSH, post(projects::push))
+        .route(routes::PROJECT_CODE_FILES, get(code::files))
+        .route(routes::PROJECT_CODE_FILE, get(code::file))
+        .route(routes::PROJECT_CODE_COMMITS, get(code::commits))
+        .route(routes::PROJECT_CODE_DIFF, get(code::diff))
+        .route(routes::PROJECT_CODE_REFRESH, post(code::refresh))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))
         .route(

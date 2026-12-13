@@ -164,6 +164,7 @@ fn main() {
     // Same as turnoutd/hub/cli: `.env` (cwd or a parent) so `cargo run -p turnout-desktop`
     // gets TURNOUT_HOME / TURNOUT_HUB_* / TURNOUT_API_TOKEN without going through `make`.
     let dotenv_path = dotenvy::dotenv().ok();
+    turnout_daemon::child_env::init(dotenv_path.as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

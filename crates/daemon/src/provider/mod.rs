@@ -76,10 +76,30 @@ pub struct Detected {
 }
 
 /// Detect available providers on this host (Incus socket, Proxmox API/`pvesh`, `/dev/kvm`
-/// + firecracker/jailer). Returns empty when `cfg.no_provider`.
+/// + firecracker/jailer). Probes nothing and finds nothing when `cfg.no_provider`.
 pub async fn detect(cfg: &DaemonConfig) -> Detected {
     if cfg.no_provider {
-        return Detected::default();
+        let off = |kind| ProviderDiagnostic {
+            kind,
+            available: false,
+            vms: false,
+            detail: "Launching sandboxes is turned off on this node".into(),
+            hint: Some(
+                "Turn it on under Settings, This computer, or start turnoutd without \
+                 --no-provider."
+                    .into(),
+            ),
+        };
+        return Detected {
+            providers: Vec::new(),
+            diagnostics: [
+                ProviderKind::Incus,
+                ProviderKind::Firecracker,
+                ProviderKind::Proxmox,
+            ]
+            .map(off)
+            .into(),
+        };
     }
     let (incus, proxmox, fc) = tokio::join!(
         incus::IncusProvider::detect(),
@@ -125,5 +145,24 @@ impl Detected {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn switched_off_says_so() {
+        let mut cfg = DaemonConfig::for_home("/tmp/x");
+        cfg.no_provider = true;
+        let d = detect(&cfg).await;
+        assert!(d.providers.is_empty());
+        assert_eq!(d.diagnostics.len(), 3);
+        assert!(
+            d.diagnostics
+                .iter()
+                .all(|d| !d.available && d.detail.contains("turned off"))
+        );
     }
 }

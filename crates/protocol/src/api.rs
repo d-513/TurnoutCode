@@ -21,6 +21,11 @@
 //! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename)    |
 //! | GET    | `/projects/{project_id}/branches/compare` | `?head&base`      | `BranchCompare` (merge preview) |
 //! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` |
+//! | GET    | `/projects/{project_id}/code/files`   | `?branch&version\|commit` | `CodeTree` (every file + uncommitted work) |
+//! | GET    | `/projects/{project_id}/code/file`    | `… &path`            | `CodeFile`            |
+//! | GET    | `/projects/{project_id}/code/commits` | `?branch&version&skip&limit` | `Vec<CommitInfo>` (newest first) |
+//! | GET    | `/projects/{project_id}/code/diff`    | `?branch` (uncommitted) or `?commit` | `CodeDiff` |
+//! | POST   | `/projects/{project_id}/code/refresh` | `RefreshCodeRequest` | `CodeTree` (asks the node to sync first) |
 //! | POST   | `/projects/{project_id}/branches/push` | `PushBranchRequest`  | `PushBranchResponse` (to `origin`) |
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
@@ -102,6 +107,11 @@ pub mod routes {
     pub const PROJECT_COMPARE: &str = "/projects/{project_id}/branches/compare";
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
     /// `POST`: push one branch to `origin`.
+    pub const PROJECT_CODE_FILES: &str = "/projects/{project_id}/code/files";
+    pub const PROJECT_CODE_FILE: &str = "/projects/{project_id}/code/file";
+    pub const PROJECT_CODE_COMMITS: &str = "/projects/{project_id}/code/commits";
+    pub const PROJECT_CODE_DIFF: &str = "/projects/{project_id}/code/diff";
+    pub const PROJECT_CODE_REFRESH: &str = "/projects/{project_id}/code/refresh";
     pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
     /// `GET`: every compute provider and why it can('t) be used on this node.
     pub const NODE_PROVIDERS: &str = "/nodes/{node_id}/providers";
@@ -590,3 +600,137 @@ pub struct UpdateHubSettingsRequest {
 pub type EventsResponse = Vec<SessionEvent>;
 /// Convenience: nodes list response alias.
 pub type NodesResponse = Vec<Node>;
+
+// ---------------------------------------------------------------------------------------
+// Code browser: files, commits and diffs of a branch
+// ---------------------------------------------------------------------------------------
+
+/// Which version of a branch to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeVersion {
+    /// What the agents have: the Hub's branch tip plus the last synced uncommitted work.
+    #[default]
+    Local,
+    /// What `origin` (e.g. GitHub) had at the last fetch or push.
+    Origin,
+}
+
+/// Query of the `code/*` GET routes. `commit` (a full or abbreviated SHA) wins over
+/// `branch` + `version` and shows exactly that commit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeQuery {
+    pub branch: Option<String>,
+    pub version: CodeVersion,
+    pub commit: Option<String>,
+    pub path: Option<String>,
+    pub skip: Option<u32>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    /// Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents.
+    Env,
+}
+
+/// One file. Directories are implied by `/` in `path`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CodeEntry {
+    pub path: String,
+    /// Bytes; `None` for submodules.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub size: Option<i64>,
+    /// Uncommitted change compared to the commit. `None`: as committed. Deleted files are listed.
+    pub change: Option<FileStatus>,
+}
+
+/// Uncommitted work included in a `local` version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UncommittedInfo {
+    /// Changed files (without `env` ones).
+    pub files: u32,
+    /// Node it was synced from.
+    pub node_name: Option<String>,
+    pub node_online: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub synced_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CommitInfo {
+    pub sha: String,
+    /// First line of the message.
+    pub subject: String,
+    /// The rest of it (may be empty).
+    pub body: String,
+    pub author: String,
+    /// Unix ms.
+    #[specta(type = specta_typescript::Number)]
+    pub committed_at: i64,
+    pub parents: Vec<String>,
+    /// Reachable from this branch on `origin` (always true for the `origin` version).
+    pub on_origin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CodeTree {
+    /// Commit the files are from. `None`: the branch has no such version (never pushed).
+    pub commit: Option<CommitInfo>,
+    /// Sorted by path.
+    pub entries: Vec<CodeEntry>,
+    /// `entries` was cut off.
+    pub truncated: bool,
+    /// Only for `local`, when there is any.
+    pub uncommitted: Option<UncommittedInfo>,
+    /// The branch exists on `origin`.
+    pub has_origin: bool,
+    /// Commits here that `origin` lacks, and the other way round.
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CodeFile {
+    pub path: String,
+    #[specta(type = specta_typescript::Number)]
+    pub size: i64,
+    /// `None` when binary, too large, or withheld (`env`).
+    pub text: Option<String>,
+    pub binary: bool,
+    pub too_large: bool,
+    pub change: Option<FileStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct FileDiff {
+    pub path: String,
+    /// For renames.
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+    pub added: u32,
+    pub deleted: u32,
+    pub binary: bool,
+    /// Unified diff hunks, starting at the first `@@`. `None`: binary or too large.
+    pub patch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CodeDiff {
+    /// The commit shown; `None` for uncommitted work.
+    pub commit: Option<CommitInfo>,
+    pub files: Vec<FileDiff>,
+    /// `files` was cut off.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct RefreshCodeRequest {
+    pub branch: String,
+}

@@ -42,6 +42,9 @@ pub struct NewBlock {
     pub submit: bool,
 }
 
+/// How long "refresh" waits for a node before showing what the Hub has.
+const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Git ref-name sanity check (subset of `git check-ref-format`).
 pub fn validate_branch(b: &str) -> ApiResult<()> {
     let bad = b.is_empty()
@@ -250,7 +253,11 @@ impl Scheduler {
     pub async fn run(&self, id: BlockId) -> ApiResult<Block> {
         let b = self.block(id).await?;
         match b.status {
-            BlockStatus::Planned | BlockStatus::Failed => self.submit(id).await,
+            BlockStatus::Planned => self.submit(id).await,
+            BlockStatus::Failed => {
+                self.replay.lock().unwrap().insert(id);
+                self.submit(id).await
+            }
             BlockStatus::Blocked | BlockStatus::QueuedForLease | BlockStatus::Running => {
                 // Already in flight: drop any dispatch backoff and nudge the scheduler.
                 self.backoff.lock().unwrap().remove(&id);
@@ -573,6 +580,34 @@ impl Scheduler {
         }
     }
 
+    /// Have the node that holds `branch` push its commits and uncommitted work now. Does
+    /// nothing if there is none or it can't; waits at most [`SYNC_TIMEOUT`].
+    pub async fn sync_branch(&self, project_id: ProjectId, branch: &str) -> ApiResult<()> {
+        let db = &self.state.db;
+        let Some(node) = db::leases::get(db, project_id, branch)
+            .await?
+            .and_then(|l| l.holder_node_id)
+        else {
+            return Ok(());
+        };
+        let up = db::nodes::get(db, node)
+            .await?
+            .is_some_and(|n| matches!(n.status, NodeStatus::Online | NodeStatus::Draining));
+        if up {
+            let req = HubRequest::Snapshot {
+                project_id,
+                branch: branch.to_owned(),
+            };
+            if tokio::time::timeout(SYNC_TIMEOUT, self.best_effort(node, req))
+                .await
+                .is_err()
+            {
+                tracing::warn!(%node, %branch, "node took too long to sync");
+            }
+        }
+        Ok(())
+    }
+
     /// `BlockAction::RunHere`: execute a Plan Mode checklist inside the plan block itself.
     pub async fn run_here(&self, id: BlockId) -> ApiResult<Block> {
         let b = self.block(id).await?;
@@ -879,8 +914,8 @@ impl Scheduler {
         let mut node = db::nodes::get(db, id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
+        let before = std::mem::replace(&mut node.status, NodeStatus::Destroying);
         db::nodes::set_status(db, id, NodeStatus::Destroying, now_ms()).await?;
-        node.status = NodeStatus::Destroying;
         self.emit_node(id).await;
         if let (Some(parent), Some(instance)) =
             (node.parent_node_id, node.provider_instance.clone())
@@ -896,6 +931,9 @@ impl Scheduler {
                 )
                 .await
         {
+            // Still there, so it must stay usable and destroyable.
+            db::nodes::set_status(db, id, before, now_ms()).await?;
+            self.emit_node(id).await;
             return Err(ApiErr::NodeOffline(format!(
                 "destroy failed: {}",
                 e.message

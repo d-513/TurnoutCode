@@ -235,14 +235,18 @@ function Accordion({
 }
 
 function ToolCall({ it }: { it: Extract<TimelineItem, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(false);
   const p = it.payload;
+  // Turnout's own entries (setup, why an agent stopped): `SessionEmitter::note` in the daemon.
+  const note = p.raw as { turnout?: string; output?: string } | null;
+  const own = typeof note?.turnout === "string";
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const open = toggled ?? (own && p.status === "failed");
   const tone = TOOL_TONE[p.status] ?? "muted";
-  const json = JSON.stringify(p.raw, null, 2);
+  const json = own ? note.output : JSON.stringify(p.raw, null, 2);
   return (
     <Accordion
       open={open}
-      onToggle={() => setOpen((o) => !o)}
+      onToggle={() => setOpen(!open)}
       icon={<IconTool size={13} />}
       title={p.title}
       meta={
@@ -253,9 +257,9 @@ function ToolCall({ it }: { it: Extract<TimelineItem, { kind: "tool" }> }) {
       }
     >
       {json && json !== "{}" && json !== "null" ? (
-        <pre className="max-h-72 overflow-auto bg-bg/60 px-3 py-2.5 font-mono text-[11px] leading-[1.6] text-muted">{json}</pre>
+        <pre className="max-h-72 overflow-auto bg-bg/60 px-3 py-2.5 font-mono text-[11px] leading-[1.6] whitespace-pre-wrap text-muted">{json}</pre>
       ) : (
-        <p className="px-3 py-2.5 text-2xs text-faint">No details reported for this call.</p>
+        <p className="px-3 py-2.5 text-2xs text-faint">{own && p.status === "in_progress" ? "Still running…" : "No details reported for this call."}</p>
       )}
     </Accordion>
   );

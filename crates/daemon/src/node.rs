@@ -162,7 +162,7 @@ impl HubHandler for Node {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(
                     codes::UNSUPPORTED,
-                    "runner role disabled (--no-runner)",
+                    "this node only launches sandboxes; it does not run chats",
                 )),
             },
         }

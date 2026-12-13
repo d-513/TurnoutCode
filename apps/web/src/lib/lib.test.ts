@@ -62,6 +62,12 @@ describe("router", () => {
       expect(parseRoute(href(r))).toEqual(r);
     }
   });
+  it("keeps the code browser's position in the URL, without the defaults", () => {
+    const at = { name: "code", projectId: "p 1", branch: "feat/x&y", view: "commits", version: "origin", commit: "abc123", path: "src/a b?.ts" } as const;
+    expect(parseRoute(href(at))).toEqual(at);
+    expect(href({ name: "code", projectId: "p1", view: "files", version: "local" })).toBe("#/projects/p1/code");
+    expect(parseRoute("#/projects/p1/code?view=bogus&version=bogus")).toMatchObject({ name: "code", view: "files", version: "local" });
+  });
   it("falls back to projects and the session tab", () => {
     expect(parseRoute("#/nope")).toEqual({ name: "projects" });
     expect(parseRoute("")).toEqual({ name: "projects" });
