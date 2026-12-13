@@ -14,6 +14,7 @@ pub mod events;
 pub mod harness;
 pub mod join_tokens;
 pub mod leases;
+pub mod merges;
 pub mod nodes;
 pub mod projects;
 pub mod prs;

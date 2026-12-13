@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 use tokio::process::Command;
-use turnout_protocol::{ids::ProjectId, rpc::GitService};
+use turnout_protocol::{api::FileChange, ids::ProjectId, rpc::GitService};
 
 #[derive(Clone)]
 pub struct RepoStore {
@@ -36,6 +36,17 @@ impl std::fmt::Debug for RepoStore {
             .field("github_token", &"<redacted>")
             .finish()
     }
+}
+
+/// Result of [`RepoStore::merge`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Merged {
+    /// Nothing to merge.
+    UpToDate,
+    /// New tip of the base branch.
+    Commit(String),
+    /// Conflicting paths; nothing was changed.
+    Conflicts(Vec<String>),
 }
 
 /// Result of fast-forwarding one `refs/heads/<branch>` towards `origin/<branch>`.
@@ -219,28 +230,9 @@ impl RepoStore {
             return Ok(None);
         }
         let empty_tree = self.git(project_id, &["mktree"]).await?;
-        let mut cmd = self.base_cmd(project_id);
-        cmd.args([
-            "-c",
-            "commit.gpgsign=false",
-            "commit-tree",
-            "--no-gpg-sign",
-            &empty_tree,
-            "-m",
-            "Initial commit",
-        ])
-        .env("GIT_AUTHOR_NAME", "Turnout")
-        .env("GIT_AUTHOR_EMAIL", "turnout@localhost")
-        .env("GIT_COMMITTER_NAME", "Turnout")
-        .env("GIT_COMMITTER_EMAIL", "turnout@localhost");
-        let out = cmd.output().await?;
-        if !out.status.success() {
-            anyhow::bail!(
-                "git commit-tree failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let sha = self
+            .commit_tree(project_id, &empty_tree, &[], "Initial commit")
+            .await?;
         let r = format!("refs/heads/{default_branch}");
         // `""` as old value: only create, never clobber a concurrently pushed head.
         self.git(
@@ -553,15 +545,155 @@ impl RepoStore {
         Ok(st.success())
     }
 
+    /// Try merging in memory. `Ok(tree)` or the conflicting paths. Touches no ref.
+    pub async fn merge_tree(
+        &self,
+        project_id: ProjectId,
+        ours: &str,
+        theirs: &str,
+    ) -> anyhow::Result<Result<String, Vec<String>>> {
+        let out = self
+            .base_cmd(project_id)
+            .args(["-c", "core.quotepath=false", "merge-tree", "--write-tree"])
+            .args(["--name-only", "--no-messages", ours, theirs])
+            .output()
+            .await?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut lines = text.lines();
+        let tree = lines.next().unwrap_or_default().to_owned();
+        match out.status.code() {
+            Some(0) => Ok(Ok(tree)),
+            Some(1) => Ok(Err(lines
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect())),
+            _ => anyhow::bail!(
+                "git merge-tree failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        }
+    }
+
+    /// Merge `head` into `base` (both local branches): fast-forward when possible, else a
+    /// merge commit. On conflicts nothing changes.
+    pub async fn merge(
+        &self,
+        project_id: ProjectId,
+        head: &str,
+        base: &str,
+        message: &str,
+    ) -> anyhow::Result<Merged> {
+        check_branch(head)?;
+        check_branch(base)?;
+        let base_ref = format!("refs/heads/{base}");
+        let tip = async |r: &str| {
+            self.rev_parse(project_id, r)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("{r} does not exist"))
+        };
+        let ours = tip(&base_ref).await?;
+        let theirs = tip(&format!("refs/heads/{head}")).await?;
+        if self.is_ancestor(project_id, &theirs, &ours).await? {
+            return Ok(Merged::UpToDate);
+        }
+        let new = if self.is_ancestor(project_id, &ours, &theirs).await? {
+            theirs
+        } else {
+            let tree = match self.merge_tree(project_id, &ours, &theirs).await? {
+                Ok(tree) => tree,
+                Err(paths) => return Ok(Merged::Conflicts(paths)),
+            };
+            self.commit_tree(project_id, &tree, &[&ours, &theirs], message)
+                .await?
+        };
+        // Old value = what we merged with: loses cleanly against a concurrent push.
+        self.git(
+            project_id,
+            &["update-ref", "-m", "turnout: merge", &base_ref, &new, &ours],
+        )
+        .await?;
+        Ok(Merged::Commit(new))
+    }
+
+    /// `git commit-tree` with the Turnout identity, unsigned.
+    async fn commit_tree(
+        &self,
+        project_id: ProjectId,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+    ) -> anyhow::Result<String> {
+        let mut cmd = self.base_cmd(project_id);
+        cmd.args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign"]);
+        for p in parents {
+            cmd.args(["-p", p]);
+        }
+        cmd.args(["-m", message, tree])
+            .env("GIT_AUTHOR_NAME", "Turnout")
+            .env("GIT_AUTHOR_EMAIL", "turnout@localhost")
+            .env("GIT_COMMITTER_NAME", "Turnout")
+            .env("GIT_COMMITTER_EMAIL", "turnout@localhost");
+        let out = cmd.output().await?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git commit-tree failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    /// Files `head` changed since it forked from `base`.
+    pub async fn changed_files(
+        &self,
+        project_id: ProjectId,
+        base: &str,
+        head: &str,
+    ) -> anyhow::Result<Vec<FileChange>> {
+        let out = self
+            .git(
+                project_id,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--numstat",
+                    "--no-renames",
+                    "--end-of-options",
+                    &format!("{base}...{head}"),
+                ],
+            )
+            .await?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(3, '\t');
+                let (added, deleted) = (it.next()?.parse().ok(), it.next()?.parse().ok());
+                Some(FileChange {
+                    added,
+                    deleted,
+                    path: it.next()?.to_owned(),
+                })
+            })
+            .collect())
+    }
+
     /// Push `branch` to `origin` (only on explicit user action). Non-forced.
     pub async fn push_origin(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
         check_branch(branch)?;
         let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        self.git(
-            project_id,
-            &["push", "--quiet", "--porcelain", "origin", &spec],
-        )
-        .await?;
+        let origin = self
+            .git_opt(project_id, &["remote", "get-url", "origin"])
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("this project has no origin to push to"))?;
+        let mut args = vec!["push", "--quiet", "--porcelain"];
+        // A local folder usually has the pushed branch checked out, which git refuses by
+        // default. `updateInstead` updates its files too, and still refuses if dirty.
+        if local_repo_path(&origin).is_some() {
+            args.push("--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack");
+        }
+        args.extend(["origin", &spec]);
+        self.git(project_id, &args).await?;
         // Keep the mirror's view of origin in sync without a full fetch.
         if let Some(sha) = self
             .rev_parse(project_id, &format!("refs/heads/{branch}"))

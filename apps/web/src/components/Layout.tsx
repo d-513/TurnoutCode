@@ -5,19 +5,21 @@
 //     project switcher, Timeline, `+ New chat`, the project's active chats (newest first, settle on
 //     hover), a collapsed "Settled (N)" group, and a quiet utility footer (Hub, Nodes, Settings, sign out).
 //  Health indicators stay calm (muted) when healthy; only anomalies (reconnecting/offline) get colour.
-//  ≥md: collapsible left sidebar + frosted top bar with breadcrumbs. Toggle with `[` or the header button.
-//  <md: frosted top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
-// Views render `PageHeader` at the top of their content for the title row + actions.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+//  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
+//  the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
+//  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Block, Project } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
+import { isTauri } from "../lib/tauri";
 import { STATUS_LABEL, STATUS_TONE } from "../lib/format";
 import { loadGraph, loadNodes, logout, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
-import { cx, Dot, IconButton, Monogram, Tooltip } from "./ui";
+import { cx, Dot, IconButton, Kbd, Monogram, Tooltip } from "./ui";
+import { dragRegion, trafficLightInset, WindowControls } from "./WindowChrome";
 import {
-  IconBack,
   IconChat,
   IconCheck,
   IconChevron,
@@ -38,37 +40,17 @@ import {
 
 export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode };
 
-// --- active project + "new chat" signal ---------------------------------------------------
+// --- active project + new chat --------------------------------------------------------------
 
-/** Event fired on `window` when the sidebar asks the project timeline to open its composer. */
-export const NEW_CHAT_EVENT = "turnout:new-chat";
-export type NewChatDetail = { projectId: string };
-
-let pendingNewChat: string | null = null;
-
-/**
- * Navigate to the project timeline and ask it to open the composer. Fires `NEW_CHAT_EVENT`
- * (detail `{ projectId }`) once the timeline route is active; if the timeline mounts later it can
- * call `takePendingNewChat(projectId)` on mount to catch a request that arrived before it listened.
- */
+/** Open the full-page composer, where branch, mode, agent and node are picked in the message bar. */
 export function requestNewChat(projectId: string) {
-  pendingNewChat = projectId;
-  const fire = () => window.dispatchEvent(new CustomEvent<NewChatDetail>(NEW_CHAT_EVENT, { detail: { projectId } }));
-  const target = href({ name: "project", projectId });
-  if (location.hash === target) {
-    fire();
-    return;
-  }
-  navigate({ name: "project", projectId });
-  // Let the router re-render and the timeline mount before signalling.
-  setTimeout(fire, 0);
+  navigate({ name: "new-chat", projectId });
 }
 
-/** One-shot: true if a "new chat" was requested for this project and not yet consumed. */
-export function takePendingNewChat(projectId: string): boolean {
-  if (pendingNewChat !== projectId) return false;
-  pendingNewChat = null;
-  return true;
+/** True while typing somewhere, so single-key shortcuts stay out of the way. */
+function isTyping(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest(".xterm,[role=dialog],[role=listbox],[role=menu]"));
 }
 
 function graphProjectOf(s: AppState, blockId: string): string | undefined {
@@ -82,7 +64,7 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" ? route.projectId : fromBlock;
 }
 
 type Section = "projects" | "nodes" | "settings";
@@ -111,8 +93,7 @@ function useCollapsed(): [boolean, () => void] {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "[" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest(".xterm"))) return;
+      if (isTyping(e)) return;
       e.preventDefault();
       toggle();
     };
@@ -121,6 +102,9 @@ function useCollapsed(): [boolean, () => void] {
   }, [toggle]);
   return [collapsed, toggle];
 }
+
+/** Where `PageHeader` puts the page's actions: the right side of the top bar. */
+const HeaderSlot = createContext<HTMLElement | null>(null);
 
 export function Layout({
   route,
@@ -139,6 +123,7 @@ export function Layout({
 }) {
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [drawer, setDrawer] = useState(false);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const trail = crumbs?.length ? crumbs : title ? [{ label: title }] : [];
   const projectId = useActiveProjectId(route);
 
@@ -152,6 +137,18 @@ export function Layout({
   useEffect(() => {
     if (projectId && !hasNodes) void loadNodes().catch(() => {});
   }, [projectId, hasNodes]);
+
+  // `C`: new chat, from anywhere inside a project.
+  useEffect(() => {
+    if (!projectId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "c" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isTyping(e)) return;
+      e.preventDefault();
+      requestNewChat(projectId);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [projectId]);
 
   // Close the mobile drawer on navigation (route objects are rebuilt per render; key by href).
   const routeKey = href(route);
@@ -169,13 +166,13 @@ export function Layout({
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="glass pt-safe z-30 shrink-0 border-b border-line">
-          <div className="flex h-[var(--header-h)] items-center gap-2 px-3 md:px-4">
+        <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none">
+          <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-4">
             <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="md:hidden">
               <IconMenu size={17} />
             </IconButton>
             {collapsed ? (
-              <span className="hidden md:inline-flex">
+              <span className={cx("hidden md:inline-flex", trafficLightInset() && "pl-6")}>
                 <IconButton label="Expand sidebar" onClick={toggleCollapsed}>
                   <IconSidebar size={16} />
                 </IconButton>
@@ -183,15 +180,20 @@ export function Layout({
             ) : null}
             <Breadcrumbs trail={trail} />
             <div className="ml-auto flex shrink-0 items-center gap-2">
+              <div ref={setSlot} className="flex items-center gap-2" />
               {actions}
               <span className="md:hidden">
                 <HubStatus compact />
               </span>
             </div>
+            <WindowControls className="ml-1" />
+            {isTauri() && !trafficLightInset() ? null : <span className="w-1 md:w-2" />}
           </div>
         </header>
 
-        <main className="relative min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <main className="relative min-h-0 flex-1 overflow-y-auto">
+          <HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider>
+        </main>
 
         <BottomNav route={route} projectId={projectId} onOpenChats={() => setDrawer(true)} />
       </div>
@@ -224,6 +226,12 @@ function SidebarContent(props: SidebarProps) {
   return props.projectId ? <ProjectSidebar {...props} projectId={props.projectId} /> : <GlobalSidebar {...props} />;
 }
 
+/** Strip above the sidebar for macOS's floating window buttons. */
+function TrafficLights({ collapsed }: { collapsed: boolean }) {
+  if (!trafficLightInset()) return null;
+  return <div {...dragRegion()} className={cx("shrink-0", collapsed ? "h-[var(--header-h)]" : "h-8")} />;
+}
+
 function SidebarChrome({ collapsed, onToggle, onClose }: Pick<SidebarProps, "collapsed" | "onToggle" | "onClose">) {
   return (
     <>
@@ -250,7 +258,8 @@ function GlobalSidebar({ route, collapsed, onToggle, onClose }: SidebarProps) {
 
   return (
     <>
-      <div className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-2", collapsed ? "justify-center px-2" : "px-3")}>
+      <TrafficLights collapsed={collapsed} />
+      <div {...dragRegion()} className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-2", collapsed ? "justify-center px-2" : "px-3")}>
         <a
           href="#/projects"
           className="flex min-w-0 items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-90"
@@ -388,15 +397,11 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
     setUndo({ id: b.id, title: b.title || "Untitled chat" });
   };
 
-  const newChat = () => {
-    onClose?.();
-    requestNewChat(projectId);
-  };
-
   return (
     <>
       {/* Project switcher */}
-      <div className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-1", collapsed ? "justify-center px-2" : "pr-2 pl-2")}>
+      <TrafficLights collapsed={collapsed} />
+      <div {...dragRegion()} className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-1", collapsed ? "justify-center px-2" : "pr-2 pl-2")}>
         <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
         <SidebarChrome collapsed={collapsed} onToggle={onToggle} onClose={onClose} />
       </div>
@@ -407,26 +412,15 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
           <NavItem to={href({ name: "project", projectId })} active={onTimeline} collapsed={collapsed} icon={<IconGraph size={16} />}>
             Timeline
           </NavItem>
-          {collapsed ? (
-            <button
-              type="button"
-              onClick={newChat}
-              aria-label="New chat"
-              title="New chat"
-              className="flex h-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-white/[0.035] hover:text-fg"
-            >
-              <IconPlus size={16} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={newChat}
-              className="mt-1 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm font-medium text-fg ring-1 ring-inset ring-line transition-colors hover:bg-white/[0.05] hover:ring-line-strong"
-            >
-              <IconPlus size={15} className="text-muted" />
-              New chat
-            </button>
-          )}
+          <NavItem
+            to={href({ name: "new-chat", projectId })}
+            active={route.name === "new-chat"}
+            collapsed={collapsed}
+            icon={<IconPlus size={16} />}
+            shortcut="C"
+          >
+            New chat
+          </NavItem>
         </nav>
 
         {/* Active chats */}
@@ -738,8 +732,8 @@ function ProjectFooter({ collapsed, onNavigate }: { collapsed: boolean; onNaviga
 
   return (
     <div className={cx("flex shrink-0 items-center gap-1 border-t border-line", collapsed ? "flex-col p-2" : "px-2.5 py-2")}>
-      <span className={cx("flex items-center", collapsed ? "mb-1 justify-center" : "min-w-0 flex-1 px-2")}>
-        <HubStatus compact={collapsed} />
+      <span className={cx("flex items-center", collapsed ? "mb-1 justify-center" : "min-w-0 flex-1 overflow-hidden px-2")}>
+        <HubStatus compact={collapsed} hideVersion />
       </span>
       {nodes}
       {settings}
@@ -768,12 +762,14 @@ function NavItem({
   icon,
   children,
   collapsed,
+  shortcut,
 }: {
   to: string;
   active: boolean;
   icon: ReactNode;
   children: string;
   collapsed: boolean;
+  shortcut?: string;
 }) {
   return (
     <a
@@ -789,6 +785,7 @@ function NavItem({
     >
       <span className={active ? "text-fg" : "text-faint"}>{icon}</span>
       {!collapsed ? children : null}
+      {!collapsed && shortcut ? <span aria-hidden className="ml-auto inline-flex opacity-70"><Kbd>{shortcut}</Kbd></span> : null}
     </a>
   );
 }
@@ -800,7 +797,7 @@ const HUB_STATE = {
 } as const;
 
 /** Hub realtime status. Healthy = a quiet grey dot; only reconnecting/offline get colour. */
-function HubStatus({ compact }: { compact?: boolean }) {
+function HubStatus({ compact, hideVersion }: { compact?: boolean; hideVersion?: boolean }) {
   const c = useApp((s) => s.connection);
   const v = useApp((s) => s.hubVersion);
   const st = HUB_STATE[c];
@@ -811,7 +808,7 @@ function HubStatus({ compact }: { compact?: boolean }) {
         <Dot tone={st.tone} pulse={c === "connecting"} className={cx("size-1.5", c === "open" && "opacity-50")} label={compact ? title : undefined} />
         {!compact ? st.label : null}
       </span>
-      {!compact && v ? <span className="font-mono text-[10.5px] text-ghost">v{v}</span> : null}
+      {!compact && !hideVersion && v ? <span className="font-mono text-[10.5px] text-ghost">v{v}</span> : null}
     </span>
   );
 }
@@ -862,7 +859,7 @@ function BottomNav({ route, projectId, onOpenChats }: { route: Route; projectId?
       <nav aria-label="Tabs" className="glass pb-safe z-30 grid shrink-0 grid-cols-3 border-t border-line md:hidden">
         <TabLink to={href({ name: "project", projectId })} active={route.name === "project"} icon={<IconGraph size={19} />} label="Timeline" />
         <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" />
-        <TabButton onClick={() => requestNewChat(projectId)} icon={<IconPlus size={19} />} label="New chat" />
+        <TabLink to={href({ name: "new-chat", projectId })} active={route.name === "new-chat"} icon={<IconPlus size={19} />} label="New chat" />
       </nav>
     );
   }
@@ -904,36 +901,22 @@ function TabButton({ onClick, active = false, icon, label }: { onClick: () => vo
 
 // --- page header --------------------------------------------------------------------------
 
-/** Page title row used at the top of every view (title, optional subtitle, actions). */
-export function PageHeader({
-  title,
-  subtitle,
-  actions,
-  back,
-  icon,
-}: {
-  title: ReactNode;
-  subtitle?: ReactNode;
-  actions?: ReactNode;
-  back?: string;
-  icon?: ReactNode;
-}) {
+/**
+ * A view's title and actions. Inside the shell the breadcrumb already names the page, so only
+ * the actions (and a short subtitle) show, in the top bar; there is no second header row.
+ */
+export function PageHeader({ title, subtitle, actions }: { title: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
+  const slot = useContext(HeaderSlot);
+  const bar = (
+    <>
+      {subtitle ? <span className="mr-1 hidden text-xs text-faint tabular-nums lg:inline">{subtitle}</span> : null}
+      {actions}
+    </>
+  );
   return (
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-line px-4 pt-5 pb-4 md:px-8 md:pt-7 md:pb-5">
-      <div className="min-w-0">
-        {back ? (
-          <a href={back} className="mb-2 inline-flex items-center gap-1 text-xs text-muted transition-colors hover:text-fg">
-            <IconBack size={13} />
-            Back
-          </a>
-        ) : null}
-        <div className="flex min-w-0 items-center gap-2.5">
-          {icon}
-          <h1 className="truncate text-xl font-semibold tracking-[-0.02em] text-fg">{title}</h1>
-        </div>
-        {subtitle ? <div className="mt-1 text-sm text-muted">{subtitle}</div> : null}
-      </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
-    </div>
+    <>
+      <h1 className="sr-only">{title}</h1>
+      {slot ? createPortal(bar, slot) : <div className="flex items-center justify-end gap-2 px-4 pt-3">{bar}</div>}
+    </>
   );
 }

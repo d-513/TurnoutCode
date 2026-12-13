@@ -95,6 +95,17 @@ impl Runner {
             git_proxy,
             blocks: Default::default(),
         });
+        // Agents die with the daemon. Without this their chats would say "running" forever,
+        // and keep their branches from being merged.
+        for id in runner.cache.take_interrupted().await? {
+            SessionEmitter::new(id, runner.link.clone(), runner.cache.clone())
+                .await?
+                .status(
+                    turnout_protocol::model::BlockStatus::Failed,
+                    Some("the node restarted while the agent was working".into()),
+                )
+                .await;
+        }
         tokio::spawn(Self::turn_loop(Arc::downgrade(&runner), turn_rx));
         Ok(runner)
     }
@@ -115,6 +126,12 @@ impl Runner {
             .filter(|(_, b)| b.project.id == project_id && b.branch == branch)
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    fn is_branch_busy(&self, project_id: ProjectId, branch: &str) -> bool {
+        self.blocks_on(project_id, branch)
+            .iter()
+            .any(|b| self.acp.is_busy(*b))
     }
 
     fn worktree_of(&self, project_id: ProjectId, branch: &str) -> Option<PathBuf> {
@@ -211,6 +228,9 @@ impl Runner {
         if let Err(e) = self.cache.cache_block(block).await {
             tracing::warn!(error = %e, "caching block failed");
         }
+        if let Err(e) = self.cache.set_block_active(block.id, true).await {
+            tracing::warn!(error = %e, "caching block status failed");
+        }
         let ws = self
             .workspaces
             .ensure(
@@ -228,6 +248,10 @@ impl Runner {
             .await?;
         if let Some(m) = &spec.restore_snapshot {
             self.cas.hydrate(&ws.path, m).await?;
+        }
+        // The branch may have moved on the Hub (merged into) while this worktree was idle.
+        if !ws.created && !self.is_branch_busy(spec.project.id, &block.branch) {
+            workspace::catch_up(&ws.path, &block.branch).await;
         }
         if let Some(node_id) = self.cache.node_id().await? {
             self.link
@@ -434,11 +458,7 @@ impl Runner {
                     .worktree_path(project_id, &branch)
                     .await
                     .map_err(not_found)?;
-                if !self
-                    .blocks_on(project_id, &branch)
-                    .iter()
-                    .all(|b| !self.acp.is_running(*b))
-                {
+                if self.is_branch_busy(project_id, &branch) {
                     return Err(rpc_err(
                         codes::UNSUPPORTED,
                         "branch is active; not fast-forwarding",
@@ -450,11 +470,47 @@ impl Runner {
                         "worktree is dirty; not fast-forwarding",
                     ));
                 }
+                workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
+                    .await
+                    .map_err(internal)?;
                 let _ = git::git(&wt, &["fetch", "--quiet", workspace::TURNOUT_REMOTE]).await;
                 git::git(&wt, &["merge", "--ff-only", "--quiet", &commit])
                     .await
                     .map_err(internal)?;
+                // Re-base the snapshot on the new commit, else moving this branch to another
+                // node would check out the old one there.
+                if let Err(e) = self.cas.sync_now(project_id, &branch, &wt).await {
+                    tracing::warn!(%branch, error = %e, "snapshot after fast-forward failed");
+                }
                 Ok(DaemonResponse::Ack)
+            }
+            HubRequest::CommitBranch {
+                project_id,
+                branch,
+                message,
+            } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                if self.is_branch_busy(project_id, &branch) {
+                    return Err(rpc_err(codes::UNSUPPORTED, "a chat is working on it"));
+                }
+                // The proxy's port changes on every daemon start.
+                workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
+                    .await
+                    .map_err(internal)?;
+                let commit = git::commit_all(&wt, &branch, &message)
+                    .await
+                    .map_err(internal)?;
+                self.cas
+                    .push_branch(project_id, &branch, &wt)
+                    .await
+                    .map_err(internal)?;
+                if let Err(e) = self.cas.sync_now(project_id, &branch, &wt).await {
+                    tracing::warn!(%branch, error = %e, "snapshot after commit failed");
+                }
+                Ok(DaemonResponse::Committed { commit })
             }
             HubRequest::PtyResize {
                 block_id,
@@ -467,7 +523,11 @@ impl Runner {
                     .map_err(not_found)?;
                 Ok(DaemonResponse::Ack)
             }
-            HubRequest::Provision { .. } | HubRequest::ProviderOp { .. } => Err(rpc_err(
+            HubRequest::Provision { .. }
+            | HubRequest::ProviderOp { .. }
+            | HubRequest::ProviderDiagnostics
+            | HubRequest::ScanAgentConfig
+            | HubRequest::ReadAgentConfig { .. } => Err(rpc_err(
                 codes::UNSUPPORTED,
                 "provider request routed to runner",
             )),

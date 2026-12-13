@@ -7,6 +7,7 @@
 //! * Outside `/api/v1`: W3's host-based preview routes, then the PWA from
 //!   `config.web_dist` as the router fallback (SPA: unknown paths serve `index.html`).
 
+mod access;
 mod blocks;
 pub mod harness;
 mod nodes;
@@ -25,7 +26,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{HeaderValue, Method, header},
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -43,8 +44,13 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECTS, get(projects::list).post(projects::create))
         .route(
             routes::PROJECT,
-            get(projects::get_one).delete(projects::delete),
+            get(projects::get_one)
+                .patch(projects::update)
+                .delete(projects::delete),
         )
+        .route(routes::PROJECT_COMPARE, get(projects::compare))
+        .route(routes::PROJECT_MERGE, post(projects::merge))
+        .route(routes::PROJECT_PUSH, post(projects::push))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))
         .route(
@@ -63,6 +69,11 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_PROVISION, post(nodes::provision))
         .route(routes::NODE_DESTROY, post(nodes::destroy))
         .route(routes::NODE_DRAIN, post(nodes::drain))
+        .route(routes::NODE_PROVIDERS, get(nodes::providers))
+        .route(routes::NODE_AGENT_CONFIG, get(access::scan))
+        .route(routes::NODE_AGENT_CONFIG_IMPORT, post(access::import))
+        .route(routes::AGENT_ACCESS, get(access::list))
+        .route(routes::AGENT_ACCESS_HARNESS, patch(access::update))
         .route(
             routes::HARNESS_PROFILES,
             get(harness::list).post(harness::upsert),

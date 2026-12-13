@@ -16,8 +16,12 @@
 //! | GET    | `/projects`                            | –                    | `Vec<Project>`          |
 //! | POST   | `/projects`                            | `CreateProjectRequest` | `Project`             |
 //! | GET    | `/projects/{project_id}`               | –                    | `Project`               |
-//! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a lease is held / block running) |
+//! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a chat is running) |
 //! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (GitHub PR sync + `git fetch origin` now) |
+//! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename)    |
+//! | GET    | `/projects/{project_id}/branches/compare` | `?head&base`      | `BranchCompare` (merge preview) |
+//! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` |
+//! | POST   | `/projects/{project_id}/branches/push` | `PushBranchRequest`  | `PushBranchResponse` (to `origin`) |
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
 //! | POST   | `/projects/{project_id}/blocks`        | `CreateBlockRequest` | `Block`                 |
@@ -34,6 +38,11 @@
 //! | POST   | `/nodes/{node_id}/provision`           | `ProvisionRequest`   | `Node` (child, provisioning) |
 //! | POST   | `/nodes/{node_id}/destroy`             | –                    | `Node`                  |
 //! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
+//! | GET    | `/nodes/{node_id}/providers`           | –                    | `Vec<ProviderDiagnostic>` (why VMs are (un)available) |
+//! | GET    | `/nodes/{node_id}/agent-config`        | –                    | `Vec<AgentConfigItem>` (known config files on that node) |
+//! | POST   | `/nodes/{node_id}/agent-config/import` | `ImportAgentConfigRequest` | `AgentAccess`     |
+//! | GET    | `/agent-access`                        | –                    | `Vec<AgentAccess>` (names only, never values) |
+//! | PATCH  | `/agent-access/{harness}`              | `UpdateAgentAccessRequest` | `AgentAccess`     |
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
 //! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
 //! | DELETE | `/harness-profiles/{profile_id}`       | –                    | `HarnessProfileMeta` (deleted; bindings cascade) |
@@ -89,6 +98,20 @@ pub mod routes {
     pub const HARNESS_PROFILE: &str = "/harness-profiles/{profile_id}";
     /// `GET` / `PATCH`: global Hub settings ([`super::HubSettings`]).
     pub const SETTINGS: &str = "/settings";
+    /// `GET ?head=&base=`: preview of merging `head` into `base`.
+    pub const PROJECT_COMPARE: &str = "/projects/{project_id}/branches/compare";
+    pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
+    /// `POST`: push one branch to `origin`.
+    pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
+    /// `GET`: every compute provider and why it can('t) be used on this node.
+    pub const NODE_PROVIDERS: &str = "/nodes/{node_id}/providers";
+    /// `GET`: known agent config files found on a node (paths and sizes only).
+    pub const NODE_AGENT_CONFIG: &str = "/nodes/{node_id}/agent-config";
+    pub const NODE_AGENT_CONFIG_IMPORT: &str = "/nodes/{node_id}/agent-config/import";
+    /// What each agent gets injected (keys, files, MCP servers), by name.
+    pub const AGENT_ACCESS: &str = "/agent-access";
+    /// `PATCH`: add/remove single entries of one agent's access.
+    pub const AGENT_ACCESS_HARNESS: &str = "/agent-access/{harness}";
     pub const WS: &str = "/ws";
 }
 
@@ -291,6 +314,9 @@ pub struct BranchGraph {
     pub project_id: ProjectId,
     pub lanes: Vec<BranchLane>,
     pub dependencies: Vec<BlockDependency>,
+    /// Every branch in the project's repository, including ones without a lane.
+    #[serde(default)]
+    pub branches: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -305,6 +331,191 @@ pub struct BranchLane {
     pub behind_origin: i64,
     #[specta(type = specta_typescript::Number)]
     pub ahead_origin: i64,
+    /// Set once the branch was merged and has no new commits since.
+    #[serde(default)]
+    pub merged_into: Option<BranchMerge>,
+    /// `origin/<branch>` exists (if not, pushing publishes the branch).
+    #[serde(default)]
+    pub on_origin: bool,
+}
+
+/// A merge performed by the Hub (`POST …/branches/merge`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchMerge {
+    pub head: String,
+    pub base: String,
+    /// Commit `base` points at after the merge.
+    pub commit: String,
+    #[specta(type = specta_typescript::Number)]
+    pub merged_at: i64,
+}
+
+/// `PATCH /projects/{project_id}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UpdateProjectRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStatus {
+    /// `head` has no commits that `base` lacks.
+    UpToDate,
+    /// `base` can simply move forward to `head`.
+    FastForward,
+    /// Needs a merge commit; no conflicts.
+    Clean,
+    Conflicts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct FileChange {
+    pub path: String,
+    /// `None` for binary files.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub added: Option<i64>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub deleted: Option<i64>,
+}
+
+/// Work in a branch's worktree that is not committed yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UncommittedWork {
+    pub branch: String,
+    pub files: Vec<String>,
+    pub node_id: Option<NodeId>,
+    pub node_name: Option<String>,
+    pub node_online: bool,
+}
+
+/// `GET /projects/{project_id}/branches/compare?head=&base=`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchCompare {
+    pub head: String,
+    pub base: String,
+    pub status: MergeStatus,
+    /// Commits on `head` that `base` lacks, newest first (subjects).
+    pub commits: Vec<String>,
+    /// Commits on `base` that `head` lacks.
+    #[specta(type = specta_typescript::Number)]
+    pub behind: i64,
+    pub files: Vec<FileChange>,
+    pub conflicts: Vec<String>,
+    /// Committed automatically before merging.
+    pub uncommitted: Vec<UncommittedWork>,
+    /// Why merging is impossible right now (running chat, node offline), if it is.
+    pub blocked: Option<String>,
+}
+
+/// `POST /projects/{project_id}/branches/merge`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct MergeBranchesRequest {
+    pub head: String,
+    pub base: String,
+    /// Merge commit message (default `Merge <head> into <base>`).
+    #[serde(default)]
+    pub message: Option<String>,
+    /// On conflicts: start a chat on `head` that resolves them. Approving it merges.
+    #[serde(default)]
+    pub resolve_with_agent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeOutcome {
+    Merged,
+    UpToDate,
+    Conflicts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct MergeBranchesResponse {
+    pub outcome: MergeOutcome,
+    /// New tip of `base` (`merged`).
+    pub commit: Option<String>,
+    pub conflicts: Vec<String>,
+    /// The chat resolving the conflicts (`conflicts` + `resolve_with_agent`).
+    pub chat: Option<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct PushBranchRequest {
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct PushBranchResponse {
+    pub branch: String,
+    pub commit: String,
+}
+
+/// `GET /nodes/{node_id}/providers`: one entry per provider kind. Also an RPC payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ProviderDiagnostic {
+    pub kind: ProviderKind,
+    pub available: bool,
+    /// Can create virtual machines (own kernel), not just containers.
+    pub vms: bool,
+    /// Where it was found, or why it can't be used.
+    pub detail: String,
+    /// What to do about it.
+    pub hint: Option<String>,
+}
+
+/// What one agent gets in every chat. Values are never returned, only names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct AgentAccess {
+    pub harness: HarnessKind,
+    /// Profile the entries live in (`None`: nothing configured yet).
+    pub profile_name: Option<String>,
+    /// Other agents using the same profile; editing affects them too.
+    pub shared_with: Vec<HarnessKind>,
+    /// Environment variables (API keys, tokens). Injected on every node.
+    pub env: Vec<String>,
+    /// Config files, relative to the home directory. Written on sandboxed nodes only.
+    pub files: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    pub instructions: Option<String>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub updated_at: Option<i64>,
+}
+
+/// `PATCH /agent-access/{harness}`: `null` removes an entry, a value sets it, absent = keep.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UpdateAgentAccessRequest {
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, Option<String>>,
+    /// Server name -> its JSON definition.
+    #[serde(default)]
+    #[specta(type = std::collections::BTreeMap<String, specta_typescript::Unknown>)]
+    pub mcp_servers: std::collections::BTreeMap<String, serde_json::Value>,
+    /// `""` clears the instructions.
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+/// A config file an agent uses, found on a node. Also an RPC payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AgentConfigItem {
+    pub harness: HarnessKind,
+    /// Relative to the home directory, e.g. `.claude/settings.json`.
+    pub path: String,
+    /// What it is, in a few words.
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub size: u64,
+    /// Contains login credentials.
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ImportAgentConfigRequest {
+    pub harness: HarnessKind,
+    /// `AgentConfigItem::path`s to copy (node -> Hub, stored encrypted).
+    pub paths: Vec<String>,
 }
 
 /// `POST /projects/{project_id}/sync` result.

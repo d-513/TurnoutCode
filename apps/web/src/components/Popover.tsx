@@ -1,0 +1,295 @@
+// Floating layer (portal, fixed position, flips and stays on screen) and `Picker`, the
+// in-app replacement for <select>. Native select popups are drawn by the OS toolkit, which
+// looks out of place in the desktop window.
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { IconCheck, IconChevronDown, IconPlus } from "./icons";
+import { cx, inputCls } from "./ui";
+
+const GAP = 4;
+const EDGE = 8;
+
+export function Popover({
+  anchor,
+  align = "start",
+  onClose,
+  className,
+  children,
+}: {
+  anchor: RefObject<HTMLElement | null>;
+  align?: "start" | "end";
+  onClose: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const a = anchor.current?.getBoundingClientRect();
+      const el = ref.current;
+      if (!a || !el) return;
+      const w = el.offsetWidth;
+      const h = el.scrollHeight;
+      const below = window.innerHeight - a.bottom - GAP - EDGE;
+      const above = a.top - GAP - EDGE;
+      const up = h > below && above > below;
+      const maxHeight = Math.max(120, Math.min(420, up ? above : below));
+      const left = align === "end" ? a.right - w : a.left;
+      setPos({
+        left: Math.max(EDGE, Math.min(left, window.innerWidth - w - EDGE)),
+        top: up ? a.top - GAP - Math.min(h, maxHeight) : a.bottom + GAP,
+        maxHeight,
+      });
+    };
+    place();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (ref.current) ro?.observe(ref.current);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchor, align]);
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!ref.current?.contains(t) && !anchor.current?.contains(t)) close.current();
+    };
+    // Capture: Escape closes this layer only, not the dialog underneath.
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close.current();
+      anchor.current?.focus();
+    };
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [anchor]);
+
+  return createPortal(
+    <div
+      ref={ref}
+      data-no-pan
+      // React events bubble through portals: keep clicks from reaching the dialog backdrop etc.
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={cx("fixed z-[90] overflow-y-auto rounded-lg bg-overlay p-1 shadow-pop", pos && "animate-fade-in", className)}
+      style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { left: 0, top: 0, visibility: "hidden" }}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+export type PickerOption<T extends string> = {
+  value: T;
+  label: string;
+  /** Second line explaining the choice. */
+  hint?: string;
+  icon?: ReactNode;
+  disabled?: boolean;
+};
+
+/** Select one option. `create` adds "type a new name" to the (then searchable) list. */
+export function Picker<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  variant = "pill",
+  icon,
+  display,
+  searchable,
+  placeholder,
+  create,
+  disabled,
+  id,
+  mono,
+  className,
+}: {
+  /** Accessible name; also the tooltip. */
+  label: string;
+  value: T;
+  options: PickerOption<T>[];
+  onChange: (v: T) => void;
+  variant?: "pill" | "field";
+  icon?: ReactNode;
+  /** Text on the button when it should differ from the option's label. */
+  display?: ReactNode;
+  searchable?: boolean;
+  placeholder?: string;
+  create?: { label: (name: string) => ReactNode; normalize: (raw: string) => string; onCreate: (name: string) => void };
+  disabled?: boolean;
+  id?: string;
+  mono?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const current = options.find((o) => o.value === value);
+  const search = searchable || !!create;
+
+  const q = query.trim().toLowerCase();
+  const shown = q ? options.filter((o) => o.label.toLowerCase().includes(q)) : options;
+  const newName = create ? create.normalize(query) : "";
+  const canCreate = !!newName && !options.some((o) => o.value === newName);
+  const count = shown.length + (canCreate ? 1 : 0);
+
+  const show = () => {
+    setQuery("");
+    setCursor(Math.max(0, options.findIndex((o) => o.value === value)));
+    setOpen(true);
+  };
+  const done = () => {
+    setOpen(false);
+    anchor.current?.focus();
+  };
+  const choose = (i: number) => {
+    if (canCreate && i === shown.length) {
+      create!.onCreate(newName);
+      done();
+      return;
+    }
+    const o = shown[i];
+    if (!o || o.disabled) return;
+    if (o.value !== value) onChange(o.value);
+    done();
+  };
+  useEffect(() => {
+    if (open) list.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [open, cursor]);
+
+  const onKey = (e: KeyboardEvent) => {
+    e.stopPropagation();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (count) setCursor((c) => (c + (e.key === "ArrowDown" ? 1 : -1) + count) % count);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(cursor);
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      done();
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={anchor}
+        id={id}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${label}: ${current?.label ?? value}`}
+        title={label}
+        disabled={disabled}
+        onClick={() => (open ? setOpen(false) : show())}
+        className={cx(
+          "inline-flex items-center text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          variant === "pill"
+            ? "h-7 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-white/[0.06] hover:text-fg"
+            : cx(inputCls, "h-8 gap-2 px-2.5"),
+          variant === "pill" && open && "bg-white/[0.06] text-fg",
+          mono && "font-mono text-2xs",
+          className,
+        )}
+      >
+        {icon ? <span className="shrink-0 text-faint">{icon}</span> : null}
+        <span className={cx("min-w-0 truncate", variant === "field" && "flex-1")}>{display ?? current?.label ?? value}</span>
+        <IconChevronDown size={12} className="shrink-0 text-faint" />
+      </button>
+      {open ? (
+        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-max max-w-80 min-w-52">
+          <div onKeyDown={onKey}>
+            {search ? (
+              <input
+                autoFocus
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setCursor(0);
+                }}
+                aria-label={placeholder ?? `Search ${label.toLowerCase()}`}
+                aria-controls={listId}
+                placeholder={placeholder ?? "Search…"}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                className="mb-1 h-8 w-full rounded-md bg-black/25 px-2.5 text-xs text-fg placeholder:text-faint focus:outline-none"
+              />
+            ) : null}
+            <div
+              id={listId}
+              ref={(el) => {
+                list.current = el;
+                if (el && !search && !el.contains(document.activeElement)) el.focus();
+              }}
+              role="listbox"
+              aria-label={label}
+              tabIndex={-1}
+              className="outline-none focus-visible:shadow-none"
+            >
+              {shown.map((o, i) => (
+                <div
+                  key={o.value}
+                  role="option"
+                  aria-selected={o.value === value}
+                  aria-disabled={o.disabled || undefined}
+                  data-active={i === cursor}
+                  onMouseMove={() => setCursor(i)}
+                  onClick={() => choose(i)}
+                  className={cx(
+                    "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm",
+                    i === cursor && "bg-white/[0.06]",
+                    o.disabled ? "cursor-not-allowed text-faint" : "text-fg",
+                  )}
+                >
+                  {o.icon ? <span className="mt-[3px] shrink-0 text-faint">{o.icon}</span> : null}
+                  <span className="min-w-0 flex-1">
+                    <span className={cx("block truncate", mono && "font-mono text-xs leading-5")}>{o.label}</span>
+                    {o.hint ? <span className="block text-2xs leading-4 text-pretty text-faint">{o.hint}</span> : null}
+                  </span>
+                  <IconCheck size={14} className={cx("mt-[3px] shrink-0 text-muted", o.value !== value && "invisible")} />
+                </div>
+              ))}
+              {canCreate ? (
+                <div
+                  role="option"
+                  aria-selected={false}
+                  data-active={cursor === shown.length}
+                  onMouseMove={() => setCursor(shown.length)}
+                  onClick={() => choose(shown.length)}
+                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-fg", cursor === shown.length && "bg-white/[0.06]")}
+                >
+                  <IconPlus size={13} className="shrink-0 text-faint" />
+                  <span className="min-w-0 truncate">{create!.label(newName)}</span>
+                </div>
+              ) : null}
+              {!count ? <p className="px-2 py-1.5 text-xs text-faint">{create ? "Type a name to create a branch" : "Nothing found"}</p> : null}
+            </div>
+          </div>
+        </Popover>
+      ) : null}
+    </>
+  );
+}

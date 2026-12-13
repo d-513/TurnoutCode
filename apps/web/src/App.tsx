@@ -5,8 +5,10 @@ import { href, useRoute } from "./lib/router";
 import { Layout, useActiveProjectId, type Crumb } from "./components/Layout";
 import { Toasts } from "./components/Toasts";
 import { Monogram } from "./components/ui";
+import { BareTitleBar } from "./components/WindowChrome";
 import { Login } from "./features/auth/Login";
 import { ProjectsView } from "./features/projects/ProjectsView";
+import { NewChatView } from "./features/graph/NewChatView";
 import { ProjectView } from "./features/graph/ProjectView";
 import { BlockView } from "./features/blocks/BlockView";
 import { NodesView } from "./features/nodes/NodesView";
@@ -16,7 +18,14 @@ export function App() {
   const token = useApp((s) => s.token);
   return (
     <>
-      {token ? <Authed /> : <Login />}
+      {token ? (
+        <Authed />
+      ) : (
+        <>
+          <BareTitleBar />
+          <Login />
+        </>
+      )}
       <Toasts />
     </>
   );
@@ -47,7 +56,9 @@ function Authed() {
       });
     }
     if (route.name === "block") {
-      crumbs.push({ label: block?.title || "Session" });
+      crumbs.push({ label: block?.title || "Chat" });
+    } else if (route.name === "new-chat") {
+      crumbs.push({ label: "New chat" });
     }
   }
 
@@ -57,10 +68,12 @@ function Authed() {
         <ProjectsView />
       ) : route.name === "project" ? (
         <ProjectView key={route.projectId} projectId={route.projectId} />
+      ) : route.name === "new-chat" ? (
+        <NewChatView key={route.projectId} projectId={route.projectId} />
       ) : route.name === "block" ? (
         <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} />
       ) : route.name === "settings" ? (
-        <SettingsView />
+        <SettingsView tab={route.tab} />
       ) : (
         <NodesView />
       )}

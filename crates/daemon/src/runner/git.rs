@@ -111,9 +111,94 @@ pub async fn diff_stats(dir: &Path) -> anyhow::Result<(i64, i64, i64, String)> {
     Ok((files, add, del, stat))
 }
 
+/// Commit everything in the worktree (unsigned, hooks skipped: nobody is there to answer a
+/// prompt) and return the tip. Clean worktree: no commit. Refuses while a merge/rebase is
+/// unfinished or another branch is checked out, where a commit would record the wrong thing.
+pub async fn commit_all(dir: &Path, branch: &str, message: &str) -> anyhow::Result<String> {
+    let on = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await
+        .unwrap_or_default();
+    anyhow::ensure!(
+        on == branch,
+        "{} is not on {branch} but on {}",
+        dir.display(),
+        if on.is_empty() {
+            "a detached commit"
+        } else {
+            &on
+        }
+    );
+    if is_clean(dir).await? {
+        return head_commit(dir).await;
+    }
+    for (path, what) in [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ] {
+        let p = git(dir, &["rev-parse", "--git-path", path]).await?;
+        anyhow::ensure!(
+            !dir.join(p).exists(),
+            "a {what} is unfinished in {}; complete or abort it first",
+            dir.display()
+        );
+    }
+    git(dir, &["add", "--all"]).await?;
+    if git_ok(dir, &["diff", "--cached", "--quiet"]).await {
+        return head_commit(dir).await;
+    }
+    let mut args = vec!["-c", "commit.gpgsign=false"];
+    if git(dir, &["config", "user.email"]).await.is_err() {
+        args.extend([
+            "-c",
+            "user.name=Turnout",
+            "-c",
+            "user.email=turnout@localhost",
+        ]);
+    }
+    args.extend(["commit", "--quiet", "--no-verify", "-m", message]);
+    git(dir, &args).await?;
+    head_commit(dir).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn commit_all_commits_everything_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let w = |p: &str, c: &str| std::fs::write(d.join(p), c).unwrap();
+        git(d, &["init", "-q", "-b", "feat"]).await.unwrap();
+        for (k, v) in [("user.name", "Me"), ("user.email", "me@x")] {
+            git(d, &["config", k, v]).await.unwrap();
+        }
+        w(".gitignore", "secret\n");
+        w("a", "1\n");
+        w("secret", "s");
+        let first = commit_all(d, "feat", "first").await.unwrap();
+        assert_eq!(
+            git(d, &["log", "-1", "--format=%an %s"]).await.unwrap(),
+            "Me first"
+        );
+        assert_eq!(git(d, &["ls-files"]).await.unwrap(), ".gitignore\na");
+        assert_eq!(commit_all(d, "feat", "again").await.unwrap(), first);
+        // Not the branch we were asked about.
+        assert!(commit_all(d, "main", "x").await.is_err());
+
+        // An unfinished merge must not be committed with conflict markers in it.
+        git(d, &["checkout", "-q", "-b", "other"]).await.unwrap();
+        w("a", "other\n");
+        commit_all(d, "other", "o").await.unwrap();
+        git(d, &["checkout", "-q", "feat"]).await.unwrap();
+        w("a", "feat\n");
+        commit_all(d, "feat", "f").await.unwrap();
+        assert!(git(d, &["merge", "other"]).await.is_err());
+        let e = commit_all(d, "feat", "bad").await.unwrap_err();
+        assert!(e.to_string().contains("merge is unfinished"), "{e}");
+    }
 
     #[tokio::test]
     async fn unborn_head_and_untracked_stats() {

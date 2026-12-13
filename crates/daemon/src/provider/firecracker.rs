@@ -21,7 +21,7 @@
 //! expected to fetch it into `/etc/turnout/turnoutd.env` before starting `turnoutd`.
 
 use super::incus::bootstrap;
-use super::{ComputeProvider, ProvisionSpec};
+use super::{ComputeProvider, ProvisionSpec, Unavailable};
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -246,17 +246,39 @@ impl FirecrackerProvider {
     }
 
     /// Linux + `/dev/kvm` + firecracker binary + kernel/rootfs configured and present.
-    pub async fn detect(home: &Path) -> Option<Self> {
+    /// `Err` names the first missing piece.
+    pub async fn detect(home: &Path) -> Result<Self, Unavailable> {
+        let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         if !cfg!(target_os = "linux") || !Path::new("/dev/kvm").exists() {
-            return None;
+            return Err(Unavailable::absent(
+                "Needs a Linux host with hardware virtualization (/dev/kvm)",
+                "Enable virtualization in the firmware, or use another node.",
+            ));
         }
-        let cfg = FirecrackerConfig::from_lookup(|k| std::env::var(k).ok(), which, home)?;
-        if !cfg.kernel.is_file() || !cfg.rootfs.is_file() {
-            tracing::warn!(kernel = %cfg.kernel.display(), rootfs = %cfg.rootfs.display(),
-                "firecracker configured but kernel/rootfs missing");
-            return None;
+        if set("TURNOUT_FC_BIN").is_none() && which("firecracker").is_none() {
+            return Err(Unavailable::absent(
+                "The `firecracker` program is not installed on this node",
+                "Put `firecracker` on PATH or set TURNOUT_FC_BIN. You also have to supply a \
+                 guest kernel and root filesystem; Turnout does not ship them.",
+            ));
         }
-        Some(Self::new(cfg))
+        let missing: Vec<&str> = ["TURNOUT_FC_KERNEL", "TURNOUT_FC_ROOTFS"]
+            .into_iter()
+            .filter(|k| set(k).is_none_or(|p| !Path::new(&p).is_file()))
+            .collect();
+        if !missing.is_empty() {
+            return Err(Unavailable::broken(
+                format!(
+                    "Firecracker is installed, but {} is not set to an existing file",
+                    missing.join(" and ")
+                ),
+                "Point them at an uncompressed kernel and an ext4 root filesystem that starts \
+                 `turnoutd` with the settings it reads from MMDS.",
+            ));
+        }
+        FirecrackerConfig::from_lookup(|k| std::env::var(k).ok(), which, home)
+            .map(Self::new)
+            .ok_or_else(|| Unavailable::broken("Firecracker configuration is incomplete", ""))
     }
 
     fn host_supported() -> anyhow::Result<()> {
@@ -678,7 +700,7 @@ mod tests {
             };
             let err = p.provision(&spec).await.unwrap_err();
             assert!(err.to_string().contains("KVM") || err.to_string().contains("kvm"));
-            assert!(FirecrackerProvider::detect(dir.path()).await.is_none());
+            assert!(FirecrackerProvider::detect(dir.path()).await.is_err());
         }
     }
 

@@ -14,6 +14,9 @@ PNPM        ?= pnpm
 CARGO       ?= cargo
 SQLX        ?= sqlx
 
+# pkg-config modules the Tauri desktop app needs on Linux (provided by flake.nix).
+DESKTOP_LIBS := glib-2.0 gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 dbus-1
+
 # sqlx compile-time macros need an absolute path (rustc's cwd differs per crate).
 DATABASE_URL := sqlite:$(ROOT)/.dev/hub/hub.db
 export DATABASE_URL
@@ -45,6 +48,15 @@ doctor: ## Verify required tools are installed
 	  if command -v $$t >/dev/null 2>&1; then printf "  ok   %-8s %s\n" $$t "$$($$t --version 2>&1 | head -1)"; \
 	  else printf "  MISSING %s\n" $$t; ok=0; fi; done; \
 	  [ $$ok = 1 ] || { echo "install missing tools (prefer: nix shell nixpkgs#<pkg>)"; exit 1; }
+	@$(MAKE) --no-print-directory -s doctor-desktop 2>/dev/null || echo "  (only affects the desktop app)"
+
+.PHONY: doctor-desktop
+doctor-desktop: ## Verify the desktop app's native libraries (Linux only)
+	@[ "$$(uname -s)" = Linux ] || exit 0; \
+	  command -v pkg-config >/dev/null 2>&1 || { echo "  MISSING pkg-config (run: nix develop)"; exit 1; }; \
+	  missing=; for l in $(DESKTOP_LIBS); do pkg-config --exists $$l || missing="$$missing $$l"; done; \
+	  if [ -z "$$missing" ]; then echo "  ok   desktop libraries"; \
+	  else echo "  MISSING desktop libraries:$$missing (run: nix develop)"; exit 1; fi
 
 .PHONY: install
 install: ## Install deps (pnpm into apps/web, cargo fetch)
@@ -95,8 +107,8 @@ build-web: ## Type-check + bundle apps/web -> apps/web/dist
 	cd $(WEB_DIR) && $(PNPM) run build
 
 .PHONY: build-desktop
-build-desktop: build-web ## Build Tauri desktop binary (release; bundling needs tauri-cli)
-	$(CARGO) build -p turnout-desktop --release
+build-desktop: doctor-desktop build-web ## Build Tauri desktop binary (release; bundling needs tauri-cli)
+	$(CARGO) build -p turnout-desktop -p turnout-daemon --release
 
 .PHONY: release
 release: db build-web ## Release build of hub/daemon/cli
@@ -124,7 +136,8 @@ dev-web: ## Run Vite dev server (proxies /api -> Hub)
 	cd $(WEB_DIR) && $(PNPM) run dev
 
 .PHONY: dev-desktop
-dev-desktop: ## Run Tauri desktop in dev (start `make dev-web` first)
+dev-desktop: doctor-desktop ## Run Tauri desktop in dev (start `make dev-web` first)
+	$(CARGO) build -p turnout-daemon  # installed into new sandboxes
 	$(CARGO) run -p turnout-desktop
 
 .PHONY: cli

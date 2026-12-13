@@ -1,13 +1,14 @@
 // Docked prompt composer: auto-growing textarea (Enter / ⌘↵ send, Shift+Enter newline) with a
 // compact bottom bar for the agent (handoff), permission mode and plan indicator.
 // OWNER: W5 (Team B — session workspace).
-import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, HarnessKind, PermissionMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { blockAction, handleServerEvent, notify, sendPrompt, updateBlockHarness } from "../../store/app";
 import { HARNESSES, harnessLabel } from "../../lib/format";
 import { Badge, Button, cx, Kbd, Modal, Spinner } from "../../components/ui";
-import { IconArrowUp, IconChevronDown, IconSparkle, IconSwap } from "../../components/icons";
+import { Picker } from "../../components/Popover";
+import { IconArrowUp, IconLock, IconSparkle, IconSwap } from "../../components/icons";
 
 const MAX_H = 240;
 
@@ -114,20 +115,6 @@ export function Composer({
   );
 }
 
-/** Compact ghost select used in the composer's bottom bar. */
-const barSelect =
-  "h-6 cursor-pointer appearance-none rounded-md bg-transparent pr-5 pl-1.5 text-2xs font-medium text-muted transition-colors hover:bg-white/[0.05] hover:text-fg focus:bg-white/[0.06] focus:text-fg focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
-
-function BarSelectShell({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
-  return (
-    <span className="relative inline-flex items-center">
-      {icon ? <span className="pointer-events-none absolute left-1.5 text-faint">{icon}</span> : null}
-      {children}
-      <IconChevronDown size={11} className="pointer-events-none absolute right-1 text-ghost" />
-    </span>
-  );
-}
-
 /** Agent (harness) picker. Mid-session changes go through a confirmed ACP handoff. */
 export function AgentPicker({ block, hasSession }: { block: Block; hasSession: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -145,22 +132,14 @@ export function AgentPicker({ block, hasSession }: { block: Block; hasSession: b
 
   return (
     <>
-      <BarSelectShell icon={busy ? <Spinner size={11} /> : <IconSparkle size={11} />}>
-        <select
-          aria-label="Agent"
-          title="Agent — switching mid-conversation hands off the context"
-          className={cx(barSelect, "pl-5")}
-          value={block.harness}
-          disabled={busy || block.status === "merged"}
-          onChange={(e) => void onPick(e.target.value as HarnessKind)}
-        >
-          {HARNESSES.map((h) => (
-            <option key={h.kind} value={h.kind}>
-              {h.label}
-            </option>
-          ))}
-        </select>
-      </BarSelectShell>
+      <Picker
+        label="Agent"
+        icon={busy ? <Spinner size={12} /> : <IconSparkle size={13} />}
+        value={block.harness}
+        disabled={busy || block.status === "merged"}
+        options={HARNESSES.map((h) => ({ value: h.kind, label: h.label }))}
+        onChange={(h) => void onPick(h)}
+      />
       {handoffTo ? <HandoffModal block={block} to={handoffTo} onClose={() => setHandoffTo(null)} /> : null}
     </>
   );
@@ -180,24 +159,15 @@ function PermissionPicker({ block }: { block: Block }) {
       setBusy(false);
     }
   };
-  const current = PERMISSION.find((p) => p.mode === block.permission_mode);
   return (
-    <BarSelectShell>
-      <select
-        aria-label="Permission mode"
-        title={current?.hint ?? "Permission mode"}
-        className={barSelect}
-        value={block.permission_mode}
-        disabled={busy || block.status === "merged"}
-        onChange={(e) => void onPick(e.target.value as PermissionMode)}
-      >
-        {PERMISSION.map((p) => (
-          <option key={p.mode} value={p.mode}>
-            {p.label}
-          </option>
-        ))}
-      </select>
-    </BarSelectShell>
+    <Picker
+      label="Access"
+      icon={<IconLock size={12} />}
+      value={block.permission_mode}
+      disabled={busy || block.status === "merged"}
+      options={PERMISSION.map((p) => ({ value: p.mode, label: p.label, hint: p.hint }))}
+      onChange={(m) => void onPick(m)}
+    />
   );
 }
 

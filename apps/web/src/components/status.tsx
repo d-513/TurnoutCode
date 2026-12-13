@@ -4,7 +4,7 @@ import type { BlockStatus, BranchLane, BranchLease, GithubPr, NodeStatus } from 
 import type { ConnectionStatus } from "../api/ws";
 import { STATUS_LABEL, STATUS_TONE, shortId, type Tone } from "../lib/format";
 import { Badge, cx, Dot, toneText } from "./ui";
-import { IconArrowDown, IconArrowUp, IconLock, IconPR, IconQuarantine } from "./icons";
+import { IconArrowDown, IconArrowUp, IconPR, IconQuarantine, IconServer } from "./icons";
 
 const CI_TONE: Record<string, Tone> = { pending: "warn", success: "ok", failure: "err" };
 const PR_TONE: Record<GithubPr["state"], Tone> = { draft: "muted", open: "info", merged: "merge", closed: "err" };
@@ -145,23 +145,23 @@ export function AheadBehind({ ahead, behind, className }: { ahead: number; behin
   );
 }
 
+/** Node a branch lives on. */
 export function LeaseBadge({ lease, nodeName }: { lease: BranchLease; nodeName?: string }) {
   if (!lease.holder_node_id) return null;
+  const name = nodeName ?? shortId(lease.holder_node_id, 6);
   return (
-    <Badge tone="info" title={`Branch locked by this node · epoch ${lease.lease_epoch}, seq ${lease.latest_seq}, ${lease.active_count} active`}>
-      <IconLock size={11} />
-      {nodeName ?? shortId(lease.holder_node_id, 6)}
-      {lease.active_count > 1 ? ` ×${lease.active_count}` : ""}
-      <span className="font-mono text-[10px] opacity-60">e{lease.lease_epoch}</span>
-    </Badge>
+    <span className="inline-flex min-w-0 items-center gap-1 text-2xs text-faint" title={`This branch's files are checked out on ${name}; its chats run there`}>
+      <IconServer size={11} className="shrink-0" />
+      <span className="truncate">{name}</span>
+    </span>
   );
 }
 
 export function QuarantineBadge() {
   return (
-    <Badge tone="err" title="Offline commits were quarantined after a force-unlock. Bring them back with an agent-managed merge session.">
+    <Badge tone="err" title="Work that came back from a node after its branch had moved on. Merge it to keep it.">
       <IconQuarantine size={11} />
-      Quarantine
+      Recovered
     </Badge>
   );
 }

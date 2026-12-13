@@ -71,6 +71,19 @@ pub async fn delete(e: impl SqliteExecutor<'_>, id: ProjectId) -> Result<bool, s
         > 0)
 }
 
+pub async fn set_name(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+    name: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_default_branch(
     e: impl SqliteExecutor<'_>,
     id: ProjectId,

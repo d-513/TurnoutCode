@@ -12,13 +12,14 @@ use crate::{
 };
 use axum::{
     Extension, Json,
-    extract::{Path, State, rejection::JsonRejection},
+    extract::{Path, Query, State, rejection::JsonRejection},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use turnout_protocol::{
     api::{
-        BranchGraph, BranchLane, CreateProjectRequest, ForceUnlockRequest, PrAction,
-        PrActionRequest, ProjectSyncResponse,
+        BranchCompare, BranchGraph, BranchLane, CreateProjectRequest, ForceUnlockRequest,
+        MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
+        ProjectSyncResponse, PushBranchRequest, PushBranchResponse, UpdateProjectRequest,
     },
     events::{NoticeLevel, ServerEvent},
     ids::ProjectId,
@@ -157,33 +158,98 @@ pub async fn create(
     Ok(Json(p))
 }
 
+/// `PATCH /projects/{id}`: rename.
+pub async fn update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Result<Json<UpdateProjectRequest>, JsonRejection>,
+) -> ApiResult<Json<Project>> {
+    let req = body(req)?;
+    let mut p = project(&state, &id).await?;
+    if let Some(name) = req.name {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiErr::BadRequest("name must not be empty".into()));
+        }
+        db::projects::set_name(&state.db, p.id, name).await?;
+        p.name = name.to_owned();
+    }
+    Ok(Json(p))
+}
+
+#[derive(serde::Deserialize)]
+pub struct CompareQuery {
+    head: String,
+    base: String,
+}
+
+pub async fn compare(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    Query(q): Query<CompareQuery>,
+) -> ApiResult<Json<BranchCompare>> {
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.compare_branches(p.id, &q.head, &q.base).await?))
+}
+
+pub async fn merge(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<MergeBranchesRequest>, JsonRejection>,
+) -> ApiResult<Json<MergeBranchesResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.merge_branches(p.id, req).await?))
+}
+
+/// Push one branch to `origin`.
+pub async fn push(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Result<Json<PushBranchRequest>, JsonRejection>,
+) -> ApiResult<Json<PushBranchResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    validate_branch(&req.branch)?;
+    state
+        .repos
+        .push_origin(p.id, &req.branch)
+        .await
+        .map_err(|e| ApiErr::Conflict(format!("{e:#}")))?;
+    let commit = state
+        .repos
+        .rev_parse(p.id, &format!("refs/heads/{}", req.branch))
+        .await?
+        .unwrap_or_default();
+    state.emit(ServerEvent::OriginUpdated {
+        project_id: p.id,
+        branch: req.branch.clone(),
+        head: commit.clone(),
+    });
+    Ok(Json(PushBranchResponse {
+        branch: req.branch,
+        commit,
+    }))
+}
+
 /// Delete a project (cascades blocks, leases, PRs, snapshots) and its bare mirror. Refused
-/// while any branch lease is held or a block is running / awaiting approval.
+/// while a block is running / awaiting approval. An idle lease (a node keeps it after its
+/// chats finish) doesn't count. Worktrees on nodes and `origin` are left alone.
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Project>> {
     let p = project(&state, &id).await?;
     let db = &state.db;
-    if let Some(l) = db::leases::list_for_project(db, p.id)
-        .await?
-        .into_iter()
-        .find(|l| l.holder_node_id.is_some())
-    {
-        return Err(ApiErr::Conflict(format!(
-            "branch {} is leased; cancel its blocks or force-unlock first",
-            l.branch
-        )));
-    }
-    if let Some(b) = db::blocks::list_for_project(db, p.id)
-        .await?
-        .into_iter()
-        .find(|b| matches!(b.status, BlockStatus::Running | BlockStatus::NeedsApproval))
-    {
-        return Err(ApiErr::Conflict(format!(
-            "block {} is {}; cancel it first",
-            b.id, b.status
-        )));
+    for b in db::blocks::list_for_project(db, p.id).await? {
+        if db::leases::get_hold(db, b.id).await?.is_some() || b.status == BlockStatus::Running {
+            return Err(ApiErr::Conflict(format!(
+                "\"{}\" is still running on {}. Stop it first.",
+                b.title, b.branch
+            )));
+        }
     }
     db::projects::delete(db, p.id).await?;
     let bare = state.repos.bare_path(p.id);
@@ -235,6 +301,13 @@ pub async fn graph(
     let dependencies = db::blocks::deps_for_project(db, p.id).await?;
     let leases = db::leases::list_for_project(db, p.id).await?;
     let prs = db::prs::list_for_project(db, p.id).await?;
+    let heads = state.repos.list_branches(p.id).await.unwrap_or_default();
+    let origin = state
+        .repos
+        .list_refs(p.id, "refs/remotes/origin/")
+        .await
+        .unwrap_or_default();
+    let merges = db::merges::list_for_project(db, p.id).await?;
 
     // Lane order: default branch, then by first appearance.
     let mut order: Vec<String> = vec![p.default_branch.clone()];
@@ -274,7 +347,16 @@ pub async fn graph(
             .behind_ahead(p.id, &branch)
             .await
             .unwrap_or((0, 0));
+        // Merged only as long as nothing was added to the branch afterwards.
+        let merged_into = merges
+            .iter()
+            .rev()
+            .find(|m| m.merge.head == branch)
+            .filter(|m| branch != p.default_branch && heads.get(&branch) == Some(&m.head_commit))
+            .map(|m| m.merge.clone());
         lanes.push(BranchLane {
+            merged_into,
+            on_origin: origin.contains_key(&branch),
             branch,
             parent_branch,
             blocks,
@@ -288,6 +370,7 @@ pub async fn graph(
         project_id: p.id,
         lanes,
         dependencies,
+        branches: heads.into_keys().collect(),
     }))
 }
 

@@ -13,10 +13,11 @@ use axum::{
 };
 use std::sync::Arc;
 use turnout_protocol::{
-    api::{CreateJoinTokenRequest, JoinTokenResponse, ProvisionRequest},
+    api::{CreateJoinTokenRequest, JoinTokenResponse, ProviderDiagnostic, ProvisionRequest},
     ids::NodeId,
     model::{Node, NodeStatus},
     now_ms,
+    rpc::{DaemonResponse, HubRequest},
 };
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Node>>> {
@@ -39,7 +40,24 @@ pub async fn provision(
     req: Result<Json<ProvisionRequest>, JsonRejection>,
 ) -> ApiResult<Json<Node>> {
     let req = body(req)?;
-    Ok(Json(sched.provision(parse_id(&id, "node")?, req).await?))
+    let id = parse_id(&id, "node")?;
+    // Takes minutes. Detached, so closing the tab doesn't abandon a half-made guest.
+    tokio::spawn(async move { sched.provision(id, req).await })
+        .await
+        .map_err(|e| ApiErr::Internal(e.into()))?
+        .map(Json)
+}
+
+/// Every compute provider and why it can('t) be used on this node.
+pub async fn providers(
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<ProviderDiagnostic>>> {
+    let id: NodeId = parse_id(&id, "node")?;
+    match sched.ask_node(id, HubRequest::ProviderDiagnostics).await? {
+        DaemonResponse::ProviderDiagnostics(list) => Ok(Json(list)),
+        _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
+    }
 }
 
 pub async fn destroy(

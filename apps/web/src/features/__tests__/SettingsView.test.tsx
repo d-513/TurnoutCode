@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { HarnessProfileMeta, HubSettings } from "../../bindings";
+import type { HubSettings } from "../../bindings";
 import { SettingsView } from "../settings/SettingsView";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
@@ -32,11 +32,11 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
   ...o,
 });
 
-describe("SettingsView — Local node", () => {
+describe("SettingsView — This computer", () => {
   it("explains where local settings live when running in a plain browser", () => {
-    render(<SettingsView />);
-    expect(screen.getByRole("tab", { name: /Local node/ }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByText("Local node settings live on each device")).toBeTruthy();
+    render(<SettingsView tab="local" />);
+    expect(screen.getByRole("tab", { name: /This computer/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("These settings live on each computer")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save local settings" })).toBeNull();
   });
 
@@ -52,7 +52,7 @@ describe("SettingsView — Local node", () => {
       throw new Error(`unexpected ${cmd}`);
     });
     (window as Win).__TAURI_INTERNALS__ = { invoke };
-    render(<SettingsView />);
+    render(<SettingsView tab="local" />);
 
     const name = (await screen.findByLabelText("Node name")) as HTMLInputElement;
     expect(name.value).toBe("laptop");
@@ -74,7 +74,7 @@ describe("SettingsView — Local node", () => {
   });
 });
 
-describe("SettingsView — Hub & auth sync", () => {
+describe("SettingsView — Hub", () => {
   const hub: HubSettings = {
     hub_data_dir: "/var/lib/turnout",
     preview_domain: "preview.localhost",
@@ -84,57 +84,12 @@ describe("SettingsView — Hub & auth sync", () => {
     endpoint_id: "hubep123",
   };
 
-  it("lists, adds and deletes encrypted auth profiles", async () => {
-    let profiles: HarnessProfileMeta[] = [{ id: "hp1", name: "claude-work", updated_at: Date.now() }];
-    const fetch = mockFetch({
-      "GET /harness-profiles": () => profiles,
-      "POST /harness-profiles": (b) => {
-        const meta = { id: "hp2", name: (b as { name: string }).name, updated_at: Date.now() };
-        profiles = [...profiles, meta];
-        return meta;
-      },
-      "DELETE /harness-profiles/hp1": () => {
-        const gone = profiles[0];
-        profiles = profiles.filter((p) => p.id !== "hp1");
-        return gone;
-      },
-      "GET /settings": () => hub,
-    });
-    render(<SettingsView />);
-    await userEvent.click(screen.getByRole("tab", { name: /Hub & auth sync/ }));
-    const list = await screen.findByRole("list", { name: "Auth profiles" });
-    expect(within(list).getByText("claude-work")).toBeTruthy();
-
-    await userEvent.click(screen.getByRole("button", { name: "Add profile" }));
-    const dialog = screen.getByRole("dialog");
-    await userEvent.type(within(dialog).getByLabelText("Profile name"), "claude-personal");
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: /claude_code/ }));
-    await userEvent.type(within(dialog).getByLabelText("Variable name"), "ANTHROPIC_API_KEY");
-    await userEvent.type(within(dialog).getByLabelText("Variable value"), "sk-secret");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save profile" }));
-    expect(await within(list).findByText("claude-personal")).toBeTruthy();
-    expect(callBody(fetch, "POST /harness-profiles")).toEqual({
-      name: "claude-personal",
-      secret: { env: { ANTHROPIC_API_KEY: "sk-secret" }, files: {}, mcp_servers: null, global_instructions: null },
-      bind_harnesses: ["claude_code"],
-    });
-
-    await userEvent.click(screen.getByRole("button", { name: "Delete profile claude-work" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete profile" }));
-    await waitFor(() => expect(screen.queryByText("claude-work")).toBeNull());
-    expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/harness-profiles/hp1") && init?.method === "DELETE")).toBe(true);
-    expect(appStore.get().notices.at(-1)?.message).toBe("Deleted profile claude-work");
-  });
-
   it("updates global Hub settings with only the changed fields", async () => {
     const fetch = mockFetch({
-      "GET /harness-profiles": () => [],
       "GET /settings": () => hub,
       "PATCH /settings": (b) => ({ ...hub, github_poll_secs: (b as { github_poll_secs: number }).github_poll_secs }),
     });
-    render(<SettingsView />);
-    await userEvent.click(screen.getByRole("tab", { name: /Hub & auth sync/ }));
-    expect(await screen.findByText("No auth profiles yet")).toBeTruthy();
+    render(<SettingsView tab="hub" />);
     const poll = (await screen.findByLabelText("GitHub poll interval")) as HTMLInputElement;
     expect(screen.getByText("Not configured")).toBeTruthy();
     const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;

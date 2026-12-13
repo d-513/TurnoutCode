@@ -2487,10 +2487,9 @@ async fn project_delete_and_sync_api() {
     assert_eq!(s["updated_branches"], json!([]));
 
     // A running block blocks deletion.
-    let b = h.new_block(pid, "feat", None).await;
-    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Running, now_ms())
-        .await
-        .unwrap();
+    let node = h.runner("laptop").await;
+    let b = h.new_block(pid, "feat", Some(node)).await;
+    h.status(node, b.id, BlockStatus::Running).await;
     let r = srv
         .http
         .delete(srv.url(&format!("/projects/{id}")))
@@ -2500,9 +2499,13 @@ async fn project_delete_and_sync_api() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 409);
 
-    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Completed, now_ms())
-        .await
-        .unwrap();
+    // Finished: the node keeps the (idle) lease, which must not block deletion.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.lease(pid, "feat").await.holder_node_id, Some(node));
+    let (st, r) = srv
+        .patch(&format!("/projects/{id}"), json!({"name": " renamed "}))
+        .await;
+    assert_eq!((st, &r["name"]), (200, &json!("renamed")));
     let r = srv
         .http
         .delete(srv.url(&format!("/projects/{id}")))
@@ -2594,4 +2597,324 @@ async fn root_fallback_serves_spa_but_not_api() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
+}
+
+// ---------------------------------------------------------------------------
+// Merging branches
+// ---------------------------------------------------------------------------
+
+/// Commit `files` on `branch` of the project's mirror (forked from `from` if new).
+async fn push_commit(h: &H, p: ProjectId, branch: &str, from: &str, files: &[(&str, &str)]) {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = h.state.repos.bare_path(p).display().to_string();
+    let wt = dir.path().join("wt");
+    git(dir.path(), &["clone", "-q", &bare, "wt"]).await;
+    let exists = h.state.repos.list_branches(p).await.unwrap();
+    if exists.contains_key(branch) {
+        git(&wt, &["checkout", "-q", branch]).await;
+    } else {
+        let start = format!("origin/{from}");
+        git(&wt, &["checkout", "-q", "-b", branch, &start]).await;
+    }
+    for (path, text) in files {
+        std::fs::write(wt.join(path), text).unwrap();
+    }
+    git(&wt, &["add", "-A"]).await;
+    let msg = format!("work on {branch}");
+    git(&wt, &["commit", "-qm", &msg]).await;
+    git(&wt, &["push", "-q", "origin", branch]).await;
+}
+
+async fn api_project(s: &Srv) -> ProjectId {
+    let (st, p) = s.post("/projects", json!({"name": "app"})).await;
+    assert_eq!(st, 200, "{p}");
+    p["id"].as_str().unwrap().parse().unwrap()
+}
+
+fn lane<'a>(graph: &'a Value, branch: &str) -> &'a Value {
+    graph["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["branch"] == branch)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn merge_commits_leftovers_then_merges_and_marks_chats() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "one\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("b.txt", "new\nfile\n")]).await;
+    let chat = h.new_block(p, "feat", Some(node)).await;
+    h.mock.take();
+
+    let (st, c) = s
+        .get(&format!(
+            "/projects/{p}/branches/compare?head=feat&base=main"
+        ))
+        .await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(c["status"], "fast_forward");
+    assert_eq!(c["commits"], json!(["work on feat"]));
+    assert_eq!(
+        c["files"],
+        json!([{"path": "b.txt", "added": 2, "deleted": 0}])
+    );
+    assert!(
+        c["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("still working on feat")
+    );
+
+    // A working chat blocks the merge.
+    let req = json!({"head": "feat", "base": "main"});
+    let (st, e) = s
+        .post(&format!("/projects/{p}/branches/merge"), req.clone())
+        .await;
+    assert_eq!(st, 409, "{e}");
+    h.status(node, chat.id, BlockStatus::Completed).await;
+
+    // Uncommitted work (latest snapshot) shows up in the preview.
+    let lease = h.lease(p, "feat").await;
+    let blob = h.put_blob(b"wip").await;
+    let manifest = CasManifest {
+        branch: "feat".into(),
+        files: [("wip.txt".to_string(), blob)].into(),
+        ..Default::default()
+    };
+    h.sched
+        .commit_cas(node, p, lease.lease_epoch, manifest)
+        .await
+        .unwrap();
+    let (_, c) = s
+        .get(&format!(
+            "/projects/{p}/branches/compare?head=feat&base=main"
+        ))
+        .await;
+    assert_eq!(c["blocked"], Value::Null);
+    assert_eq!(c["uncommitted"][0]["files"], json!(["wip.txt"]));
+    assert_eq!(c["uncommitted"][0]["node_name"], "laptop");
+
+    let (st, r) = s
+        .post(&format!("/projects/{p}/branches/merge"), req.clone())
+        .await;
+    assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
+    assert!(
+        h.mock.take().iter().any(|(n, r)| *n == node
+            && matches!(r, HubRequest::CommitBranch { branch, .. } if branch == "feat")),
+        "asked the node to commit leftovers"
+    );
+    let heads = h.state.repos.list_branches(p).await.unwrap();
+    assert_eq!(heads["main"], heads["feat"]);
+    assert_eq!(h.block(chat.id).await.status, BlockStatus::Merged);
+
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    assert_eq!(lane(&g, "feat")["merged_into"]["base"], "main");
+    assert_eq!(lane(&g, "main")["merged_into"], Value::Null);
+    assert_eq!(g["branches"], json!(["feat", "main"]));
+
+    let (_, r) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
+    assert_eq!(r["outcome"], "up_to_date");
+
+    // New work on the branch: not merged any more. Diverged but clean: merge commit.
+    push_commit(&h, p, "feat", "main", &[("c.txt", "more\n")]).await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "two\n")]).await;
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    assert_eq!(lane(&g, "feat")["merged_into"], Value::Null);
+    let (_, r) = s
+        .post(
+            &format!("/projects/{p}/branches/merge"),
+            json!({"head": "feat", "base": "main", "message": "Ship it"}),
+        )
+        .await;
+    assert_eq!(r["outcome"], "merged", "{r}");
+    let bare = h.state.repos.bare_path(p);
+    assert_eq!(
+        git(&bare, &["log", "-1", "--format=%s %P", "main"])
+            .await
+            .split(' ')
+            .count(),
+        4
+    );
+    assert_eq!(git(&bare, &["show", "main:c.txt"]).await.trim(), "more");
+    assert_eq!(git(&bare, &["show", "main:a.txt"]).await.trim(), "two");
+}
+
+#[tokio::test]
+async fn merge_conflicts_are_resolved_by_a_chat_and_approval_merges() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "base\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("a.txt", "feat\n")]).await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "main\n")]).await;
+    let before = h.state.repos.list_branches(p).await.unwrap();
+
+    let url = format!("/projects/{p}/branches/merge");
+    let (_, r) = s.post(&url, json!({"head": "feat", "base": "main"})).await;
+    assert_eq!(r["outcome"], "conflicts");
+    assert_eq!(r["conflicts"], json!(["a.txt"]));
+    assert_eq!(r["chat"], Value::Null);
+    assert_eq!(h.state.repos.list_branches(p).await.unwrap(), before);
+
+    let (_, r) = s
+        .post(
+            &url,
+            json!({"head": "feat", "base": "main", "resolve_with_agent": true}),
+        )
+        .await;
+    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(r["chat"]["branch"], "feat");
+    let starts = h.mock.starts();
+    assert!(
+        starts[0]
+            .1
+            .prompt
+            .as_deref()
+            .unwrap()
+            .contains("git merge turnout/main")
+    );
+    h.status(node, chat, BlockStatus::Completed).await;
+    assert_eq!(h.block(chat).await.status, BlockStatus::NeedsApproval);
+
+    // Agent didn't actually resolve it: approving explains that and changes nothing.
+    let approve = json!({"action": "approve", "request_id": null, "choice": null});
+    let (st, e) = s
+        .post(&format!("/blocks/{chat}/actions"), approve.clone())
+        .await;
+    assert_eq!(st, 409, "{e}");
+    assert!(e["message"].as_str().unwrap().contains("a.txt"));
+    assert_eq!(h.block(chat).await.status, BlockStatus::NeedsApproval);
+
+    // Replying instead of approving continues the chat.
+    let (st, _) = s
+        .post(&format!("/blocks/{chat}/prompt"), json!({"text": "do it"}))
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(h.mock.starts()[0].1.prompt.as_deref(), Some("do it"));
+
+    // Now the branch contains main, with the conflict resolved.
+    let dir = tempfile::tempdir().unwrap();
+    let bare = h.state.repos.bare_path(p).display().to_string();
+    git(dir.path(), &["clone", "-q", "-b", "feat", &bare, "wt"]).await;
+    let wt = dir.path().join("wt");
+    git(
+        &wt,
+        &["merge", "-q", "-s", "ours", "--no-edit", "origin/main"],
+    )
+    .await;
+    git(&wt, &["push", "-q", "origin", "feat"]).await;
+    h.status(node, chat, BlockStatus::Completed).await;
+    let (st, b) = s.post(&format!("/blocks/{chat}/actions"), approve).await;
+    assert_eq!((st, &b["status"]), (200, &json!("merged")), "{b}");
+    let heads = h.state.repos.list_branches(p).await.unwrap();
+    assert_eq!(heads["main"], heads["feat"]);
+}
+
+#[tokio::test]
+async fn push_updates_a_local_folder_origin() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]).await;
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(repo, &["add", "-A"]).await;
+    git(repo, &["commit", "-qm", "first"]).await;
+    let (_, p) = s
+        .post(
+            "/projects",
+            json!({"name": "local", "origin_url": repo.display().to_string()}),
+        )
+        .await;
+    let p: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    push_commit(&h, p, "main", "main", &[("a.txt", "two\n")]).await;
+
+    let url = format!("/projects/{p}/branches/push");
+    let (st, r) = s.post(&url, json!({"branch": "main"})).await;
+    assert_eq!(st, 200, "{r}");
+    // `main` is checked out there: its files follow.
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "two\n"
+    );
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    assert_eq!(lane(&g, "main")["on_origin"], true);
+
+    let plain = api_project(&s).await;
+    let (st, e) = s
+        .post(
+            &format!("/projects/{plain}/branches/push"),
+            json!({"branch": "main"}),
+        )
+        .await;
+    assert_eq!(st, 409);
+    assert!(e["message"].as_str().unwrap().contains("no origin"));
+}
+
+#[tokio::test]
+async fn agent_access_edits_single_entries_and_never_returns_values() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let (st, all) = s.get("/agent-access").await;
+    assert_eq!(st, 200);
+    assert!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["profile_name"].is_null())
+    );
+
+    let (st, a) = s
+        .patch(
+            "/agent-access/claude_code",
+            json!({
+                "env": {"ANTHROPIC_API_KEY": "sk-secret", "OTHER": "x"},
+                "files": {".claude/settings.json": "{\"hidden\":1}"},
+                "mcp_servers": {"fs": {"command": "mcp-fs", "env": {"T": "mcp-secret"}}},
+                "instructions": "Be brief"
+            }),
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert_eq!(a["env"], json!(["ANTHROPIC_API_KEY", "OTHER"]));
+    assert_eq!(a["files"], json!([".claude/settings.json"]));
+    assert_eq!(a["mcp_servers"], json!(["fs"]));
+    assert_eq!(a["instructions"], "Be brief");
+    for hidden in ["sk-secret", "hidden", "mcp-secret"] {
+        assert!(!a.to_string().contains(hidden), "{a}");
+    }
+
+    // Removing one entry keeps the rest.
+    let (_, a) = s
+        .patch("/agent-access/claude_code", json!({"env": {"OTHER": null}}))
+        .await;
+    assert_eq!(a["env"], json!(["ANTHROPIC_API_KEY"]));
+    assert_eq!(a["files"], json!([".claude/settings.json"]));
+    let id = db::harness::binding_for(&h.state.db, HarnessKind::ClaudeCode)
+        .await
+        .unwrap()
+        .unwrap();
+    let blob = db::harness::get_blob(&h.state.db, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let key = crypto::SecretKey::from_hex(&"ab".repeat(32)).unwrap();
+    let secret = crypto::decrypt_profile(&key, id, &blob).unwrap();
+    assert_eq!(secret.env["ANTHROPIC_API_KEY"], "sk-secret");
+
+    for bad in [
+        json!({"env": {"1BAD-NAME": "x"}}),
+        json!({"files": {"../../etc/passwd": "x"}}),
+        json!({"files": {"/etc/passwd": "x"}}),
+        json!({"mcp_servers": {"x": "not an object"}}),
+    ] {
+        assert_eq!(s.patch("/agent-access/claude_code", bad).await.0, 400);
+    }
+    assert_eq!(s.patch("/agent-access/nope", json!({})).await.0, 400);
 }

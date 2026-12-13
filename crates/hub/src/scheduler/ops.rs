@@ -402,9 +402,12 @@ impl Scheduler {
                 b.status
             )));
         }
+        let merged = approve && self.finish_merge_request(&b).await?;
         {
             let _g = self.lock.lock().await;
-            let next = if approve {
+            let next = if merged {
+                BlockStatus::Merged
+            } else if approve {
                 BlockStatus::Completed
             } else {
                 BlockStatus::Failed
@@ -458,7 +461,12 @@ impl Scheduler {
                     );
                 }
             }
-            None if matches!(b.status, BlockStatus::Completed | BlockStatus::Failed) => {
+            // Includes a finished turn waiting for review: the reply continues the chat.
+            None if matches!(
+                b.status,
+                BlockStatus::Completed | BlockStatus::Failed | BlockStatus::NeedsApproval
+            ) =>
+            {
                 self.submit(id).await?;
             }
             None => {} // planned / blocked / queued: delivered with StartBlock

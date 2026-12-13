@@ -21,11 +21,13 @@ import {
   type ComponentProps,
   type CSSProperties,
   type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
 import type { Tone } from "../lib/format";
 import { IconAlert, IconCheck, IconCopy, IconX } from "./icons";
+import { Popover } from "./Popover";
 
 export function cx(...c: (string | false | null | undefined)[]): string {
   return c.filter(Boolean).join(" ");
@@ -526,82 +528,73 @@ export function Menu({
   items,
   align = "end",
   label = "More actions",
+  size = "sm",
 }: {
   trigger?: ReactNode;
   items: MenuItem[];
   align?: "start" | "end";
   label?: string;
+  size?: ButtonSize;
 }) {
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const hide = useCallback(() => setOpen(false), []);
   useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => !root.current?.contains(e.target as Node) && hide();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") hide();
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const els = [...(root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
-        const i = els.indexOf(document.activeElement as HTMLElement);
-        els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    root.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, hide]);
+    if (open) menu.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [open]);
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key === "Tab") hide();
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const els = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+    const i = els.indexOf(document.activeElement as HTMLElement);
+    els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
+  };
   return (
-    <div ref={root} className="relative inline-flex">
+    <>
       <button
+        ref={anchor}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={trigger ? undefined : label}
+        aria-label={label}
         onClick={() => setOpen((o) => !o)}
-        className={cx(buttonBase, trigger ? "" : ICON_SIZE.sm, VARIANT.ghost, open && "bg-white/[0.06] text-fg")}
+        className={cx(buttonBase, trigger ? "" : ICON_SIZE[size], VARIANT.ghost, open && "bg-white/[0.06] text-fg")}
       >
         {trigger ?? <MoreGlyph />}
       </button>
       {open ? (
-        <div
-          role="menu"
-          className={cx(
-            "absolute top-full z-[65] mt-1 min-w-44 animate-pop-in rounded-lg bg-overlay p-1 shadow-pop",
-            align === "end" ? "right-0" : "left-0",
-          )}
-        >
-          {items.map((it, i) =>
-            it === "separator" ? (
-              <div key={i} className="my-1 h-px bg-line" />
-            ) : (
-              <button
-                key={i}
-                type="button"
-                role="menuitem"
-                disabled={it.disabled}
-                onClick={() => {
-                  hide();
-                  it.onSelect();
-                }}
-                className={cx(
-                  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none disabled:opacity-40",
-                  it.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-white/[0.06] focus:bg-white/[0.06]",
-                )}
-              >
-                {it.icon ? <span className={it.danger ? "" : "text-muted"}>{it.icon}</span> : null}
-                <span className="flex-1 truncate">{it.label}</span>
-                {it.shortcut ? <span className="text-2xs text-faint">{it.shortcut}</span> : null}
-              </button>
-            ),
-          )}
-        </div>
+        <Popover anchor={anchor} align={align} onClose={hide} className="min-w-44">
+          <div ref={menu} role="menu" aria-label={label} onKeyDown={onKey}>
+            {items.map((it, i) =>
+              it === "separator" ? (
+                <div key={i} className="my-1 h-px bg-line" />
+              ) : (
+                <button
+                  key={i}
+                  type="button"
+                  role="menuitem"
+                  disabled={it.disabled}
+                  onClick={() => {
+                    hide();
+                    it.onSelect();
+                  }}
+                  className={cx(
+                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40",
+                    it.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-white/[0.06] focus:bg-white/[0.06]",
+                  )}
+                >
+                  {it.icon ? <span className={it.danger ? "" : "text-muted"}>{it.icon}</span> : null}
+                  <span className="flex-1 truncate">{it.label}</span>
+                  {it.shortcut ? <span className="text-2xs text-faint">{it.shortcut}</span> : null}
+                </button>
+              ),
+            )}
+          </div>
+        </Popover>
       ) : null}
-    </div>
+    </>
   );
 }
 

@@ -90,6 +90,17 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::UpsertHarnessProfileRequest>()
         .register_mut::<api::HubSettings>()
         .register_mut::<api::UpdateHubSettingsRequest>()
+        .register_mut::<api::UpdateProjectRequest>()
+        .register_mut::<api::BranchCompare>()
+        .register_mut::<api::MergeBranchesRequest>()
+        .register_mut::<api::MergeBranchesResponse>()
+        .register_mut::<api::PushBranchRequest>()
+        .register_mut::<api::PushBranchResponse>()
+        .register_mut::<api::ProviderDiagnostic>()
+        .register_mut::<api::AgentAccess>()
+        .register_mut::<api::UpdateAgentAccessRequest>()
+        .register_mut::<api::AgentConfigItem>()
+        .register_mut::<api::ImportAgentConfigRequest>()
         .register_mut::<api::Page<model::Block>>();
     // events
     t.register_mut::<events::ServerEvent>();

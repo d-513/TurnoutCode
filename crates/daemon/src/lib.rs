@@ -16,10 +16,12 @@
 //! | `hub_client`   | W4    | iroh dial, Hello/Welcome, control loop, reconnect, outbox    |
 //! | `ipc`          | W4    | `~/.turnout/daemon.sock` local control socket (Smart Attach) |
 //! | `capabilities` | W4    | detect harness CLIs, git, GUI stack                          |
+//! | `agent_config` | W4    | find/read known agent dotfiles for import into Hub profiles  |
 //! | `node`         | W4    | routes HubRequests/streams to runner + provider; IPC status  |
 //! | `runner::*`    | W4    | workspace, acp, pty, git_proxy, cas_sync, tunnels, profile   |
 //! | `provider::*`  | W1    | `ComputeProvider` trait + incus / proxmox / firecracker      |
 
+pub mod agent_config;
 pub mod capabilities;
 pub mod config;
 pub mod enroll;
@@ -52,7 +54,10 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     let cache = local_cache::LocalCache::open(&cfg.local_cache_path()).await?;
     let secret_key = identity::load_or_create(&cfg.node_key_path()).await?;
     let endpoint_id = secret_key.public().to_string();
-    let providers = provider::detect(&cfg).await;
+    let provider::Detected {
+        providers,
+        diagnostics,
+    } = provider::detect(&cfg).await;
     let capabilities = capabilities::detect(&cfg, &providers).await;
     let host = capabilities::host_info();
     let name = cfg.display_name();
@@ -91,6 +96,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         cache,
         runner,
         providers,
+        diagnostics,
         endpoint_id,
         name: name.clone(),
         capabilities: capabilities.clone(),

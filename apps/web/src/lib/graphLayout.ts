@@ -15,8 +15,8 @@
 // * Y = one horizontal track per branch, depth-first branch-tree order (`orderLanes`); the
 //   default branch is track 0 and its rail spans the whole canvas.
 // * A branch's rail starts where it forks off its parent (a horizontal-tangent cubic Bézier)
-//   and runs right to the shared `Now` column where its HEAD tip (`+`) sits — unless its PR
-//   merged, in which case it curves back into the parent rail.
+//   and runs right to the shared `Now` column where its HEAD tip (`+`) sits — unless it was
+//   merged (here or through its PR), in which case it curves into the branch it merged into.
 // * Coordinates are canvas-local: x = 0 is the left edge of the scrollable canvas (right of
 //   the sticky branch header column), y = 0 is the top of the track area (below the ruler).
 // Pure + unit-tested; rendered by features/graph/BranchGraph.tsx.
@@ -53,8 +53,8 @@ export const NODE_H = 42;
 /** Settled chats collapse to a quiet dot on the rail. */
 export const SETTLED_W = 14;
 /** Floating composer card. */
-export const COMPOSER_W = 460;
-export const COMPOSER_H = 132;
+export const COMPOSER_W = 640;
+export const COMPOSER_H = 128;
 
 /** Rail colour index for the n-th lane: main is always rail 0, others cycle 1..5. */
 export const railFor = (order: number) => (order === 0 ? 0 : ((order - 1) % 5) + 1);
@@ -162,6 +162,9 @@ export interface LayoutOptions {
   /** Clock for the ruler labels (tests). */
   now?: number;
 }
+
+/** Its work is in another branch and nothing new came since. */
+export const isMerged = (lane: BranchLane) => !!lane.merged_into || lane.pr?.state === "merged";
 
 /** Depth-first lane order: each branch directly below its parent branch; default branch first. */
 export function orderLanes(lanes: BranchLane[], defaultBranch?: string): { lane: BranchLane; depth: number }[] {
@@ -318,7 +321,13 @@ export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): Graph
   }
 
   // --- merges, Now column, rail starts -------------------------------------------------
-  const merged = ordered.map((o, li) => parentOf[li] !== null && o.lane.pr?.state === "merged" && laneRight.has(li));
+  const mergeTarget = ordered.map((o, li) => {
+    if (!isMerged(o.lane) || !laneRight.has(li)) return null;
+    const into = o.lane.merged_into ? laneIndex.get(o.lane.merged_into.base) : undefined;
+    const target = into ?? parentOf[li];
+    return target === li ? null : target;
+  });
+  const merged = mergeTarget.map((t) => t !== null);
   const lastRight = Math.max(0, ...laneRight.values());
   let nowX = lastRight + NOW_GAP;
   ordered.forEach((_, li) => {
@@ -374,7 +383,10 @@ export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): Graph
     if (l.parent === null) continue;
     const p = lanes[l.parent];
     forks.push({ from: p.index, to: l.index, path: railCurve(l.spanStart - FORK_W, p.y, l.spanStart, l.y) });
-    if (merged[l.index]) merges.push({ from: l.index, to: p.index, path: railCurve(l.spanEnd, l.y, l.spanEnd + FORK_W, p.y) });
+  }
+  for (const l of lanes) {
+    const to = mergeTarget[l.index];
+    if (to !== null) merges.push({ from: l.index, to, path: railCurve(l.spanEnd, l.y, l.spanEnd + FORK_W, lanes[to].y) });
   }
 
   const placed = new Map(nodes.map((n) => [n.block.id, n]));

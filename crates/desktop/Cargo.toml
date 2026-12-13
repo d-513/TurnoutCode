@@ -26,3 +26,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Folder picker through the desktop portal (the user's own file dialog), falling back to zenity.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

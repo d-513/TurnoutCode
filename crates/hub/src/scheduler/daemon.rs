@@ -357,7 +357,10 @@ impl Scheduler {
         if status == BlockStatus::Failed
             && let Some(d) = detail
         {
-            self.notice(NoticeLevel::Error, format!("block {bid} failed: {d}"));
+            let title = db::blocks::get(db, bid)
+                .await?
+                .map_or_else(|| "A chat".into(), |b| b.title);
+            self.notice(NoticeLevel::Error, format!("\"{title}\" stopped: {d}"));
         }
         if changed {
             self.schedule().await?;

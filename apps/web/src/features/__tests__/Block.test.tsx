@@ -5,7 +5,7 @@ import { BlockView } from "../blocks/BlockView";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, callBody, event, mockFetch, project } from "../../test/fixtures";
+import { block, callBody, event, mockFetch, pick, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -76,7 +76,7 @@ describe("BlockView", () => {
     const { fetch } = setup();
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
-    await userEvent.selectOptions(screen.getByLabelText("Agent"), "codex");
+    await pick("Agent", /^Codex/);
     await userEvent.click(screen.getByRole("button", { name: /Hand off to Codex/ }));
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual({ action: "handoff", to: "codex" });
   });
@@ -99,7 +99,7 @@ describe("BlockView", () => {
     });
     render(<BlockView blockId="b1" tab="session" />);
     expect(await screen.findByText("Waiting for approval")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Approve & continue/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve & merge/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Reject/ })).toBeTruthy();
   });
 

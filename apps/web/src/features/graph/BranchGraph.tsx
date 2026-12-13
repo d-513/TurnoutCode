@@ -4,16 +4,18 @@
 // Layout math lives in lib/graphLayout.ts. OWNER: W5 (Team 2).
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import type { Block, BranchGraph as Graph, BranchLane, Node, Project } from "../../bindings";
-import { FORK_W, layoutGraph, RULER_H, TRACK_H, type GraphLayout, type LaneLayout, type NodeLayout } from "../../lib/graphLayout";
+import { FORK_W, isMerged, layoutGraph, RULER_H, TRACK_H, type GraphLayout, type LaneLayout, type NodeLayout } from "../../lib/graphLayout";
 import { harnessLabel, isQuarantineBranch, KIND_LABEL, relativeTime, STATUS_LABEL, STATUS_TONE } from "../../lib/format";
 import { href } from "../../lib/router";
-import { blockAction, createBlock, forceUnlock } from "../../store/app";
+import { blockAction, forceUnlock, prAction, pushBranch } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { Button, cx, Dot, Modal, railVar, toneText } from "../../components/ui";
+import { Button, cx, Dot, Menu, Modal, railVar, toneText, type MenuItem } from "../../components/ui";
 import { BehindBadge, LeaseBadge, PrBadge, QuarantineBadge } from "../../components/status";
-import { IconArrowRight, IconBranch, IconCheck, IconMerge, IconPlus, IconRebase, IconUnlock } from "../../components/icons";
-import { PrActions } from "../projects/PrActions";
-import { BranchComposer } from "./NewBlockModal";
+import { IconArrowDown, IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconMerge, IconPlus, IconPR, IconRebase, IconUnlock } from "../../components/icons";
+import { PrActions, prCandidate } from "../projects/PrActions";
+import { ChatComposer } from "./ChatComposer";
+import { MergeDialog } from "./MergeDialog";
+import { branchNames } from "./NewChatView";
 
 /** Which branch the composer is open on; bump `nonce` to re-focus it. */
 export type ComposerState = { branch: string; nonce: number };
@@ -59,6 +61,7 @@ export function BranchGraph({
   const composerBranch = composer?.branch ?? null;
   const { settled, settle, unsettle } = useSettled();
   const [unlocking, setUnlocking] = useState<BranchLane | null>(null);
+  const [merging, setMerging] = useState<{ head: string; base: string } | null>(null);
 
   const layout = useMemo(
     () =>
@@ -72,7 +75,10 @@ export function BranchGraph({
     [graph, project.default_branch, settled, hideSettled, collapseDots, composerBranch, fork],
   );
   const nodeName = (id?: string | null) => nodes.find((n) => n.id === id)?.name;
-  const branches = useMemo(() => layout.lanes.map((l) => l.lane.branch), [layout.lanes]);
+  const branches = useMemo(() => branchNames(graph), [graph]);
+  // `branches` is what the repository really has; a lane whose first chat hasn't started yet isn't there.
+  const inRepo = useMemo(() => new Set(graph.branches ?? branches), [graph, branches]);
+  const mergeCandidate = [...inRepo].find((b) => b !== project.default_branch) ?? "";
   const toggleComposer = (branch: string) =>
     setComposer(composer?.branch === branch ? null : { branch, nonce: (composer?.nonce ?? 0) + 1 });
 
@@ -117,13 +123,16 @@ export function BranchGraph({
                   composing={composerBranch === l.lane.branch}
                   onCompose={() => toggleComposer(l.lane.branch)}
                   onUnlock={() => setUnlocking(l.lane)}
+                  onMerge={(head, base) => setMerging({ head, base })}
+                  inRepo={inRepo.has(l.lane.branch)}
+                  mergeCandidate={mergeCandidate}
                   nodeName={nodeName}
                 />
               ))}
               {layout.composer?.ghost ? <GhostHeader name={layout.composer.ghost.name} y={layout.composer.ghost.y} rail={layout.composer.rail} /> : null}
             </div>
 
-            <div className="dot-grid relative shrink-0" style={{ width, minHeight: height }}>
+            <div className="dot-grid relative shrink-0 grow" style={{ minWidth: width, minHeight: height }}>
               {/* Track bands */}
               {layout.lanes.map((l) => (
                 <div
@@ -161,7 +170,8 @@ export function BranchGraph({
                   className="absolute z-30"
                   style={{ left: layout.composer.x, top: layout.composer.top, width: layout.composer.w, height: layout.composer.h }}
                 >
-                  <BranchComposer
+                  <ChatComposer
+                    variant="inline"
                     project={project}
                     branch={layout.lanes[layout.composer.lane].lane.branch}
                     branches={branches}
@@ -190,6 +200,9 @@ export function BranchGraph({
         </button>
       ) : null}
 
+      {merging ? (
+        <MergeDialog project={project} head={merging.head} base={merging.base} branches={[...inRepo]} onClose={() => setMerging(null)} />
+      ) : null}
       {unlocking?.lease ? (
         <UnlockModal projectId={project.id} lane={unlocking} nodeName={nodeName} onClose={() => setUnlocking(null)} />
       ) : null}
@@ -235,14 +248,13 @@ function UnlockModal({
         </>
       }
     >
-      <p className="text-sm text-muted">
-        The lease is held by <span className="text-fg">{nodeName(lease.holder_node_id) ?? lease.holder_node_id}</span> at epoch{" "}
-        {lease.lease_epoch}. Unlocking bumps the epoch to {lease.lease_epoch + 1} and hands the branch to the next queued node from
-        snapshot seq {lease.latest_seq}.
+      <p className="text-sm leading-relaxed text-muted">
+        {lane.branch} is checked out on <span className="text-fg">{nodeName(lease.holder_node_id) ?? lease.holder_node_id}</span>. Unlocking lets
+        another node continue from the last synced state. Use it when that node is gone for good or stuck.
       </p>
-      <p className="mt-2 text-sm text-muted">
-        If the holder comes back with newer offline work it is never discarded — it gets quarantined into{" "}
-        <code className="font-mono text-fg">{lane.branch}-offline-&lt;node&gt;</code>.
+      <p className="mt-2 text-sm leading-relaxed text-muted">
+        If it comes back with work that was never synced, nothing is lost: that work gets its own branch,{" "}
+        <code className="font-mono text-fg">{lane.branch}-offline-&lt;node&gt;</code>, for you to merge.
       </p>
     </Modal>
   );
@@ -333,13 +345,13 @@ function useTimelineScroll(layout: GraphLayout) {
 
 function Ruler({ layout }: { layout: GraphLayout }) {
   return (
-    <div aria-hidden className="glass relative shrink-0 border-b border-line" style={{ width: layout.width }}>
+    <div aria-hidden className="glass relative shrink-0 grow border-b border-line" style={{ minWidth: layout.width }}>
       {layout.ticks.map((t) => (
         <span key={`${t.label}-${t.x}`} className="absolute bottom-0 flex flex-col items-center" style={{ left: t.x, transform: "translateX(-50%)" }}>
           <span
             className={cx(
-              "mb-1.5 font-mono text-[10px] whitespace-nowrap tabular-nums",
-              t.now ? "inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-1.5 py-px font-sans font-medium text-fg ring-1 ring-line-strong ring-inset" : "text-faint",
+              "font-mono text-[10px] whitespace-nowrap tabular-nums",
+              t.now ? "mb-0.5 inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-1.5 py-px font-sans font-medium text-fg ring-1 ring-line-strong ring-inset" : "mb-1.5 text-faint",
             )}
           >
             {t.now ? <span className="size-1 rounded-full bg-accent-soft" /> : null}
@@ -638,6 +650,9 @@ function LaneHeader({
   composing,
   onCompose,
   onUnlock,
+  onMerge,
+  inRepo,
+  mergeCandidate,
   nodeName,
 }: {
   project: Project;
@@ -647,41 +662,58 @@ function LaneHeader({
   composing: boolean;
   onCompose: () => void;
   onUnlock: () => void;
+  onMerge: (head: string, base: string) => void;
+  /** The branch has commits on the Hub, so it can be merged and pushed. */
+  inRepo: boolean;
+  /** Branch to suggest when merging *into* this one ("" = none). */
+  mergeCandidate: string;
   nodeName: (id?: string | null) => string | undefined;
 }) {
   const lane: BranchLane = l.lane;
-  const [busy, setBusy] = useState<string | null>(null);
   const quarantine = isQuarantineBranch(lane.branch);
   const color = laneColor(l);
   const latest = [...lane.blocks].sort((a, b) => b.updated_at - a.updated_at)[0];
   const running = lane.blocks.filter((b) => b.status === "running").length;
   const waiting = lane.blocks.filter((b) => b.status === "needs_approval").length;
-  const active = lane.blocks.length - l.settledCount;
-  const hasBadges = quarantine || !!lane.lease?.holder_node_id || !!lane.pr || lane.behind_origin > 0 || running > 0 || waiting > 0;
+  const merged = isMerged(lane);
+  const target = quarantine ? lane.branch.replace(/-offline-[^/]+$/, "") : (lane.parent_branch ?? project.default_branch);
+  const canMerge = !isDefault && inRepo && !merged;
+  const canPush = inRepo && !!project.origin_url && (!lane.on_origin || lane.ahead_origin > 0);
 
-  const rebase = async () => {
-    if (!latest) return;
-    setBusy("rebase");
-    await blockAction(latest.id, { action: "rebase" }).catch(() => {});
-    setBusy(null);
-  };
-  const mergeBack = async () => {
-    setBusy("merge");
-    const target = lane.parent_branch ?? lane.branch.replace(/-offline-[^/]+$/, "");
-    await createBlock(project.id, {
-      title: `Merge quarantined ${lane.branch} into ${target}`,
-      kind: "merge",
-      branch: target,
-      parent_branch: null,
-      harness: latest?.harness ?? "claude_code",
-      permission_mode: null,
-      target_node_id: null,
-      plan_mode: false,
-      prompt: `Merge the quarantined offline work from \`${lane.branch}\` into \`${target}\`.`,
-      depends_on: [],
-    }).catch(() => {});
-    setBusy(null);
-  };
+  const items: MenuItem[] = [];
+  if (!isDefault && inRepo) {
+    items.push({ label: `Merge into ${target}…`, icon: <IconMerge size={14} />, onSelect: () => onMerge(lane.branch, target) });
+    items.push({ label: `Update from ${target}…`, icon: <IconArrowDown size={14} />, onSelect: () => onMerge(target, lane.branch) });
+  } else if (isDefault && inRepo) {
+    items.push({ label: "Merge a branch into this…", icon: <IconMerge size={14} />, onSelect: () => onMerge(mergeCandidate, lane.branch), disabled: !mergeCandidate });
+  }
+  if (project.origin_url && inRepo) {
+    items.push({
+      label: lane.on_origin ? "Push to origin" : "Publish to origin",
+      icon: <IconArrowUp size={14} />,
+      disabled: !canPush,
+      onSelect: () => void pushBranch(project.id, lane.branch).catch(() => {}),
+    });
+  }
+  const prSource = prCandidate(lane);
+  if (project.github_owner && !isDefault && !merged && prSource && (!lane.pr || lane.pr.state === "closed")) {
+    items.push({
+      label: "Open pull request",
+      icon: <IconPR size={14} />,
+      onSelect: () => void prAction(project.id, { push_and_open: { block_id: prSource.id, draft: false } }, "Open pull request").catch(() => {}),
+    });
+  }
+  if (lane.behind_origin > 0 && latest) {
+    items.push({
+      label: "Rebase onto origin",
+      icon: <IconRebase size={14} />,
+      onSelect: () => void blockAction(latest.id, { action: "rebase" }).catch(() => {}),
+    });
+  }
+  if (lane.lease?.holder_node_id) {
+    if (items.length) items.push("separator");
+    items.push({ label: "Force unlock…", icon: <IconUnlock size={14} />, onSelect: onUnlock });
+  }
 
   return (
     <div
@@ -704,6 +736,7 @@ function LaneHeader({
             <span className="truncate">{lane.branch}</span>
           </span>
           <span className="flex-1" />
+          {items.length ? <Menu label={`Actions for ${lane.branch}`} size="xs" items={items} /> : null}
           <button
             type="button"
             aria-label={`New chat on ${lane.branch}`}
@@ -711,7 +744,8 @@ function LaneHeader({
             title={`New chat on ${lane.branch}`}
             onClick={onCompose}
             className={cx(
-              "grid size-6 shrink-0 place-items-center rounded-md ring-1 ring-inset transition-colors",
+              // Phones: the tip's + does the same, and the name needs the room.
+              "grid size-6 shrink-0 place-items-center rounded-md ring-1 ring-inset transition-colors max-sm:hidden",
               composing ? "bg-white/[0.08] text-fg ring-line-strong" : "text-muted ring-line hover:bg-white/[0.05] hover:text-fg hover:ring-line-strong",
             )}
           >
@@ -719,60 +753,53 @@ function LaneHeader({
           </button>
         </div>
 
-        {/* Line 2: state badges */}
-        <div className="flex h-5 min-w-0 items-center gap-1.5 overflow-hidden">
-          {quarantine ? <QuarantineBadge /> : null}
-          {lane.lease ? <LeaseBadge lease={lane.lease} nodeName={nodeName(lane.lease.holder_node_id)} /> : null}
-          {lane.pr ? <PrBadge pr={lane.pr} /> : null}
-          <BehindBadge lane={lane} />
-          {running ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info" title={`${running} running`}>
-              <Dot tone="info" pulse className="size-1.5" />
-              {running}
-            </span>
-          ) : null}
-          {waiting ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-warn" title={`${waiting} waiting for approval`}>
-              <Dot tone="warn" className="size-1.5" />
-              {waiting}
-            </span>
-          ) : null}
-          {!hasBadges ? (
-            <span className="truncate text-2xs text-faint">
-              {active > 0 ? `${active} ${active === 1 ? "chat" : "chats"}` : isDefault ? "default branch" : parentBranch ? `from ${parentBranch}` : "no chats"}
-              {l.settledCount ? <span className="text-ghost"> · {l.settledCount} settled</span> : null}
-            </span>
+        {/* Line 2: state, and the next thing to do with the branch */}
+        <div className="flex h-5 min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            {running ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info" title={`${running} running`}>
+                <Dot tone="info" pulse className="size-1.5" />
+                {running}
+              </span>
+            ) : null}
+            {waiting ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-warn" title={`${waiting} waiting for approval`}>
+                <Dot tone="warn" className="size-1.5" />
+                {waiting}
+              </span>
+            ) : null}
+            {merged ? (
+              <span className="inline-flex min-w-0 items-center gap-1 text-2xs text-merge" title={lane.merged_into ? `Merged ${relativeTime(lane.merged_into.merged_at)}` : undefined}>
+                <IconMerge size={11} className="shrink-0" />
+                <span className="truncate">Merged{lane.merged_into ? ` into ${lane.merged_into.base}` : ""}</span>
+              </span>
+            ) : null}
+            {quarantine && !merged ? <QuarantineBadge /> : null}
+            {lane.pr ? <PrBadge pr={lane.pr} /> : null}
+            <BehindBadge lane={lane} />
+            {!merged && lane.lease ? <LeaseBadge lease={lane.lease} nodeName={nodeName(lane.lease.holder_node_id)} /> : null}
+            {!merged && !lane.lease && !lane.pr && !quarantine && !running && !waiting ? (
+              <span className="truncate text-2xs text-faint">{isDefault ? "Default branch" : parentBranch ? `from ${parentBranch}` : "No chats yet"}</span>
+            ) : null}
+          </div>
+          {lane.pr && lane.pr.state !== "closed" ? <PrActions projectId={project.id} lane={lane} compact className="flex-nowrap! max-sm:hidden" /> : null}
+          {canMerge ? (
+            <Button size="xs" className="h-5!" icon={<IconMerge size={11} />} aria-label={`Merge ${lane.branch} into ${target}`} title={`Merge into ${target}`} onClick={() => onMerge(lane.branch, target)}>
+              Merge
+            </Button>
+          ) : isDefault && canPush && lane.ahead_origin > 0 ? (
+            <Button
+              size="xs"
+              className="h-5!"
+              icon={<IconArrowUp size={11} />}
+              title={`Push ${lane.ahead_origin} commits to origin`}
+              onClick={() => void pushBranch(project.id, lane.branch).catch(() => {})}
+            >
+              Push {lane.ahead_origin}
+            </Button>
           ) : null}
         </div>
       </div>
-
-      {/* Secondary actions: fly out over the canvas on hover / focus */}
-      <div
-        data-no-pan
-        className={cx(
-          "absolute top-1/2 left-full z-30 ml-2 flex -translate-y-1/2 items-center gap-1 rounded-lg bg-overlay p-1 shadow-pop empty:hidden",
-          "pointer-events-none opacity-0 transition-opacity duration-150",
-          "group-hover/lane:pointer-events-auto group-hover/lane:opacity-100 group-focus-within/lane:pointer-events-auto group-focus-within/lane:opacity-100",
-        )}
-      >
-        {lane.lease?.holder_node_id ? (
-          <Button size="xs" variant="ghost" icon={<IconUnlock size={12} />} onClick={onUnlock} title={`Force unlock lease held by node ${nodeName(lane.lease.holder_node_id) ?? lane.lease.holder_node_id}`}>
-            Unlock
-          </Button>
-        ) : null}
-        {lane.behind_origin > 0 && latest ? (
-          <Button size="xs" variant="ghost" icon={<IconRebase size={12} />} busy={busy === "rebase"} onClick={rebase} title="Agent-managed rebase onto origin">
-            Rebase
-          </Button>
-        ) : null}
-        {quarantine ? (
-          <Button size="xs" variant="ghost" icon={<IconMerge size={12} />} busy={busy === "merge"} onClick={mergeBack} className="text-merge hover:text-merge">
-            Merge back
-          </Button>
-        ) : null}
-        <PrActions projectId={project.id} lane={lane} compact />
-      </div>
-
     </div>
   );
 }

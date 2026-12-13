@@ -6,7 +6,7 @@ import { buildNodeTree, activeBlocksByNode } from "../nodes/nodeTree";
 import { joinCommand } from "../nodes/NodeModals";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
-import { block, callBody, graph, lane, mockFetch, node, project } from "../../test/fixtures";
+import { block, callBody, graph, lane, mockFetch, pick, node, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -57,14 +57,14 @@ describe("NodesView", () => {
     expect(await screen.findByText("2 of 3 online")).toBeTruthy();
     const cards = screen.getAllByTestId("node-card");
     expect(cards.map((c) => within(c).getByRole("heading").textContent)).toEqual(["pve", "sandbox-1", "old-box"]);
-    expect(within(cards[0]).getByText("proxmox")).toBeTruthy();
+    expect(within(cards[0]).getByText(/proxmox/i)).toBeTruthy();
     expect(within(cards[0]).getByText("No runner")).toBeTruthy();
-    expect(within(cards[0]).getByRole("button", { name: /Provision VM/ })).toBeTruthy();
+    expect(within(cards[0]).getByRole("button", { name: /New sandbox/ })).toBeTruthy();
     expect(within(cards[1]).getByText("claude")).toBeTruthy();
     expect(await within(cards[1]).findByText("Implement auth")).toBeTruthy();
 
     await userEvent.click(within(cards[1]).getByRole("button", { name: "Destroy" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Destroy VM/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Destroy sandbox/ }));
     expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/nodes/c1/destroy") && init?.method === "POST")).toBe(true);
   });
 
@@ -99,7 +99,7 @@ describe("NodesView", () => {
     await screen.findByText("pve");
     await userEvent.click(screen.getByRole("button", { name: /Add node/ }));
     await userEvent.type(screen.getByLabelText("Node name"), "vm-1");
-    await userEvent.selectOptions(screen.getByLabelText("Parent host"), "h1");
+    await pick("Parent host", /^pve/);
     await userEvent.click(screen.getByRole("button", { name: "Generate token" }));
     expect(await screen.findByText("Connect vm-1")).toBeTruthy();
     expect((await screen.findByTestId("join-command")).textContent?.replace(/^\$ /, "")).toBe("turnoutd --hub hubep --join-token jt-secret --name vm-1");

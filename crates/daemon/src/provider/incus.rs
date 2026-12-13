@@ -10,21 +10,21 @@
 //!     ZFS pools), the fast path for pre-baked templates;
 //!   - `images:<alias>` — image from `https://images.linuxcontainers.org` (simplestreams);
 //!   - `<alias-or-fingerprint>` — local image.
-//!   - Prefix `vm:` (e.g. `vm:images:debian/12/cloud`) creates a `virtual-machine` instead
+//!   - Prefix `vm:` (e.g. `vm:images:debian/13`) creates a `virtual-machine` instead
 //!     of a container.
-//! * Guest bootstrap: `cloud-init.user-data` writes `/etc/turnout/turnoutd.env` + a systemd
-//!   unit (see [`bootstrap`]); the same values are mirrored into `user.turnout.*` config for
-//!   images without cloud-init. The template must ship `turnoutd` at
-//!   [`bootstrap::GUEST_TURNOUTD`].
+//! * Guest bootstrap ([`IncusProvider::setup_guest`]): once the instance runs, the host's own
+//!   `turnoutd` is pushed into it together with its shared libraries, plus an env file and a
+//!   systemd unit; then git and the Claude agent are installed (apt + npm). Any
+//!   systemd + apt image works; other images need git and an agent baked in.
 
-use super::{ComputeProvider, ProvisionSpec};
+use super::{ComputeProvider, ProvisionSpec, Unavailable};
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use turnout_protocol::model::{NodeStatus, ProviderCapability, ProviderKind};
 
-pub const DEFAULT_IMAGE: &str = "images:debian/12/cloud";
+pub const DEFAULT_IMAGE: &str = "images:debian/13";
 const IMAGES_SERVER: &str = "https://images.linuxcontainers.org";
 const OP_TIMEOUT_SECS: u64 = 600;
 
@@ -34,6 +34,10 @@ pub struct IncusProvider {
     project: Option<String>,
     /// Extra Incus profiles to apply (default: `["default"]`).
     profiles: Vec<String>,
+    /// The server has the QEMU driver, i.e. `vm:` templates work.
+    vms: bool,
+    /// Host `turnoutd` to install into guests.
+    guest_daemon: Option<PathBuf>,
 }
 
 /// Result of [`IncusProvider::exec`].
@@ -50,24 +54,46 @@ impl IncusProvider {
             socket: socket.into(),
             project,
             profiles: vec!["default".into()],
+            vms: false,
+            guest_daemon: None,
         }
     }
 
-    /// Probe the local Incus socket; `None` if absent or not answering.
-    pub async fn detect() -> Option<Self> {
+    /// Probe the local Incus socket. `Err` says why it can't be used.
+    pub async fn detect() -> Result<Self, Unavailable> {
         let (socket, project) = incus_client::unix_socket::resolve_socket_path(None);
         if !socket.exists() {
-            return None;
+            return Err(Unavailable::absent(
+                "Incus is not installed on this node",
+                "Install Incus and add your user to the `incus` group.",
+            ));
         }
-        let p = Self::new(socket, project);
-        match tokio::time::timeout(Duration::from_secs(3), p.call("GET", "/1.0", None)).await {
-            Ok(Ok(_)) => Some(p),
-            Ok(Err(e)) => {
-                tracing::debug!(error = %e, "incus socket present but not usable");
-                None
-            }
-            Err(_) => None,
-        }
+        let mut p = Self::new(socket, project);
+        let why =
+            match tokio::time::timeout(Duration::from_secs(5), p.call("GET", "/1.0", None)).await {
+                Ok(Ok(v)) => {
+                    // `"lxc | qemu"`: the drivers this server can run instances with.
+                    let drivers = v["metadata"]["environment"]["driver"].as_str();
+                    p.vms = drivers.is_some_and(|d| d.contains("qemu"));
+                    return match bootstrap::locate_turnoutd() {
+                        Some(bin) => {
+                            p.guest_daemon = Some(bin);
+                            Ok(p)
+                        }
+                        None => Err(Unavailable::broken(
+                            "Incus works, but there is no `turnoutd` binary to put into guests",
+                            "Build it (`cargo build -p turnout-daemon`) or point \
+                         TURNOUT_GUEST_DAEMON at one, then restart the node.",
+                        )),
+                    };
+                }
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(_) => "the Incus socket did not answer within 5s".to_owned(),
+            };
+        Err(Unavailable::broken(
+            format!("Incus is installed but not usable: {why}"),
+            "Check that `incus list` works as the user running the node.",
+        ))
     }
 
     pub fn socket(&self) -> &Path {
@@ -153,6 +179,131 @@ impl IncusProvider {
         }
         Ok(out)
     }
+
+    /// Write a file into a running instance (root-owned, parents must exist).
+    async fn push(
+        &self,
+        instance: &str,
+        path: &str,
+        mode: &str,
+        body: impl tokio::io::AsyncRead + Unpin,
+        len: u64,
+    ) -> anyhow::Result<()> {
+        let url = self.url(&format!(
+            "/1.0/instances/{}/files?path={}",
+            urlencode(instance),
+            urlencode(path)
+        ));
+        let headers = [
+            ("X-Incus-uid", "0".to_owned()),
+            ("X-Incus-gid", "0".to_owned()),
+            ("X-Incus-mode", mode.to_owned()),
+            ("X-Incus-type", "file".to_owned()),
+            ("X-Incus-write", "overwrite".to_owned()),
+        ];
+        let resp = uds::upload(&self.socket, &url, &headers, body, len).await?;
+        let v: Value = serde_json::from_slice(&resp.body)
+            .with_context(|| format!("incus push {path}: non-JSON response"))?;
+        check_envelope(&v, resp.status).with_context(|| format!("incus push {path}"))
+    }
+
+    /// Run a shell script in the guest; an error carries the tail of its output.
+    async fn sh(&self, instance: &str, what: &str, script: &str) -> anyhow::Result<()> {
+        let out = self
+            .exec(instance, &["sh", "-c", script])
+            .await
+            .with_context(|| what.to_owned())?;
+        if out.exit_code != 0 {
+            let all = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
+            let tail: Vec<&str> = all.trim().lines().rev().take(8).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            bail!("{what} failed ({}): {}", out.exit_code, tail.join("\n"));
+        }
+        Ok(())
+    }
+
+    async fn setup_guest(
+        &self,
+        instance: &str,
+        env: &bootstrap::GuestEnv,
+        daemon: &Path,
+    ) -> anyhow::Result<()> {
+        // A VM answers once its agent is up; a container almost immediately.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        loop {
+            match self.exec(instance, &["true"]).await {
+                Ok(o) if o.exit_code == 0 => break,
+                r if tokio::time::Instant::now() > deadline => {
+                    bail!("guest did not start within 3 minutes: {r:?}")
+                }
+                _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+        self.sh(
+            instance,
+            "creating guest directories",
+            &format!(
+                "mkdir -p {lib} /etc/turnout /usr/local/bin /var/lib/turnout",
+                lib = bootstrap::GUEST_LIB
+            ),
+        )
+        .await?;
+
+        // The host binary may be linked against libraries the guest doesn't have (always
+        // the case on NixOS), so it travels with its own loader and libraries.
+        let bundle = bootstrap::bundle(daemon).await?;
+        for (src, dst) in &bundle.files {
+            let f = tokio::fs::File::open(src)
+                .await
+                .with_context(|| format!("reading {}", src.display()))?;
+            let len = f.metadata().await?.len();
+            self.push(instance, dst, "0755", f, len).await?;
+        }
+        let env_file = env.env_file();
+        for (path, mode, text) in [
+            (bootstrap::GUEST_TURNOUTD, "0755", bundle.launcher.as_str()),
+            (bootstrap::GUEST_ENV_FILE, "0600", env_file.as_str()),
+            (
+                "/etc/systemd/system/turnoutd.service",
+                "0644",
+                &bootstrap::systemd_unit(),
+            ),
+        ] {
+            self.push(instance, path, mode, text.as_bytes(), text.len() as u64)
+                .await?;
+        }
+        self.sh(
+            instance,
+            "installing git and the agent",
+            bootstrap::TOOLS_SCRIPT,
+        )
+        .await?;
+        // Commits made in the guest carry the same name as on this node.
+        for key in ["user.name", "user.email"] {
+            let out = tokio::process::Command::new("git")
+                .args(["config", "--global", key])
+                .output()
+                .await;
+            let value = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+            let value = value.unwrap_or_default();
+            let value = match (value.is_empty(), key) {
+                (false, _) => value.as_str(),
+                (true, "user.name") => "Turnout",
+                (true, _) => "turnout@localhost",
+            };
+            self.exec(
+                instance,
+                &["git", "config", "--file", "/root/.gitconfig", key, value],
+            )
+            .await?;
+        }
+        self.sh(
+            instance,
+            "starting turnoutd",
+            "systemctl daemon-reload && systemctl enable --now turnoutd.service",
+        )
+        .await
+    }
 }
 
 #[async_trait::async_trait]
@@ -168,11 +319,31 @@ impl ComputeProvider for IncusProvider {
         }
     }
 
+    fn supports_vms(&self) -> bool {
+        self.vms
+    }
+
+    /// Create + start the instance, then install `turnoutd`, git and an agent into it.
+    /// A guest that can't be set up is deleted again, so nothing half-made is left behind.
     async fn provision(&self, spec: &ProvisionSpec) -> anyhow::Result<String> {
         let body = create_body(spec, &self.profiles)?;
+        let env = bootstrap::GuestEnv::from_spec(spec)?;
+        let daemon = self
+            .guest_daemon
+            .clone()
+            .or_else(bootstrap::locate_turnoutd)
+            .context("no `turnoutd` binary to install into the guest (TURNOUT_GUEST_DAEMON)")?;
         let name = body["name"].as_str().unwrap_or_default().to_owned();
         self.call("POST", "/1.0/instances", Some(&body)).await?;
-        tracing::info!(instance = %name, child = %spec.child_node_id, "incus instance provisioned");
+        tracing::info!(instance = %name, child = %spec.child_node_id, "incus instance created");
+        if let Err(e) = self.setup_guest(&name, &env, &daemon).await {
+            tracing::warn!(instance = %name, error = format!("{e:#}"), "guest setup failed");
+            if let Err(e) = self.destroy(&name).await {
+                tracing::warn!(instance = %name, error = %e, "removing failed guest");
+            }
+            return Err(e.context(format!("setting up {name}")));
+        }
+        tracing::info!(instance = %name, child = %spec.child_node_id, "incus guest ready");
         Ok(name)
     }
 
@@ -264,14 +435,13 @@ pub(crate) fn create_body(spec: &ProvisionSpec, profiles: &[String]) -> anyhow::
     } else {
         json!({ "type": "image", "alias": tmpl })
     };
-    let env = bootstrap::GuestEnv::from_spec(spec)?;
-    let config = json!({
-        "user.turnout.node_id": spec.child_node_id.to_string(),
-        "user.turnout.hub_endpoint_id": spec.hub_endpoint_id,
-        "user.turnout.join_token": spec.join_token,
-        "cloud-init.user-data": env.cloud_init_user_data(),
-        "security.nesting": "false",
-    });
+    // The join token only travels in the guest's env file, never in instance config.
+    let mut config = json!({ "user.turnout.node_id": spec.child_node_id.to_string() });
+    if kind == "virtual-machine" {
+        // Incus defaults to 1 CPU / 1 GiB, too little to build anything.
+        config["limits.cpu"] = json!("4");
+        config["limits.memory"] = json!("4GiB");
+    }
     Ok(json!({
         "name": name,
         "type": kind,
@@ -298,11 +468,105 @@ pub(crate) fn urlencode(s: &str) -> String {
 /// Guest bootstrap shared by all providers: how a spawned VM/container learns its join token.
 pub mod bootstrap {
     use super::ProvisionSpec;
-    use anyhow::bail;
+    use anyhow::{Context, bail};
+    use std::path::{Path, PathBuf};
 
     /// Where provider templates must install the daemon.
     pub const GUEST_TURNOUTD: &str = "/usr/local/bin/turnoutd";
     pub const GUEST_ENV_FILE: &str = "/etc/turnout/turnoutd.env";
+    /// Bundled `turnoutd` + its libraries (Incus guests).
+    pub const GUEST_LIB: &str = "/opt/turnout/lib";
+
+    /// Installs what a runner needs: git, Node (the Claude agent wants >= 22, newer than
+    /// what Debian ships) and the agent. Skips whatever a pre-baked template already has.
+    pub const TOOLS_SCRIPT: &str = r#"
+set -e
+export DEBIAN_FRONTEND=noninteractive HOME=/root
+has() { command -v "$1" >/dev/null 2>&1; }
+has git && { has claude-agent-acp || has claude-code-acp; } && exit 0
+for i in $(seq 60); do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
+if ! has git || ! has curl || ! has rg; then
+  has apt-get || { echo "no apt-get here: use a Debian/Ubuntu image, or bake in git and an agent" >&2; exit 1; }
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends git ca-certificates curl ripgrep procps >/dev/null
+fi
+major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+if [ "$major" -lt 22 ]; then
+  case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) echo "no Node build for $(uname -m)" >&2; exit 1 ;; esac
+  base=https://nodejs.org/dist/latest-v24.x
+  tmp=$(mktemp -d); cd "$tmp"
+  curl -fsSL --retry 3 -o sums $base/SHASUMS256.txt
+  file=$(sed -n "s/^[0-9a-f]*  \(node-v[0-9.]*-linux-$arch.tar.gz\)$/\1/p" sums)
+  curl -fsSL --retry 3 -O "$base/$file"
+  grep "  $file$" sums | sha256sum -c - >/dev/null
+  tar -xzf "$file" -C /usr/local --strip-components=1 --no-same-owner
+  cd /; rm -rf "$tmp"
+fi
+npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
+"#;
+
+    /// `TURNOUT_GUEST_DAEMON`, this very process if it is `turnoutd`, a `turnoutd` next to
+    /// it (the desktop app embeds the daemon), or one on `$PATH`.
+    pub fn locate_turnoutd() -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os("TURNOUT_GUEST_DAEMON").filter(|p| !p.is_empty()) {
+            return Some(PathBuf::from(p)).filter(|p| p.is_file());
+        }
+        let exe = std::env::current_exe().ok()?;
+        if exe.file_name().is_some_and(|n| n == "turnoutd") && exe.is_file() {
+            return Some(exe);
+        }
+        Some(exe.with_file_name("turnoutd"))
+            .filter(|p| p.is_file())
+            .or_else(|| crate::capabilities::which("turnoutd"))
+    }
+
+    /// Files to copy (`host path`, `guest path`) and the script that starts them.
+    #[derive(Debug)]
+    pub struct Bundle {
+        pub files: Vec<(PathBuf, String)>,
+        pub launcher: String,
+    }
+
+    /// `turnoutd` plus everything `ldd` says it loads.
+    pub async fn bundle(daemon: &Path) -> anyhow::Result<Bundle> {
+        // What `ldd` does: ask the loader to list libraries instead of running the program.
+        let out = tokio::process::Command::new(daemon)
+            .env("LD_TRACE_LOADED_OBJECTS", "1")
+            .arg("--version")
+            .output()
+            .await
+            .with_context(|| format!("inspecting {}", daemon.display()))?;
+        Ok(bundle_from(daemon, &String::from_utf8_lossy(&out.stdout)))
+    }
+
+    pub(super) fn bundle_from(daemon: &Path, ldd: &str) -> Bundle {
+        let bin = format!("{GUEST_LIB}/turnoutd");
+        let mut files = vec![(daemon.to_path_buf(), bin.clone())];
+        let mut loader = None;
+        for line in ldd.lines() {
+            // `libm.so.6 => /nix/…/libm.so.6 (0x…)` or `/lib64/ld-linux-x86-64.so.2 (0x…)`,
+            // and on NixOS `/lib64/ld-linux… => /nix/…/ld-linux… (0x…)`.
+            let line = line.trim();
+            let path = line.split_once(" => ").map_or(line, |(_, p)| p);
+            let path = path.split(" (").next().unwrap_or("").trim();
+            if !path.starts_with('/') {
+                continue; // linux-vdso, "not found"
+            }
+            let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let dst = format!("{GUEST_LIB}/{name}");
+            if name.starts_with("ld-") || name.starts_with("ld.") {
+                loader = Some(dst.clone());
+            }
+            files.push((PathBuf::from(path), dst));
+        }
+        let launcher = match loader {
+            Some(ld) => format!("#!/bin/sh\nexec {ld} --library-path {GUEST_LIB} {bin} \"$@\"\n"),
+            None => format!("#!/bin/sh\nexec {bin} \"$@\"\n"),
+        };
+        Bundle { files, launcher }
+    }
 
     /// Env for the guest `turnoutd` (names match `DaemonConfig` env vars).
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,6 +656,7 @@ pub mod bootstrap {
              After=network-online.target\n\
              \n\
              [Service]\n\
+             Environment=HOME=/root IS_SANDBOX=1\n\
              EnvironmentFile={GUEST_ENV_FILE}\n\
              ExecStart={GUEST_TURNOUTD} --no-provider\n\
              Restart=always\n\
@@ -436,8 +701,11 @@ pub mod bootstrap {
     }
 }
 
-/// Minimal HTTP/1.1 client over a Unix domain socket (`Connection: close`; handles
-/// `Content-Length`, chunked, and read-to-EOF bodies). Used for Incus and the Firecracker API.
+/// Minimal HTTP/1.1 client over a Unix domain socket (handles `Content-Length`, chunked, and
+/// read-to-EOF bodies). Used for Incus and the Firecracker API.
+///
+/// The response ends where HTTP framing says it ends, **not** at EOF: `incus-user`'s socket
+/// proxy keeps the connection open even when asked to close it.
 pub mod uds {
     use anyhow::{Context, anyhow, bail};
     use std::path::Path;
@@ -476,9 +744,74 @@ pub mod uds {
             .await
             .with_context(|| format!("connect {}", socket.display()))?;
         s.write_all(&encode_request(method, path, body)).await?;
+        read_response(&mut s).await
+    }
+
+    /// `POST` raw bytes with extra headers (Incus files API), streaming `len` bytes of `body`.
+    #[cfg(unix)]
+    pub async fn upload(
+        socket: &Path,
+        path: &str,
+        headers: &[(&str, String)],
+        mut body: impl tokio::io::AsyncRead + Unpin,
+        len: u64,
+    ) -> anyhow::Result<Response> {
+        let mut s = tokio::net::UnixStream::connect(socket)
+            .await
+            .with_context(|| format!("connect {}", socket.display()))?;
+        let mut head = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: turnoutd\r\n\
+             Connection: close\r\nContent-Type: application/octet-stream\r\n\
+             Content-Length: {len}\r\n"
+        );
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        s.write_all(head.as_bytes()).await?;
+        tokio::io::copy(&mut body, &mut s).await?;
+        read_response(&mut s).await
+    }
+
+    #[cfg(not(unix))]
+    pub async fn upload(
+        _socket: &Path,
+        _path: &str,
+        _headers: &[(&str, String)],
+        _body: impl tokio::io::AsyncRead + Unpin,
+        _len: u64,
+    ) -> anyhow::Result<Response> {
+        bail!("unix sockets are not supported on this platform")
+    }
+
+    #[cfg(unix)]
+    async fn read_response(s: &mut tokio::net::UnixStream) -> anyhow::Result<Response> {
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).await?;
-        parse_response(&raw)
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            let n = s.read(&mut buf).await?;
+            if n == 0 {
+                return parse_response(&raw);
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if is_complete(&raw) {
+                return parse_response(&raw);
+            }
+        }
+    }
+
+    /// Does `raw` hold a whole response according to its own framing? Responses with
+    /// neither `Content-Length` nor chunked encoding only end at EOF.
+    pub fn is_complete(raw: &[u8]) -> bool {
+        let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+        let framed = head.split("\r\n").skip(1).any(|l| {
+            l.starts_with("content-length:")
+                || (l.starts_with("transfer-encoding:") && l.contains("chunked"))
+        });
+        framed && parse_response(raw).is_ok()
     }
 
     #[cfg(not(unix))]
@@ -584,16 +917,16 @@ mod tests {
         assert_eq!(b["type"], "container");
         assert_eq!(b["start"], true);
         assert_eq!(b["source"]["type"], "image");
-        assert_eq!(b["source"]["alias"], "debian/12/cloud");
+        assert_eq!(b["source"]["alias"], "debian/13");
         assert_eq!(b["source"]["protocol"], "simplestreams");
-        assert_eq!(b["config"]["user.turnout.join_token"], "tok_ABC123-xyz");
-        let ud = b["config"]["cloud-init.user-data"].as_str().unwrap();
-        assert!(ud.starts_with("#cloud-config\n"));
-        assert!(ud.contains("TURNOUT_JOIN_TOKEN=tok_ABC123-xyz"));
-        assert!(ud.contains("ExecStart=/usr/local/bin/turnoutd --no-provider"));
+        assert!(
+            !b.to_string().contains("tok_ABC123-xyz"),
+            "no token in config"
+        );
 
         let b = create_body(&spec(Some("vm:copy:tmpl/base")), &[]).unwrap();
         assert_eq!(b["type"], "virtual-machine");
+        assert_eq!(b["config"]["limits.memory"], "4GiB");
         assert_eq!(
             b["source"],
             json!({"type":"copy","source":"tmpl/base","instance_only":true})
@@ -610,7 +943,7 @@ mod tests {
     fn rejects_unsafe_tokens() {
         let mut s = spec(None);
         s.join_token = "abc\nExecStart=/bin/evil".into();
-        assert!(create_body(&s, &[]).is_err());
+        assert!(bootstrap::GuestEnv::from_spec(&s).is_err());
     }
 
     #[test]
@@ -706,24 +1039,97 @@ mod tests {
         (dir, sock, h)
     }
 
+    /// `incus-user` answers but never closes the connection; that must not look like a
+    /// hang (it used to hide Incus from every node).
     #[cfg(unix)]
     #[tokio::test]
-    async fn provision_waits_for_operation() {
+    async fn answers_without_waiting_for_eof() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("incus.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut tmp = [0u8; 4096];
+            let _ = s.read(&mut tmp).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nf\r\n{\"type\":")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.write_all(b"\"sync\"}\r\n0\r\n\r\n").await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let p = IncusProvider::new(&sock, None);
+        let v = tokio::time::timeout(Duration::from_secs(5), p.call("GET", "/1.0", None))
+            .await
+            .expect("must not wait for EOF")
+            .unwrap();
+        assert_eq!(v["type"], "sync");
+    }
+
+    #[test]
+    fn bundle_parses_loader_output() {
+        let ldd = "\tlinux-vdso.so.1 (0x00007f)\n\
+            \tlibgcc_s.so.1 => /nix/store/a/lib/libgcc_s.so.1 (0x00007f)\n\
+            \tlibgone.so => not found\n\
+            \t/lib64/ld-linux-x86-64.so.2 => /nix/store/b/lib/ld-linux-x86-64.so.2 (0x0)\n";
+        let b = bootstrap::bundle_from(Path::new("/x/turnoutd"), ldd);
+        let dst: Vec<&str> = b.files.iter().map(|(_, d)| d.as_str()).collect();
+        assert_eq!(
+            dst,
+            [
+                "/opt/turnout/lib/turnoutd",
+                "/opt/turnout/lib/libgcc_s.so.1",
+                "/opt/turnout/lib/ld-linux-x86-64.so.2"
+            ]
+        );
+        assert_eq!(
+            b.files[2].0,
+            Path::new("/nix/store/b/lib/ld-linux-x86-64.so.2")
+        );
+        assert!(b.launcher.contains(
+            "exec /opt/turnout/lib/ld-linux-x86-64.so.2 --library-path /opt/turnout/lib \
+             /opt/turnout/lib/turnoutd \"$@\""
+        ));
+        // Static binary: run it directly.
+        let b = bootstrap::bundle_from(Path::new("/x/turnoutd"), "\tstatically linked\n");
+        assert_eq!(b.files.len(), 1);
+        assert!(b.launcher.contains("exec /opt/turnout/lib/turnoutd"));
+    }
+
+    /// A guest that can't be set up is deleted, and the error says why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_setup_removes_the_instance() {
+        let op = || json!({"type":"async","status_code":100,"operation":"/1.0/operations/op1"});
+        let done = || json!({"type":"sync","metadata":{"status":"Success","err":""}});
+        let ran = |code: i64| {
+            json!({"type":"sync","metadata":{"status":"Success",
+                   "metadata":{"return":code,"output":{}}}})
+        };
         let (_d, sock, h) = fake_incus(vec![
-            (
-                202,
-                json!({"type":"async","status_code":100,"operation":"/1.0/operations/op1"}),
-            ),
-            (
-                200,
-                json!({"type":"sync","metadata":{"status":"Success","err":""}}),
-            ),
+            (202, op()),
+            (200, done()), // create
+            (202, op()),
+            (200, ran(0)), // exec true
+            (202, op()),
+            (200, ran(1)), // mkdir fails
+            (202, op()),
+            (200, done()), // stop
+            (202, op()),
+            (200, done()), // delete
         ])
         .await;
-        let p = IncusProvider::new(&sock, Some("user-1000".into()));
-        let s = spec(Some("images:alpine/3.20"));
-        let name = p.provision(&s).await.unwrap();
-        assert!(name.starts_with("tc-feat-auth-vm-"));
+        let mut p = IncusProvider::new(&sock, Some("user-1000".into()));
+        p.guest_daemon = Some("/bin/sh".into());
+        let err = p
+            .provision(&spec(Some("images:alpine/3.20")))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("creating guest directories"),
+            "{err:#}"
+        );
         let reqs = h.await.unwrap();
         assert!(reqs[0].starts_with("POST /1.0/instances?project=user-1000 HTTP/1.1"));
         assert!(reqs[0].contains("\"alias\":\"alpine/3.20\""));
@@ -731,6 +1137,7 @@ mod tests {
             reqs[1]
                 .starts_with("GET /1.0/operations/op1/wait?timeout=600&project=user-1000 HTTP/1.1")
         );
+        assert!(reqs[8].starts_with("DELETE /1.0/instances/tc-feat-auth-vm-"));
     }
 
     #[cfg(unix)]

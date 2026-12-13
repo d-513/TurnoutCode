@@ -13,7 +13,7 @@
 //! * Local Daemon settings + local folders (Settings page / "add existing project"):
 //!   `get_local_settings`, `update_local_settings({ patch })` (daemon IPC, else
 //!   `<TURNOUT_HOME>/settings.json` directly), `inspect_local_dir({ path })`,
-//!   `pick_folder({ title? })` (macOS `osascript`; `null` = cancelled).
+//!   `pick_folder({ title? })` (macOS `osascript`, Linux desktop portal; `null` = cancelled).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

@@ -87,3 +87,19 @@ export function inspectLocalDir(path: string): Promise<LocalDirInfo> {
 export function pickFolder(title?: string): Promise<string | null> {
   return invoke<string | null>("pick_folder", { title: title ?? null });
 }
+
+// --- window chrome ------------------------------------------------------------------------
+// The window has no native title bar (Linux, Windows) or a transparent one with the traffic
+// lights floating over the sidebar (macOS); the app draws its own.
+
+export const isMac = () => typeof navigator !== "undefined" && /Mac OS X|Macintosh/.test(navigator.userAgent);
+
+const win = (cmd: string) => void invoke(`plugin:window|${cmd}`, { label: "main" }).catch(() => {});
+
+export const windowControls = {
+  minimize: () => win("minimize"),
+  toggleMaximize: () => win("toggle_maximize"),
+  /** Hides to the tray; agents keep running. */
+  close: () => win("close"),
+  startDragging: () => win("start_dragging"),
+};

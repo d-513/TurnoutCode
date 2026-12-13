@@ -9,6 +9,7 @@ pub mod proxmox;
 use crate::config::DaemonConfig;
 use std::sync::Arc;
 use turnout_protocol::{
+    api::ProviderDiagnostic,
     ids::NodeId,
     model::{NodeStatus, ProviderCapability, ProviderKind},
 };
@@ -29,6 +30,10 @@ pub struct ProvisionSpec {
 pub trait ComputeProvider: Send + Sync + 'static {
     fn kind(&self) -> ProviderKind;
     fn capability(&self) -> ProviderCapability;
+    /// Can this provider create virtual machines (own kernel), as opposed to containers?
+    fn supports_vms(&self) -> bool {
+        true
+    }
     /// Create + start the guest. Returns the provider instance id (`nodes.provider_instance`).
     async fn provision(&self, spec: &ProvisionSpec) -> anyhow::Result<String>;
     async fn start(&self, instance: &str) -> anyhow::Result<()>;
@@ -37,29 +42,88 @@ pub trait ComputeProvider: Send + Sync + 'static {
     async fn status(&self, instance: &str) -> anyhow::Result<NodeStatus>;
 }
 
+/// Why a provider can't be used on this node, in words a user can act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unavailable {
+    pub reason: String,
+    pub hint: String,
+    /// Something is installed/configured but doesn't work (worth a warning in the log).
+    pub broken: bool,
+}
+
+impl Unavailable {
+    pub fn absent(reason: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            hint: hint.into(),
+            broken: false,
+        }
+    }
+    pub fn broken(reason: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self {
+            broken: true,
+            ..Self::absent(reason, hint)
+        }
+    }
+}
+
+/// Outcome of probing every provider once at startup.
+#[derive(Default)]
+pub struct Detected {
+    pub providers: Vec<Arc<dyn ComputeProvider>>,
+    /// One entry per provider kind, available or not (`HubRequest::ProviderDiagnostics`).
+    pub diagnostics: Vec<ProviderDiagnostic>,
+}
+
 /// Detect available providers on this host (Incus socket, Proxmox API/`pvesh`, `/dev/kvm`
 /// + firecracker/jailer). Returns empty when `cfg.no_provider`.
-pub async fn detect(cfg: &DaemonConfig) -> Vec<Arc<dyn ComputeProvider>> {
+pub async fn detect(cfg: &DaemonConfig) -> Detected {
     if cfg.no_provider {
-        return Vec::new();
+        return Detected::default();
     }
-    let mut out: Vec<Arc<dyn ComputeProvider>> = Vec::new();
     let (incus, proxmox, fc) = tokio::join!(
         incus::IncusProvider::detect(),
         proxmox::ProxmoxProvider::detect(),
         firecracker::FirecrackerProvider::detect(&cfg.home),
     );
-    if let Some(p) = incus {
-        out.push(Arc::new(p));
-    }
-    if let Some(p) = proxmox {
-        out.push(Arc::new(p));
-    }
-    if let Some(p) = fc {
-        out.push(Arc::new(p));
-    }
-    for p in &out {
-        tracing::info!(kind = %p.kind(), detail = ?p.capability().detail, "compute provider detected");
-    }
+    let mut out = Detected::default();
+    out.record(ProviderKind::Incus, incus);
+    out.record(ProviderKind::Firecracker, fc);
+    out.record(ProviderKind::Proxmox, proxmox);
     out
+}
+
+impl Detected {
+    fn record<P: ComputeProvider>(&mut self, kind: ProviderKind, found: Result<P, Unavailable>) {
+        self.diagnostics.push(match found {
+            Ok(p) => {
+                let cap = p.capability();
+                tracing::info!(%kind, detail = ?cap.detail, vms = p.supports_vms(),
+                    "compute provider detected");
+                let d = ProviderDiagnostic {
+                    kind,
+                    available: true,
+                    vms: p.supports_vms(),
+                    detail: cap.detail.unwrap_or_default(),
+                    hint: None,
+                };
+                self.providers.push(Arc::new(p));
+                d
+            }
+            Err(u) => {
+                if u.broken {
+                    tracing::warn!(%kind, reason = %u.reason, "compute provider not usable");
+                } else {
+                    tracing::debug!(%kind, reason = %u.reason, "compute provider not present");
+                }
+                ProviderDiagnostic {
+                    kind,
+                    available: false,
+                    vms: false,
+                    detail: u.reason,
+                    hint: Some(u.hint),
+                }
+            }
+        });
+    }
 }

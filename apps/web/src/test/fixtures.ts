@@ -1,5 +1,7 @@
 // Test fixtures + a route-keyed fetch mock for the Hub API.
 import { vi } from "vitest";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { Block, BranchGraph, BranchLane, GithubPr, Node, Project, SessionEvent, SessionPayload } from "../bindings";
 
 let n = 0;
@@ -116,4 +118,10 @@ export function callBody(fn: ReturnType<typeof mockFetch>, key: string): unknown
   });
   if (!call) throw new Error(`no call to ${key}`);
   return call[1]?.body ? JSON.parse(String(call[1].body)) : undefined;
+}
+
+/** Choose an option in a `Picker` (button + listbox) by its label. */
+export async function pick(label: string, option: string | RegExp) {
+  await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${label}: `) }));
+  await userEvent.click(within(screen.getByRole("listbox", { name: label })).getByRole("option", { name: option }));
 }

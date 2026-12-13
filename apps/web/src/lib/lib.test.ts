@@ -180,6 +180,12 @@ describe("graph layout", () => {
     expect(l.merges).toEqual([expect.objectContaining({ from: b.index, to: b.parent })]);
   });
 
+  it("draws a merge into a branch other than the parent", () => {
+    const into = { head: "feat/b", base: "main", commit: "abc", merged_at: 4 };
+    const l = layoutGraph(graph(g.lanes.map((x) => (x.branch === "feat/b" ? { ...x, merged_into: into } : x)), g.dependencies));
+    expect(l.merges).toEqual([expect.objectContaining({ from: 2, to: 0 })]);
+  });
+
   it("collapses settled chats to compact dots (or hides them)", () => {
     const full = layoutGraph(g);
     const l = layoutGraph(g, { settled: new Set([parent.id]) });

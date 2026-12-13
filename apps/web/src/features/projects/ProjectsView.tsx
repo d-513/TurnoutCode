@@ -1,15 +1,15 @@
 // Projects command center: repositories, sync state, active sessions, PRs + CI, and branch
 // quick actions. OWNER: W5 (Team C).
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { BranchLane, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { loadGraph, loadProjects, notify, useApp } from "../../store/app";
-import { href } from "../../lib/router";
+import { deleteProject, loadGraph, loadProjects, notify, renameProject, useApp } from "../../store/app";
+import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch, relativeTime } from "../../lib/format";
 import { PageHeader } from "../../components/Layout";
-import { Button, cx, Dot, EmptyState, ErrorLine, IconButton, Monogram, Skeleton } from "../../components/ui";
+import { Button, cx, Dot, EmptyState, ErrorLine, Field, IconButton, Input, Menu, Modal, Monogram, Skeleton } from "../../components/ui";
 import { BehindBadge, CiDot, PrBadge, QuarantineBadge, StatusDot } from "../../components/status";
-import { IconBranch, IconCheck, IconChevron, IconPlus, IconPR, IconProjects, IconRefresh } from "../../components/icons";
+import { IconBranch, IconCheck, IconChevron, IconPlus, IconPR, IconProjects, IconRefresh, IconTool, IconTrash } from "../../components/icons";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
 
@@ -31,7 +31,7 @@ export function ProjectsView() {
   useEffect(refresh, []);
 
   const newProject = (
-    <Button variant="primary" icon={<IconPlus size={14} />} onClick={() => setCreating(true)}>
+    <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={() => setCreating(true)}>
       New project
     </Button>
   );
@@ -43,7 +43,7 @@ export function ProjectsView() {
         subtitle={projects ? `${projects.length} ${projects.length === 1 ? "repository" : "repositories"}` : undefined}
         actions={
           <>
-            <IconButton label="Refresh" size="md" onClick={refresh} disabled={refreshing}>
+            <IconButton label="Refresh" tooltip={false} title="Refresh" onClick={refresh} disabled={refreshing}>
               <IconRefresh size={15} className={refreshing ? "animate-spin" : undefined} />
             </IconButton>
             {newProject}
@@ -62,7 +62,7 @@ export function ProjectsView() {
           <EmptyState
             icon={<IconProjects size={18} />}
             title="No projects yet"
-            description="Mirror a Git repository into the Hub, then start chats and sessions on any of your nodes."
+            description="Add a Git repository, from a URL or a folder on this computer, then start chats on its branches."
             action={newProject}
           />
         ) : (
@@ -80,6 +80,7 @@ function ProjectCard({ project }: { project: Project }) {
   const graph = useApp((s) => s.graphs[project.id]);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   useEffect(() => {
     loadGraph(project.id).catch((e) => setError(errorMessage(e)));
   }, [project.id]);
@@ -125,6 +126,15 @@ function ProjectCard({ project }: { project: Project }) {
             <IconRefresh size={14} className={syncing ? "animate-spin" : undefined} />
           </IconButton>
         ) : null}
+        <Menu
+          label={`Actions for ${project.name}`}
+          items={[
+            { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
+            { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
+            "separator",
+            { label: "Delete…", icon: <IconTrash size={14} />, danger: true, onSelect: () => setDialog("delete") },
+          ]}
+        />
       </div>
 
       {/* Vital signs */}
@@ -183,7 +193,98 @@ function ProjectCard({ project }: { project: Project }) {
           <Skeleton className="h-3 w-2/3" />
         </div>
       )}
+      {dialog === "rename" ? <RenameModal project={project} onClose={() => setDialog(null)} /> : null}
+      {dialog === "delete" ? <DeleteModal project={project} chats={sessions.length} onClose={() => setDialog(null)} /> : null}
     </section>
+  );
+}
+
+function RenameModal({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [name, setName] = useState(project.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await renameProject(project.id, name.trim());
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Rename project"
+      size="sm"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="rename-project" busy={busy} disabled={!name.trim() || name.trim() === project.name}>
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <form id="rename-project" onSubmit={submit} className="pt-1">
+        <Field label="Project name" error={error} className="mb-0">
+          {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus spellCheck={false} />}
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteModal({ project, chats, onClose }: { project: Project; chats: number; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Modal
+      title={`Delete ${project.name}?`}
+      size="sm"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            busy={busy}
+            icon={<IconTrash size={13} />}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await deleteProject(project.id);
+                notify("info", `Deleted ${project.name}`);
+              } catch (e) {
+                setError(errorMessage(e));
+                setBusy(false);
+              }
+            }}
+          >
+            Delete project
+          </Button>
+        </>
+      }
+    >
+      <ErrorLine error={error} />
+      <p className="text-sm leading-relaxed text-muted">
+        This removes {chats ? `its ${chats} ${chats === 1 ? "chat" : "chats"} and ` : ""}Turnout's copy of the repository, including branches that were
+        never pushed.{" "}
+        {project.origin_url ? (
+          <>
+            <span className="font-mono text-xs break-all text-fg">{project.origin_url}</span> stays as it is.
+          </>
+        ) : (
+          "It has no origin, so there is no other copy on the Hub."
+        )}
+      </p>
+    </Modal>
   );
 }
 

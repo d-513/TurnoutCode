@@ -43,6 +43,27 @@ describe("ProjectsView", () => {
     expect(within(rowB).getByRole("img", { name: "CI failure" })).toBeTruthy();
   });
 
+  it("renames and deletes a project from its menu", async () => {
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /projects/p1/graph": () => graph([]),
+      "PATCH /projects/p1": (b) => project({ name: (b as { name: string }).name }),
+      "DELETE /projects/p1": () => project(),
+    });
+    render(<ProjectsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    const name = screen.getByLabelText("Project name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "gateway{Enter}");
+    expect(await screen.findByText("gateway")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for gateway" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Delete/ }));
+    expect(await screen.findByText("No projects yet")).toBeTruthy();
+    expect(fetch.mock.calls.some(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "DELETE")).toBe(true);
+  });
+
   it("creates a project, deriving the name from the origin", async () => {
     const fetch = mockFetch({
       "GET /projects": () => [],

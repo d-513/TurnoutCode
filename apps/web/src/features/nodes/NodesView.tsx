@@ -56,7 +56,7 @@ export function NodesView() {
   const actions: Actions = { onProvision: setProvisionOn, onDestroy: setDestroying };
 
   const addNode = (
-    <Button variant="primary" icon={<IconPlus size={14} />} onClick={() => setJoining(true)}>
+    <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={() => setJoining(true)}>
       Add node
     </Button>
   );
@@ -68,7 +68,7 @@ export function NodesView() {
         subtitle={nodes ? `${online} of ${nodes.length} online` : undefined}
         actions={
           <>
-            <IconButton label="Refresh" size="md" onClick={refresh} disabled={busy}>
+            <IconButton label="Refresh" tooltip={false} title="Refresh" onClick={refresh} disabled={busy}>
               <IconRefresh size={15} className={busy ? "animate-spin" : undefined} />
             </IconButton>
             {addNode}
@@ -77,6 +77,13 @@ export function NodesView() {
       />
       <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-7">
         <ErrorLine error={error} />
+        {nodes?.length ? (
+          <p className="mb-5 max-w-2xl text-sm leading-relaxed text-pretty text-muted">
+            Nodes are the machines your agents work on. On a <span className="text-fg">host</span>, agents run as you, next to your own files. A{" "}
+            <span className="text-fg">sandbox</span> is a container or virtual machine on a host, where an agent can do anything without touching the
+            rest of the computer.
+          </p>
+        ) : null}
         {nodes === null && !error ? (
           <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading nodes">
             <Skeleton className="h-28 rounded-xl" />
@@ -88,8 +95,7 @@ export function NodesView() {
             title="No nodes connected"
             description={
               <>
-                Nodes run <code className="rounded bg-white/[0.06] px-1 py-px font-mono text-2xs text-fg">turnoutd</code> and dial out to this
-                Hub. Add your laptop, a build server or a hypervisor host that can spin up sandboxed VMs.
+                Agents need a machine to work on. The desktop app adds the computer it runs on by itself; for any other, use Add node.
               </>
             }
             action={addNode}
@@ -147,7 +153,7 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
   const sandboxed = node.isolation_tier === "sandboxed";
   const live = node.status === "online" || node.status === "draining";
   const dim = node.status === "offline" || node.status === "destroying";
-  const canProvision = providers.length > 0 && node.status === "online";
+  const canProvision = !sandboxed && node.status === "online";
   const canDestroy = sandboxed && node.status !== "destroying";
   const Glyph = sandboxed ? IconCpu : IconServer;
 
@@ -172,8 +178,8 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
         <div className={cx("min-w-0 flex-1", dim && "opacity-70")}>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <h2 className="truncate text-sm font-semibold text-fg">{node.name}</h2>
-            <Badge size="xs" tone={sandboxed ? "merge" : "muted"} title={sandboxed ? "Sandboxed child VM" : "Host node"}>
-              {sandboxed ? "Sandboxed" : "Host"}
+            <Badge size="xs" tone={sandboxed ? "merge" : "muted"} title={sandboxed ? "Isolated from its host" : "Agents run directly on this computer"}>
+              {sandboxed ? "Sandbox" : "Host"}
             </Badge>
             {node.provider_instance ? (
               <span className="truncate font-mono text-2xs text-faint" title="Provider instance">
@@ -201,7 +207,7 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
               <>
                 <span aria-hidden>·</span>
                 <span>
-                  {childCount} VM{childCount === 1 ? "" : "s"}
+                  {childCount} sandbox{childCount === 1 ? "" : "es"}
                 </span>
               </>
             ) : null}
@@ -235,17 +241,21 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
             </Badge>
           ) : null}
         </Spec>
-        <Spec label="Compute providers">
+        {sandboxed ? null : (
+        <Spec label="Sandboxes through">
           {providers.length ? (
             providers.map((p) => (
               <Badge key={p.kind} size="xs" tone="accent" title={p.detail ? `${PROVIDER_LABEL[p.kind]} · ${p.detail}` : PROVIDER_LABEL[p.kind]}>
-                <span className="font-mono">{p.kind}</span>
+                {PROVIDER_LABEL[p.kind]}
               </Badge>
             ))
           ) : (
-            <span className="text-faint">None</span>
+            <button type="button" className="text-faint underline decoration-line-strong underline-offset-2 hover:text-fg" onClick={() => actions.onProvision(node)} disabled={!canProvision}>
+              Not set up
+            </button>
           )}
         </Spec>
+        )}
         <Spec label="Endpoint">
           <span className="truncate font-mono text-2xs text-muted" title={node.endpoint_id ?? undefined}>
             {node.endpoint_id ? shortId(node.endpoint_id, 16) : "—"}
@@ -282,7 +292,7 @@ function NodeCard({ node, sessions, childCount, actions }: { node: Node; session
         <footer className="flex flex-wrap items-center gap-1.5 border-t border-line bg-bg/30 px-3 py-2">
           {canProvision ? (
             <Button size="sm" variant="secondary" icon={<IconPlus size={13} />} onClick={() => actions.onProvision(node)}>
-              Provision VM
+              New sandbox
             </Button>
           ) : null}
           {node.status === "online" ? <DrainButton node={node} /> : null}
@@ -322,12 +332,12 @@ function DrainButton({ node }: { node: Node }) {
       variant="ghost"
       busy={busy}
       icon={<IconPause size={13} />}
-      title="Stop placing new sessions on this node; running ones finish"
+      title="Start no new chats here; running ones finish"
       onClick={async () => {
         setBusy(true);
         try {
           handleServerEvent({ type: "node_upserted", node: await api.drainNode(node.id) });
-          notify("info", `${node.name} is draining — no new sessions will be placed on it`);
+          notify("info", `${node.name} is draining: running chats finish, no new ones start`);
         } catch (e) {
           notify("error", errorMessage(e));
         } finally {
@@ -368,16 +378,16 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
               }
             }}
           >
-            Destroy VM
+            Destroy sandbox
           </Button>
         </>
       }
     >
       <ErrorLine error={error} />
       <p className="text-sm leading-relaxed text-muted">
-        The parent host tears down{" "}
-        {node.provider_instance ? <code className="rounded bg-white/[0.06] px-1 font-mono text-xs text-fg">{node.provider_instance}</code> : "this VM"}.
-        Committed and snapshotted work stays in the Hub; anything not yet synced from this node is lost.
+        This deletes{" "}
+        {node.provider_instance ? <code className="rounded bg-white/[0.06] px-1 font-mono text-xs text-fg">{node.provider_instance}</code> : "this machine"}.
+        Commits and synced changes are safe in the Hub. Anything the sandbox hasn't synced yet is lost.
       </p>
     </Modal>
   );

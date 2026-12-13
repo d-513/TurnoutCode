@@ -510,6 +510,24 @@ async fn fast_forward_local(repo: &Path, branch: &str) {
     }
 }
 
+/// Fast-forward a checked-out branch to the Hub's copy if it is strictly behind. Git keeps
+/// local changes and refuses if they overlap; then the worktree simply stays as it is.
+pub async fn catch_up(worktree: &Path, branch: &str) {
+    if let Err(e) = git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE]).await {
+        tracing::debug!(error = %e, "fetch before catching up failed");
+        return;
+    }
+    let remote = format!("refs/remotes/{TURNOUT_REMOTE}/{branch}");
+    if git_ok(worktree, &["merge-base", "--is-ancestor", &remote, "HEAD"]).await
+        || !git_ok(worktree, &["merge-base", "--is-ancestor", "HEAD", &remote]).await
+    {
+        return;
+    }
+    if let Err(e) = git(worktree, &["merge", "--ff-only", "--quiet", &remote]).await {
+        tracing::warn!(%branch, error = %e, "worktree is behind the Hub and can't catch up");
+    }
+}
+
 async fn branch_exists(repo: &Path, branch: &str) -> bool {
     git_ok(
         repo,

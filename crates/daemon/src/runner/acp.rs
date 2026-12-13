@@ -13,8 +13,8 @@
 //!
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
-//! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @zed-industries/claude-code-acp`,
-//! `codex` -> `codex-acp` | `npx -y @zed-industries/codex-acp`, `gemini` -> `gemini --experimental-acp`,
+//! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
+//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `gemini` -> `gemini --experimental-acp`,
 //! `ollama` / `llama_cpp` / `lm_studio` -> `opencode acp`.
 
 use crate::{hub_client::HubLink, local_cache::LocalCache, runner::profile::MaterializedProfile};
@@ -34,7 +34,7 @@ use agent_client_protocol::{
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use turnout_protocol::{
@@ -84,6 +84,10 @@ impl SessionEmitter {
     }
 
     pub async fn status(&self, status: BlockStatus, detail: Option<String>) {
+        let active = matches!(status, BlockStatus::Running | BlockStatus::NeedsApproval);
+        if let Err(e) = self.cache.set_block_active(self.block_id, active).await {
+            tracing::warn!(error = %e, "caching block status failed");
+        }
         self.link
             .emit(DaemonEvent::BlockStatus {
                 block_id: self.block_id,
@@ -214,9 +218,9 @@ pub fn harness_command(kind: HarnessKind) -> String {
     match kind {
         HarnessKind::ClaudeCode => first(
             &["claude-code-acp", "claude-agent-acp"],
-            "npx -y @zed-industries/claude-code-acp",
+            "npx -y @agentclientprotocol/claude-agent-acp",
         ),
-        HarnessKind::Codex => first(&["codex-acp"], "npx -y @zed-industries/codex-acp"),
+        HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
         HarnessKind::Gemini => "gemini --experimental-acp".into(),
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
             "opencode acp".into()
@@ -349,6 +353,8 @@ struct Handle {
     cmd: mpsc::UnboundedSender<AcpCmd>,
     start: AcpStart,
     broker: PermissionBroker,
+    /// A turn is in progress (or about to start), as opposed to an idle live session.
+    busy: Arc<AtomicBool>,
 }
 
 pub struct AcpManager {
@@ -376,6 +382,15 @@ impl AcpManager {
         self.sessions.lock().unwrap().contains_key(&block_id)
     }
 
+    /// The agent is working right now. Idle sessions (kept alive for follow-ups) are not busy.
+    pub fn is_busy(&self, block_id: BlockId) -> bool {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&block_id)
+            .is_some_and(|h| h.busy.load(Ordering::SeqCst))
+    }
+
     pub fn active_blocks(&self) -> Vec<BlockId> {
         self.sessions.lock().unwrap().keys().copied().collect()
     }
@@ -387,19 +402,23 @@ impl AcpManager {
             SessionEmitter::new(start.block_id, self.link.clone(), self.cache.clone()).await?;
         let (tx, rx) = mpsc::unbounded_channel();
         let broker = PermissionBroker::default();
+        let busy = Arc::new(AtomicBool::new(true));
         self.sessions.lock().unwrap().insert(
             start.block_id,
             Handle {
                 cmd: tx.clone(),
                 start: start.clone(),
                 broker: broker.clone(),
+                busy: busy.clone(),
             },
         );
         let this = self.clone();
         let turn_tx = self.turn_tx.clone();
         tokio::spawn(async move {
             let block_id = start.block_id;
-            let result = run_session(start, rx, emitter.clone(), broker, turn_tx).await;
+            let harness = start.harness;
+            let result =
+                run_session(start, rx, emitter.clone(), broker, busy.clone(), turn_tx).await;
             // Only forget the handle if it is still ours (not replaced by a restart).
             {
                 let mut map = this.sessions.lock().unwrap();
@@ -409,8 +428,23 @@ impl AcpManager {
             }
             match result {
                 Ok(()) => tracing::info!(%block_id, "acp session ended"),
+                // The last turn already reported its outcome (the chat may be waiting for
+                // review); a follow-up simply starts a new session.
+                Err(e) if !busy.load(Ordering::SeqCst) => {
+                    tracing::info!(%block_id, error = %e, "idle acp session ended");
+                }
                 Err(e) => {
                     tracing::warn!(%block_id, error = %e, "acp session failed");
+                    let mut text = format!("This chat stopped: {e:#}");
+                    if text.contains("Authentication required") {
+                        text.push_str(
+                            "\n\nThe agent isn't logged in on this node. Add a login under \
+                             Settings → Agents, then retry.",
+                        );
+                    }
+                    emitter
+                        .emit(SessionPayload::AgentMsg { text, harness })
+                        .await;
                     emitter
                         .status(BlockStatus::Failed, Some(format!("{e:#}")))
                         .await;
@@ -425,6 +459,9 @@ impl AcpManager {
         let h = map
             .get(&block_id)
             .ok_or_else(|| anyhow::anyhow!("no running ACP session for block {block_id}"))?;
+        if matches!(cmd, AcpCmd::Prompt(_)) {
+            h.busy.store(true, Ordering::SeqCst);
+        }
         h.cmd
             .send(cmd)
             .map_err(|_| anyhow::anyhow!("ACP session for block {block_id} has ended"))
@@ -536,6 +573,7 @@ async fn run_session(
     mut cmd_rx: mpsc::UnboundedReceiver<AcpCmd>,
     emitter: SessionEmitter,
     broker: PermissionBroker,
+    busy: Arc<AtomicBool>,
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
 ) -> anyhow::Result<()> {
     let agent = build_agent(&start)?;
@@ -665,12 +703,18 @@ async fn run_session(
             loop {
                 let text = match queue.pop_front() {
                     Some(t) => t,
-                    None => match cmd_rx.recv().await {
-                        Some(AcpCmd::Prompt(t)) => t,
-                        Some(AcpCmd::Cancel) => continue,
-                        Some(AcpCmd::Shutdown) | None => break,
-                    },
+                    None => {
+                        if cmd_rx.is_empty() {
+                            busy.store(false, Ordering::SeqCst);
+                        }
+                        match cmd_rx.recv().await {
+                            Some(AcpCmd::Prompt(t)) => t,
+                            Some(AcpCmd::Cancel) => continue,
+                            Some(AcpCmd::Shutdown) | None => break,
+                        }
+                    }
                 };
+                busy.store(true, Ordering::SeqCst);
                 // The Hub records every user prompt itself (create / `POST .../prompt`);
                 // re-emitting it here would duplicate it in the timeline.
                 emitter.status(BlockStatus::Running, None).await;
@@ -714,6 +758,10 @@ async fn run_session(
                 // alive (idle) so a follow-up prompt — delivered as a fresh `StartBlock`
                 // after the Hub re-grants the (sticky) lease — keeps the agent's context.
                 if queue.is_empty() {
+                    // Before the Hub hears "completed": it may merge the branch right away.
+                    if cmd_rx.is_empty() {
+                        busy.store(false, Ordering::SeqCst);
+                    }
                     let status = if stop_reason == "cancelled" {
                         BlockStatus::Failed
                     } else {

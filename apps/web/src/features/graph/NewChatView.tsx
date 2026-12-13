@@ -1,0 +1,68 @@
+// New chat page (`#/projects/:id/new`): just the message bar. Everything about the chat
+// (branch, mode, agent, access, node) is chosen inside it.
+import { useEffect } from "react";
+import { loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
+import { PageHeader } from "../../components/Layout";
+import { Skeleton } from "../../components/ui";
+import { ChatComposer } from "./ChatComposer";
+
+export function NewChatView({ projectId }: { projectId: string }) {
+  const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
+  const projectsLoaded = useApp((s) => s.projects !== null);
+  const graph = useApp((s) => s.graphs[projectId]);
+  const nodes = useApp((s) => s.nodes);
+
+  useEffect(() => {
+    if (!projectsLoaded) loadProjects().catch(() => {});
+    loadGraph(projectId).catch(() => {});
+    loadNodes().catch(() => {});
+  }, [projectId]);
+
+  const ready = nodes?.some((n) => n.status === "online" && n.capabilities.runner);
+
+  return (
+    <div className="flex min-h-full flex-col items-center px-4 pt-[18vh] pb-10">
+      <PageHeader title="New chat" />
+      <div className="w-full max-w-2xl">
+        {projectsLoaded && !project ? (
+          <p className="text-center text-sm text-muted">
+            This project no longer exists.{" "}
+            <a href="#/projects" className="text-fg underline underline-offset-2">
+              All projects
+            </a>
+          </p>
+        ) : !project ? (
+          <Skeleton className="h-32 rounded-xl" />
+        ) : (
+          <>
+            <h2 className="mb-4 px-1 text-xl font-semibold text-fg">What's next for {project.name}?</h2>
+            <ChatComposer
+              project={project}
+              branch={project.default_branch}
+              branches={graph ? branchNames(graph) : []}
+              nodes={nodes ?? []}
+              variant="page"
+            />
+            {nodes && !ready ? (
+              <p className="mt-3 px-1 text-xs leading-relaxed text-warn">
+                No node that can run agents is online, so the chat will wait.{" "}
+                <a href="#/nodes" className="underline underline-offset-2">
+                  Check your nodes
+                </a>
+              </p>
+            ) : (
+              <p className="mt-3 px-1 text-xs leading-relaxed text-faint">
+                Pick a branch to continue its work, or type a new name to keep this change separate until you merge it.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Every branch of the project: in the repository, or only known from a chat so far. */
+export function branchNames(graph: { lanes: { branch: string }[]; branches?: string[] }): string[] {
+  return [...new Set([...(graph.branches ?? []), ...graph.lanes.map((l) => l.branch)])];
+}

@@ -61,6 +61,7 @@ Out of scope for V1: multi-user/RBAC, extension system, push notifications.
 ```text
 TurnoutCode/
 ├── AGENTS.md / CLAUDE.md      # this file (CLAUDE.md just imports it)
+├── flake.nix / flake.lock     # Linux dev shell: GTK/WebKit libs for the desktop app
 ├── Makefile                   # all build/run/test commands (make help)
 ├── Cargo.toml / Cargo.lock    # Rust workspace; desktop excluded from default-members
 ├── .env.example / .env        # dev config + credentials (.env gitignored)
@@ -70,6 +71,7 @@ TurnoutCode/
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
 │   ├── hub/0003_lease_holds.sql     # lease_holds: per-block lease holds; branch_leases.active_count = COUNT(holds)
 │   ├── hub/0004_hub_settings.sql    # hub_settings key/value overrides (preview_domain, github_poll_secs, default_branch)
+│   ├── hub/0005_branch_merges.sql   # merge history (drives merged curves) + pending conflict-resolution merges
 │   └── daemon/0001_local_cache.sql  # ~/.turnout/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
@@ -79,23 +81,23 @@ TurnoutCode/
 │   │                 snapshot (worktree -> CasManifest), hydrate (manifest -> worktree); tests/roundtrip.rs
 │   ├── hub/        # turnout-hub (lib + bin)
 │   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings}.rs   # settings = effective HubConfig + hub_settings overrides
-│   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings}.rs   # axum handlers (router in mod.rs)
-│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings}.rs
-│   │   ├── src/scheduler/{mod,engine,ops,daemon}.rs         # DAG+lease passes / user ops / DaemonHandler
+│   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access}.rs   # axum handlers (router in mod.rs)
+│   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges}.rs
+│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
 │   │   ├── src/git/mod.rs                                   # RepoStore (bare mirrors)
 │   │   ├── src/github/{mod,client}.rs                       # ETag PR/CI sync, PR actions, GithubApi seam
 │   │   └── tests/{core_tests,integration_tests}.rs          # W2 API/scheduler; W3 iroh/git/proxy end-to-end
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
-│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node}.rs,
+│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,pty,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
-│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon}.rs (Smart Attach state)
+│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon}.rs; frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
     └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
-        components/{Layout,Toasts,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes,settings}/,
-        features/settings/SettingsView.tsx (`#/settings`), lib/{format,graphLayout,router,timeline,tauri}.ts,
+        components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes,settings}/,
+        features/settings/{SettingsView,AgentSettings}.tsx (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,router,timeline,tauri}.ts,
         store/{app,reducer,settled,store}.ts, test/, types/
 ```
 
@@ -108,19 +110,22 @@ timeline branch canvas**: `lib/graphLayout.ts::layoutGraph` (pure, unit-tested) 
 branch (depth-first, default branch = track 0), chats placed on a ranked/clamped chronological X axis, fork/merge
 S-curves, ruler `ticks`, a shared `Now` HEAD column (`nowX`), settled chats as compact dots, and a floating composer
 (+ ghost fork track preview); `features/graph/BranchGraph.tsx` renders it (sticky branch headers, settle/unsettle on
-nodes, tip `+` buttons) and `NewBlockModal.tsx::BranchComposer`/`chatRequest` starts a `kind: "chat"` on a branch or
-forks a new one. **Project-locked sidebar** (`components/Layout.tsx`): outside a project it shows Projects/Machines;
-inside a project (timeline or one of its chats, `useActiveProjectId`) it shows the project switcher, Timeline,
-`+ New chat`, active chats and a collapsed `Settled (N)` drawer. The composer has a `Chat · Plan · Task` mode pill (`chatRequest({kind})`; plan ⇒ `plan_mode: true`).
+nodes, tip `+` buttons). Chats start two ways through one component, `ChatComposer.tsx` (Mode / Branch / Starts from /
+Agent / Access / Node pickers inside the message bar; `chatRequest` builds the body; choices remembered in localStorage
+`turnout.composer.v1`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut
+`C`). Each branch row has a Merge button and a `⋯` menu (merge, update from, push, PR, rebase, force unlock);
+`MergeDialog.tsx` previews and runs merges. **Project-locked sidebar** (`components/Layout.tsx`): outside a project it shows
+Projects/Nodes/Settings; inside a project (`useActiveProjectId`) the project switcher, Timeline, New chat, active chats and
+a collapsed `Settled (N)` drawer. There is one top bar: `PageHeader` portals its actions into it. On the desktop that bar is also the title bar
+(`WindowChrome.tsx`: `dragRegion()`, `WindowControls`), so a new full-screen view needs `PageHeader` or `BareTitleBar`.
+Use `Picker` (`Popover.tsx`) instead of a native `<select>`; tests use `pick(label, option)` from `test/fixtures.ts`.
 `lib/tauri.ts` = zero-dep desktop IPC bridge (`isTauri()`, `getLocalSettings`, `updateLocalSettings`,
-`inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` (`SettingsView`) has two
-tabs: **Local node** (desktop only, Tauri IPC; browser shows a notice) and **Hub & auth sync** (harness profiles +
-`/settings`). `CreateProjectModal` has a `New / Remote` vs `Local folder` source (desktop: picker + live inspection).
+`inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` tabs: **Agents**
+(`AgentSettings`: login, config files, MCP servers, variables and instructions per agent), **This computer** (desktop only,
+Tauri IPC) and **Hub**. `CreateProjectModal` has a `New / Remote` vs `Local folder` source (desktop: picker + live inspection).
 Settled = client-only flag per chat in
 `store/settled.ts` (localStorage `turnout.settled.v1` + `useSettled()`; `clearSettled()` runs in test teardown);
-BlockView header has Settle/Reopen. `+ New chat` → `requestNewChat(projectId)` navigates to the timeline and fires
-`NEW_CHAT_EVENT`; `ProjectView` also calls `takePendingNewChat(projectId)` on mount so requests made from a chat page
-open the composer once the timeline loads.
+BlockView header has Settle/Reopen. `requestNewChat(projectId)` navigates to the New chat page.
 
 ## 4. Build, run, test (always via `make`)
 
@@ -128,11 +133,12 @@ open the composer once the timeline loads.
 |---|---|
 | `make setup` | `env` + `doctor` + `install` + `db` (first run) |
 | `make env` | create `.env` from `.env.example` with random secrets (no-op if present) |
-| `make doctor` | verify cargo, rustc, git, sqlite3, node, pnpm, sqlx |
+| `make doctor` | verify cargo, rustc, git, sqlite3, node, pnpm, sqlx; warns if desktop libs are missing |
+| `make doctor-desktop` | Linux: fail if the desktop's native libs are missing (prerequisite of `build-desktop` / `dev-desktop`) |
 | `make db` / `make db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!` macros) |
 | `make bindings` / `make check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
 | `make build` | `cargo build` (default members) + `pnpm build` |
-| `make build-desktop` | web build + `cargo build -p turnout-desktop --release` |
+| `make build-desktop` | web build + release `turnout-desktop` + `turnoutd` (copied into sandboxes). Without tauri-cli the binary still loads `devUrl` (`:5173`) |
 | `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
 | `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | run one component (desktop needs `dev-web`) |
 | `make cli ARGS="status"` | run the `turnout` CLI |
@@ -145,6 +151,10 @@ Smoke test: `make dev-hub` then `curl localhost:7878/api/v1/health` or `make cli
 The Hub shuts down gracefully on SIGINT/SIGTERM (`lib::run`: HTTP drains ≤5s, then iroh endpoint + DB pool close).
 Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`,
 `.dev/daemon/` (daemon `TURNOUT_HOME`), `.dev/code/` (daemon `TURNOUT_CODE_ROOT`).
+
+**Desktop on Linux:** build and run inside `nix develop` (e.g. `nix develop -c make dev-desktop`). `flake.nix` supplies
+GTK 3, WebKitGTK 4.1, libsoup 3 and the dlopen'ed tray library; a new native dependency goes there and in the
+Makefile's `DESKTOP_LIBS`. macOS needs no shell.
 
 Tooling notes: tools come from the host (Nix-managed). If something is missing, use
 `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` (tauri-cli) is **not**
@@ -164,6 +174,17 @@ installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out o
 | `rpc` | iroh: `ALPN=b"turnout/rpc/1"`; every bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp`); control channel `DaemonToHub`/`HubToDaemon` with `Hello/Welcome`, `req_id` request/response, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse`, `StartBlockSpec`, `RpcError` + `rpc_error_codes` (e.g. `stale_epoch`). `Json<T>` wraps serde_json/internally-tagged types inside postcard. |
 | `framing` | `write_frame`/`read_frame`: u32 BE length + postcard, max 16 MiB |
 
+Merging (`hub/src/scheduler/merge.rs`, `git::RepoStore`): `GET/POST /projects/{id}/branches/{compare,merge,push}`. The Hub merges in
+its bare mirror (fast-forward or merge commit); idle uncommitted work is committed first (`HubRequest::CommitBranch`), running chats
+and offline nodes block with a reason. Conflicts change nothing; `resolve_with_agent` starts a `merge` chat on `head` that ends in
+`needs_approval`, and approving it finishes the merge (refused while it still conflicts). Nothing reaches `origin` without `push`.
+Agent setup (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`): `GET /agent-access`, `PATCH /agent-access/{harness}` (null removes
+an entry) edit the encrypted harness profiles and only ever return names. `GET /nodes/{id}/agent-config` +
+`POST …/agent-config/import` copy an allow-listed set of config files from a node. Env goes to every node, files only to sandboxed ones.
+Sandboxes: `GET /nodes/{id}/providers` (`ProviderDiagnostic`: available, can do VMs, why not). The Incus provider (containers and
+`vm:<image>` VMs) installs git, Node, claude-agent-acp and a `turnoutd` (`TURNOUT_GUEST_DAEMON`) into the guest. `PATCH /projects/{id}` renames.
+Project delete is refused while a chat is running.
+
 Hub-internal seam (`crates/hub/src/state.rs`, frozen): `AppState { config, db, events, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore }` and trait `DaemonHandler` (implemented by `scheduler::Scheduler`, called by `transport`).
 Hub router (`api::router_with(state, Arc<Scheduler>)`): public `/health`, `/auth/login`; everything else (incl. `/ws` and `proxy::api_routes()` PTY/VNC/TCP sockets) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (host `<branch>.<project>.<preview_domain>` → reverse proxy to workspace `PORT`; otherwise SPA from `web_dist`; unknown `/api/v1/*` → 404). Never add a second fallback in `api/mod.rs`.
 Scheduler seam: trait `scheduler::Dispatch` (prod `RegistryDispatch(NodeRegistry)`, tests `MockDispatch`); handlers reach it via `Extension<Arc<Scheduler>>`. Placement only considers `online` nodes.
@@ -173,7 +194,8 @@ Daemon-internal seam (`crates/daemon/src/provider/mod.rs`, frozen): trait `Compu
 Block lifecycle (daemon `runner/acp.rs`): each prompt turn → `running`; turn end with an empty queue →
 `completed` (Hub releases the hold, lease stays sticky on the node). `POST /blocks/{id}/prompt` on a completed
 block re-submits it; `Runner::start_block` reuses the block's idle ACP session if alive. The daemon never emits
-`UserPrompt` events (the Hub records them). Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
+`UserPrompt` events (the Hub records them). A failed agent leaves its reason in the chat as an `agent_msg`. Chats that were working when
+the daemon died are reported `failed` on its next start (`local_cache::take_interrupted`). Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
 daemon anchor checkouts keep a detached HEAD so all branches live in `<repo>-turnout/<slug>` worktrees.
 Desktop seam (`crates/daemon/src/lib.rs`): `smart_attach(cfg) -> Attach::{External, InProcess(DaemonHandle)}`.
 Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<TURNOUT_HOME>/settings.json` (`node_name`, `code_root`,
@@ -181,7 +203,7 @@ Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<TURNOUT_H
 `restart_required`. `worktree_root` ⇒ worktrees at `<worktree_root>/<repo>/<branch-slug>` (default `<code_root>/<repo>-turnout/`).
 Daemon IPC ops (`ipc.rs`): `get_settings`, `update_settings {patch}` (empty string / `0` clears an override),
 `inspect_local_dir {path}` → `LocalDirInfo`. Desktop Tauri commands (`crates/desktop/src/main.rs`): `get_local_settings`,
-`update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (native dialog), `daemon_status`.
+`update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (macOS osascript, Linux portal via `rfd`), `daemon_status`.
 Desktop (`crates/desktop`) loads `.env` via dotenvy (like hub/daemon/cli), builds `DaemonConfig` from env, and polls the
 daemon's IPC `status` every 5s: tray label + `daemon_status` IPC (`DaemonStatusView { mode…, hub_online }`) show Hub connectivity.
 Node join / enrollment (`daemon/src/hub_client.rs::run` + `enroll.rs`; Hub side `scheduler/daemon.rs::hello_inner`):
@@ -234,6 +256,7 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 | `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`; `runner/acp.rs`) |
+| `TURNOUT_GUEST_DAEMON` | `turnoutd` binary installed into Incus sandboxes (default: the running one or its neighbour) (`provider/incus.rs`) |
 | `TURNOUT_PROXMOX_{URL,TOKEN_ID,TOKEN_SECRET,NODE,TEMPLATE,SNIPPETS,FULL_CLONE,INSECURE_TLS}` | Proxmox provider (`provider/proxmox.rs`; no URL ⇒ local `pvesh`) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker provider (`provider/firecracker.rs`; KERNEL + ROOTFS required) |
 | *(set by daemon in workspaces)* `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_OFFSET`, `TURNOUT_SLOT_ID`, `TURNOUT_PORT_RANGE_START/_END`, `TURNOUT_VNC_PORT`, `TURNOUT_PROFILE_DIR` | per-block env (not configured by users) |
@@ -258,6 +281,14 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Merging, agent setup, sandboxes, frameless desktop** — branch merge/push/compare with agent conflict resolution, Settings → Agents,
+  Incus containers + VMs that come online by themselves, New chat page, portal pickers, single top bar, no native window frame.
+  Fixed: Incus detection hung on the user socket (sandboxes were invisible); projects could not be deleted after a chat; pushes to a
+  local-folder origin were refused; git remotes went stale after a daemon restart; chats stayed `running` after one. Verified live on an
+  isolated Hub + node (merge, conflict → agent → approve, config import, container + VM chats up to the agent login, window drag / maximize /
+  resize / close under Xvfb). **Not tested:** Firecracker, Proxmox, the macOS window, the Linux folder portal. Hub, daemon and desktop must be
+  upgraded together (new RPC variants).
 
 * **Settings, local import, Nodes copy (Stages 1–3)** — Hub: `0004_hub_settings.sql`, `GET/PATCH /settings`
   (`hub::settings` overlay used by preview proxy, GitHub poll, project creation), `DELETE /harness-profiles/{id}`, TS

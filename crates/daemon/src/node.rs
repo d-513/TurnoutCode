@@ -2,6 +2,7 @@
 //! local IPC socket. OWNER: W4.
 
 use crate::{
+    agent_config,
     capabilities::HostInfo,
     hub_client::{HubHandler, HubLink, rpc_err},
     ipc::IpcHandler,
@@ -11,11 +12,12 @@ use crate::{
 };
 use std::sync::Arc;
 use turnout_protocol::{
+    api::ProviderDiagnostic,
     ids::BlockId,
     model::{NodeCapabilities, NodeStatus},
     rpc::{
-        DaemonEvent, DaemonResponse, HubRequest, ProviderOp, RpcResult, StreamHeader, Welcome,
-        rpc_error_codes as codes,
+        DaemonEvent, DaemonResponse, HubRequest, ProviderOp, RpcResult, SecretFiles, StreamHeader,
+        Welcome, rpc_error_codes as codes,
     },
 };
 
@@ -24,6 +26,7 @@ pub struct Node {
     pub cache: LocalCache,
     pub runner: Option<Arc<Runner>>,
     pub providers: Vec<Arc<dyn ComputeProvider>>,
+    pub diagnostics: Vec<ProviderDiagnostic>,
     pub endpoint_id: String,
     pub name: String,
     pub capabilities: NodeCapabilities,
@@ -142,6 +145,19 @@ impl HubHandler for Node {
             HubRequest::Provision { .. } | HubRequest::ProviderOp { .. } => {
                 self.handle_provider(req).await
             }
+            HubRequest::ProviderDiagnostics => Ok(DaemonResponse::ProviderDiagnostics(
+                self.diagnostics.clone(),
+            )),
+            HubRequest::ScanAgentConfig => Ok(DaemonResponse::AgentConfig(
+                agent_config::home()
+                    .map(|h| agent_config::scan(&h))
+                    .unwrap_or_default(),
+            )),
+            HubRequest::ReadAgentConfig { harness, paths } => agent_config::home()
+                .ok_or_else(|| anyhow::anyhow!("no home directory"))
+                .and_then(|h| agent_config::read(&h, harness, &paths))
+                .map(|f| DaemonResponse::AgentConfigFiles(SecretFiles(f)))
+                .map_err(|e| rpc_err(codes::NOT_FOUND, e)),
             other => match &self.runner {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(

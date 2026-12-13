@@ -138,7 +138,7 @@
 
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 56px;
-  --header-h: 48px;
+  --header-h: 44px;
   --focus-ring: 0 0 0 1px var(--color-bg), 0 0 0 3px color-mix(in oklab, var(--color-accent) 70%, transparent);
 }
 

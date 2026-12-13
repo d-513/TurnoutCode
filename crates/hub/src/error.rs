@@ -45,11 +45,16 @@ impl IntoResponse for ApiErr {
                 (StatusCode::INTERNAL_SERVER_ERROR, error_codes::INTERNAL)
             }
         };
+        // `code` already says which kind it is; people read `message`.
+        let message = match self {
+            ApiErr::Conflict(m) | ApiErr::BadRequest(m) => m,
+            e => e.to_string(),
+        };
         (
             status,
             Json(ApiError {
                 code: code.into(),
-                message: self.to_string(),
+                message,
             }),
         )
             .into_response()

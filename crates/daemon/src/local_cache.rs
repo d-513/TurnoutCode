@@ -26,6 +26,10 @@ use turnout_protocol::{
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/daemon");
 
 /// Open (create + migrate) the local cache DB.
+/// `cached_blocks.status` while an agent works. Not a `BlockStatus`: rows written by older
+/// versions hold those, and they say nothing about whether the agent was still working.
+const ACTIVE: &str = "active";
+
 pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -110,11 +114,17 @@ impl LocalCache {
         })
     }
 
-    /// In-memory cache (tests).
+    /// In-memory cache (tests). Shared cache + a spare connection: cancelling a query makes
+    /// the pool drop its connection, and a private `:memory:` database would vanish with it.
     pub async fn in_memory() -> anyhow::Result<Self> {
-        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        let url = format!(
+            "sqlite:file:{}?mode=memory&cache=shared",
+            uuid::Uuid::now_v7()
+        );
+        let opts = SqliteConnectOptions::from_str(&url)?.foreign_keys(true);
         let pool = SqlitePoolOptions::new()
-            .max_connections(1)
+            .min_connections(2)
+            .max_connections(2)
             .connect_with(opts)
             .await?;
         MIGRATOR.run(&pool).await?;
@@ -397,6 +407,27 @@ impl LocalCache {
         Ok(())
     }
 
+    /// Note whether an agent is working on the block (see [`Self::take_interrupted`]).
+    pub async fn set_block_active(&self, id: BlockId, active: bool) -> anyhow::Result<()> {
+        sqlx::query("UPDATE cached_blocks SET status = ? WHERE id = ?")
+            .bind(if active { ACTIVE } else { "idle" })
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Blocks whose agent was working when the previous daemon process ended. Returned once.
+    pub async fn take_interrupted(&self) -> anyhow::Result<Vec<BlockId>> {
+        sqlx::query("UPDATE cached_blocks SET status = 'idle' WHERE status = ? RETURNING id")
+            .bind(ACTIVE)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|r| Ok(r.get::<String, _>(0).parse()?))
+            .collect()
+    }
+
     /// `(project_id, branch)` of a cached block.
     pub async fn cached_block_location(
         &self,
@@ -567,6 +598,26 @@ mod tests {
         assert_eq!(pending[0].event().unwrap(), ev2);
         assert_eq!(cache.outbox_pending_count().await.unwrap(), 1);
         assert_eq!(cache.outbox_prune(-1_000).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn interrupted_blocks_are_reported_once() {
+        let cache = LocalCache::in_memory().await.unwrap();
+        let (busy, done) = (BlockId::new(), BlockId::new());
+        for id in [busy, done] {
+            sqlx::query(
+                "INSERT INTO cached_blocks (id, project_id, branch, status, body_json, updated_at) \
+                 VALUES (?, 'p', 'main', 'running', '{}', 0)",
+            )
+            .bind(id.to_string())
+            .execute(cache.pool())
+            .await
+            .unwrap();
+            cache.set_block_active(id, true).await.unwrap();
+        }
+        cache.set_block_active(done, false).await.unwrap();
+        assert_eq!(cache.take_interrupted().await.unwrap(), vec![busy]);
+        assert!(cache.take_interrupted().await.unwrap().is_empty());
     }
 
     #[tokio::test]

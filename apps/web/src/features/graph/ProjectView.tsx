@@ -1,12 +1,12 @@
 // Project page: a full-bleed horizontal branch timeline with branch-anchored chat creation.
 // OWNER: W5 (Team 2).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
-import { loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
+import { api, errorMessage } from "../../api/client";
+import { href } from "../../lib/router";
+import { loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { NEW_CHAT_EVENT, PageHeader, takePendingNewChat, type NewChatDetail } from "../../components/Layout";
-import { Badge, Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, railVar } from "../../components/ui";
-import { BehindBadge } from "../../components/status";
+import { PageHeader } from "../../components/Layout";
+import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, railVar } from "../../components/ui";
 import { IconBranch, IconEye, IconEyeOff, IconPlus, IconRefresh } from "../../components/icons";
 import { BranchGraph, type ComposerState } from "./BranchGraph";
 
@@ -30,6 +30,16 @@ export function ProjectView({ projectId }: { projectId: string }) {
     loadGraph(projectId)
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
+  };
+  const sync = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.syncProject(projectId);
+    } catch (e) {
+      notify("error", `Sync: ${errorMessage(e)}`);
+    }
+    refresh();
   };
   useEffect(() => {
     if (!projectsLoaded) loadProjects().catch(() => {});
@@ -60,38 +70,6 @@ export function ProjectView({ projectId }: { projectId: string }) {
     }
   }, [graph, project, chatCount, openComposer]);
 
-  // Sidebar "+ New chat" clicked from another page (e.g. a chat): the request was queued before this
-  // view mounted. Consume it once the project (and so its default branch) is known.
-  useEffect(() => {
-    if (defaultBranch && takePendingNewChat(projectId)) openComposer();
-  }, [projectId, defaultBranch, openComposer]);
-
-  // `C` opens the composer on the default branch from anywhere on the page.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "c" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest(".xterm,[role=dialog]"))) return;
-      e.preventDefault();
-      openComposer();
-    };
-    // The sidebar's "+ New chat" while this project is already open.
-    const onNewChat = (e: Event) => {
-      const detail = (e as CustomEvent<NewChatDetail>).detail;
-      if (detail && detail.projectId !== projectId) return;
-      // Project not loaded yet: leave the request pending for the mount effect above.
-      if (!defaultBranch) return;
-      takePendingNewChat(projectId);
-      openComposer();
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener(NEW_CHAT_EVENT, onNewChat);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener(NEW_CHAT_EVENT, onNewChat);
-    };
-  }, [openComposer, projectId, defaultBranch]);
-
   if (projectsLoaded && !project) {
     return (
       <div className="p-6 md:p-8">
@@ -108,43 +86,39 @@ export function ProjectView({ projectId }: { projectId: string }) {
     );
   }
 
-  const main = graph?.lanes.find((l) => l.branch === project?.default_branch);
+  const origin = project?.origin_url;
 
   return (
     <div className="flex h-full flex-col">
       <PageHeader
-        back="#/projects"
         title={project?.name ?? "…"}
-        subtitle={
-          project ? (
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="truncate font-mono text-xs">{project.origin_url ?? "local repository"}</span>
-              {main ? <BehindBadge lane={main} /> : null}
-              {graph ? (
-                <Badge>
-                  {plural(branchCount, "branch", "branches")} · {plural(chatCount, "chat", "chats")}
-                </Badge>
-              ) : null}
-              {settledCount ? <span className="text-2xs text-faint">{settledCount} settled</span> : null}
-            </span>
-          ) : null
-        }
+        subtitle={graph ? `${plural(branchCount, "branch", "branches")} · ${plural(chatCount, "chat", "chats")}` : undefined}
         actions={
           <>
+            {settledCount ? (
+              <IconButton
+                label={hideSettled ? "Show settled chats" : "Hide settled chats"}
+                tooltip={false}
+                title={hideSettled ? "Show settled chats" : "Hide settled chats"}
+                aria-pressed={hideSettled}
+                onClick={() => setHideSettled((c) => !c)}
+              >
+                {hideSettled ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+              </IconButton>
+            ) : null}
             <IconButton
-              label={hideSettled ? "Show settled chats" : "Hide settled chats"}
-              aria-pressed={hideSettled}
-              onClick={() => setHideSettled((c) => !c)}
-              disabled={!graph || settledCount === 0}
+              label={origin ? "Sync with origin" : "Refresh"}
+              tooltip={false}
+              title={origin ? `Fetch from ${origin}` : "Refresh"}
+              onClick={() => void (origin ? sync() : refresh())}
+              disabled={busy}
             >
-              {hideSettled ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-            </IconButton>
-            <IconButton label="Refresh" onClick={refresh} disabled={busy}>
               <IconRefresh size={15} className={busy ? "animate-spin" : undefined} />
             </IconButton>
-            <Button variant="primary" icon={<IconPlus size={14} />} shortcut="C" onClick={() => openComposer()} disabled={!project}>
+            <ButtonLink href={href({ name: "new-chat", projectId })} size="sm" variant="primary" className="max-md:hidden">
+              <IconPlus size={13} />
               New chat
-            </Button>
+            </ButtonLink>
           </>
         }
       />
@@ -173,8 +147,8 @@ export function ProjectView({ projectId }: { projectId: string }) {
                   title="No chats yet"
                   description={
                     <>
-                      Start a chat on <span className="font-mono text-fg">{project.default_branch}</span>, or name a new branch in the
-                      composer to fork one. Each chat runs on one of your nodes.
+                      Start one on <span className="font-mono text-fg">{project.default_branch}</span>, or give the change its own branch in the
+                      message bar.
                     </>
                   }
                   action={

@@ -1,0 +1,338 @@
+// The message bar that starts a chat. One component, two places:
+//  * `inline`: opens at a branch's tip on the timeline (`+`), anchored to that branch;
+//  * `page`: the New chat page (`NewChatView`).
+// Both define the chat right in the bar: mode, branch (existing, or a new one and where it
+// starts from), agent, access and node.
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { CreateBlockRequest, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
+import { errorMessage } from "../../api/client";
+import { createBlock } from "../../store/app";
+import { HARNESSES, harnessLabel } from "../../lib/format";
+import { navigate } from "../../lib/router";
+import { Button, cx, IconButton } from "../../components/ui";
+import { Picker, type PickerOption } from "../../components/Popover";
+import { IconArrowRight, IconArrowUp, IconBranch, IconLock, IconServer, IconSparkle, IconX } from "../../components/icons";
+
+/** Chat title = first non-empty prompt line, trimmed to 80 chars. */
+export function chatTitle(prompt: string): string {
+  const line = prompt.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/** Loose git-ref cleanup for a typed branch name: spaces → `-`, no leading/trailing junk. */
+export function normalizeBranchName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/[~^:?*[\]\\]+/g, "")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[-/.]+|[/.]+$/g, "")
+    .replace(/\.lock$/, "");
+}
+
+/** Session modes offered by the composer (subset of `BlockKind`; merges are started elsewhere). */
+export type SessionMode = "chat" | "plan" | "task";
+
+const MODES: (PickerOption<SessionMode> & { hint: string })[] = [
+  { value: "chat", label: "Chat", hint: "Talk back and forth; the agent edits as you go" },
+  { value: "plan", label: "Plan", hint: "The agent researches and proposes a plan before changing anything" },
+  { value: "task", label: "Task", hint: "Describe a piece of work and let the agent finish it alone" },
+];
+
+const ACCESS: PickerOption<PermissionMode | "">[] = [
+  { value: "", label: "Default access", hint: "Full access in sandboxes, auto on your own computers" },
+  { value: "ask", label: "Ask first", hint: "Asks before edits and commands" },
+  { value: "auto", label: "Auto", hint: "Edits freely, asks before risky commands" },
+  { value: "bypass", label: "Full access", hint: "Never asks" },
+];
+
+/** Build the create request for a session on `branch` (forking from `forkFrom` when new). */
+export function chatRequest(o: {
+  prompt: string;
+  branch: string;
+  forkFrom?: string | null;
+  harness: HarnessKind;
+  machine?: string | null;
+  /** Session kind; defaults to `"chat"`. */
+  kind?: SessionMode;
+  permission?: PermissionMode | null;
+}): CreateBlockRequest {
+  const kind = o.kind ?? "chat";
+  return {
+    title: chatTitle(o.prompt) || `${MODES.find((m) => m.value === kind)!.label} on ${o.branch}`,
+    kind,
+    branch: o.branch,
+    parent_branch: o.forkFrom ?? null,
+    harness: o.harness,
+    permission_mode: o.permission ?? null,
+    target_node_id: o.machine || null,
+    plan_mode: kind === "plan",
+    prompt: o.prompt.trim() || null,
+    depends_on: [],
+  };
+}
+
+// Agent, access and node stay as last chosen: most people use the same ones all day.
+type Remembered = { harness: HarnessKind; permission: PermissionMode | ""; node: string };
+const REMEMBER_KEY = "turnout.composer.v1";
+
+function remembered(): Remembered {
+  const fallback: Remembered = { harness: "claude_code", permission: "", node: "" };
+  try {
+    const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
+    if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
+    if (!ACCESS.some((a) => a.value === v.permission)) v.permission = "";
+    return v;
+  } catch {
+    return fallback;
+  }
+}
+
+const isUp = (n: Node) => n.status === "online";
+
+export function ChatComposer({
+  project,
+  branch: initialBranch,
+  branches,
+  nodes,
+  variant,
+  color,
+  focusKey,
+  onForkChange,
+  onClose,
+  className,
+}: {
+  project: Project;
+  /** Branch selected at first; on the timeline, the one the bar is anchored to. */
+  branch: string;
+  /** Every existing branch. */
+  branches: string[];
+  nodes: Node[];
+  variant: "inline" | "page";
+  /** Colour (CSS) of the anchor rail. */
+  color?: string;
+  /** Bump to re-focus the prompt. */
+  focusKey?: number;
+  /** New branch forking off the anchor, so the graph can preview it (null = none). */
+  onForkChange?: (name: string | null) => void;
+  onClose?: () => void;
+  className?: string;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [branch, setBranch] = useState(initialBranch);
+  const [base, setBase] = useState(initialBranch);
+  const [{ harness, permission, node }, setSettings] = useState(remembered);
+  const [mode, setMode] = useState<SessionMode>("chat");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const page = variant === "page";
+
+  const known = useMemo(() => {
+    const rest = branches.filter((b) => b !== project.default_branch).sort((a, b) => a.localeCompare(b));
+    return [project.default_branch, ...rest];
+  }, [branches, project.default_branch]);
+  const isNew = !known.includes(branch);
+
+  const runners = nodes.filter((n) => n.capabilities.runner);
+  const nodeId = runners.some((n) => n.id === node) ? node : "";
+  const has = (h: HarnessKind) => runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
+  const remember = (patch: Partial<Remembered>) =>
+    setSettings((s) => {
+      const next = { ...s, ...patch };
+      try {
+        localStorage.setItem(REMEMBER_KEY, JSON.stringify(next));
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+
+  useEffect(() => {
+    setBranch(initialBranch);
+    setBase(initialBranch);
+  }, [initialBranch]);
+  useEffect(() => {
+    ref.current?.focus();
+    ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [initialBranch, focusKey]);
+
+  // Grow with the text, then scroll.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !page) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(360, el.scrollHeight)}px`;
+  }, [prompt, page]);
+
+  const forkCb = useRef(onForkChange);
+  useEffect(() => {
+    forkCb.current = onForkChange;
+  });
+  const preview = isNew && base === initialBranch ? branch : null;
+  useEffect(() => forkCb.current?.(preview), [preview]);
+  useEffect(() => () => forkCb.current?.(null), []);
+
+  async function submit() {
+    if (!prompt.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const b = await createBlock(
+        project.id,
+        chatRequest({ prompt, branch, forkFrom: isNew ? base : null, harness, machine: nodeId, kind: mode, permission: permission || null }),
+      );
+      onClose?.();
+      navigate({ name: "block", blockId: b.id, tab: "session" });
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && onClose) {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submit();
+    }
+  };
+
+  const branchOptions = (isNew ? [branch, ...known] : known).map((b) => ({
+    value: b,
+    label: b,
+    hint: b === branch && isNew ? "New branch" : undefined,
+  }));
+
+  return (
+    <form
+      data-composer
+      aria-label={`New chat on ${branch}`}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+      className={cx(
+        "flex animate-pop-in flex-col rounded-xl bg-raised shadow-card ring-1 ring-inset ring-line-strong transition-shadow focus-within:ring-white/20",
+        !page && "h-full",
+        className,
+      )}
+      style={color ? { boxShadow: `inset 2px 0 0 0 ${color}, var(--shadow-card)` } : undefined}
+    >
+      <textarea
+        ref={ref}
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={onKey}
+        rows={page ? 3 : undefined}
+        aria-label="Prompt"
+        placeholder={
+          mode === "plan" ? "What should the agent plan?" : mode === "task" ? "What should the agent get done?" : "Ask for a change, a fix or an explanation…"
+        }
+        className={cx(
+          "min-h-0 w-full resize-none bg-transparent leading-relaxed text-fg placeholder:text-faint focus:outline-none",
+          page ? "px-4 pt-3.5 pb-1 text-base" : "flex-1 px-3 pt-2.5 text-sm",
+        )}
+      />
+      {error ? (
+        <p role="alert" className="px-3.5 pb-1 text-xs text-err">
+          {error}
+        </p>
+      ) : null}
+      <div className={cx("flex shrink-0 items-end gap-1", page ? "px-2 pb-2" : "px-1.5 pb-1.5")}>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+          <Picker label="Mode" value={mode} options={MODES} onChange={setMode} />
+          <Picker
+            label="Branch"
+            mono
+            icon={<IconBranch size={13} style={color ? { color } : undefined} />}
+            value={branch}
+            options={branchOptions}
+            onChange={setBranch}
+            placeholder="Find or name a new branch"
+            create={{
+              normalize: normalizeBranchName,
+              label: (name) => (
+                <>
+                  New branch <span className="font-mono text-xs">{name}</span>
+                </>
+              ),
+              onCreate: (name) => {
+                // Branching from what was selected is nearly always what is meant.
+                if (!isNew) setBase(branch);
+                setBranch(name);
+              },
+            }}
+          />
+          {isNew ? (
+            <span className="inline-flex min-w-0 items-center">
+              <IconArrowRight size={11} className="shrink-0 rotate-180 text-ghost" />
+              <Picker
+                label="Starts from"
+                mono
+                value={base}
+                display={`from ${base}`}
+                options={known.map((b) => ({ value: b, label: b }))}
+                searchable
+                onChange={setBase}
+              />
+            </span>
+          ) : null}
+          <Picker
+            label="Agent"
+            icon={<IconSparkle size={13} />}
+            value={harness}
+            options={HARNESSES.map((h) => ({
+              value: h.kind,
+              label: h.label,
+              hint: has(h.kind) ? undefined : nodeId ? "Not installed on the chosen node" : "Not installed on any online node",
+            }))}
+            onChange={(v) => remember({ harness: v })}
+          />
+          <Picker
+            label="Access"
+            icon={<IconLock size={12} />}
+            value={permission}
+            options={ACCESS}
+            onChange={(v) => remember({ permission: v })}
+          />
+          <Picker
+            label="Node"
+            icon={<IconServer size={13} />}
+            value={nodeId}
+            options={[
+              { value: "", label: "Any node", hint: "Stays where the branch already is, otherwise picks a free one" },
+              ...runners.map((n) => ({
+                value: n.id as string,
+                label: n.name,
+                hint: isUp(n) ? (n.isolation_tier === "sandboxed" ? "Sandbox" : "Your computer, no isolation") : n.status,
+                disabled: !isUp(n),
+              })),
+            ]}
+            onChange={(v) => remember({ node: v })}
+          />
+        </div>
+        {!page ? (
+          <IconButton label="Close" size="sm" tooltip={false} onClick={onClose}>
+            <IconX size={13} />
+          </IconButton>
+        ) : null}
+        <Button
+          type="submit"
+          size="sm"
+          variant={prompt.trim() ? "accent" : "secondary"}
+          busy={busy}
+          disabled={!prompt.trim()}
+          aria-label="Start chat"
+          title={has(harness) ? "Start (Enter)" : `Start. ${harnessLabel(harness)} must be installed on a node first`}
+          className="size-7 px-0"
+        >
+          {busy ? null : <IconArrowUp size={14} />}
+        </Button>
+      </div>
+    </form>
+  );
+}

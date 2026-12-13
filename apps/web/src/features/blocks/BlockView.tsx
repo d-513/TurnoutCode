@@ -2,24 +2,25 @@
 // switcher, in-flow approval + plan gates, and the docked composer.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Block, BlockAction, BlockDetail, HarnessKind, Node } from "../../bindings";
+import type { Block, BlockAction, BlockDetail, HarnessKind, Node, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { blockAction, forceUnlock, loadBlock, loadEvents, loadNodes, loadProjects, notify, updateBlockHarness, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { HARNESSES, KIND_LABEL, NODE_TONE, shortId } from "../../lib/format";
 import { buildTimeline, pendingApprovals } from "../../lib/timeline";
 import { href, type BlockTab } from "../../lib/router";
-import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Segmented, Skeleton, Spinner, Tooltip, type MenuItem } from "../../components/ui";
-import { LeaseBadge, PrBadge, StatusBadge } from "../../components/status";
+import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Segmented, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { PageHeader } from "../../components/Layout";
+import { PrBadge, StatusBadge } from "../../components/status";
 import {
   IconAlert,
-  IconBack,
   IconBranch,
   IconCamera,
   IconChat,
   IconCheck,
   IconGlobe,
   IconGraph,
+  IconMerge,
   IconPlay,
   IconRebase,
   IconRefresh,
@@ -33,6 +34,8 @@ import {
 import { EventStream } from "./EventStream";
 import { Composer, HandoffModal } from "./Composer";
 import { PreviewPane } from "./PreviewPane";
+import { MergeDialog } from "../graph/MergeDialog";
+import { branchNames } from "../graph/NewChatView";
 
 // xterm.js is heavy; load it only when the Terminal tab opens.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
@@ -73,74 +76,48 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
-      <header className="shrink-0 border-b border-line bg-surface/60">
-        {/* Context bar */}
-        <div className="flex min-h-12 flex-wrap items-center gap-x-2 gap-y-1.5 px-2 py-2 md:px-4">
-          <Tooltip content="Back to branches" side="bottom">
-            <a
-              href={href({ name: "project", projectId: b.project_id })}
-              aria-label="Back to branches"
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-white/[0.05] hover:text-fg"
-            >
-              <IconBack size={15} />
-            </a>
-          </Tooltip>
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span
-              className="inline-flex h-6 max-w-[40%] shrink-0 items-center gap-1.5 rounded-md bg-white/[0.04] px-2 font-mono text-2xs text-muted ring-1 ring-inset ring-line"
-              title={`${project?.name ?? "Project"} / ${b.branch}`}
-            >
-              <IconBranch size={12} className="shrink-0 text-faint" />
-              <span className="truncate">{b.branch}</span>
+      <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} hasSession={events.length > 0} />} />
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5 md:px-4">
+        <Segmented<View>
+          label="Session views"
+          value={view}
+          onChange={(v) => {
+            location.hash = href({ name: "block", blockId, tab: TAB_OF[v] });
+          }}
+          options={[
+            {
+              value: "chat",
+              label: "Chat",
+              icon: (
+                <span className="relative inline-flex">
+                  <IconChat size={13} />
+                  {pending.length && view !== "chat" ? <Dot tone="warn" className="absolute -top-0.5 -right-1 size-1.5" /> : null}
+                </span>
+              ),
+            },
+            { value: "terminal", label: "Terminal", icon: <IconTerminal size={13} /> },
+            { value: "preview", label: "Preview", icon: <IconGlobe size={13} /> },
+          ]}
+        />
+        <div className="scrollbar-none ml-auto flex min-w-0 items-center gap-3 overflow-x-auto">
+          {b.files_changed > 0 ? (
+            <span className="shrink-0 font-mono text-2xs text-faint tabular-nums" title={`${b.files_changed} files changed`}>
+              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok/80">+{b.lines_added}</span>{" "}
+              <span className="text-err/80">−{b.lines_deleted}</span>
             </span>
-            <h1 className="min-w-0 truncate text-sm font-medium text-fg" title={b.title}>
-              {b.title}
-            </h1>
-            <span className="hidden shrink-0 text-2xs text-faint sm:inline">{KIND_LABEL[b.kind]}</span>
-            <StatusBadge status={b.status} />
-            <NodePill node={node} fallbackId={b.target_node_id ?? null} />
-          </div>
-          <SessionActions detail={detail} hasSession={events.length > 0} />
-        </div>
-
-        {/* View switcher + meta */}
-        <div className="flex h-10 items-center gap-2 px-2 md:px-4">
-          <Segmented<View>
-            label="Session views"
-            value={view}
-            onChange={(v) => {
-              location.hash = href({ name: "block", blockId, tab: TAB_OF[v] });
-            }}
-            options={[
-              {
-                value: "chat",
-                label: "Chat",
-                icon: (
-                  <span className="relative inline-flex">
-                    <IconChat size={13} />
-                    {pending.length && view !== "chat" ? <Dot tone="warn" className="absolute -top-0.5 -right-1 size-1.5" /> : null}
-                  </span>
-                ),
-              },
-              { value: "terminal", label: "Terminal", icon: <IconTerminal size={13} /> },
-              { value: "preview", label: "Preview", icon: <IconGlobe size={13} /> },
-            ]}
-          />
-          <div className="scrollbar-none ml-auto flex min-w-0 items-center gap-1.5 overflow-x-auto">
-            {b.files_changed > 0 ? (
-              <span className="shrink-0 font-mono text-2xs text-faint tabular-nums" title={`${b.files_changed} files changed`}>
-                {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok/80">+{b.lines_added}</span>{" "}
-                <span className="text-rose-300/80">−{b.lines_deleted}</span>
-              </span>
-            ) : null}
-            {detail.workspace ? (
-              <span className="shrink-0 font-mono text-2xs text-faint" title={`Workspace ${detail.workspace.path} · slot ${detail.workspace.slot_id}`}>
-                :{10000 + detail.workspace.slot_id * 100}
-              </span>
-            ) : null}
-            {detail.lease ? <LeaseBadge lease={detail.lease} nodeName={nodes?.find((n) => n.id === detail.lease?.holder_node_id)?.name} /> : null}
-            {detail.pr ? <PrBadge pr={detail.pr} /> : null}
-          </div>
+          ) : null}
+          {detail.pr ? <PrBadge pr={detail.pr} /> : null}
+          <a
+            href={href({ name: "project", projectId: b.project_id })}
+            className="inline-flex min-w-0 shrink-0 items-center gap-1.5 font-mono text-2xs text-muted transition-colors hover:text-fg"
+            title="Show on the timeline"
+          >
+            <IconBranch size={12} className="shrink-0 text-faint" />
+            <span className="max-w-56 truncate">{b.branch}</span>
+          </a>
+          <NodePill node={node} fallbackId={b.target_node_id ?? null} />
+          {b.kind !== "chat" ? <span className="shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span> : null}
+          <StatusBadge status={b.status} />
         </div>
       </header>
 
@@ -266,7 +243,7 @@ function GateCard({ block, hasPendingRequest }: { block: Block; hasPendingReques
   const body = planReady
     ? "Approve to have the agent carry out the plan here, or split its checklist into separate branch steps you can schedule independently."
     : block.kind === "merge"
-      ? "Merge checks finished — review the result before it lands."
+      ? "The agent is done. Approving finishes the merge; if something is off, reply below instead."
       : "This session is paused until you give the go-ahead.";
 
   return (
@@ -297,7 +274,7 @@ function GateCard({ block, hasPendingRequest }: { block: Block; hasPendingReques
               busy={busy === "approve"}
               onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}
             >
-              Approve &amp; continue
+              {block.kind === "merge" ? "Approve & merge" : "Approve & continue"}
             </Button>
           )}
           {block.status === "needs_approval" ? (
@@ -327,8 +304,13 @@ function ApprovalBanner({ blockId }: { blockId: string }) {
 
 // --- actions ----------------------------------------------------------------------------
 
-function SessionActions({ detail, hasSession }: { detail: BlockDetail; hasSession: boolean }) {
+function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; project: Project | undefined; hasSession: boolean }) {
   const b = detail.block;
+  const graph = useApp((s) => s.graphs[b.project_id]);
+  const { isSettled, settle, unsettle } = useSettled();
+  const [merging, setMerging] = useState(false);
+  const lane = graph?.lanes.find((l) => l.branch === b.branch);
+  const base = lane?.parent_branch ?? b.parent_branch ?? project?.default_branch;
   const { busy, run } = useAction(b.id);
   const [handoffTo, setHandoffTo] = useState<HarnessKind | null>(null);
   const [confirmUnlock, setConfirmUnlock] = useState(false);
@@ -344,7 +326,13 @@ function SessionActions({ detail, hasSession }: { detail: BlockDetail; hasSessio
     else await updateBlockHarness(b.id, h).catch(() => {});
   };
 
+  const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "merged");
+
   const items: MenuItem[] = [
+    isSettled(b.id)
+      ? { label: "Reopen chat", icon: <IconRefresh size={14} />, onSelect: () => unsettle(b.id) }
+      : { label: "Settle chat", icon: <IconCheck size={14} />, onSelect: () => settle(b.id) },
+    "separator",
     ...(live
       ? [{ label: "Snapshot workspace", icon: <IconCamera size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]
       : []),
@@ -363,7 +351,9 @@ function SessionActions({ detail, hasSession }: { detail: BlockDetail; hasSessio
 
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      <SettleButton blockId={b.id} />
+      <span className="inline-flex max-sm:hidden">
+        <SettleButton blockId={b.id} />
+      </span>
       {leaseConflict ? (
         <Button size="sm" variant="ghost" icon={<IconUnlock size={13} />} onClick={() => setConfirmUnlock(true)} title="Another session holds this branch">
           Force unlock
@@ -379,9 +369,17 @@ function SessionActions({ detail, hasSession }: { detail: BlockDetail; hasSessio
           Cancel
         </Button>
       ) : null}
+      {canMerge ? (
+        <Button size="sm" icon={<IconMerge size={13} />} title={`Merge ${b.branch} into ${base}`} onClick={() => setMerging(true)}>
+          Merge
+        </Button>
+      ) : null}
       {busy === "snapshot" || busy === "rebase" ? <Spinner className="text-muted" /> : null}
       <Menu label="Session actions" items={items} />
 
+      {merging && project && base ? (
+        <MergeDialog project={project} head={b.branch} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
+      ) : null}
       {handoffTo ? <HandoffModal block={b} to={handoffTo} onClose={() => setHandoffTo(null)} /> : null}
       {confirmUnlock ? (
         <Modal
@@ -411,8 +409,8 @@ function SessionActions({ detail, hasSession }: { detail: BlockDetail; hasSessio
           }
         >
           <p className="text-[13px] leading-relaxed text-muted">
-            The current holder is fenced off and this session can take the branch. If that node is offline with unsynced commits, they'll
-            be quarantined so you can bring them back later with a merge session.
+            This chat can then take over the branch. If the other node comes back with work that was never synced, that work gets a branch of
+            its own for you to merge.
           </p>
         </Modal>
       ) : null}

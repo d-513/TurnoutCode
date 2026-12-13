@@ -242,10 +242,20 @@ pub async fn pick_folder(title: Option<String>) -> Result<Option<String>, String
         }
         Ok(trim_picked_path(&String::from_utf8_lossy(&out.stdout)))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut d = rfd::AsyncFileDialog::new();
+        if let Some(t) = title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            d = d.set_title(t);
+        }
+        Ok(d.pick_folder()
+            .await
+            .map(|f| f.path().display().to_string()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = title;
-        Err("native folder picker is only supported on macOS; enter the path manually".into())
+        Err("there is no folder picker on this system; enter the path manually".into())
     }
 }
 

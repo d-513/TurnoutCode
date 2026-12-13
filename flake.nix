@@ -1,0 +1,46 @@
+{
+  description = "Turnout Code dev shell: native libraries for the Tauri desktop app on Linux";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+
+  # Rust, Node, pnpm and sqlx still come from the host (`make doctor`).
+  outputs =
+    { nixpkgs, ... }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+    in
+    {
+      devShells = nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = with pkgs; [
+              dbus
+              glib
+              gtk3
+              libsoup_3
+              webkitgtk_4_1
+            ];
+
+            # The tray library is dlopen'ed, so it isn't covered by the binary's RUNPATH.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libayatana-appindicator ];
+
+            # TLS support for WebKit.
+            GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules";
+
+            # GTK file dialogs abort without their GSettings schemas.
+            shellHook = ''
+              export XDG_DATA_DIRS="${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            '';
+          };
+        }
+      );
+    };
+}

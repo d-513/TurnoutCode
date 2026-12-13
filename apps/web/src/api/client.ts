@@ -2,11 +2,14 @@
 // crates/protocol — never hand-edit). Route table: crates/protocol/src/api.rs.
 // OWNER: W5 (web). One method per route.
 import type {
+  AgentAccess,
+  AgentConfigItem,
   ApiError,
   Block,
   BlockAction,
   BlockDetail,
   BlockId,
+  BranchCompare,
   BranchGraph,
   BranchLease,
   CreateBlockRequest,
@@ -14,12 +17,16 @@ import type {
   CreateProjectRequest,
   ForceUnlockRequest,
   GithubPr,
+  HarnessKind,
   HarnessProfileMeta,
   HealthResponse,
   HubSettings,
+  ImportAgentConfigRequest,
   JoinTokenResponse,
   LoginRequest,
   LoginResponse,
+  MergeBranchesRequest,
+  MergeBranchesResponse,
   Node,
   NodeId,
   Page,
@@ -27,10 +34,14 @@ import type {
   Project,
   ProjectId,
   ProjectSyncResponse,
+  ProviderDiagnostic,
   ProvisionRequest,
+  PushBranchResponse,
   SessionEvent,
+  UpdateAgentAccessRequest,
   UpdateBlockRequest,
   UpdateHubSettingsRequest,
+  UpdateProjectRequest,
   UpsertHarnessProfileRequest,
 } from "../bindings";
 
@@ -113,9 +124,16 @@ export const api = {
   listProjects: () => request<Project[]>("GET", "/projects"),
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "/projects", req),
   getProject: (id: ProjectId) => request<Project>("GET", `/projects/${enc(id)}`),
+  updateProject: (id: ProjectId, req: UpdateProjectRequest) => request<Project>("PATCH", `/projects/${enc(id)}`, req),
   deleteProject: (id: ProjectId) => request<Project>("DELETE", `/projects/${enc(id)}`),
   syncProject: (id: ProjectId) => request<ProjectSyncResponse>("POST", `/projects/${enc(id)}/sync`),
   getGraph: (id: ProjectId) => request<BranchGraph>("GET", `/projects/${enc(id)}/graph`),
+  compareBranches: (id: ProjectId, head: string, base: string) =>
+    request<BranchCompare>("GET", `/projects/${enc(id)}/branches/compare${query({ head, base })}`),
+  mergeBranches: (id: ProjectId, req: MergeBranchesRequest) =>
+    request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/merge`, req),
+  pushBranch: (id: ProjectId, branch: string) =>
+    request<PushBranchResponse>("POST", `/projects/${enc(id)}/branches/push`, { branch }),
   listBlocks: (id: ProjectId, cursor?: string | null, limit?: number) =>
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>
@@ -138,6 +156,15 @@ export const api = {
   provisionNode: (id: NodeId, req: ProvisionRequest) => request<Node>("POST", `/nodes/${enc(id)}/provision`, req),
   destroyNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/destroy`),
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),
+
+  nodeProviders: (id: NodeId) => request<ProviderDiagnostic[]>("GET", `/nodes/${enc(id)}/providers`),
+  nodeAgentConfig: (id: NodeId) => request<AgentConfigItem[]>("GET", `/nodes/${enc(id)}/agent-config`),
+  importAgentConfig: (id: NodeId, req: ImportAgentConfigRequest) =>
+    request<AgentAccess>("POST", `/nodes/${enc(id)}/agent-config/import`, req),
+
+  listAgentAccess: () => request<AgentAccess[]>("GET", "/agent-access"),
+  updateAgentAccess: (harness: HarnessKind, req: UpdateAgentAccessRequest) =>
+    request<AgentAccess>("PATCH", `/agent-access/${enc(harness)}`, req),
 
   listHarnessProfiles: () => request<HarnessProfileMeta[]>("GET", "/harness-profiles"),
   upsertHarnessProfile: (req: UpsertHarnessProfileRequest) => request<HarnessProfileMeta>("POST", "/harness-profiles", req),

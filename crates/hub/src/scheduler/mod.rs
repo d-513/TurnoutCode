@@ -24,6 +24,7 @@
 
 mod daemon;
 pub mod engine;
+mod merge;
 pub mod ops;
 
 use crate::{
@@ -60,7 +61,14 @@ pub struct RegistryDispatch(pub NodeRegistry);
 #[async_trait::async_trait]
 impl Dispatch for RegistryDispatch {
     async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse> {
-        self.0.request(node_id, req).await
+        match req {
+            HubRequest::Provision { .. } => {
+                self.0
+                    .request_with_timeout(node_id, req, PROVISION_TIMEOUT)
+                    .await
+            }
+            req => self.0.request(node_id, req).await,
+        }
     }
 }
 
@@ -78,7 +86,12 @@ pub struct Scheduler {
     /// live `Prompt`), so resumes don't replay prompts. Lost on restart, where the
     /// "since last agent message" rule applies alone.
     delivered: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
+    /// One merge at a time ([`merge`]). Held across daemon RPCs, unlike `lock`.
+    merge_lock: Arc<Mutex<()>>,
 }
+
+/// Creating a guest pulls an image and installs tools into it.
+const PROVISION_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// Retry delay after a failed `StartBlock` dispatch.
 const DISPATCH_BACKOFF_MS: i64 = 5_000;
@@ -101,6 +114,7 @@ impl Scheduler {
             transfers: Default::default(),
             backoff: Default::default(),
             delivered: Default::default(),
+            merge_lock: Default::default(),
         }
     }
 
@@ -129,6 +143,24 @@ impl Scheduler {
             level,
             message: message.into(),
         });
+    }
+
+    /// Ask a node something on behalf of the user; failures become API errors.
+    pub async fn ask_node(
+        &self,
+        node_id: NodeId,
+        req: HubRequest,
+    ) -> Result<DaemonResponse, ApiErr> {
+        crate::db::nodes::get(&self.state.db, node_id)
+            .await?
+            .ok_or_else(|| ApiErr::NotFound(format!("node {node_id}")))?;
+        self.dispatch
+            .request(node_id, req)
+            .await
+            .map_err(|e| match e.code.as_str() {
+                rpc_error_codes::NODE_OFFLINE => ApiErr::NodeOffline("this node is offline".into()),
+                _ => ApiErr::Conflict(e.message),
+            })
     }
 
     /// Fire a request at a daemon, logging (not propagating) failures.

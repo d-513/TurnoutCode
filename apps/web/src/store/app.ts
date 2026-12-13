@@ -4,6 +4,7 @@ import type {
   BlockId,
   CreateBlockRequest,
   CreateProjectRequest,
+  MergeBranchesRequest,
   NoticeLevel,
   PrAction,
   ProjectId,
@@ -101,6 +102,35 @@ export async function createProject(req: CreateProjectRequest) {
   const p = await api.createProject(req);
   set((s) => ({ ...s, projects: [...(s.projects ?? []).filter((x) => x.id !== p.id), p] }));
   return p;
+}
+
+export async function renameProject(id: ProjectId, name: string) {
+  const p = await api.updateProject(id, { name });
+  set((s) => ({ ...s, projects: (s.projects ?? []).map((x) => (x.id === id ? p : x)) }));
+  return p;
+}
+
+export async function deleteProject(id: ProjectId) {
+  await api.deleteProject(id);
+  set((s) => {
+    const { [id]: _graph, ...graphs } = s.graphs;
+    return { ...s, graphs, projects: (s.projects ?? []).filter((x) => x.id !== id) };
+  });
+}
+
+/** Merge `req.head` into `req.base` on the Hub; the graph is refreshed when something changed. */
+export async function mergeBranches(projectId: ProjectId, req: MergeBranchesRequest) {
+  const res = await api.mergeBranches(projectId, req);
+  if (res.chat) handleServerEvent({ type: "block_upserted", block: res.chat });
+  if (res.outcome !== "conflicts") await loadGraph(projectId).catch(() => {});
+  return res;
+}
+
+export async function pushBranch(projectId: ProjectId, branch: string) {
+  const res = await guarded(api.pushBranch(projectId, branch), `Push ${branch}`);
+  notify("info", `Pushed ${branch} to origin`);
+  await loadGraph(projectId).catch(() => {});
+  return res;
 }
 
 export async function loadGraph(projectId: ProjectId) {

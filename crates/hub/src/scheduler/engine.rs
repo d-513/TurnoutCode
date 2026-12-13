@@ -283,7 +283,10 @@ impl Scheduler {
         let restore_snapshot = db::leases::latest_snapshot(db, block.project_id, &block.branch)
             .await?
             .filter(|(meta, _)| meta.created_by_node != Some(node))
-            .map(|(_, m)| m);
+            .map(|(_, m)| m)
+            // Nothing uncommitted: the branch itself has it all, and may have moved past
+            // `base_commit` since (merged on the Hub).
+            .filter(|m| !m.files.is_empty() || !m.deleted.is_empty() || !m.env_files.is_empty());
 
         // Pending input: user prompts / handoff context since the last agent message.
         let events = db::events::recent(db, block.id, 100).await?;
@@ -446,6 +449,11 @@ impl Scheduler {
                 }
                 BlockStatus::Merged => {
                     return Err(ApiErr::Conflict("block is already merged".into()));
+                }
+                // A finished turn waiting for review (no hold): the user wrote back.
+                BlockStatus::NeedsApproval if db::leases::get_hold(db, bid).await?.is_none() => {
+                    db::blocks::set_status(db, bid, BlockStatus::QueuedForLease, now_ms()).await?;
+                    self.emit_block(bid).await;
                 }
                 // Already scheduled / running.
                 _ => {}

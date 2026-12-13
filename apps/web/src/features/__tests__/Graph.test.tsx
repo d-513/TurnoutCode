@@ -6,8 +6,8 @@ import { ProjectView } from "../graph/ProjectView";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import { isSettled, settleChat } from "../../store/settled";
-import { requestNewChat } from "../../components/Layout";
-import { block, callBody, graph, lane, mockFetch, node, pr, project } from "../../test/fixtures";
+import { NewChatView } from "../graph/NewChatView";
+import { block, callBody, graph, lane, mockFetch, pick, node, pr, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -44,8 +44,8 @@ describe("BranchGraph", () => {
     expect(screen.getByText("laptop")).toBeTruthy();
     expect(screen.getByText("3 behind")).toBeTruthy();
     expect(screen.getByRole("img", { name: "CI pending" })).toBeTruthy();
-    expect(screen.getByText("Quarantine")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Merge back/ })).toBeTruthy();
+    expect(screen.getByText("Recovered")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Merge feat/a-offline-laptop into feat/a" })).toBeTruthy();
   });
 
   it("settles a chat into a quiet dot on the timeline and unsettles it", async () => {
@@ -73,8 +73,9 @@ describe("BranchGraph", () => {
     appStore.set((s) => ({ ...s, graphs: { p1: g } }));
     const fetch = mockFetch({ "POST /projects/p1/leases/force-unlock": () => ({ ...lease, lease_epoch: 3, holder_node_id: null }) });
     render(<BranchGraph project={project()} graph={g} nodes={[]} collapseDots={false} />);
-    await userEvent.click(screen.getByTitle(/^Force unlock lease/));
-    expect(screen.getByRole("dialog").textContent).toContain("epoch to 3");
+    await userEvent.click(screen.getByRole("button", { name: "Actions for feat/a" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Force unlock…" }));
+    expect(screen.getByRole("dialog").textContent).toContain("feat/a-offline-<node>");
     await userEvent.click(screen.getByRole("button", { name: "Force unlock" }));
     expect(callBody(fetch, "POST /projects/p1/leases/force-unlock")).toEqual({ branch: "feat/a", grant_to: null });
     await waitFor(() => expect(appStore.get().graphs.p1.lanes[1].lease?.lease_epoch).toBe(3));
@@ -92,16 +93,24 @@ describe("BranchGraph", () => {
     return fetch;
   }
 
-  it("ProjectView starts an inline chat on a new branch forked from the default branch", async () => {
-    const fetch = mountProject();
-    expect(await screen.findByText("3 branches · 4 chats")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: /^New chat(?! on)/ }));
-    expect(screen.getByRole("form", { name: "New chat on main" })).toBeTruthy();
+  it("the New chat page starts a chat on a new branch typed into the message bar", async () => {
+    localStorage.clear();
+    const { g } = sample();
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /nodes": () => [node()],
+      "GET /projects/p1/graph": () => g,
+      "POST /projects/p1/blocks": (b) => block({ ...(b as object), id: "new-1" }),
+    });
+    render(<NewChatView projectId="p1" />);
+    expect(await screen.findByRole("form", { name: "New chat on main" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Prompt"), "Add rate limiting");
-    await userEvent.click(screen.getByRole("button", { name: "New branch" }));
-    await userEvent.type(screen.getByLabelText("New branch name"), "feat/rl");
+    await userEvent.click(screen.getByRole("button", { name: "Branch: main" }));
+    await userEvent.keyboard("feat/rl");
+    await userEvent.click(screen.getByRole("option", { name: /feat\/rl/ }));
     expect(screen.getByRole("form", { name: "New chat on feat/rl" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(screen.getByRole("button", { name: "Starts from: main" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Start chat" }));
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
     expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({
       title: "Add rate limiting",
@@ -127,23 +136,13 @@ describe("BranchGraph", () => {
   it.each([
     ["Plan", { kind: "plan", plan_mode: true }],
     ["Task", { kind: "task", plan_mode: false }],
-  ])("the %s mode pill starts a session of that kind", async (mode, expected) => {
+  ])("the %s mode starts a session of that kind", async (mode, expected) => {
     const fetch = mountProject();
     await screen.findByText("3 branches · 4 chats");
     await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Session mode" })).getByRole("radio", { name: mode }));
-    expect(screen.getByRole("radio", { name: mode }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("mode-hint")).toBeTruthy();
+    await pick("Mode", new RegExp(`^${mode}`));
     await userEvent.type(screen.getByLabelText("Prompt"), "Add audit log{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
     expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ ...expected, branch: "feat/a", prompt: "Add audit log" });
-  });
-
-  it("opens the composer on mount when the sidebar requested a new chat from another page", async () => {
-    location.hash = "#/blocks/x"; // e.g. viewing a chat
-    requestNewChat("p1"); // queues the request + navigates to the timeline
-    await new Promise((r) => setTimeout(r, 0)); // its event fires before the timeline is listening
-    mountProject();
-    expect(await screen.findByRole("form", { name: "New chat on main" })).toBeTruthy();
   });
 });

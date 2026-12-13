@@ -18,6 +18,7 @@
 //! carried inside [`Json<T>`], which encodes them as a JSON string.
 
 use crate::{
+    api::{AgentConfigItem, ProviderDiagnostic},
     cas::{BlobHash, CasManifest},
     config::RepoConfig,
     ids::{BlockId, HarnessProfileId, NodeId, ProjectId},
@@ -379,14 +380,53 @@ pub enum HubRequest {
         provider_instance: String,
         op: ProviderOp,
     },
+    /// Commit everything in the branch's (idle) worktree and push it to the Hub. No-op for a
+    /// clean worktree. Sent before merging.
+    CommitBranch {
+        project_id: ProjectId,
+        branch: String,
+        message: String,
+    },
+    /// Which compute providers work on this node, and why the others don't.
+    ProviderDiagnostics,
+    /// Known agent config files in this node's home directory (no contents).
+    ScanAgentConfig,
+    /// Contents of some of them, for storing in the Hub's encrypted profiles.
+    ReadAgentConfig {
+        harness: HarnessKind,
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonResponse {
     Ack,
-    Snapshotted { seq: i64 },
-    Provisioned { provider_instance: String },
-    ProviderStatus { status: NodeStatus },
+    Snapshotted {
+        seq: i64,
+    },
+    Provisioned {
+        provider_instance: String,
+    },
+    ProviderStatus {
+        status: NodeStatus,
+    },
+    /// `commit`: branch tip after the commit (`""` on an unborn branch).
+    Committed {
+        commit: String,
+    },
+    ProviderDiagnostics(Vec<ProviderDiagnostic>),
+    AgentConfig(Vec<AgentConfigItem>),
+    AgentConfigFiles(SecretFiles),
+}
+
+/// `(path, contents)` of config files that may hold credentials; `Debug` hides them.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretFiles(pub Vec<(String, String)>);
+
+impl std::fmt::Debug for SecretFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretFiles({} files, redacted)", self.0.len())
+    }
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@
 //! or the snippets storage is shared).
 
 use super::incus::{bootstrap, urlencode};
-use super::{ComputeProvider, ProvisionSpec};
+use super::{ComputeProvider, ProvisionSpec, Unavailable};
 use anyhow::{Context, anyhow, bail};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -218,15 +218,17 @@ impl ProxmoxProvider {
 
     /// REST if `TURNOUT_PROXMOX_URL` + token are set and `/version` answers; otherwise
     /// `pvesh` when running on a PVE host (`/etc/pve` + `pvesh` on `$PATH`).
-    pub async fn detect() -> Option<Self> {
+    pub async fn detect() -> Result<Self, Unavailable> {
         let host = hostname().await;
         let cfg = ProxmoxConfig::from_lookup(|k| std::env::var(k).ok(), &host);
         if cfg.api_url.is_some() {
             let api = match RestApi::new(&cfg) {
                 Ok(a) => a,
                 Err(e) => {
-                    tracing::warn!(error = %e, "proxmox configured but unusable");
-                    return None;
+                    return Err(Unavailable::broken(
+                        format!("Proxmox is configured but not usable: {e:#}"),
+                        "Check the TURNOUT_PROXMOX_* settings.",
+                    ));
                 }
             };
             return match tokio::time::timeout(
@@ -235,22 +237,26 @@ impl ProxmoxProvider {
             )
             .await
             {
-                Ok(Ok(_)) => Some(Self::new(cfg, Arc::new(api))),
-                Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "proxmox API probe failed");
-                    None
-                }
-                Err(_) => {
-                    tracing::warn!("proxmox API probe timed out");
-                    None
-                }
+                Ok(Ok(_)) => Ok(Self::new(cfg, Arc::new(api))),
+                Ok(Err(e)) => Err(Unavailable::broken(
+                    format!("The Proxmox API refused the request: {e:#}"),
+                    "Check TURNOUT_PROXMOX_URL and the API token.",
+                )),
+                Err(_) => Err(Unavailable::broken(
+                    "The Proxmox API did not answer within 5s",
+                    "Check TURNOUT_PROXMOX_URL.",
+                )),
             };
         }
         if std::path::Path::new("/etc/pve").is_dir() && super::firecracker::which("pvesh").is_some()
         {
-            return Some(Self::new(cfg, Arc::new(PveshApi)));
+            return Ok(Self::new(cfg, Arc::new(PveshApi)));
         }
-        None
+        Err(Unavailable::absent(
+            "No Proxmox server is configured for this node",
+            "Set TURNOUT_PROXMOX_URL, _TOKEN_ID and _TOKEN_SECRET, or run the node on the \
+             Proxmox host itself.",
+        ))
     }
 
     fn vm_path(&self, vmid: &str) -> anyhow::Result<String> {

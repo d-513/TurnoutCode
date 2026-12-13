@@ -36,7 +36,7 @@ describe("project-locked sidebar", () => {
     expect(side.getByRole("button", { name: "Switch project (current: api)" })).toBeTruthy();
     const nav = side.getByRole("navigation", { name: "Project" });
     expect(within(nav).getByRole("link", { name: /Timeline/ })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: /New chat/ })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: /New chat/ })).toBeTruthy();
     expect(side.queryByRole("navigation", { name: "Main" })).toBeNull();
     expect(side.queryByRole("link", { name: /^Projects$/ })).toBeNull();
     const chats = within(side.getByRole("region", { name: "Chats" }));
