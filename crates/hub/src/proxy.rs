@@ -12,7 +12,8 @@
 //!   HTTP/1.1 over a `StreamHeader::Tcp` stream to the workspace's `PORT`
 //!   (`ports::port_offset(slot_id)`); every other request is served from
 //!   `config.web_dist` (SPA, `index.html` fallback). W2: don't add another fallback.
-//!   Preview WebSocket upgrades (HMR) are not tunnelled in V1.
+//!   WebSocket upgrades (live reload) are spliced through. `*.localhost` always works as a
+//!   preview domain: browsers resolve it to this computer, so local use needs no DNS.
 //!
 //! A block is routed to its branch lease holder, else its `target_node_id`, else any node
 //! with a workspace for its `(project, branch)` — whichever is online first.
@@ -299,10 +300,14 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         .map(str::to_owned)
         .or_else(|| req.uri().host().map(str::to_owned));
     let preview_domain = crate::settings::preview_domain(&state).await;
-    if let Some((branch, project)) = host
-        .as_deref()
-        .and_then(|h| parse_preview_host(h, &preview_domain))
-    {
+    if let Some((branch, project)) = host.as_deref().and_then(|h| {
+        parse_preview_host(h, &preview_domain).or_else(|| parse_preview_host(h, "localhost"))
+    }) {
+        let page = req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"));
         return match proxy_preview(
             &state,
             &branch,
@@ -313,10 +318,64 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         .await
         {
             Ok(r) => r,
+            Err(e) if page => no_preview_page(&e),
             Err(e) => e.into_response(),
         };
     }
     serve_static(&state, req.uri().path()).await
+}
+
+/// What a person sees in the preview while nothing is being served. Keeps looking.
+fn no_preview_page(e: &ApiErr) -> Response {
+    let (status, title, detail) = match e {
+        ApiErr::PortClosed { branch, port } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Nothing is running yet".to_owned(),
+            format!(
+                "This page shows whatever listens on port {port} in {branch}. Ask the agent to \
+                 start the dev server on $PORT, or do it in the terminal."
+            ),
+        ),
+        ApiErr::NodeOffline(m) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The node is offline".to_owned(),
+            m.clone(),
+        ),
+        ApiErr::NotFound(m) => (
+            StatusCode::NOT_FOUND,
+            "No preview here".to_owned(),
+            format!("Found {m}."),
+        ),
+        e => (
+            StatusCode::BAD_GATEWAY,
+            "The preview failed".to_owned(),
+            e.to_string(),
+        ),
+    };
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+         <meta http-equiv=refresh content=3><title>{title}</title>\
+         <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;\
+         color:#a1a1aa;font:13px/20px Inter,ui-sans-serif,system-ui,sans-serif}}\
+         main{{max-width:340px;padding:24px}}h1{{margin:0 0 6px;color:#f4f4f5;font-size:15px;\
+         font-weight:600}}p{{margin:0;text-wrap:pretty}}</style>\
+         <main><h1>{title}</h1><p>{}</p></main>",
+        esc(&detail)
+    );
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 struct PreviewTarget {
@@ -399,7 +458,20 @@ async fn proxy_preview(
     req: Request,
 ) -> ApiResult<Response> {
     let target = resolve_preview(state, branch_label, project_label).await?;
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    let websocket = parts
+        .headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    let on_upgrade = parts
+        .extensions
+        .remove::<hyper::upgrade::OnUpgrade>()
+        .filter(|_| websocket);
+    let closed = ApiErr::PortClosed {
+        branch: target.branch.clone(),
+        port: target.port,
+    };
     let body = axum::body::to_bytes(body, MAX_PREVIEW_BODY)
         .await
         .map_err(|e| ApiErr::BadRequest(format!("request body: {e}")))?;
@@ -421,6 +493,7 @@ async fn proxy_preview(
         target.port,
         orig_host,
         body.len(),
+        on_upgrade.is_some(),
     );
     let io = async {
         AsyncWriteExt::write_all(&mut send, head.as_bytes()).await?;
@@ -432,9 +505,19 @@ async fn proxy_preview(
 
     let mut reader: Box<dyn AsyncBufRead + Send + Unpin> = Box::new(BufReader::new(recv));
     let (status, headers) = loop {
-        let (status, headers) = read_response_head(&mut reader)
-            .await
-            .map_err(|e| ApiErr::Internal(anyhow::anyhow!("bad upstream response: {e}")))?;
+        let (status, headers) = match read_response_head(&mut reader).await {
+            Ok(head) => head,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(ApiErr::Internal(anyhow::anyhow!(
+                    "bad upstream response: {e}"
+                )));
+            }
+            // The node couldn't connect (or the server died): the tunnel just ends.
+            Err(_) => return Err(closed),
+        };
+        if let (StatusCode::SWITCHING_PROTOCOLS, Some(on_upgrade)) = (status, on_upgrade.clone()) {
+            return Ok(switch_protocols(headers, on_upgrade, reader, send));
+        }
         // Skip interim 1xx (100 Continue etc.).
         if !(100..200).contains(&status.as_u16()) {
             break (status, headers);
@@ -491,6 +574,31 @@ async fn proxy_preview(
         .map_err(|e| ApiErr::Internal(e.into()))
 }
 
+/// Answer 101 and splice the browser's connection onto the tunnel.
+fn switch_protocols(
+    headers: HeaderMap,
+    on_upgrade: hyper::upgrade::OnUpgrade,
+    mut from_node: Box<dyn AsyncBufRead + Send + Unpin>,
+    mut to_node: iroh::endpoint::SendStream,
+) -> Response {
+    tokio::spawn(async move {
+        let Ok(client) = on_upgrade.await else {
+            return;
+        };
+        let (mut rx, mut tx) = tokio::io::split(hyper_util::rt::TokioIo::new(client));
+        // Either side ending closes both.
+        tokio::select! {
+            _ = tokio::io::copy(&mut rx, &mut to_node) => {}
+            _ = tokio::io::copy(&mut from_node, &mut tx) => {}
+        }
+        let _ = to_node.finish();
+        let _ = tx.shutdown().await;
+    });
+    let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
+    *res.headers_mut() = headers;
+    res
+}
+
 fn build_request_head(
     method: &Method,
     uri: &axum::http::Uri,
@@ -498,6 +606,7 @@ fn build_request_head(
     port: u16,
     orig_host: &str,
     body_len: usize,
+    websocket: bool,
 ) -> String {
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
@@ -510,8 +619,13 @@ fn build_request_head(
         }
     }
     head.push_str(&format!(
-        "X-Forwarded-Host: {orig_host}\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n"
+        "X-Forwarded-Host: {orig_host}\r\nX-Forwarded-Proto: http\r\n"
     ));
+    head.push_str(if websocket {
+        "Connection: Upgrade\r\nUpgrade: websocket\r\n"
+    } else {
+        "Connection: close\r\n"
+    });
     if body_len > 0 || matches!(*method, Method::POST | Method::PUT | Method::PATCH) {
         head.push_str(&format!("Content-Length: {body_len}\r\n"));
     }
@@ -532,7 +646,7 @@ async fn read_line_limited<R: AsyncBufRead + Unpin>(
         return Err(std::io::ErrorKind::UnexpectedEof.into());
     }
     if n > *budget {
-        return Err(std::io::Error::other("response head too large"));
+        return Err(invalid("response head too large"));
     }
     *budget -= n;
     Ok(String::from_utf8_lossy(&line)
@@ -547,20 +661,16 @@ async fn read_response_head<R: AsyncBufRead + Unpin>(
     let status_line = read_line_limited(r, &mut budget).await?;
     let mut parts = status_line.splitn(3, ' ');
     let (Some(ver), Some(code)) = (parts.next(), parts.next()) else {
-        return Err(std::io::Error::other(format!(
-            "bad status line {status_line:?}"
-        )));
+        return Err(invalid(format!("bad status line {status_line:?}")));
     };
     if !ver.starts_with("HTTP/1.") {
-        return Err(std::io::Error::other(format!(
-            "bad status line {status_line:?}"
-        )));
+        return Err(invalid(format!("bad status line {status_line:?}")));
     }
     let status = code
         .parse::<u16>()
         .ok()
         .and_then(|c| StatusCode::from_u16(c).ok())
-        .ok_or_else(|| std::io::Error::other("bad status code"))?;
+        .ok_or_else(|| invalid("bad status code"))?;
     let mut headers = HeaderMap::new();
     loop {
         let line = read_line_limited(r, &mut budget).await?;
@@ -577,6 +687,10 @@ async fn read_response_head<R: AsyncBufRead + Unpin>(
         }
     }
     Ok((status, headers))
+}
+
+fn invalid(m: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, m.into())
 }
 
 enum BodyMode {
@@ -786,6 +900,7 @@ mod tests {
             10100,
             "x.y.turnout.local",
             0,
+            false,
         );
         assert!(head.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: 127.0.0.1:10100\r\n"));
         assert!(head.contains("accept: text/html\r\n"));

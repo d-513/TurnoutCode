@@ -1,5 +1,7 @@
 //! Hub-opened `StreamHeader::Tcp` / `Vnc` streams -> `127.0.0.1:<port>`. OWNER: W4.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 /// Splice a stream pair to `127.0.0.1:port` until both directions are done.
@@ -8,7 +10,14 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
-    let sock = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    // Some dev servers (Vite) bind "localhost", which can mean IPv6 only.
+    let sock = tokio::net::TcpStream::connect(
+        &[
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ][..],
+    )
+    .await?;
     let (mut sr, mut sw) = sock.into_split();
     let up = async {
         let n = tokio::io::copy(&mut from_hub, &mut sw).await;

@@ -4,10 +4,7 @@
   "version": "0.1.0",
   "identifier": "dev.turnout.code",
   "build": {
-    "frontendDist": "../../apps/web/dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "",
-    "beforeBuildCommand": ""
+    "frontendDist": "./start"
   },
   "app": {
     "windows": [

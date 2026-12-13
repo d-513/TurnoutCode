@@ -103,3 +103,8 @@ export const windowControls = {
   close: () => win("close"),
   startDragging: () => win("start_dragging"),
 };
+
+/** What pages without a background of their own sit on. Dark for us; previews expect white. */
+export const setPageBackdrop = (color: "#ffffff" | "#09090b") => {
+  if (isTauri()) void invoke("plugin:webview|set_webview_background_color", { label: "main", value: color }).catch(() => {});
+};

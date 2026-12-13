@@ -3,19 +3,14 @@
 // OWNER: W5 (Team B — session workspace).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Block, Project } from "../../bindings";
-import { wsUrl } from "../../api/client";
-import { slug } from "../../lib/format";
+import { api, wsUrl } from "../../api/client";
+import { setPageBackdrop } from "../../lib/tauri";
+import { isLocalHub, previewUrl } from "../../lib/preview";
 import { href } from "../../lib/router";
-import { Button, cx, Dot, EmptyState, IconButton, Segmented, Tooltip } from "../../components/ui";
-import { IconExternal, IconGlobe, IconMonitor, IconRefresh, IconSettings } from "../../components/icons";
-
-const DOMAIN_KEY = "turnout.previewDomain";
+import { Button, Dot, EmptyState, IconButton, Segmented, Tooltip } from "../../components/ui";
+import { IconExternal, IconGlobe, IconMonitor, IconRefresh } from "../../components/icons";
 
 export type PreviewMode = "web" | "desktop";
-
-export function previewUrl(block: Pick<Block, "branch">, project: Pick<Project, "name">, domain: string, scheme = location.protocol): string {
-  return `${scheme}//${slug(block.branch)}.${slug(project.name)}.${domain.replace(/^\.+/, "")}/`;
-}
 
 /**
  * Preview surface. `live` = the session has (or is getting) a workspace with a port slot;
@@ -34,10 +29,20 @@ export function PreviewPane({
   live?: boolean;
   guiUnavailable?: string | null;
 }) {
-  const [domain, setDomain] = useState(() => localStorage.getItem(DOMAIN_KEY) ?? "turnout.local");
-  const [editing, setEditing] = useState(false);
+  const [domain, setDomain] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const url = project ? previewUrl(block, project, domain) : null;
+
+  useEffect(() => {
+    if (!isLocalHub()) api.getHubSettings().then((h) => setDomain(h.preview_domain), () => {});
+  }, []);
+
+  const showing = mode === "web" && !!url && live;
+  useEffect(() => {
+    if (!showing) return;
+    setPageBackdrop("#ffffff");
+    return () => setPageBackdrop("#09090b");
+  }, [showing]);
 
   const switchMode = (m: PreviewMode) => {
     location.hash = href({ name: "block", blockId: block.id, tab: m === "web" ? "preview" : "desktop" });
@@ -64,37 +69,9 @@ export function PreviewPane({
               </IconButton>
               <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-black/25 px-2.5 ring-1 ring-inset ring-line">
                 <Dot tone={live ? "ok" : "muted"} className="size-1.5" label={live ? "Preview live" : "No preview running"} />
-                {editing ? (
-                  <label className="flex min-w-0 flex-1 items-center gap-1 font-mono text-2xs text-faint">
-                    <span className="shrink-0">*.{slug(project?.name ?? "project")}.</span>
-                    <input
-                      autoFocus
-                      aria-label="Preview domain"
-                      className="min-w-0 flex-1 bg-transparent text-fg focus:outline-none"
-                      value={domain}
-                      onChange={(e) => {
-                        setDomain(e.target.value);
-                        localStorage.setItem(DOMAIN_KEY, e.target.value);
-                      }}
-                      onBlur={() => setEditing(false)}
-                      onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && setEditing(false)}
-                    />
-                  </label>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted" title={url ?? undefined}>
-                    {url ? <UrlText url={url} /> : "Resolving preview address…"}
-                  </span>
-                )}
-                <Tooltip content="Preview domain">
-                  <button
-                    type="button"
-                    aria-label="Edit preview domain"
-                    onClick={() => setEditing((v) => !v)}
-                    className={cx("-mr-1 rounded p-0.5 text-ghost transition-colors hover:text-fg", editing && "text-fg")}
-                  >
-                    <IconSettings size={12} />
-                  </button>
-                </Tooltip>
+                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted" title={url ?? undefined}>
+                  {url ? <UrlText url={url} /> : "Resolving preview address…"}
+                </span>
               </div>
               {url ? (
                 <Tooltip content="Open in new tab">
@@ -121,7 +98,7 @@ export function PreviewPane({
           ) : (
             <VncPane blockId={block.id} />
           )
-        ) : url && live ? (
+        ) : showing ? (
           <iframe key={nonce} title="Web preview" src={url} className="min-h-0 w-full flex-1 border-0 bg-white" />
         ) : (
           <Blank icon={<IconGlobe size={18} />} title="No preview running">

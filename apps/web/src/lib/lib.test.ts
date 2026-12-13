@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { previewUrl } from "./preview";
 import { baseWeight, isQuarantineBranch, relativeTime, slug, visualWeight } from "./format";
 import { href, parseRoute } from "./router";
 import { buildTimeline, diffLineClass, pendingApprovals } from "./timeline";
@@ -227,5 +228,18 @@ describe("graph layout", () => {
     const l = layoutGraph(g, { collapseDots: true });
     expect(l.nodes.find((n) => n.block.id === main.id)).toBeUndefined();
     expect(l.lanes[0].hiddenDots).toBe(1);
+  });
+});
+
+describe("preview address", () => {
+  const b = { branch: "feat/Auth" };
+  const p = { name: "My API" };
+  it("needs no setup when the Hub is on this computer", () => {
+    expect(previewUrl(b, p, null, { protocol: "http:", hostname: "127.0.0.1", port: "7878" })).toBe("http://feat-auth.my-api.localhost:7878/");
+  });
+  it("uses the Hub's preview domain otherwise", () => {
+    const remote = { protocol: "https:", hostname: "hub.example.com", port: "" };
+    expect(previewUrl(b, p, "preview.example.com", remote)).toBe("https://feat-auth.my-api.preview.example.com/");
+    expect(previewUrl(b, p, null, remote)).toBeNull();
   });
 });

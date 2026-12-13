@@ -107,8 +107,8 @@ build-web: ## Type-check + bundle apps/web -> apps/web/dist
 	cd $(WEB_DIR) && $(PNPM) run build
 
 .PHONY: build-desktop
-build-desktop: doctor-desktop build-web ## Build Tauri desktop binary (release; bundling needs tauri-cli)
-	$(CARGO) build -p turnout-desktop -p turnout-daemon --release
+build-desktop: doctor-desktop build-web ## Build the desktop app (release; shows the UI the Hub serves)
+	$(CARGO) build -p turnout-desktop -p turnout-daemon --features turnout-desktop/custom-protocol --release
 
 .PHONY: release
 release: db build-web ## Release build of hub/daemon/cli
@@ -121,6 +121,15 @@ release: db build-web ## Release build of hub/daemon/cli
 .PHONY: dev
 dev: db ## Run Hub (:7878) + Vite dev server (:5173) together
 	@$(MAKE) -j2 --no-print-directory dev-hub dev-web
+
+.PHONY: app
+app: doctor-desktop db build-web ## Run everything as a user would: Hub + desktop app, no Vite
+	$(CARGO) build -p turnout-hub -p turnout-daemon -p turnout-desktop
+	@$(MAKE) -j2 --no-print-directory dev-hub app-window
+
+.PHONY: app-window
+app-window:
+	$(CARGO) run -p turnout-desktop
 
 .PHONY: dev-hub
 dev-hub: db ## Run turnout-hub against .dev/hub
@@ -136,9 +145,9 @@ dev-web: ## Run Vite dev server (proxies /api -> Hub)
 	cd $(WEB_DIR) && $(PNPM) run dev
 
 .PHONY: dev-desktop
-dev-desktop: doctor-desktop ## Run Tauri desktop in dev (start `make dev-web` first)
+dev-desktop: doctor-desktop ## Run the desktop app on the Vite dev server (start `make dev` first)
 	$(CARGO) build -p turnout-daemon  # installed into new sandboxes
-	$(CARGO) run -p turnout-desktop
+	TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} $(CARGO) run -p turnout-desktop
 
 .PHONY: cli
 cli: ## Run the turnout CLI: make cli ARGS="status"

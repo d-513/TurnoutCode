@@ -19,6 +19,9 @@ pub enum ApiErr {
     Conflict(String),
     #[error("node offline: {0}")]
     NodeOffline(String),
+    /// Preview only: the workspace is there but nothing listens on its port.
+    #[error("nothing is listening on port {port} in {branch}")]
+    PortClosed { branch: String, port: u16 },
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -40,6 +43,9 @@ impl IntoResponse for ApiErr {
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
             ApiErr::NodeOffline(_) => (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE),
+            ApiErr::PortClosed { .. } => {
+                (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE)
+            }
             ApiErr::Internal(e) => {
                 tracing::error!(error = ?e, "internal API error");
                 (StatusCode::INTERNAL_SERVER_ERROR, error_codes::INTERNAL)

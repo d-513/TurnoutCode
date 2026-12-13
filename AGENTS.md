@@ -93,11 +93,11 @@ TurnoutCode/
 │   │       runner/{mod,workspace,git,acp,cas_sync,git_proxy,profile,pty,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
-│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon}.rs; frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
+│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
     └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
         components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,nodes,settings}/,
-        features/settings/{SettingsView,AgentSettings}.tsx (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,router,timeline,tauri}.ts,
+        features/settings/{SettingsView,AgentSettings}.tsx (`#/settings/<agents|local|hub>`), lib/{format,graphLayout,preview,router,timeline,tauri}.ts,
         store/{app,reducer,settled,store}.ts, test/, types/
 ```
 
@@ -138,9 +138,10 @@ BlockView header has Settle/Reopen. `requestNewChat(projectId)` navigates to the
 | `make db` / `make db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!` macros) |
 | `make bindings` / `make check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
 | `make build` | `cargo build` (default members) + `pnpm build` |
-| `make build-desktop` | web build + release `turnout-desktop` + `turnoutd` (copied into sandboxes). Without tauri-cli the binary still loads `devUrl` (`:5173`) |
+| `make app` | Hub + desktop app the way a user runs it, no Vite (Linux: inside `nix develop`) |
+| `make build-desktop` | web build + release `turnout-desktop` (feature `custom-protocol`) + `turnoutd` (copied into sandboxes) |
 | `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
-| `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | run one component (desktop needs `dev-web`) |
+| `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | run one component (`dev-desktop` shows the Vite UI, so it needs `make dev`) |
 | `make cli ARGS="status"` | run the `turnout` CLI |
 | `make test` | `cargo test` + `vitest run` |
 | `make lint` | `cargo fmt --check` + `clippy --all-targets -D warnings` + `tsc` + bindings freshness |
@@ -215,6 +216,13 @@ Hub endpoint resolution: `TURNOUT_HUB_ENDPOINT_ID` → `TURNOUT_HUB_ENDPOINT_FIL
 The Hub writes loopback direct-address hints to `<data_dir>/hub.addrs` (one `SocketAddr`/line); the daemon reads the
 sibling `hub.addrs` of its endpoint file and dials them directly (local connect ≈10ms, works offline; n0 discovery still runs).
 
+Desktop window (`crates/desktop/src/connect.rs`): opens on the bundled start page, which checks the configured Hub (retrying until it is
+up) and then navigates to the UI **the Hub serves** (`TURNOUT_WEB_DIST`), or to `TURNOUT_DESKTOP_URL`. To Tauri that is a remote origin: it
+may only call what `UI_PERMISSIONS` grants, so a new Tauri command goes in `build.rs`, `generate_handler!` and that list.
+Previews (`hub/src/proxy.rs`, `apps/web/src/lib/preview.ts`): `<branch>.<project>.<preview_domain>`, and always
+`<branch>.<project>.localhost:<hub port>`, which the UI uses when the Hub is on the same computer. WebSockets (live reload) pass through.
+With nothing listening, browsers get a page that says which port to use and keeps retrying.
+
 **Change policy:** additive-only (new variants/fields/types). Never rename/remove. After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run
 `make bindings`, commit `bindings.ts`, and update §5 here. Any `i64` exported to TS needs
@@ -260,7 +268,8 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 | `TURNOUT_PROXMOX_{URL,TOKEN_ID,TOKEN_SECRET,NODE,TEMPLATE,SNIPPETS,FULL_CLONE,INSECURE_TLS}` | Proxmox provider (`provider/proxmox.rs`; no URL ⇒ local `pvesh`) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker provider (`provider/firecracker.rs`; KERNEL + ROOTFS required) |
 | *(set by daemon in workspaces)* `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_OFFSET`, `TURNOUT_SLOT_ID`, `TURNOUT_PORT_RANGE_START/_END`, `TURNOUT_VNC_PORT`, `TURNOUT_PROFILE_DIR` | per-block env (not configured by users) |
-| `TURNOUT_HUB_URL` | CLI target |
+| `TURNOUT_HUB_URL` | CLI target; desktop: the Hub to connect to (the start page and Settings → This computer override it) |
+| `TURNOUT_DESKTOP_URL` | desktop only: load the UI from here instead of the Hub (`make dev-desktop` sets Vite) |
 
 ## 8. Phase 2 workstreams & file ownership
 
@@ -281,6 +290,11 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Standalone desktop, working previews** — the desktop app no longer needs Vite (start page → Hub-served UI, least-privilege capability for
+  that origin); `make app`. Previews never worked out of the box (no port in the URL, unresolvable `turnout.local`): now `*.localhost`,
+  IPv6-only dev servers, WebSocket pass-through and an explanatory page. The terminal uses the user's login shell, not `$SHELL` (wrong inside
+  `nix develop`). Verified in the real app under Xvfb with a Vite project: start before the Hub, sign in, preview, live reload, terminal.
 
 * **Merging, agent setup, sandboxes, frameless desktop** — branch merge/push/compare with agent conflict resolution, Settings → Agents,
   Incus containers + VMs that come online by themselves, New chat page, portal pickers, single top bar, no native window frame.
@@ -370,7 +384,7 @@ and commits `bindings.ts` in the same commit.
   protocol route constants only. Gates green: `make db lint test build`, `cargo check -p
   turnout-desktop`, live Hub smoke test (health, login, `?token=` WS upgrade, `turnout status`,
   clean SIGINT/SIGTERM shutdown — added in integration; previously the Hub had none).
-  Known limits: preview WebSocket upgrades (HMR) not tunnelled; draining is cleared when a node
+  Known limits: draining is cleared when a node
   reconnects after going offline; vault blobs are not GC'd on project delete; desktop bundling
   needs tauri-cli (not installed).
 

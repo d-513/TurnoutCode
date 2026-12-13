@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- First thing the desktop window shows: finds the Hub, then hands the window over to the UI it
+     serves (src/connect.rs). Normally visible for a blink; stays put when the Hub can't be reached. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Turnout Code</title>
+    <style>
+      /* Values mirror apps/web/src/index.css. */
+      * { box-sizing: border-box; margin: 0; }
+      html, body { height: 100%; }
+      body {
+        background: #09090b; color: #f4f4f5; font: 13px/20px Inter, ui-sans-serif, system-ui, sans-serif;
+        display: grid; place-items: center; user-select: none; cursor: default; -webkit-font-smoothing: antialiased;
+      }
+      header { position: fixed; inset: 0 0 auto; height: 44px; display: flex; justify-content: flex-end; }
+      header button { width: 40px; border: 0; background: none; color: #71717a; display: grid; place-items: center; }
+      header button:hover { color: #f4f4f5; background: rgb(255 255 255 / 0.06); }
+      header button.close:hover { background: rgb(248 113 113 / 0.8); }
+      .mac header div { display: none; }
+      header div { display: flex; }
+      main { width: 340px; opacity: 0; transition: opacity 150ms; }
+      main.show { opacity: 1; }
+      h1 { font-size: 20px; line-height: 28px; font-weight: 600; }
+      p { margin-top: 6px; color: #a1a1aa; text-wrap: pretty; overflow-wrap: anywhere; }
+      label { display: block; margin: 24px 0 6px; font-size: 12px; font-weight: 500; color: #a1a1aa; }
+      input {
+        width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid rgb(255 255 255 / 0.13);
+        background: rgb(0 0 0 / 0.25); color: inherit; font: 12px "JetBrains Mono", ui-monospace, monospace; user-select: text;
+      }
+      input:focus { outline: 2px solid #3b82f6; outline-offset: -1px; }
+      form button {
+        margin-top: 12px; height: 36px; width: 100%; border: 0; border-radius: 8px; background: #fafafa; color: #09090b; font: inherit; font-weight: 500;
+      }
+      form button:hover { background: #e4e4e7; }
+      form button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+      form button:disabled { opacity: 0.5; }
+    </style>
+  </head>
+  <body>
+    <header data-tauri-drag-region>
+      <div>
+        <button aria-label="Minimize" tabindex="-1" data-win="minimize"><svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"><path d="M1 5.5h9" /></svg></button>
+        <button aria-label="Maximize" tabindex="-1" data-win="toggle_maximize"><svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="1.5" y="1.5" width="8" height="8" rx="1.5" /></svg></button>
+        <button aria-label="Close window" class="close" tabindex="-1" data-win="close"><svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"><path d="m1.5 1.5 8 8m0-8-8 8" /></svg></button>
+      </div>
+    </header>
+    <main>
+      <h1 id="title">Connecting to your Hub</h1>
+      <p id="why" role="status"></p>
+      <form>
+        <label for="url">Hub address</label>
+        <input id="url" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7878" />
+        <button>Connect</button>
+      </form>
+    </main>
+    <script>
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const $ = (s) => document.querySelector(s);
+      const input = $("input");
+      const button = $("form button");
+      let edited = false;
+      let timer;
+
+      if (navigator.userAgent.includes("Mac")) document.body.classList.add("mac");
+      for (const b of document.querySelectorAll("[data-win]"))
+        b.onclick = () => invoke(`plugin:window|${b.dataset.win}`, { label: "main" });
+      addEventListener("contextmenu", (e) => e.target !== input && e.preventDefault());
+
+      // `url` null = the configured address. Success navigates away, so only failures come back.
+      async function connect(url) {
+        clearTimeout(timer);
+        try {
+          await invoke("connect_hub", { url });
+        } catch (e) {
+          $("#title").textContent = "Can't reach your Hub";
+          $("#why").textContent = String(e);
+          $("main").classList.add("show");
+          // It may just be starting: keep trying until someone edits the address.
+          if (!edited) timer = setTimeout(() => connect(null), 2000);
+        }
+      }
+      input.oninput = () => {
+        edited = true;
+        clearTimeout(timer);
+      };
+      $("form").onsubmit = async (e) => {
+        e.preventDefault();
+        button.disabled = true;
+        await connect(edited ? input.value.trim() : null);
+        button.disabled = false;
+      };
+      invoke("hub_address").then((u) => !edited && (input.value = u));
+      setTimeout(() => $("main").classList.add("show"), 700); // no flash when it is quick
+      connect(null);
+    </script>
+  </body>
+</html>

@@ -122,7 +122,7 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    /// Spawn `cmd` (default: `$SHELL -l` or `/bin/sh`) in a new PTY.
+    /// Spawn `cmd` (default: the user's shell) in a new PTY.
     pub fn spawn(
         cwd: &Path,
         env: &[(String, String)],
@@ -144,8 +144,14 @@ impl PtySession {
                 b
             }
             _ => {
-                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-                CommandBuilder::new(shell)
+                // From the user database, not our `$SHELL`: `nix develop` points that at a bash
+                // without line editing.
+                let mut b = CommandBuilder::new_default_prog();
+                b.env_remove("SHELL");
+                let shell = b.get_shell();
+                let mut b = CommandBuilder::new(&shell);
+                b.env("SHELL", &shell);
+                b
             }
         };
         builder.cwd(cwd);

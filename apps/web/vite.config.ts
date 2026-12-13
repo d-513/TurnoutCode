@@ -6,7 +6,9 @@ import tailwindcss from "@tailwindcss/vite";
 // Dev: Vite on :5173 proxies the Hub API (incl. WebSockets) to TURNOUT_HUB_HTTP_ADDR.
 const hub = `http://${process.env.TURNOUT_HUB_HTTP_ADDR ?? "127.0.0.1:7878"}`;
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // Previews are always served by the Hub, even when Vite serves this UI (lib/preview.ts).
+  define: { __HUB_PORT__: JSON.stringify(command === "serve" && !process.env.VITEST ? new URL(hub).port : "") },
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
@@ -30,4 +32,4 @@ export default defineConfig({
     css: false,
     restoreMocks: true,
   },
-});
+}));

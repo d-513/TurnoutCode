@@ -284,7 +284,7 @@ function LocalNodeSettings() {
             {reset("hub_url")}
           </div>
         </Row>
-        <Row label="CAS sync debounce" hint="Delay before dirty files are snapshotted to the Hub." htmlFor="ls-debounce">
+        <Row label="Sync delay" hint="How long after a file change uncommitted work is copied to the Hub." htmlFor="ls-debounce">
           <div className="flex items-center gap-2">
             <Input
               id="ls-debounce"

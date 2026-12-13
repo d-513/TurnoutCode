@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the main window",
+  "description": "The bundled start page. The Hub's UI gets its own capability at runtime (src/connect.rs).",
   "windows": [
     "main"
   ],
@@ -10,6 +10,8 @@
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
-    "core:window:allow-close"
+    "core:window:allow-close",
+    "allow-connect-hub",
+    "allow-hub-address"
   ]
 }

@@ -230,7 +230,9 @@ pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
         ApiErr::Unauthorized | ApiErr::BadRequest(_) | ApiErr::Conflict(_) => {
             rpc_error_codes::UNSUPPORTED
         }
-        ApiErr::NodeOffline(_) | ApiErr::Internal(_) => rpc_error_codes::INTERNAL,
+        ApiErr::NodeOffline(_) | ApiErr::PortClosed { .. } | ApiErr::Internal(_) => {
+            rpc_error_codes::INTERNAL
+        }
     };
     rpc_err(code, e.to_string())
 }

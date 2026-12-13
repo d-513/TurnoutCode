@@ -107,6 +107,6 @@ describe("BlockView", () => {
     setup({ branch: "feat/Auth" });
     render(<BlockView blockId="b1" tab="preview" />);
     const frame = (await screen.findByTitle("Web preview")) as HTMLIFrameElement;
-    expect(frame.src).toBe("http://feat-auth.api.turnout.local/");
+    expect(frame.src).toBe(`http://feat-auth.api.localhost${location.port ? `:${location.port}` : ""}/`);
   });
 });

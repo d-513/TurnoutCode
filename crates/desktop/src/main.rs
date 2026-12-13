@@ -1,7 +1,7 @@
 //! Turnout Code desktop (Tauri v2). OWNER: W5.
 //!
-//! * Loads `apps/web` (devUrl in dev, `apps/web/dist` in release). The web UI talks to the
-//!   Hub over HTTP/WS; Tauri IPC is only for OS plumbing (tray, windows, daemon attach).
+//! * The window opens on a bundled start page that finds the Hub and then loads the UI the
+//!   Hub serves ([`connect`]). Tauri IPC is only for OS plumbing (tray, windows, daemon attach).
 //! * Smart Attach (blueprint §3): `turnout_daemon::smart_attach` attaches to a standalone
 //!   `turnoutd` via `~/.turnout/daemon.sock`, else runs the daemon in-process. The handle is
 //!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
@@ -17,6 +17,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod connect;
 mod daemon;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -176,6 +177,8 @@ fn main() {
         .manage(Quitting::default())
         .manage(DesktopConfig(daemon_cfg.clone()))
         .invoke_handler(tauri::generate_handler![
+            connect::connect_hub,
+            connect::hub_address,
             daemon_status,
             get_local_settings,
             update_local_settings,

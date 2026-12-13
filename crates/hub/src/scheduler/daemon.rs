@@ -53,7 +53,7 @@ impl Scheduler {
                 | ApiErr::BadRequest(m)
                 | ApiErr::Conflict(m)
                 | ApiErr::NodeOffline(m) => m,
-                ApiErr::Unauthorized => "unauthorized".into(),
+                e @ (ApiErr::Unauthorized | ApiErr::PortClosed { .. }) => e.to_string(),
             })
     }
 

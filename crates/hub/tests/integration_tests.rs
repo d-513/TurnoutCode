@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use turnout_hub::{
     config::HubConfig,
     git::RepoStore,
@@ -665,6 +665,68 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         "{req}"
     );
     assert!(req.contains("X-Forwarded-Host: feat-x.my-proj.turnout.local"));
+
+    // Live reload: a WebSocket upgrade is spliced through, under the zero-config domain too.
+    let conn = d.conn.clone();
+    let server = tokio::spawn(async move {
+        let (mut s, mut r) = conn.accept_bi().await.unwrap();
+        let _: StreamHeader = read_frame(&mut r).await.unwrap();
+        let mut req = Vec::new();
+        while !req.ends_with(b"\r\n\r\n") {
+            req.push(AsyncReadExt::read_u8(&mut r).await.unwrap());
+        }
+        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: abc\r\n\r\nhi")
+            .await
+            .unwrap();
+        let mut got = [0u8; 4];
+        AsyncReadExt::read_exact(&mut r, &mut got).await.unwrap();
+        s.write_all(&got).await.unwrap();
+        s.finish().unwrap();
+        let _ = s.stopped().await;
+        String::from_utf8(req).unwrap()
+    });
+    let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+    AsyncWriteExt::write_all(
+        &mut sock,
+        b"GET /hmr HTTP/1.1\r\nHost: feat-x.my-proj.localhost:7878\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(sock.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 101"), "{head}");
+    assert!(head.contains("sec-websocket-accept: abc"), "{head}");
+    AsyncWriteExt::write_all(&mut sock, b"ping").await.unwrap();
+    let mut echoed = [0u8; 6];
+    sock.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"hiping");
+    let req = server.await.unwrap();
+    assert!(
+        req.contains("Connection: Upgrade\r\nUpgrade: websocket\r\n"),
+        "{req}"
+    );
+    assert!(req.contains("sec-websocket-key: k"), "{req}");
+
+    // Nothing listening: the tunnel closes without a response. People get a page saying so.
+    let conn = d.conn.clone();
+    tokio::spawn(async move {
+        let (mut s, mut r) = conn.accept_bi().await.unwrap();
+        let _: StreamHeader = read_frame(&mut r).await.unwrap();
+        s.finish().unwrap();
+        let _ = s.stopped().await;
+    });
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/"))
+        .header("Host", "feat-x.my-proj.localhost")
+        .header("Accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503);
+    assert!(resp.text().await.unwrap().contains("port 10100 in feat/x"));
 
     // Unknown branch -> 404; non-preview host without web_dist -> 404.
     let resp = reqwest::Client::new()
