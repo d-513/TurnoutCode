@@ -40,6 +40,10 @@ pub enum ServerEvent {
         branch: String,
         head: String,
     },
+    /// Branches appeared, vanished or moved, or uncommitted work changed: reload the graph.
+    BranchesChanged {
+        project_id: ProjectId,
+    },
     /// Generic toast-level notice.
     Notice {
         level: NoticeLevel,

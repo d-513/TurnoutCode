@@ -5,6 +5,7 @@ export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] =
   { kind: "claude_code", label: "Claude Code", local: false },
   { kind: "codex", label: "Codex", local: false },
   { kind: "gemini", label: "Gemini", local: false },
+  { kind: "antigravity", label: "Antigravity", local: false },
   { kind: "ollama", label: "Ollama", local: true },
   { kind: "llama_cpp", label: "llama.cpp", local: true },
   { kind: "lm_studio", label: "LM Studio", local: true },

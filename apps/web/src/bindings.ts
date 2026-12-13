@@ -29,6 +29,61 @@ export type AgentConfigItem = {
 	secret: boolean,
 };
 
+/**
+ *  `GET /agent-access/{harness}/entry?kind=&name=[&node_id=]`: one entry, readable. From
+ *  Turnout, or from a node. Secret values (logins, tokens, keys, env and header values) are
+ *  replaced by `•••`; `Login` and `Variable` entries have no content at all.
+ */
+export type AgentEntryContent = {
+	kind: AgentEntryKind,
+	name: string,
+	content?: string | null,
+	/**  Something in `content` was masked. */
+	masked: boolean,
+};
+
+export type AgentEntryKind = "login" | "variable" | "file" | "mcp_server" | "instructions";
+
+/**  One agent on one node. */
+export type AgentNodeSync = {
+	node_id: NodeId,
+	node_name: string,
+	sandbox: boolean,
+	/**  `false`: `entries` is empty, nothing could be checked. */
+	reachable: boolean,
+	/**  The agent's CLI is available there. */
+	installed: boolean,
+	/**  A login for the agent exists (from Turnout or on the node itself). */
+	signed_in: boolean,
+	entries: AgentSyncEntry[],
+};
+
+export type AgentSyncEntry = {
+	kind: AgentEntryKind,
+	/**  Variable name, path relative to the home directory, MCP server name. */
+	name: string,
+	state: AgentSyncState,
+};
+
+/**  `GET /agent-access/{harness}/sync`: what each runner has compared to Turnout. */
+export type AgentSyncReport = {
+	harness: HarnessKind,
+	nodes: AgentNodeSync[],
+};
+
+/**  Where an entry of an agent's setup lives on one node. */
+export type AgentSyncState = 
+/**  The node has what Turnout has. */
+"in_sync" | 
+/**  Both have it, with different contents. */
+"differs" | 
+/**  Turnout has it, the node doesn't (yet): chats there don't get it. */
+"only_turnout" | 
+/**  The node has it, Turnout doesn't: chats elsewhere don't get it. */
+"only_node" | 
+/**  Handed to the agent when a chat starts; nothing to compare on the node. */
+"per_chat";
+
 export type ApiError = {
 	code: string,
 	message: string,
@@ -136,6 +191,19 @@ export type BranchLane = {
 	merged_into?: BranchMerge | null,
 	/**  `origin/<branch>` exists (if not, pushing publishes the branch). */
 	on_origin?: boolean,
+	/**
+	 *  The Hub has the branch itself. `false` (with `on_origin`): only `origin` has it; the
+	 *  Hub's copy is created when something starts on it.
+	 */
+	on_hub?: boolean,
+	/**  Latest commit (of the Hub's copy, else origin's). */
+	tip?: CommitInfo | null,
+	/**  Work on a node that is not committed yet. `None` = clean or never checked out. */
+	dirty?: UncommittedInfo | null,
+	/**  When the branch was created in Turnout (`None`: it came from origin). */
+	created_at?: number | null,
+	/**  Newest of: tip commit, chat activity, synced uncommitted work, creation. */
+	last_activity_at?: number,
 };
 
 export type BranchLease = {
@@ -274,6 +342,13 @@ export type CreateBlockRequest = {
 	depends_on: DependsOn[],
 };
 
+/**  `POST /projects/{project_id}/branches`: a branch without a chat. */
+export type CreateBranchRequest = {
+	name: string,
+	/**  Branch to start from (the Hub's copy, else origin's); also its parent. */
+	from: string,
+};
+
 export type CreateJoinTokenRequest = {
 	name: string,
 	/**  Set when minting for a provider-spawned child (then tier = sandboxed). */
@@ -333,7 +408,7 @@ export type GithubPr = {
 };
 
 /**  `blocks.harness` — external ACP CLI coding agent. */
-export type HarnessKind = "claude_code" | "codex" | "gemini" | "ollama" | "llama_cpp" | "lm_studio";
+export type HarnessKind = "claude_code" | "codex" | "gemini" | "ollama" | "llama_cpp" | "lm_studio" | "antigravity";
 
 /**  `harness_profiles.id` */
 export type HarnessProfileId = string;
@@ -420,6 +495,10 @@ export type MergeBranchesRequest = {
 	message?: string | null,
 	/**  On conflicts: start a chat on `head` that resolves them. Approving it merges. */
 	resolve_with_agent?: boolean,
+	/**  Agent for that chat (default: the one last used on `head`). */
+	harness?: HarnessKind | null,
+	/**  Finish the merge by itself once the agent resolved everything, without approval. */
+	auto_finish?: boolean,
 };
 
 export type MergeBranchesResponse = {
@@ -562,6 +641,17 @@ export type ProvisionRequest = {
 	template?: string | null,
 };
 
+/**
+ *  `POST /projects/{project_id}/branches/pull`: bring `origin/<branch>` into the branch.
+ *  Fast-forwards, or merges if both moved; conflicts are handled like a branch merge.
+ */
+export type PullBranchRequest = {
+	branch: string,
+	resolve_with_agent?: boolean,
+	harness?: HarnessKind | null,
+	auto_finish?: boolean,
+};
+
 export type PushBranchRequest = {
 	branch: string,
 };
@@ -599,6 +689,8 @@ export type ServerEvent =
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: GithubPr } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
+/**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */
+{ type: "branches_changed"; project_id: ProjectId } | 
 /**  Generic toast-level notice. */
 { type: "notice"; level: NoticeLevel; message: string };
 

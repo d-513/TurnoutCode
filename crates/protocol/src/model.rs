@@ -82,6 +82,7 @@ string_enum!(
         Ollama = "ollama",
         LlamaCpp = "llama_cpp",
         LmStudio = "lm_studio",
+        Antigravity = "antigravity",
     }
 );
 string_enum!(

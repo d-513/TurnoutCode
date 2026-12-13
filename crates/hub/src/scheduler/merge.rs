@@ -401,6 +401,8 @@ impl Scheduler {
                     base: base.clone(),
                     message,
                     resolve_with_agent: false,
+                    harness: None,
+                    auto_finish: false,
                 },
                 Some(b.id),
             )

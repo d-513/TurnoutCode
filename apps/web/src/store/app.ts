@@ -45,7 +45,7 @@ async function guarded<T>(p: Promise<T>, what: string): Promise<T> {
 
 export function handleServerEvent(ev: ServerEvent) {
   set((s) => reduceServerEvent(s, ev));
-  if (ev.type === "origin_updated" && appStore.get().graphs[ev.project_id]) {
+  if ((ev.type === "origin_updated" || ev.type === "branches_changed") && appStore.get().graphs[ev.project_id]) {
     void loadGraph(ev.project_id).catch(() => {});
   }
 }

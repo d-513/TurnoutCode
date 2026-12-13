@@ -178,6 +178,7 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       };
     }
 
+    case "branches_changed":
     case "origin_updated":
       // Behind/ahead counts are recomputed by the Hub; the store layer refetches the graph.
       return s;

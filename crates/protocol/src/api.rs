@@ -48,6 +48,10 @@
 //! | POST   | `/nodes/{node_id}/agent-config/import` | `ImportAgentConfigRequest` | `AgentAccess`     |
 //! | GET    | `/agent-access`                        | –                    | `Vec<AgentAccess>` (names only, never values) |
 //! | PATCH  | `/agent-access/{harness}`              | `UpdateAgentAccessRequest` | `AgentAccess`     |
+//! | GET    | `/agent-access/{harness}/sync`         | –                    | `AgentSyncReport`       |
+//! | GET    | `/agent-access/{harness}/entry`        | `?kind=&name=&node_id=` | `AgentEntryContent` (secrets masked) |
+//! | POST   | `/projects/{project_id}/branches`      | `CreateBranchRequest` | `BranchLane`           |
+//! | POST   | `/projects/{project_id}/branches/pull` | `PullBranchRequest`  | `MergeBranchesResponse` |
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
 //! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
 //! | DELETE | `/harness-profiles/{profile_id}`       | –                    | `HarnessProfileMeta` (deleted; bindings cascade) |
@@ -106,6 +110,12 @@ pub mod routes {
     /// `GET ?head=&base=`: preview of merging `head` into `base`.
     pub const PROJECT_COMPARE: &str = "/projects/{project_id}/branches/compare";
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
+    /// `POST`: create a branch without starting a chat.
+    pub const PROJECT_BRANCHES: &str = "/projects/{project_id}/branches";
+    /// `POST`: bring `origin/<branch>` into the branch.
+    pub const PROJECT_PULL: &str = "/projects/{project_id}/branches/pull";
+    pub const AGENT_ACCESS_SYNC: &str = "/agent-access/{harness}/sync";
+    pub const AGENT_ACCESS_ENTRY: &str = "/agent-access/{harness}/entry";
     /// `POST`: push one branch to `origin`.
     pub const PROJECT_CODE_FILES: &str = "/projects/{project_id}/code/files";
     pub const PROJECT_CODE_FILE: &str = "/projects/{project_id}/code/file";
@@ -347,6 +357,45 @@ pub struct BranchLane {
     /// `origin/<branch>` exists (if not, pushing publishes the branch).
     #[serde(default)]
     pub on_origin: bool,
+    /// The Hub has the branch itself. `false` (with `on_origin`): only `origin` has it; the
+    /// Hub's copy is created when something starts on it.
+    #[serde(default)]
+    pub on_hub: bool,
+    /// Latest commit (of the Hub's copy, else origin's).
+    #[serde(default)]
+    pub tip: Option<CommitInfo>,
+    /// Work on a node that is not committed yet. `None` = clean or never checked out.
+    #[serde(default)]
+    pub dirty: Option<UncommittedInfo>,
+    /// When the branch was created in Turnout (`None`: it came from origin).
+    #[serde(default)]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub created_at: Option<i64>,
+    /// Newest of: tip commit, chat activity, synced uncommitted work, creation.
+    #[serde(default)]
+    #[specta(type = specta_typescript::Number)]
+    pub last_activity_at: i64,
+}
+
+/// `POST /projects/{project_id}/branches`: a branch without a chat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CreateBranchRequest {
+    pub name: String,
+    /// Branch to start from (the Hub's copy, else origin's); also its parent.
+    pub from: String,
+}
+
+/// `POST /projects/{project_id}/branches/pull`: bring `origin/<branch>` into the branch.
+/// Fast-forwards, or merges if both moved; conflicts are handled like a branch merge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct PullBranchRequest {
+    pub branch: String,
+    #[serde(default)]
+    pub resolve_with_agent: bool,
+    #[serde(default)]
+    pub harness: Option<HarnessKind>,
+    #[serde(default)]
+    pub auto_finish: bool,
 }
 
 /// A merge performed by the Hub (`POST …/branches/merge`).
@@ -429,6 +478,12 @@ pub struct MergeBranchesRequest {
     /// On conflicts: start a chat on `head` that resolves them. Approving it merges.
     #[serde(default)]
     pub resolve_with_agent: bool,
+    /// Agent for that chat (default: the one last used on `head`).
+    #[serde(default)]
+    pub harness: Option<HarnessKind>,
+    /// Finish the merge by itself once the agent resolved everything, without approval.
+    #[serde(default)]
+    pub auto_finish: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -505,6 +560,74 @@ pub struct UpdateAgentAccessRequest {
     /// `""` clears the instructions.
     #[serde(default)]
     pub instructions: Option<String>,
+}
+
+/// Where an entry of an agent's setup lives on one node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSyncState {
+    /// The node has what Turnout has.
+    InSync,
+    /// Both have it, with different contents.
+    Differs,
+    /// Turnout has it, the node doesn't (yet): chats there don't get it.
+    OnlyTurnout,
+    /// The node has it, Turnout doesn't: chats elsewhere don't get it.
+    OnlyNode,
+    /// Handed to the agent when a chat starts; nothing to compare on the node.
+    PerChat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentEntryKind {
+    Login,
+    Variable,
+    File,
+    McpServer,
+    Instructions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AgentSyncEntry {
+    pub kind: AgentEntryKind,
+    /// Variable name, path relative to the home directory, MCP server name.
+    pub name: String,
+    pub state: AgentSyncState,
+}
+
+/// One agent on one node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AgentNodeSync {
+    pub node_id: NodeId,
+    pub node_name: String,
+    pub sandbox: bool,
+    /// `false`: `entries` is empty, nothing could be checked.
+    pub reachable: bool,
+    /// The agent's CLI is available there.
+    pub installed: bool,
+    /// A login for the agent exists (from Turnout or on the node itself).
+    pub signed_in: bool,
+    pub entries: Vec<AgentSyncEntry>,
+}
+
+/// `GET /agent-access/{harness}/sync`: what each runner has compared to Turnout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AgentSyncReport {
+    pub harness: HarnessKind,
+    pub nodes: Vec<AgentNodeSync>,
+}
+
+/// `GET /agent-access/{harness}/entry?kind=&name=[&node_id=]`: one entry, readable. From
+/// Turnout, or from a node. Secret values (logins, tokens, keys, env and header values) are
+/// replaced by `•••`; `Login` and `Variable` entries have no content at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AgentEntryContent {
+    pub kind: AgentEntryKind,
+    pub name: String,
+    pub content: Option<String>,
+    /// Something in `content` was masked.
+    pub masked: bool,
 }
 
 /// A config file an agent uses, found on a node. Also an RPC payload.

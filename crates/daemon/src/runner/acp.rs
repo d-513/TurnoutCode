@@ -243,6 +243,7 @@ pub fn harness_command(kind: HarnessKind) -> String {
         ),
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
         HarnessKind::Gemini => "gemini --experimental-acp".into(),
+        HarnessKind::Antigravity => "agy acp".into(),
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
             "opencode acp".into()
         }

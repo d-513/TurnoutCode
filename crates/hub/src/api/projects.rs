@@ -364,6 +364,11 @@ pub async fn graph(
             pr,
             behind_origin,
             ahead_origin,
+            on_hub: false,
+            tip: None,
+            dirty: None,
+            created_at: None,
+            last_activity_at: 0,
         });
     }
     Ok(Json(BranchGraph {

@@ -31,7 +31,7 @@ const LOGINS: Partial<Record<HarnessKind, Login[]>> = {
   gemini: [{ env: "GEMINI_API_KEY", label: "Gemini API key", help: "From Google AI Studio." }],
 };
 
-const AGENTS: HarnessKind[] = ["claude_code", "codex", "gemini", "ollama", "llama_cpp", "lm_studio"];
+const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "gemini", "ollama", "llama_cpp", "lm_studio"];
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function AgentSettings() {

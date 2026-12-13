@@ -21,6 +21,7 @@ const AGENT_CLI: Record<HarnessKind, string> = {
   ollama: "ollama",
   llama_cpp: "llama.cpp",
   lm_studio: "lms",
+  antigravity: "agy",
 };
 
 type Roles = { chats: boolean; sandboxes: boolean };

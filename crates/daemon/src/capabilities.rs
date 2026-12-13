@@ -19,6 +19,7 @@ pub fn harness_binaries(kind: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Ollama => &["ollama"],
         HarnessKind::LlamaCpp => &["llama-server", "llama-cli"],
         HarnessKind::LmStudio => &["lms"],
+        HarnessKind::Antigravity => &["agy"],
     }
 }
 
