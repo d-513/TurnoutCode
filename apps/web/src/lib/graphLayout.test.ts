@@ -140,6 +140,16 @@ describe("layoutGraph", () => {
     expect(loop.lanes).toHaveLength(3);
   });
 
+  it("forks from a quiet parent that had stopped long before", () => {
+    const l = lay([
+      lane({ branch: "main", blocks: [chat("main", 30)] }),
+      lane({ branch: "feat/base", parent_branch: "main", blocks: [chat("feat/base", 12)] }),
+      lane({ branch: "feat/on-top", parent_branch: "feat/base", blocks: [chat("feat/on-top", 1)] }),
+    ]);
+    expect(of(l, "feat/on-top").parent).toBe(of(l, "feat/base").index);
+    expect(of(l, "feat/on-top").track).not.toBe(of(l, "feat/base").track);
+  });
+
   it("separates uncommitted work from what is done", () => {
     const dirty = { files: 2, node_name: "pc", node_online: true, synced_at: ago(0.01) };
     const l = lay([lane({ branch: "main" }), lane({ branch: "d", parent_branch: "main", blocks: [chat("d", 1)], tip: tip(1), dirty })]);

@@ -127,7 +127,7 @@ export function BranchLabel({
                 title="An agent is combining changes that touch the same lines. Open its chat."
               >
                 <Dot tone={merging.status === "needs_approval" ? "warn" : "info"} pulse={merging.status === "running"} className="size-1.5" />
-                {merging.status === "needs_approval" ? "Reconciled, needs approval" : "Reconciling"}
+                {merging.status === "needs_approval" ? "Merge needs you" : "Reconciling"}
               </a>
             ) : null}
             {running ? (

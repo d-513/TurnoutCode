@@ -345,12 +345,18 @@ export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): Graph
     }
   }
 
+  const depth = (i: number) => {
+    const seen = new Set<number>();
+    for (let p: number | undefined = i; p !== undefined && !seen.has(p); p = parentName[p]) seen.add(p);
+    return seen.size;
+  };
+
   // --- time → x ---------------------------------------------------------------------------
   const blocks = source.flatMap((l) => l.blocks.filter((b) => !(opts.hideSettled && settledSet.has(b.id))).map((b) => ({ ...b, branch: l.branch })));
   const rank = new Map(topoBlocks(blocks, deps).map((b, i) => [b.id, i]));
   const events: Event[] = [];
   source.forEach((l, i) => {
-    if (i > 0) events.push({ t: start[i], order: 0, lane: i, kind: "start", rank: 0 });
+    if (i > 0) events.push({ t: start[i], order: 0, lane: i, kind: "start", rank: depth(i) });
     if (states[i] === "merged") events.push({ t: l.merged_into?.merged_at ?? lastActivity(l), order: 2, lane: i, kind: "merge", rank: 0 });
   });
   for (const b of blocks) events.push({ t: b.created_at, order: 1, lane: index.get(b.branch)!, kind: "chat", block: b, rank: rank.get(b.id)! });
@@ -371,7 +377,12 @@ export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): Graph
   for (const e of events) {
     const dt = prev ? e.t - prev.t : 0;
     if (prev) x += e.kind === "mark" ? Math.min(64, timeGap(dt) / 2) : dt > 0 || e.kind === "chat" ? timeGap(dt) : 0;
-    if (e.kind === "start") startX[e.lane] = x;
+    if (e.kind === "start") {
+      // Room for the curve to leave the parent's rail after that one began.
+      const p = parentName[e.lane];
+      if (p) x = Math.max(x, startX[p] + FORK_W + 8);
+      startX[e.lane] = x;
+    }
     else if (e.kind === "chat") {
       const b = e.block!;
       const settled = settledSet.has(b.id);
@@ -434,6 +445,15 @@ export function layoutGraph(graph: BranchGraph, opts: LayoutOptions = {}): Graph
       settledCount: l.blocks.filter((b) => settledSet.has(b.id)).length,
     };
   });
+
+  // A quiet branch that others started from is drawn at least until the last of them left it.
+  for (const l of lanes) {
+    const p = parentName[l.index];
+    const from = l.spanStart - FORK_W;
+    if (!p || lanes[p].state !== "idle" || lanes[p].spanEnd >= from) continue;
+    lanes[p].spanEnd = from;
+    lanes[p].right = Math.max(lanes[p].right, from + 12 + TRACK_GAP);
+  }
 
   // --- tracks, forks, merges --------------------------------------------------------------
   const tracks = packTracks(

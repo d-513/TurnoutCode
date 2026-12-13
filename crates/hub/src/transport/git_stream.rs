@@ -112,6 +112,7 @@ pub async fn serve(
             }
         }
         if let Some(why) = refused {
+            tracing::warn!(%node_id, %project_id, "refused git access from a sandbox: {why}");
             let _ = send.reset(403u32.into());
             let _ = recv.stop(403u32.into());
             anyhow::bail!("refused git access from sandbox {node_id}: {why}");

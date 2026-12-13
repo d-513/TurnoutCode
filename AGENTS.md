@@ -339,6 +339,13 @@ and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
 
+* **Timeline through time, all branches, reconciliation, forms, agent setup** — every local and origin branch, branches without a chat, dirty
+  work signal, agent merge/pull with `auto_finish`; `components/form`; Settings → Agents with logos and Compare nodes; Antigravity; sandboxes
+  limited to their own chats' branches, projects and logins. Fixed: instructions never reached agents on computers; Codex API keys and Gemini MCP
+  servers were ignored; local-model chats could silently use a cloud model. Verified live with a scripted agent in Chromium: conflict → agent →
+  automatic merge, one-server import, and in an Incus container the push/read limits and branches made there. **Not tested:** chats with real
+  accounts, real GitHub remotes, Firecracker, Proxmox, macOS, the desktop window with the new UI. `docs/Turnout_MCP.md` is a plan.
+
 * **Runner / provider roles, code browser, repo setup** — Nodes page and Settings split by role; provider-only and runner-only nodes; Code page;
   `docs/Environments.md`. Fixed: a second branch in one sandbox worked on the first one's branch; agents and terminals inherited Turnout's own
   secrets; `setup_cmd` never ran; plain and amended commits did not sync; Retry sent no prompt; a failed destroy left a sandbox stuck; chats
