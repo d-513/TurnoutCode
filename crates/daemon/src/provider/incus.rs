@@ -606,6 +606,7 @@ fi
             Ok(Self {
                 vars: vec![
                     ("TURNOUT_HOME".into(), "/var/lib/turnout".into()),
+                    ("TURNOUT_RUNTIME_DIR".into(), "/run/turnout".into()),
                     (
                         "TURNOUT_HUB_ENDPOINT_ID".into(),
                         spec.hub_endpoint_id.clone(),
@@ -672,6 +673,8 @@ fi
              Environment=HOME=/root IS_SANDBOX=1\n\
              EnvironmentFile={GUEST_ENV_FILE}\n\
              ExecStart={GUEST_TURNOUTD} --no-provider\n\
+             RuntimeDirectory=turnout\n\
+             RuntimeDirectoryMode=0700\n\
              Restart=always\n\
              RestartSec=3\n\
              \n\
@@ -965,6 +968,8 @@ mod tests {
         let ud = env.cloud_init_user_data();
         // Every content line is indented under its `content: |` block.
         assert!(ud.contains("    content: |\n      TURNOUT_HOME=/var/lib/turnout\n"));
+        assert!(ud.contains("TURNOUT_RUNTIME_DIR=/run/turnout\n"));
+        assert!(ud.contains("RuntimeDirectory=turnout\n"));
         assert!(ud.contains("      [Service]\n"));
         assert!(ud.contains("runcmd:\n  - [systemctl, daemon-reload]\n"));
         assert_eq!(env.to_json()["TURNOUT_ISOLATION_TIER"], "sandboxed");

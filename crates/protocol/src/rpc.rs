@@ -21,9 +21,10 @@ use crate::{
     api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, ProviderDiagnostic},
     cas::{BlobHash, CasManifest},
     config::RepoConfig,
+    events::LiveChunk,
     ids::{BlockId, HarnessProfileId, NodeId, ProjectId},
     model::{
-        Block, BlockStatus, BranchLease, HarnessKind, HarnessProfileSecret, IsolationTier,
+        Block, BlockStatus, BranchLease, Effort, HarnessKind, HarnessProfileSecret, IsolationTier,
         NodeCapabilities, NodeStatus, Project, ProviderKind, SessionEvent, Workspace,
     },
 };
@@ -144,7 +145,7 @@ pub type RpcResult<T> = Result<T, RpcError>;
 pub struct Hello {
     pub protocol_version: u32,
     pub daemon_version: String,
-    /// Known node id (persisted in `~/.turnout/local_cache.db`). `None` on first join.
+    /// Known node id (persisted in the daemon's `local_cache.db`). `None` on first join.
     pub node_id: Option<NodeId>,
     /// One-time join token (first connection of a new node / child VM).
     pub join_token: Option<String>,
@@ -211,6 +212,8 @@ pub enum DaemonEvent {
         lines_added: i64,
         lines_deleted: i64,
     },
+    /// Never queued: without a connection it is dropped, the finished event isn't.
+    Live(LiveChunk),
     WorkspaceReady(Workspace),
     /// Provider role: lifecycle of a child node it manages.
     ChildNodeStatus {
@@ -265,18 +268,41 @@ pub enum DaemonRequest {
     FetchHarnessProfileOf {
         harness: HarnessKind,
     },
+    /// The agent of a running chat goes on with another branch, on this node. With `new_from` the
+    /// branch is created from there. Answered with [`HubResponse::Switched`]; from then on this
+    /// node holds that branch for the chat.
+    SwitchBranch {
+        block_id: BlockId,
+        branch: String,
+        new_from: Option<String>,
+    },
+    /// The agent wants to go on on another node (by name). Answered once that is possible; the
+    /// chat is moved right after.
+    MoveToNode {
+        block_id: BlockId,
+        node: String,
+    },
+    /// Branches, nodes and who works where, as text for the agent.
+    Overview {
+        block_id: BlockId,
+    },
 }
 
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HubResponse {
     Ack,
-    CasCommitted { seq: i64 },
+    CasCommitted {
+        seq: i64,
+    },
     CasSnapshot(Option<CasManifest>),
     MissingBlobs(Vec<BlobHash>),
     Lease(BranchLease),
     HarnessProfile(Json<HarnessProfileSecret>),
     Reconciled(ReconcileOutcome),
+    /// Everything needed to set up the branch's workspace. The prompt in it is to be ignored.
+    Switched(StartBlockSpec),
+    Overview(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -401,35 +427,29 @@ pub enum HubRequest {
         paths: Vec<String>,
     },
     /// What the agent has on this node, as hashes keyed with `nonce`
-    /// ([`crate::agent_setup`]). Since [`RPC_REVISION`] 2.
+    /// ([`crate::agent_setup`]).
     InspectAgentSetup {
         harness: HarnessKind,
         nonce: [u8; 32],
     },
-    /// One of those entries, readable, with its secrets masked on the node. Since
-    /// [`RPC_REVISION`] 2.
+    /// One of those entries, readable, with its secrets masked on the node.
     ReadAgentEntry {
         harness: HarnessKind,
         kind: AgentEntryKind,
         name: String,
     },
-}
-
-/// Grows with every new [`HubRequest`] variant. A daemon that gets one it doesn't know drops
-/// the connection, so for variants that older sandboxes may lack the Hub checks
-/// [`rpc_revision`] of `Hello::daemon_version` first.
-pub const RPC_REVISION: u32 = 2;
-
-/// `Hello::daemon_version` for a daemon of version `version`.
-pub fn daemon_version(version: &str) -> String {
-    format!("{version}+rpc{RPC_REVISION}")
-}
-
-pub fn rpc_revision(daemon_version: &str) -> u32 {
-    daemon_version
-        .rsplit_once("+rpc")
-        .and_then(|(_, n)| n.parse().ok())
-        .unwrap_or(1)
+    /// Change how a live agent works, from its next turn on.
+    ConfigureBlock {
+        block_id: BlockId,
+        effort: Option<Effort>,
+    },
+    /// The chat leaves this node or branch: end its agent without reporting an outcome and sync
+    /// the branch. Answered when both are done.
+    StopBlock {
+        block_id: BlockId,
+        project_id: ProjectId,
+        branch: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -491,12 +511,6 @@ mod tests {
         let bytes = postcard::to_stdvec(v).unwrap();
         let back: T = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(&back, v);
-    }
-
-    #[test]
-    fn daemon_versions_carry_the_rpc_revision() {
-        assert_eq!(rpc_revision(&daemon_version("0.1.0")), RPC_REVISION);
-        assert_eq!(rpc_revision("0.1.0"), 1);
     }
 
     #[test]

@@ -86,6 +86,11 @@ string_enum!(
     }
 );
 string_enum!(
+    /// `blocks.effort`: how hard the agent thinks, weakest first. Agents call it effort, reasoning
+    /// effort or thinking level; not all of them know every step.
+    Effort { Low = "low", Medium = "medium", High = "high", Xhigh = "xhigh", Max = "max" }
+);
+string_enum!(
     /// `session_events.event_type`
     SessionEventType {
         UserPrompt = "user_prompt",
@@ -93,6 +98,7 @@ string_enum!(
         ToolCall = "tool_call",
         Diff = "diff",
         Handoff = "handoff",
+        Moved = "moved",
         ApprovalReq = "approval_req",
         ApprovalRes = "approval_res",
     }
@@ -243,6 +249,8 @@ pub struct Block {
     pub permission_mode: PermissionMode,
     pub target_node_id: Option<NodeId>,
     pub plan_mode: bool,
+    /// `None` = the agent's default.
+    pub effort: Option<Effort>,
     #[specta(type = specta_typescript::Number)]
     pub files_changed: i64,
     #[specta(type = specta_typescript::Number)]
@@ -318,6 +326,17 @@ pub enum SessionPayload {
         /// Synthesized Handoff Context Block (goal, decisions, diff stat, recent turns).
         context: String,
     },
+    /// The chat went on to another branch and/or node. Nodes by name: they may be gone later.
+    Moved {
+        from_branch: String,
+        to_branch: String,
+        from_node: Option<String>,
+        to_node: Option<String>,
+        /// What the user should know, e.g. that the old node was offline.
+        note: Option<String>,
+        /// The conversation so far, for the new agent session. Empty if there was none.
+        context: String,
+    },
     ApprovalReq {
         request_id: String,
         title: String,
@@ -337,6 +356,7 @@ impl SessionPayload {
             SessionPayload::ToolCall { .. } => SessionEventType::ToolCall,
             SessionPayload::Diff { .. } => SessionEventType::Diff,
             SessionPayload::Handoff { .. } => SessionEventType::Handoff,
+            SessionPayload::Moved { .. } => SessionEventType::Moved,
             SessionPayload::ApprovalReq { .. } => SessionEventType::ApprovalReq,
             SessionPayload::ApprovalRes { .. } => SessionEventType::ApprovalRes,
         }

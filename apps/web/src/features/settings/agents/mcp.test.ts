@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addressOf, isPlaceholder, joinCommand, missingValues, parseMcp, splitCommand, suggestName } from "./mcp";
 import { columns, foldSame, matrix, sideBySide, unifiedPatch } from "./compare";
-import { parsePatch } from "../../code/diff";
+import { parsePatch } from "../../code/parsePatch";
 
 const one = (s: string) => {
   const r = parseMcp(s);

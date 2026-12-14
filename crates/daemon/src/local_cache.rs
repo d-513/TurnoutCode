@@ -1,4 +1,4 @@
-//! `~/.turnout/local_cache.db` + outbox (offline mode, blueprint §6). OWNER: W4.
+//! `<state_dir>/local_cache.db` + outbox (offline mode, blueprint §6). OWNER: W4.
 //! Use runtime-checked `sqlx::query` / `query_as` (NOT the `query!` macros: `DATABASE_URL`
 //! points at the Hub schema).
 //!

@@ -1,4 +1,4 @@
-//! Local control socket `~/.turnout/daemon.sock` (Desktop Smart Attach + local UI routing
+//! Local control socket `daemon.sock` (Desktop Smart Attach + local UI routing
 //! in offline mode). OWNER: W4.
 //!
 //! Wire format: newline-delimited JSON. Each request line is an [`IpcRequest`]
@@ -7,11 +7,11 @@
 //!
 //! | op         | result                                                   |
 //! |------------|----------------------------------------------------------|
-//! | `ping`     | `{ pid, version, home }`                                 |
+//! | `ping`     | `{ pid, version, state_dir }`                            |
 //! | `status`   | [`IpcHandler::status`] JSON (node id, hub link, host)    |
 //! | `shutdown` | `null`; the daemon then stops (same as SIGTERM)          |
 //! | `get_settings` | [`LocalSettings`] (effective in-app Local Daemon settings) |
-//! | `update_settings` `{patch: LocalSettingsPatch}` | validated, saved to `<home>/settings.json`, applied live where safe; returns [`LocalSettings`] |
+//! | `update_settings` `{patch: LocalSettingsPatch}` | validated, saved to `<config_dir>/settings.json`, applied live where safe; returns [`LocalSettings`] |
 //! | `inspect_local_dir` `{path}` | [`LocalDirInfo`] (exists, git repo, name, branch, origin) |
 
 use crate::config::{LocalSettings, LocalSettingsPatch, SettingsStore, normalize_user_path};
@@ -150,7 +150,7 @@ pub struct IpcResponse {
 pub struct PingInfo {
     pub pid: u32,
     pub version: String,
-    pub home: String,
+    pub state_dir: String,
 }
 
 /// Daemon-side callbacks for the IPC server.
@@ -218,7 +218,7 @@ impl IpcServer {
             tokio::fs::remove_file(socket).await?;
         }
         if let Some(parent) = socket.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+            crate::config::create_private_dir(parent)?;
         }
         let listener = UnixListener::bind(socket)?;
         #[cfg(unix)]
@@ -247,7 +247,7 @@ impl IpcServer {
     pub async fn serve(
         self,
         handler: Arc<dyn IpcHandler>,
-        home: PathBuf,
+        state_dir: PathBuf,
         shutdown: CancellationToken,
     ) {
         loop {
@@ -257,10 +257,10 @@ impl IpcServer {
                     Ok((stream, _)) => {
                         let handler = handler.clone();
                         let shutdown = shutdown.clone();
-                        let home = home.clone();
+                        let state_dir = state_dir.clone();
                         let settings = self.settings.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = serve_conn(stream, handler, settings, home, shutdown).await {
+                            if let Err(e) = serve_conn(stream, handler, settings, state_dir, shutdown).await {
                                 tracing::debug!(error = %e, "ipc connection ended");
                             }
                         });
@@ -285,7 +285,7 @@ async fn serve_conn(
     stream: UnixStream,
     handler: Arc<dyn IpcHandler>,
     settings: Option<Arc<SettingsStore>>,
-    home: PathBuf,
+    state_dir: PathBuf,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let (r, mut w) = stream.into_split();
@@ -299,7 +299,7 @@ async fn serve_conn(
             Ok(IpcRequest::Ping) => ok(serde_json::to_value(PingInfo {
                 pid: std::process::id(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                home: home.display().to_string(),
+                state_dir: state_dir.display().to_string(),
             })?),
             Ok(IpcRequest::Status) => ok(handler.status().await),
             Ok(IpcRequest::Shutdown) => {

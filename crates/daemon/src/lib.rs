@@ -8,13 +8,13 @@
 //!
 //! | Module         | Owner | Responsibility                                               |
 //! |----------------|-------|--------------------------------------------------------------|
-//! | `config`       | W4    | `DaemonConfig` (clap + env), `~/.turnout` paths, in-app      |
-//! |                |       | `LocalSettings` (`<home>/settings.json` overlay, `SettingsStore`) |
+//! | `config`       | W4    | `DaemonConfig` (clap + env), paths (XDG), in-app            |
+//! |                |       | `LocalSettings` (`settings.json` overlay, `SettingsStore`) |
 //! | `enroll`       | W4    | Hub discovery (`/health`) + auto-enroll join-token minting   |
-//! | `identity`     | W4    | `~/.turnout/node.key` iroh identity (shared with Desktop)    |
-//! | `local_cache`  | W4    | `~/.turnout/local_cache.db` (sqlx, `migrations/daemon`)      |
+//! | `identity`     | W4    | `node.key` iroh identity (shared with Desktop)               |
+//! | `local_cache`  | W4    | `local_cache.db` (sqlx, `migrations/daemon`)                 |
 //! | `hub_client`   | W4    | iroh dial, Hello/Welcome, control loop, reconnect, outbox    |
-//! | `ipc`          | W4    | `~/.turnout/daemon.sock` local control socket (Smart Attach) |
+//! | `ipc`          | W4    | `daemon.sock` local control socket (Smart Attach)            |
 //! | `capabilities` | W4    | detect harness CLIs, git, GUI stack                          |
 //! | `agent_config` | W4    | find/read known agent dotfiles for import into Hub profiles  |
 //! | `node`         | W4    | routes HubRequests/streams to runner + provider; IPC status  |
@@ -40,15 +40,15 @@ use tokio_util::sync::CancellationToken;
 
 /// Run the daemon until `shutdown` is cancelled (or an IPC `shutdown` request).
 ///
-/// Boot order: home dir -> IPC socket (fails fast if another daemon owns it) -> local cache
+/// Boot order: state dir + lock -> IPC socket (fails fast if another daemon owns it) -> local cache
 /// -> `node.key` -> provider detection -> capabilities -> runner (git proxy, CAS, ACP,
 /// PTY) -> hub client reconnect loop.
 pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     use std::sync::Arc;
-    // In-app settings (`<home>/settings.json`) override env/CLI values.
+    // In-app settings (`settings.json`) override env/CLI values.
     let cfg = cfg.with_saved_settings();
     cfg.ensure_has_role()?;
-    tokio::fs::create_dir_all(&cfg.home).await?;
+    let _lock = lock_state(&cfg.state_dir())?;
     let settings = Arc::new(config::SettingsStore::new(&cfg, true));
     let ipc_server = ipc::IpcServer::bind(&cfg.socket_path())
         .await?
@@ -64,7 +64,9 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     let host = capabilities::host_info();
     let name = cfg.display_name();
     tracing::info!(
-        home = %cfg.home.display(),
+        state = %cfg.state_dir().display(),
+        settings = %cfg.settings_path().display(),
+        socket = %cfg.socket_path().display(),
         %endpoint_id,
         runner = !cfg.no_runner,
         provider = !cfg.no_provider,
@@ -106,7 +108,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         host,
     });
 
-    let ipc_task = tokio::spawn(ipc_server.serve(node.clone(), cfg.home.clone(), shutdown.clone()));
+    let ipc_task = tokio::spawn(ipc_server.serve(node.clone(), cfg.state_dir(), shutdown.clone()));
     let params = hub_client::ClientParams {
         cfg: cfg.clone(),
         secret_key,
@@ -124,6 +126,24 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         _ => {}
     }
     Ok(())
+}
+
+/// Hold the state dir for as long as the returned file is open. The socket alone can't tell:
+/// two sessions may disagree on `XDG_RUNTIME_DIR` and still share one node identity.
+fn lock_state(dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    config::create_private_dir(dir)
+        .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
+    let file = std::fs::File::create(dir.join("daemon.lock"))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            anyhow::bail!("another turnoutd is already using {}", dir.display())
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "cannot lock the state directory");
+        }
+    }
+    Ok(file)
 }
 
 /// Result of [`smart_attach`].
@@ -147,8 +167,8 @@ impl DaemonHandle {
     }
 }
 
-/// Desktop Smart Attach (blueprint §3): if `~/.turnout/daemon.sock` answers, attach to it;
-/// otherwise start the daemon in-process. Both use the same `~/.turnout/node.key`.
+/// Desktop Smart Attach (blueprint §3): if `daemon.sock` answers, attach to it;
+/// otherwise start the daemon in-process. Both use the same `node.key`.
 ///
 /// The in-process daemon binds `daemon.sock` itself, so a second Desktop instance (or a
 /// later standalone `turnoutd`) sees it as running.
@@ -238,6 +258,19 @@ mod tests {
         handle.stop().await.unwrap();
         assert!(!ipc::probe(&cfg.socket_path()).await);
         assert!(!cfg.socket_path().exists());
+    }
+
+    #[tokio::test]
+    async fn one_daemon_per_state_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let held = lock_state(home.path()).unwrap();
+        // Another session: same state, different socket.
+        let mut cfg = DaemonConfig::for_home(home.path());
+        cfg.runtime_dir = Some(home.path().join("run"));
+        let err = run(cfg, CancellationToken::new()).await.unwrap_err();
+        assert!(err.to_string().contains("already using"), "{err}");
+        drop(held);
+        lock_state(home.path()).unwrap();
     }
 
     #[tokio::test]

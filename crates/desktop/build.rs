@@ -1,4 +1,6 @@
 fn main() {
+    // They are compiled in.
+    println!("cargo:rerun-if-changed=icons");
     // Listing the commands makes each one need an `allow-…` permission, which is what lets
     // the Hub's UI (a remote origin to Tauri) call some of them and not others.
     let commands = &[

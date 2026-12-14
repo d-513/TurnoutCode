@@ -1,4 +1,8 @@
 @import "tailwindcss";
+/* Bundled, so the UI looks the same offline and asks no one else for fonts. */
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght.css";
+@import "@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css";
+@import "@fontsource-variable/atkinson-hyperlegible-mono/wght.css";
 
 /* ──────────────────────────────────────────────────────────────────────────────────────
    Turnout design system — "Obsidian & Precision Slate".
@@ -13,8 +17,8 @@
    Rails      --rail-0 … --rail-5 (git graph lanes; also `text-rail-N` / `bg-rail-N`)
    ────────────────────────────────────────────────────────────────────────────────────── */
 @theme {
-  --font-sans: "Inter", "Inter var", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-sans: "Atkinson Hyperlegible Next Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono Variable", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
   /* Surfaces */
   --color-bg: #09090b;
@@ -82,12 +86,12 @@
   --text-2xl: 1.5rem;
   --text-2xl--line-height: 2rem;
 
-  /* Radii */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
+  /* Radii: just enough to take the edge off. Only dots and switches are round. */
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
 
   /* Elevation: inner top highlight + soft drop shadow (no glows) */
   --shadow-hairline: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
@@ -102,8 +106,9 @@
   --animate-pop-in: pop-in 180ms var(--ease-out-quint) both;
   --animate-slide-up: slide-up 220ms var(--ease-out-quint) both;
   --animate-slide-in-left: slide-in-left 220ms var(--ease-out-quint) both;
-  --animate-pulse-soft: pulse-soft 2s ease-in-out infinite;
-  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-live: live 1.6s ease-in-out infinite alternate;
+  --animate-shunt: shunt 900ms ease-in-out infinite alternate;
+  --animate-run-down: run-down 1.8s linear infinite;
 
   @keyframes fade-in {
     from { opacity: 0; }
@@ -121,15 +126,20 @@
     from { transform: translateX(-100%); }
     to { transform: none; }
   }
-  /* Halo that breathes outward from a status dot (running / connecting). */
-  @keyframes pulse-soft {
-    0% { box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 45%, transparent); }
-    70% { box-shadow: 0 0 0 5px color-mix(in oklab, currentColor 0%, transparent); }
-    100% { box-shadow: 0 0 0 0 transparent; }
+  /* A status dot for something in progress (running / connecting). */
+  @keyframes live {
+    from { opacity: 1; }
+    to { opacity: 0.35; }
   }
-  @keyframes shimmer {
-    from { background-position: 200% 0; }
-    to { background-position: -200% 0; }
+  /* Busy mark in controls: a carriage going back and forth on a 12-unit track. */
+  @keyframes shunt {
+    from { transform: none; }
+    to { transform: translateX(7px); }
+  }
+  /* End of the chat's track while the agent works (see `.track-end`). */
+  @keyframes run-down {
+    from { transform: translateY(-100%); }
+    to { transform: translateY(300%); }
   }
 }
 
@@ -163,8 +173,6 @@
   }
   body {
     @apply bg-bg font-sans text-sm text-fg antialiased;
-    letter-spacing: -0.006em;
-    font-feature-settings: "cv11", "ss01", "ss03", "calt";
     font-variant-numeric: tabular-nums;
     text-rendering: optimizeLegibility;
     -webkit-tap-highlight-color: transparent;
@@ -172,7 +180,7 @@
   h1,
   h2,
   h3 {
-    letter-spacing: -0.015em;
+    letter-spacing: -0.01em;
     text-wrap: balance;
   }
   code,
@@ -180,8 +188,8 @@
   pre,
   samp,
   .font-mono {
-    font-feature-settings: "calt", "zero";
-    letter-spacing: 0;
+    font-variant-ligatures: none;
+    letter-spacing: -0.03em;
   }
   ::selection {
     background: color-mix(in oklab, var(--color-accent) 35%, transparent);
@@ -659,6 +667,172 @@ input:-webkit-autofill:is(:hover, :focus) {
   }
 }
 
+/* ── Chat track ──────────────────────────────────────────────────────────────────────────
+   The conversation runs down one line: prompts are stops, tool calls are ticks, and the line
+   stays open at the end while the agent works. Each <li> sets `--gap`, the space above it.
+   ──────────────────────────────────────────────────────────────────────────────────────── */
+@layer components {
+  .track > li {
+    position: relative;
+    display: flow-root;
+    padding-top: var(--gap, 1rem);
+    padding-left: 2rem;
+  }
+  .track > li::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 7px;
+    width: 1px;
+    background: var(--color-line-strong);
+  }
+  .track > li:first-child::before {
+    top: 0.75rem;
+  }
+  .track > li:last-child::before {
+    bottom: auto;
+    height: calc(var(--gap, 1rem) + 0.75rem);
+  }
+  .track > li:has(.track-end)::before {
+    height: 100%;
+  }
+  .track > li:only-child:not(:has(.track-end))::before {
+    display: none;
+  }
+  /* 15px column centred on the line, as tall as the item's first line of text. */
+  .track-mark {
+    position: absolute;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 1.5rem;
+  }
+  .track-end {
+    position: absolute;
+    top: 0;
+    left: 7px;
+    width: 1px;
+    height: 100%;
+    overflow: hidden;
+  }
+  .track-end::after {
+    content: "";
+    display: block;
+    height: 33.3%;
+    background: var(--color-fg);
+    animation: var(--animate-run-down);
+  }
+}
+
+/* Text of an agent's reply (features/blocks/Markdown.tsx). */
+@layer components {
+  .prose-chat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    overflow-wrap: anywhere;
+    font-variant-numeric: normal;
+  }
+  .prose-chat :is(h1, h2, h3, h4, h5, h6) {
+    margin-top: 0.5rem;
+    font-weight: 600;
+  }
+  .prose-chat :is(h1, h2) {
+    font-size: 1.0625rem;
+  }
+  .prose-chat > :first-child {
+    margin-top: 0;
+  }
+  .prose-chat strong {
+    font-weight: 600;
+  }
+  .prose-chat a {
+    text-decoration: underline;
+    text-decoration-color: var(--color-ghost);
+    text-underline-offset: 3px;
+  }
+  .prose-chat a:hover {
+    text-decoration-color: currentColor;
+  }
+  .prose-chat :is(ul, ol) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding-left: 1.25rem;
+  }
+  .prose-chat ul {
+    list-style: square;
+  }
+  .prose-chat ol {
+    list-style: decimal;
+  }
+  .prose-chat li::marker {
+    color: var(--color-faint);
+  }
+  .prose-chat li > :is(p, ul, ol, div) + *,
+  .prose-chat li > :is(ul, ol) {
+    margin-top: 0.25rem;
+  }
+  .prose-chat .contains-task-list {
+    padding-left: 0;
+    list-style: none;
+  }
+  .prose-chat .contains-task-list .contains-task-list {
+    padding-left: 1.5rem;
+  }
+  .prose-chat .task-list-item {
+    position: relative;
+    padding-left: 1.5rem;
+  }
+  /* A report, not a control: drawn flat, checked or empty. */
+  .prose-chat .task-list-item input {
+    position: absolute;
+    top: 0.375rem;
+    left: 0;
+    width: 0.75rem;
+    height: 0.75rem;
+    appearance: none;
+    border: 1px solid var(--color-faint);
+    border-radius: 1px;
+  }
+  .prose-chat .task-list-item input:checked {
+    background: var(--color-muted);
+    border-color: var(--color-muted);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2 4.2 7.4 8 2.8' fill='none' stroke='%2309090b' stroke-width='1.6'/%3E%3C/svg%3E");
+  }
+  .prose-chat blockquote {
+    padding-left: 0.875rem;
+    border-left: 1px solid var(--color-line-strong);
+    color: var(--color-muted);
+  }
+  .prose-chat hr {
+    border-color: var(--color-line);
+  }
+  .prose-chat th,
+  .prose-chat td {
+    padding: 0.3125rem 1.5rem 0.3125rem 0;
+    border-bottom: 1px solid var(--color-line);
+    text-align: left;
+    vertical-align: top;
+  }
+  .prose-chat th {
+    border-bottom-color: var(--color-line-strong);
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+  .inline-code,
+  .prose-chat :not(pre) > code {
+    padding: 0.0625rem 0.25rem;
+    border-radius: var(--radius-sm);
+    background: rgb(255 255 255 / 0.07);
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+  }
+}
+
 @layer utilities {
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom);
@@ -694,14 +868,7 @@ input:-webkit-autofill:is(:hover, :focus) {
     background-size: 16px 16px;
   }
   .skeleton {
-    background: linear-gradient(
-      90deg,
-      rgb(255 255 255 / 0.035) 0%,
-      rgb(255 255 255 / 0.075) 50%,
-      rgb(255 255 255 / 0.035) 100%
-    );
-    background-size: 200% 100%;
-    animation: var(--animate-shimmer);
+    background: rgb(255 255 255 / 0.05);
   }
 }
 

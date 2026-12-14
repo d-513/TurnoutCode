@@ -5,6 +5,7 @@ import type {
   CreateBlockRequest,
   CreateBranchRequest,
   CreateProjectRequest,
+  LiveChunk,
   MergeBranchesRequest,
   NoticeLevel,
   PrAction,
@@ -14,6 +15,7 @@ import type {
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
 import { connectEvents } from "../api/ws";
+import { applyChunk } from "../lib/live";
 import { createStore, useStore } from "./store";
 import { initialState, mergeEvents, pushNotice, reduceServerEvent, upsertLane, type AppState } from "./reducer";
 
@@ -45,7 +47,42 @@ async function guarded<T>(p: Promise<T>, what: string): Promise<T> {
   }
 }
 
+/** Live chunks of the next few milliseconds, applied together: an agent can send a hundred a second. */
+let chunks: LiveChunk[] = [];
+let flushing: ReturnType<typeof setTimeout> | null = null;
+/** Chunks that arrive while a chat is being (re)loaded: the answer may be older than they are. */
+const early = new Map<BlockId, LiveChunk[]>();
+/** Live texts whose beginning even the Hub doesn't have. */
+const headless = new Set<string>();
+
+function flushLive() {
+  if (flushing) clearTimeout(flushing);
+  flushing = null;
+  if (!chunks.length) return;
+  const now = chunks;
+  chunks = [];
+  set((s) => now.reduce((s, chunk) => reduceServerEvent(s, { type: "live", chunk }), s));
+}
+
+function onLive(c: LiveChunk) {
+  const loading = early.get(c.block_id);
+  if (loading) loading.push(c);
+  else if (!appStore.get().details[c.block_id]) return; // Not open: loading it brings the text so far.
+  else if (c.at > 0 && !chunks.some((x) => x.id === c.id) && !applyChunk(appStore.get().live[c.block_id] ?? [], c)) {
+    const key = `${c.id}:${c.part}`;
+    if (headless.has(key)) return;
+    headless.add(key);
+    void loadBlock(c.block_id).catch(() => {});
+    early.get(c.block_id)?.push(c);
+    return;
+  }
+  chunks.push(c);
+  flushing ??= setTimeout(flushLive, 30);
+}
+
 export function handleServerEvent(ev: ServerEvent) {
+  if (ev.type === "live") return onLive(ev.chunk);
+  flushLive();
   set((s) => reduceServerEvent(s, ev));
   if ((ev.type === "origin_updated" || ev.type === "branches_changed") && appStore.get().graphs[ev.project_id]) {
     reloadGraph(ev.project_id);
@@ -81,6 +118,7 @@ export function startRealtime(): () => void {
       if (s.nodes) void loadNodes().catch(() => {});
       Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
       Object.keys(s.events).forEach((bid) => void loadEvents(bid).catch(() => {}));
+      Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
     },
   });
 }
@@ -207,9 +245,17 @@ export async function createBlock(projectId: ProjectId, req: CreateBlockRequest)
 // --- blocks -----------------------------------------------------------------------------
 
 export async function loadBlock(id: BlockId) {
-  const d = await api.getBlock(id);
-  set((s) => ({ ...s, details: { ...s.details, [id]: d } }));
-  return d;
+  const meanwhile = early.get(id) ?? [];
+  early.set(id, meanwhile);
+  try {
+    const d = await api.getBlock(id);
+    flushLive();
+    const live = meanwhile.reduce((items, c) => applyChunk(items, c) ?? items, d.live);
+    set((s) => ({ ...s, details: { ...s.details, [id]: d }, live: { ...s.live, [id]: live } }));
+    return d;
+  } finally {
+    early.delete(id);
+  }
 }
 
 export async function loadEvents(id: BlockId) {

@@ -202,6 +202,7 @@ impl Scheduler {
                 else {
                     return Ok(()); // duplicate (daemon retry / outbox replay)
                 };
+                self.state.live.settle(&stored);
                 self.state
                     .emit(ServerEvent::SessionEventAppended { event: stored });
                 match &ev.payload {
@@ -255,6 +256,12 @@ impl Scheduler {
                     )
                     .await?;
                     self.emit_block(block_id).await;
+                }
+            }
+            DaemonEvent::Live(chunk) => {
+                let hold = db::leases::get_hold(db, chunk.block_id).await?;
+                if hold.is_some_and(|h| h.node_id == node_id) && self.state.live.append(&chunk) {
+                    self.state.emit(ServerEvent::Live { chunk });
                 }
             }
             DaemonEvent::WorkspaceReady(mut w) => {
@@ -313,6 +320,9 @@ impl Scheduler {
                 tracing::warn!(%node_id, %bid, %status, "ignoring status from non-owner (fenced)");
                 return Ok(());
             }
+            if self.moving.lock().unwrap().contains(&bid) {
+                return Ok(()); // stopped for the move, see `moves`
+            }
             if b.status.is_terminal()
                 && !(b.status == BlockStatus::Completed && status == BlockStatus::Merged)
             {
@@ -323,6 +333,7 @@ impl Scheduler {
                 BlockStatus::Running | BlockStatus::NeedsApproval => Some(status),
                 BlockStatus::Completed => {
                     self.release_hold(bid).await?;
+                    db::blocks::set_pending_move(db, bid, None).await?;
                     if b.status == BlockStatus::NeedsApproval
                         && db::leases::get_hold(db, bid).await?.is_none()
                     {
@@ -427,6 +438,25 @@ impl Scheduler {
                 self.schedule_soon(Duration::from_millis(0));
                 Ok(HubResponse::Lease(lease))
             }
+            DaemonRequest::SwitchBranch {
+                block_id,
+                branch,
+                new_from,
+            } => self
+                .agent_switch(node_id, block_id, branch, new_from)
+                .await
+                .map(HubResponse::Switched)
+                .map_err(api_to_rpc),
+            DaemonRequest::MoveToNode { block_id, node } => self
+                .agent_move(node_id, block_id, &node)
+                .await
+                .map(|()| HubResponse::Ack)
+                .map_err(api_to_rpc),
+            DaemonRequest::Overview { block_id } => self
+                .overview(node_id, block_id)
+                .await
+                .map(HubResponse::Overview)
+                .map_err(api_to_rpc),
             DaemonRequest::FetchHarnessProfileOf { harness } => {
                 let profile_id = db::harness::binding_for(db, harness)
                     .await
@@ -779,6 +809,7 @@ impl Scheduler {
                 parent_branch: Some(q.clone()),
                 harness,
                 permission_mode: None,
+                effort: None,
                 target_node_id: None,
                 plan_mode: false,
                 prompt: Some(format!(

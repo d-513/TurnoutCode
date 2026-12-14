@@ -1,5 +1,5 @@
 // Presentation helpers shared across features. OWNER: W5.
-import type { Block, BlockDependency, BlockKind, BlockStatus, HarnessKind, NodeStatus } from "../bindings";
+import type { Block, BlockDependency, BlockKind, BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
 
 export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] = [
   { kind: "claude_code", label: "Claude Code", local: false },
@@ -13,6 +13,26 @@ export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] =
 
 export function harnessLabel(h: HarnessKind): string {
   return HARNESSES.find((x) => x.kind === h)?.label ?? h;
+}
+
+export const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
+/** Effort steps each agent has, weakest first. Its model may have fewer: the daemon then takes the nearest one and says so. */
+export const EFFORTS: Record<HarnessKind, Effort[]> = {
+  claude_code: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh"],
+  gemini: [],
+  antigravity: ["low", "medium", "high", "xhigh"],
+  ollama: ["low", "medium", "high", "max"],
+  llama_cpp: ["low", "medium", "high", "max"],
+  lm_studio: ["low", "medium", "high", "max"],
+};
+
+/** Choices for an effort picker; `""` = the agent's default. */
+export function effortOptions(h: HarnessKind, current?: Effort | null): { value: Effort | ""; label: string; hint?: string }[] {
+  // Kept from another agent: still shown, since it is still what is asked for.
+  const steps = current && EFFORTS[h].length && !EFFORTS[h].includes(current) ? [...EFFORTS[h], current] : EFFORTS[h];
+  return [{ value: "", label: "Default effort", hint: `What ${harnessLabel(h)} is set to` }, ...steps.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))];
 }
 
 export const KIND_LABEL: Record<BlockKind, string> = { chat: "Chat", task: "Task", plan: "Plan", merge: "Merge" };

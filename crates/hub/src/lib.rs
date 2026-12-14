@@ -31,6 +31,7 @@ pub mod db;
 pub mod error;
 pub mod git;
 pub mod github;
+pub mod live;
 pub mod proxy;
 pub mod scheduler;
 pub mod settings;
@@ -60,7 +61,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
 
     let vault = turnout_cas::BlobStore::open(cfg.data_dir.join("vault")).await?;
     let repos = git::RepoStore::new(cfg.data_dir.join("repos"));
-    let (events, _) = tokio::sync::broadcast::channel(1024);
+    let (events, _) = tokio::sync::broadcast::channel(8192);
 
     let endpoint = transport::bind_endpoint(&cfg).await?;
     let nodes = transport::NodeRegistry::new(endpoint.id().to_string());
@@ -73,6 +74,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         repos,
         vault,
         branches: Default::default(),
+        live: Default::default(),
     };
 
     let sched = Arc::new(scheduler::Scheduler::new(state.clone()));

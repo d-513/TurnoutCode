@@ -116,6 +116,7 @@ async fn start_hub() -> Hub {
             .await
             .unwrap(),
         branches: Default::default(),
+        live: Default::default(),
     };
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),
@@ -773,80 +774,4 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     assert_eq!(resp.status(), 404);
     let resp = reqwest::get(format!("http://{addr}/")).await.unwrap();
     assert_eq!(resp.status(), 404);
-}
-
-/// A sandbox made before an upgrade has an older daemon. It hangs up on requests it doesn't
-/// know, so the report must not send one.
-#[tokio::test(flavor = "multi_thread")]
-async fn agent_sync_never_asks_an_older_daemon() {
-    use turnout_protocol::model::{Node, NodeStatus, RunnerCapabilities};
-    let mut hub = start_hub().await;
-    let mut config = (*hub.state.config).clone();
-    config.api_token = Some("tok".into());
-    hub.state.config = Arc::new(config);
-    let node = Node {
-        id: hub.handler.node_id,
-        parent_node_id: None,
-        name: "old-sandbox".into(),
-        endpoint_id: None,
-        isolation_tier: IsolationTier::Sandboxed,
-        capabilities: NodeCapabilities {
-            runner: Some(RunnerCapabilities {
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                harnesses: vec![turnout_protocol::model::HarnessKind::ClaudeCode],
-                git_version: None,
-                gui: false,
-            }),
-            providers: vec![],
-        },
-        provider_instance: None,
-        status: NodeStatus::Online,
-        last_seen_at: 0,
-    };
-    turnout_hub::db::nodes::upsert(&hub.state.db, &node)
-        .await
-        .unwrap();
-    let (mut d, _) = dial(&hub, Some("good")).await;
-    while !hub.state.nodes.is_online(node.id).await {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let sched = Arc::new(turnout_hub::scheduler::Scheduler::new(hub.state.clone()));
-    let app = turnout_hub::api::router_with(hub.state.clone(), sched);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    let http = reqwest::Client::new();
-    let saved = http
-        .patch(format!("{base}/agent-access/claude_code"))
-        .bearer_auth("tok")
-        .json(&serde_json::json!({"env": {"ANTHROPIC_API_KEY": "k"}}))
-        .send()
-        .await
-        .unwrap();
-    assert!(saved.status().is_success());
-    let get = |path: String| http.get(format!("{base}{path}")).bearer_auth("tok").send();
-    let report: serde_json::Value = get("/agent-access/claude_code/sync".into())
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let n = &report["nodes"][0];
-    assert_eq!(n["reachable"], true, "{report}");
-    assert!(n["signed_in"] == true && n["installed"] == true);
-    assert_eq!(n["entries"][0]["state"], "per_chat");
-    let entry = get(format!(
-        "/agent-access/claude_code/entry?kind=file&name=.claude/settings.json&node_id={}",
-        node.id
-    ))
-    .await
-    .unwrap();
-    assert_eq!(entry.status(), 409);
-    let asked = tokio::time::timeout(
-        Duration::from_millis(300),
-        read_frame::<_, HubToDaemon>(&mut d.recv),
-    );
-    assert!(asked.await.is_err(), "the old daemon was asked something");
 }

@@ -12,9 +12,14 @@ use turnout_protocol::model::IsolationTier;
     about = "Turnout Code node daemon (runner + provider)"
 )]
 pub struct DaemonConfig {
-    /// State dir: node.key, daemon.sock, local_cache.db, blobs/.
-    #[arg(long, env = "TURNOUT_HOME", default_value_os_t = default_home())]
-    pub home: PathBuf,
+    /// Keep settings, state and socket together in this one directory. Unset = the XDG base
+    /// directories, see [`Self::config_dir`], [`Self::state_dir`] and [`Self::runtime_dir`].
+    #[arg(long, env = "TURNOUT_HOME")]
+    pub home: Option<PathBuf>,
+
+    /// Directory of `daemon.sock`. System services set `/run/turnout` (FHS).
+    #[arg(long, env = "TURNOUT_RUNTIME_DIR")]
+    pub runtime_dir: Option<PathBuf>,
 
     /// Hub iroh EndpointId to dial.
     #[arg(long, env = "TURNOUT_HUB_ENDPOINT_ID")]
@@ -81,7 +86,7 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_RECONNECT_MAX_SECS", default_value_t = 60)]
     pub reconnect_max_secs: u64,
 
-    /// Env/CLI values before `<home>/settings.json` was overlaid (see
+    /// Env/CLI values before `<config_dir>/settings.json` was overlaid (see
     /// [`DaemonConfig::with_saved_settings`]); clearing an override restores these.
     #[arg(skip)]
     pub settings_base: Option<SettingsBase>,
@@ -102,14 +107,52 @@ fn parse_switch(s: &str) -> Result<bool, String> {
     }
 }
 
+/// `$HOME`, else the home directory from the user database.
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
-fn default_home() -> PathBuf {
-    home_dir().join(".turnout")
+
+/// Our directories under the XDG base directories, on every OS.
+#[derive(Debug, PartialEq)]
+struct XdgDirs {
+    config: PathBuf,
+    state: PathBuf,
+    /// `None` without a usable `XDG_RUNTIME_DIR` (macOS, cron, some `su` sessions).
+    runtime: Option<PathBuf>,
 }
+
+impl XdgDirs {
+    fn from_env() -> Self {
+        let mut dirs = Self::new(&home_dir(), |k| std::env::var_os(k));
+        dirs.runtime = dirs
+            .runtime
+            .filter(|p| p.parent().is_some_and(Path::is_dir));
+        dirs
+    }
+
+    fn new(home: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        // The spec says to ignore relative paths; that covers empty values too.
+        let base = |k: &str| var(k).map(PathBuf::from).filter(|p| p.is_absolute());
+        let or = |k: &str, default: &str| base(k).unwrap_or_else(|| home.join(default));
+        Self {
+            config: or("XDG_CONFIG_HOME", ".config").join(APP_DIR),
+            state: or("XDG_STATE_HOME", ".local/state").join(APP_DIR),
+            runtime: base("XDG_RUNTIME_DIR").map(|p| p.join(APP_DIR)),
+        }
+    }
+}
+
+/// Create `dir` and its missing parents, readable only by us.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
+}
+
 fn default_code_root() -> PathBuf {
     home_dir().join("code")
 }
@@ -149,7 +192,8 @@ impl DaemonConfig {
             &std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             base,
         );
-        self.home = absolutize(&base, &self.home);
+        self.home = self.home.take().map(|p| absolutize(&base, &p));
+        self.runtime_dir = self.runtime_dir.take().map(|p| absolutize(&base, &p));
         self.code_root = absolutize(&base, &self.code_root);
         self.worktree_root = self.worktree_root.take().map(|p| absolutize(&base, &p));
         self.hub_endpoint_file = self.hub_endpoint_file.take().map(|p| absolutize(&base, &p));
@@ -168,7 +212,7 @@ impl DaemonConfig {
     }
 
     /// Env/CLI config (`TURNOUT_*` + defaults, relative paths resolved against the `.env`
-    /// dir) with `<home>/settings.json` overlaid. Used by the Desktop app.
+    /// dir) with `<config_dir>/settings.json` overlaid. Used by the Desktop app.
     pub fn from_env(dotenv_path: Option<&Path>) -> Self {
         use clap::Parser;
         Self::parse_from(["turnoutd"])
@@ -176,11 +220,11 @@ impl DaemonConfig {
             .with_saved_settings()
     }
 
-    /// Overlay saved in-app settings (`<home>/settings.json`) onto this config. Idempotent:
+    /// Overlay saved in-app settings (`<config_dir>/settings.json`) onto this config. Idempotent:
     /// the pre-overlay env/CLI values are kept in [`Self::settings_base`]. A missing file
     /// is fine; an unreadable one is logged and ignored.
     pub fn with_saved_settings(mut self) -> Self {
-        let saved = match SavedSettings::load(&self.home) {
+        let saved = match SavedSettings::load(&self.config_dir()) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, path = %self.settings_path().display(),
@@ -241,26 +285,51 @@ impl DaemonConfig {
         Ok(())
     }
 
-    /// `<home>/settings.json` (in-app Local Daemon settings).
+    /// What the user chose: `settings.json`. `$XDG_CONFIG_HOME/turnout` (`~/.config/turnout`).
+    pub fn config_dir(&self) -> PathBuf {
+        self.home
+            .clone()
+            .unwrap_or_else(|| XdgDirs::from_env().config)
+    }
+
+    /// What belongs to this computer and must survive restarts: node identity, local
+    /// database, blobs not uploaded yet. `$XDG_STATE_HOME/turnout` (`~/.local/state/turnout`).
+    pub fn state_dir(&self) -> PathBuf {
+        self.home
+            .clone()
+            .unwrap_or_else(|| XdgDirs::from_env().state)
+    }
+
+    /// `daemon.sock`: `TURNOUT_RUNTIME_DIR`, `TURNOUT_HOME`, `$XDG_RUNTIME_DIR/turnout`, else
+    /// the state dir.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.runtime_dir
+            .clone()
+            .or_else(|| self.home.clone())
+            .or_else(|| XdgDirs::from_env().runtime)
+            .unwrap_or_else(|| self.state_dir())
+    }
+
+    /// `<config_dir>/settings.json` (in-app Local Daemon settings).
     pub fn settings_path(&self) -> PathBuf {
-        self.home.join(SETTINGS_FILE)
+        self.config_dir().join(SETTINGS_FILE)
     }
 
     pub fn node_key_path(&self) -> PathBuf {
-        self.home.join("node.key")
+        self.state_dir().join("node.key")
     }
     pub fn socket_path(&self) -> PathBuf {
-        self.home.join("daemon.sock")
+        self.runtime_dir().join("daemon.sock")
     }
     pub fn local_cache_path(&self) -> PathBuf {
-        self.home.join("local_cache.db")
+        self.state_dir().join("local_cache.db")
     }
     pub fn blob_dir(&self) -> PathBuf {
-        self.home.join("blobs")
+        self.state_dir().join("blobs")
     }
     /// Root for materialized harness profiles when no RAM-backed tmpfs is available.
     pub fn profiles_dir(&self) -> PathBuf {
-        self.home.join("profiles")
+        self.state_dir().join("profiles")
     }
 
     /// Direct-address hints written by a local Hub next to its endpoint file
@@ -329,20 +398,24 @@ impl DaemonConfig {
             .unwrap_or_else(|| "turnout-node".to_owned())
     }
 
-    /// Config rooted at `home` with defaults (tests, embedding).
+    /// Config with everything in `home` and defaults (tests, embedding).
     pub fn for_home(home: impl Into<PathBuf>) -> Self {
         use clap::Parser;
         let mut cfg = Self::parse_from(["turnoutd"]);
-        cfg.home = home.into();
+        cfg.home = Some(home.into());
+        cfg.runtime_dir = None;
         cfg
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// In-app Local Daemon settings (`<home>/settings.json`)
+// In-app Local Daemon settings (`<config_dir>/settings.json`)
 // ---------------------------------------------------------------------------------------
 
-/// File name of the persisted in-app settings inside `TURNOUT_HOME`.
+/// Our directory inside each XDG base directory.
+const APP_DIR: &str = "turnout";
+
+/// File name of the persisted in-app settings inside the config dir.
 pub const SETTINGS_FILE: &str = "settings.json";
 
 const MIN_DEBOUNCE_MS: u64 = 50;
@@ -360,7 +433,7 @@ pub struct SettingsBase {
     pub no_provider: bool,
 }
 
-/// Overrides persisted in `<home>/settings.json`. `None` = use env/CLI/default.
+/// Overrides persisted in `<config_dir>/settings.json`. `None` = use env/CLI/default.
 /// Paths are stored absolute (`~` already expanded).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSettings {
@@ -383,9 +456,9 @@ pub struct SavedSettings {
 }
 
 impl SavedSettings {
-    /// Load `<home>/settings.json`; a missing file yields the default (no overrides).
-    pub fn load(home: &Path) -> anyhow::Result<Self> {
-        let path = home.join(SETTINGS_FILE);
+    /// Load `<config_dir>/settings.json`; a missing file yields the default (no overrides).
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        let path = dir.join(SETTINGS_FILE);
         match std::fs::read_to_string(&path) {
             Ok(s) if s.trim().is_empty() => Ok(Self::default()),
             Ok(s) => {
@@ -397,11 +470,11 @@ impl SavedSettings {
         }
     }
 
-    /// Atomically write `<home>/settings.json` (mode `0600`).
-    pub fn save(&self, home: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(home)?;
-        let path = home.join(SETTINGS_FILE);
-        let tmp = home.join(format!(".{SETTINGS_FILE}.tmp"));
+    /// Atomically write `<config_dir>/settings.json` (mode `0600`).
+    pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
+        create_private_dir(dir)?;
+        let path = dir.join(SETTINGS_FILE);
+        let tmp = dir.join(format!(".{SETTINGS_FILE}.tmp"));
         let mut body = serde_json::to_string_pretty(self)?;
         body.push('\n');
         std::fs::write(&tmp, body)?;
@@ -433,9 +506,9 @@ pub struct LocalSettings {
     pub run_chats: bool,
     /// Provider role: this node launches sandboxes.
     pub launch_sandboxes: bool,
-    /// `TURNOUT_HOME` (read-only).
-    pub home_dir: String,
-    /// `<home>/settings.json` (read-only).
+    /// Node identity, local database and blobs (read-only).
+    pub state_dir: String,
+    /// `<config_dir>/settings.json` (read-only).
     pub settings_path: String,
     /// Raw overrides stored in `settings.json` (which fields the user changed).
     pub saved: SavedSettings,
@@ -593,7 +666,7 @@ struct StoreInner {
     saved: SavedSettings,
 }
 
-/// Reads / validates / persists [`LocalSettings`] for one `TURNOUT_HOME`.
+/// Reads / validates / persists [`LocalSettings`] for one config dir.
 ///
 /// * In the daemon (`running = true`), `update` also calls the apply hook so safe fields
 ///   (`code_root`, `worktree_root`) take effect for new workspaces immediately, and
@@ -609,7 +682,7 @@ impl SettingsStore {
     /// `cfg` may or may not already have `settings.json` overlaid (overlay is idempotent).
     pub fn new(cfg: &DaemonConfig, running: bool) -> Self {
         let cfg = cfg.clone().with_saved_settings();
-        let saved = SavedSettings::load(&cfg.home).unwrap_or_default();
+        let saved = SavedSettings::load(&cfg.config_dir()).unwrap_or_default();
         let booted = running.then(|| RestartFields::of(&cfg, cfg.display_name()));
         Self {
             inner: Mutex::new(StoreInner { cfg, saved }),
@@ -642,7 +715,8 @@ impl SettingsStore {
         let (cfg, view) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             // Start from the file so edits from another process aren't lost.
-            let mut saved = SavedSettings::load(&g.cfg.home).unwrap_or_else(|_| g.saved.clone());
+            let mut saved =
+                SavedSettings::load(&g.cfg.config_dir()).unwrap_or_else(|_| g.saved.clone());
             patch.apply_to(&mut saved)?;
             if let Some(base) = &g.cfg.settings_base {
                 // A switch has no "clear": putting it back where env/CLI has it drops the override.
@@ -655,7 +729,7 @@ impl SettingsStore {
             if patch.run_chats.is_some() || patch.launch_sandboxes.is_some() {
                 cfg.ensure_has_role()?;
             }
-            saved.save(&cfg.home)?;
+            saved.save(&cfg.config_dir())?;
             g.cfg = cfg;
             g.saved = saved;
             (g.cfg.clone(), self.view(&g.cfg, &g.saved))
@@ -690,7 +764,7 @@ impl SettingsStore {
             cas_debounce_ms: cfg.cas_debounce_ms,
             run_chats: !cfg.no_runner,
             launch_sandboxes: !cfg.no_provider,
-            home_dir: path_string(&cfg.home),
+            state_dir: path_string(&cfg.state_dir()),
             settings_path: path_string(&cfg.settings_path()),
             saved: saved.clone(),
             restart_required,
@@ -734,12 +808,43 @@ mod tests {
             ".dev/hub/hub.endpoint",
         ])
         .resolve_paths_from_env_file(Some(Path::new("/repo/.env")));
-        assert_eq!(cfg.home, PathBuf::from("/repo/.dev/daemon"));
+        assert_eq!(cfg.home, Some(PathBuf::from("/repo/.dev/daemon")));
         assert_eq!(cfg.code_root, PathBuf::from("/repo/.dev/code"));
         assert_eq!(
             cfg.hub_endpoint_file,
             Some(PathBuf::from("/repo/.dev/hub/hub.endpoint"))
         );
+    }
+
+    #[test]
+    fn xdg_dirs() {
+        let home = Path::new("/home/u");
+        let dirs = XdgDirs::new(home, |_| None);
+        assert_eq!(dirs.config, Path::new("/home/u/.config/turnout"));
+        assert_eq!(dirs.state, Path::new("/home/u/.local/state/turnout"));
+        assert_eq!(dirs.runtime, None);
+
+        let set = XdgDirs::new(home, |k| Some(format!("/x/{k}").into()));
+        assert_eq!(set.config, Path::new("/x/XDG_CONFIG_HOME/turnout"));
+        assert_eq!(set.state, Path::new("/x/XDG_STATE_HOME/turnout"));
+        assert_eq!(
+            set.runtime.as_deref(),
+            Some(Path::new("/x/XDG_RUNTIME_DIR/turnout"))
+        );
+        for ignored in ["", "relative"] {
+            assert_eq!(XdgDirs::new(home, |_| Some(ignored.into())), dirs);
+        }
+    }
+
+    #[test]
+    fn home_keeps_everything_together_except_an_explicit_runtime_dir() {
+        let mut cfg = DaemonConfig::for_home("/h");
+        for p in [cfg.settings_path(), cfg.node_key_path(), cfg.socket_path()] {
+            assert_eq!(p.parent(), Some(Path::new("/h")));
+        }
+        cfg.runtime_dir = Some("/run/turnout".into());
+        assert_eq!(cfg.socket_path(), Path::new("/run/turnout/daemon.sock"));
+        assert_eq!(cfg.node_key_path(), Path::new("/h/node.key"));
     }
 
     fn test_cfg(home: &Path) -> DaemonConfig {

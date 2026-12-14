@@ -1,4 +1,4 @@
-//! iroh node identity at `~/.turnout/node.key` (32 raw bytes, mode `0600`), shared by
+//! iroh node identity at `<state_dir>/node.key` (32 raw bytes, mode `0600`), shared by
 //! standalone `turnoutd` and the Desktop app (Smart Attach). OWNER: W4.
 
 use anyhow::Context;

@@ -2,8 +2,8 @@
 //! (first frame `ServerEvent::Hello`). OWNER: W2.
 //!
 //! Auth happens in `auth::require_auth` (browsers pass `?token=` or the session cookie).
-//! Slow consumers that lag behind the broadcast buffer get a `Notice { level: warn }` asking
-//! them to refetch, then continue with live events.
+//! Consumers that lag behind the broadcast buffer are disconnected; they connect again and
+//! reload.
 
 use crate::state::AppState;
 use axum::{
@@ -14,7 +14,7 @@ use axum::{
     response::Response,
 };
 use tokio::sync::broadcast::error::RecvError;
-use turnout_protocol::events::{NoticeLevel, ServerEvent};
+use turnout_protocol::events::ServerEvent;
 
 pub async fn ws_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| serve_socket(socket, state))
@@ -47,14 +47,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState) {
                         break;
                     }
                 }
+                // It has missed events: have it connect again, which reloads everything.
                 Err(RecvError::Lagged(n)) => {
-                    let notice = ServerEvent::Notice {
-                        level: NoticeLevel::Warn,
-                        message: format!("missed {n} events; refetch state"),
-                    };
-                    if !send(&mut socket, &notice).await {
-                        break;
-                    }
+                    tracing::info!(missed = n, "client too slow; closing its event stream");
+                    break;
                 }
                 Err(RecvError::Closed) => break,
             },

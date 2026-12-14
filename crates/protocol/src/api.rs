@@ -65,9 +65,10 @@
 //! `<branch>.<project>.turnout.local` (Hub reverse proxy, outside `/api/v1`).
 
 use crate::{
+    events::LiveItem,
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        Block, BlockDependency, BlockKind, BranchLease, GithubPr, HarnessKind,
+        Block, BlockDependency, BlockKind, BranchLease, Effort, GithubPr, HarnessKind,
         HarnessProfileSecret, Node, PermissionMode, ProviderKind, SessionEvent, Workspace,
     },
 };
@@ -197,6 +198,8 @@ pub struct CreateBlockRequest {
     pub harness: HarnessKind,
     /// Default derived from the target node's isolation tier.
     pub permission_mode: Option<PermissionMode>,
+    /// `None` = the agent's default.
+    pub effort: Option<Effort>,
     /// `None` = let the scheduler pick.
     pub target_node_id: Option<NodeId>,
     pub plan_mode: bool,
@@ -218,6 +221,36 @@ pub struct UpdateBlockRequest {
     pub harness: Option<HarnessKind>,
     pub permission_mode: Option<PermissionMode>,
     pub target_node_id: Option<NodeId>,
+    /// Outer `None` (absent) = unchanged, `null` = back to the agent's default. Also while the
+    /// agent works: it applies from its next turn.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<Effort>)]
+    pub effort: Option<Option<Effort>>,
+}
+
+/// Tells `"field": null` (`Some(None)`) from a missing field (`None`, by `default`).
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// Where a chat goes on. Both parts are optional, but one has to change something.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct MoveChat {
+    /// `None` = stay on the branch.
+    pub branch: Option<String>,
+    /// Create `branch`, starting here.
+    pub new_from: Option<String>,
+    /// With `new_from` = the chat's branch: the new branch starts with a copy of the uncommitted
+    /// changes. They also stay where they are.
+    pub with_changes: bool,
+    /// `None` = where `branch` already is, else the chat's node.
+    pub node_id: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -246,6 +279,9 @@ pub enum BlockAction {
     Snapshot,
     /// Create an Agent-Managed Rebase block onto `origin/<default>`.
     Rebase,
+    /// Go on with the chat on another branch and/or node. A working agent is stopped and
+    /// continues there.
+    Move(MoveChat),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -266,6 +302,8 @@ pub struct BlockDetail {
     pub lease: Option<BranchLease>,
     pub workspace: Option<Workspace>,
     pub pr: Option<GithubPr>,
+    /// What the agent is in the middle of, oldest first.
+    pub live: Vec<LiveItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]

@@ -5,6 +5,13 @@
 > so future agents can browse the architecture without re-reading the code.** Keep entries
 > short; link to files rather than duplicating them.
 
+> **NO BACKWARD COMPATIBILITY, NO CRUTCHES.** Turnout is in development and has one user. Change things and break things:
+> rename, remove and reshape APIs, RPC messages, DB schema, config and UI freely. Never add fallbacks for older versions,
+> version/revision checks, shims, legacy aliases, deprecated fields or "just in case" features nobody asked for, and delete
+> the ones you find in code you touch. Hub, daemons, desktop and web are always built and restarted together. **If a change
+> breaks the local dev database or state in `.dev/`, fix or reset it yourself** (`make db`, `make db-reset`): the user must
+> never have to do that by hand.
+
 Authoritative product spec: [`docs/V1_Blueprint.md`](docs/V1_Blueprint.md). If this file and the
 blueprint disagree on *product behavior*, the blueprint wins; for *implementation layout*
 this file wins.
@@ -66,8 +73,9 @@ TurnoutCode/
 ├── Cargo.toml / Cargo.lock    # Rust workspace; desktop excluded from default-members
 ├── .env.example / .env        # dev config + credentials (.env gitignored)
 ├── docs/V1_Blueprint.md       # product spec
+├── brand/                     # the logo: mark.svg is the source, `make icons` makes every icon file from it (README.md)
 ├── docs/Environments.md       # PROPOSAL (not built): dependencies, dotfiles, Nix; what `.turnout.toml` does today
-├── docs/Turnout_MCP.md        # PLAN (not built): tools agents get over Turnout (branches, models, subagents)
+├── docs/Turnout_MCP.md        # older PLAN: subagents, merge/push cards. Built since: the tool server, `status`, `switch_branch`, `move_to_node`
 ├── migrations/
 │   ├── hub/0001_init.sql            # blueprint §9 schema verbatim (minus PRAGMAs)
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
@@ -75,8 +83,9 @@ TurnoutCode/
 │   ├── hub/0004_hub_settings.sql    # hub_settings key/value overrides (preview_domain, github_poll_secs, default_branch)
 │   ├── hub/0005_branch_merges.sql   # merge history (drives merged curves) + pending conflict-resolution merges
 │   ├── hub/0006_branches.sql        # project_branches (parent, created_at); merge_requests: kind, auto_finish, theirs, paths, retries
+│   ├── hub/0008_effort_and_moves.sql # blocks.effort, blocks.pending_move (move whose context no agent has worked with yet)
 │   ├── hub/0007_sandbox_only.sql    # blocks.sandbox_only: chat may only be placed in sandboxes
-│   └── daemon/0001_local_cache.sql  # ~/.turnout/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
+│   └── daemon/0001_local_cache.sql  # <state_dir>/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
 │   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup}.rs
@@ -87,7 +96,7 @@ TurnoutCode/
 │   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,branches}.rs   # settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
 │   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches}.rs
-│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges
+│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
 │   │   ├── src/git/{mod,browse,refs}.rs                     # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching
 │   │   ├── src/github/{mod,client}.rs                       # ETag PR/CI sync, PR actions, GithubApi seam
@@ -117,7 +126,14 @@ sticky names. Everything a branch can do lives in `branchActions.tsx::useBranchA
 (virtualised): add new branch actions there. Uncommitted work is always shown with `components/status.tsx::Uncommitted`; amber means
 uncommitted or needs you and is never a rail colour. Agent merge/pull UI is shared in `Reconcile.tsx`. `?branch=` on the project and new-chat
 routes selects a branch. Chats start through one component, `ChatComposer.tsx` (`chatRequest` builds the body; choices remembered in
-localStorage `turnout.composer.v1`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
+localStorage `turnout.composer.v1`; the node defaults to this computer, `lib/localNode.ts`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
+**Type and shape**: Atkinson Hyperlegible Next / Mono, bundled via `@fontsource-variable` (no web fonts from elsewhere); radii 2–8px from the tokens,
+`rounded-full` only for dots and switches. Nothing spins: `Spinner` is a small shunting bar, live dots dim (`animate-live`).
+**Chat** (`features/blocks/EventStream.tsx`): one track (`.track` in `index.css`), no bubbles or cards; each `<li>` sets `--gap`, `Mark` puts a stop on
+the line, `Gate` is anything waiting for the user. Agent text is `Markdown.tsx` (react-markdown + GFM, no raw HTML, images become links); prompts are
+shown as typed. `lib/timeline.ts::toolOutput` turns a tool call's raw ACP payload into readable text.
+**Status of a chat** is a shape, not a dot (`components/status.tsx::StatusMark`): moving bar = working, amber square = needs you, open square = not
+started, cross = failed, dash = done. Dots are for nodes and connections.
 **Forms**: every input comes from `components/form` (`index.ts` lists them; looks are the "Form controls" block in `index.css`). Put one
 control in a `Field` (or `FieldRow` on settings pages), which wires id, hint, error and invalid state. `Select` wraps `Picker`. No raw
 `<input>/<select>/<textarea>/<details>` or `window.confirm/prompt/alert` elsewhere: `src/test/rawControls.test.ts` fails on them.
@@ -133,6 +149,8 @@ Projects/Nodes/Settings; inside a project (`useActiveProjectId`) the project swi
 a collapsed `Settled (N)` drawer. There is one top bar: `PageHeader` portals its actions into it. On the desktop that bar is also the title bar
 (`WindowChrome.tsx`: `dragRegion()`, `WindowControls`), so a new full-screen view needs `PageHeader` or `BareTitleBar`.
 Tests use `pick(label, option)` from `test/fixtures.ts`.
+Never name two modules alike except for case or extension (`Diff.tsx` + `diff.ts`): macOS loads the wrong one and the UI stays black
+(`src/test/fileNames.test.ts`).
 `lib/tauri.ts` = zero-dep desktop IPC bridge (`isTauri()`, `getLocalSettings`, `updateLocalSettings`,
 `inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` tabs: **Agents**
 (login, config files, MCP servers, variables and instructions per agent), **This computer** (desktop only,
@@ -150,6 +168,7 @@ BlockView header has Settle/Reopen. `requestNewChat(projectId)` navigates to the
 | `make doctor` | verify cargo, rustc, git, sqlite3, node, pnpm, sqlx; warns if desktop libs are missing |
 | `make doctor-desktop` | Linux: fail if the desktop's native libs are missing (prerequisite of `build-desktop` / `dev-desktop`) |
 | `make db` / `make db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!` macros) |
+| `make icons` | regenerate every logo/icon file (desktop, web, PWA) from `brand/mark.svg` |
 | `make bindings` / `make check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
 | `make build` | `cargo build` (default members) + `pnpm build` |
 | `make app` | Hub + desktop app the way a user runs it, no Vite (Linux: inside `nix develop`) |
@@ -199,7 +218,7 @@ the poll (also without a GitHub token); `changed` emits `BranchesChanged` (coale
 Origin of a local-folder project = the folder's branches + those only its own remote has (folder wins); the folder is only ever read, except by
 `push`. `POST /projects/{id}/branches` creates a branch without a chat; parents live in `project_branches`.
 Branches made in a worktree (`daemon/src/runner/publish.rs`) are pushed to `refs/turnout/incoming/<node>/<branch>`; `branches::received` creates or
-fast-forwards, never overwrites, never touches the default branch or one held by another node. A worktree that an agent switched pushes only its
+fast-forwards, never overwrites, never touches one held by another node (the default branch: only from computers, not sandboxes). A worktree that an agent switched pushes only its
 own branch; the other HEAD is kept in `refs/turnout/worktree/<branch>`, and `return_to_branch` switches back at the next session start if clean.
 `POST …/branches/pull` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`). `auto_finish`: after the
 turn the Hub checks (base tip included, no markers left) and merges; a moved base re-prompts at most `MAX_RETRIES`, else `needs_approval` + note.
@@ -207,6 +226,27 @@ Sandboxes are not trusted (agents are root there and can speak as their node), s
 sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
 own side refs (`transport/git_stream.rs::sandbox_may_push`); only logins its chats use (`FetchHarnessProfile`). New node-facing requests need the
 same thought.
+Live text (streaming): `daemon/src/runner/stream.rs` (pure, tested) turns ACP updates into `LiveChunk`s (text, thoughts, tool input while it is being
+written, tool output) and, once something is finished, session events. Chunks skip outbox and databases (`DaemonEvent::Live` → `hub/src/live.rs`, in
+memory → `ServerEvent::Live`); a chunk names the text's length before it, so overlaps and gaps are noticed. `BlockDetail.live` is the text so far for
+whoever opens the chat meanwhile; UI: `lib/live.ts`, `timeline.ts::withLive`. Claude's commands come letter by letter from its raw stream
+(`emitRawSDKMessages`), other agents' as soon as they name them. A tool call with an empty title is still being written. A WebSocket client that falls
+behind is disconnected and reloads.
+Turnout's tools for agents (`daemon/src/runner/tools.rs`): an MCP server on 127.0.0.1 with a token per chat, added to every ACP session whose agent
+supports HTTP servers and `session/resume`. `status`, `switch_branch`, `move_to_node` → `DaemonRequest::{Overview, SwitchBranch, MoveToNode}` →
+`scheduler/moves.rs::{overview, agent_switch, agent_move}`, where the rules are. Every branch has its own folder; `switch_branch` moves a **working** chat to the
+one of another branch (`runner/switch.rs`), the agent `cd`s there, and its process is resumed there from the next turn on (`acp.rs::Resume`). No merge
+tools: agents switch and use plain git. If an agent uses plain `git switch` instead, `Runner::settle` moves the chat (and whoever worked in that folder)
+when its turn ends and puts the folder back; what it does during a turn is its business. Uncommitted work passes through `refs/turnout/carried/`.
+A branch that leaves a node leaves a clean folder. Sessions are remembered per chat and resumed after a daemon restart.
+Moving a chat (`hub/src/scheduler/moves.rs`, `BlockAction::Move(MoveChat)`; UI `features/blocks/MoveControls.tsx`): to another branch (existing or
+new, optionally with a copy of the uncommitted changes) and/or node, also mid-turn. `HubRequest::StopBlock` ends the agent quietly and syncs; a branch
+that leaves its node is released at once (`FlushAndRelease`); an unreachable node is fenced (`lease_epoch` + 1). The new session gets the conversation
+from the `Moved` event (`build_spec`, until a turn completes: `blocks.pending_move`). A branch is on one node at a time, so moving to where others work
+on it elsewhere is refused. Sandbox → computer drops Full access to Auto.
+Effort (`model::Effort`, `Block.effort`, `None` = the agent's default): set through the agent's ACP config option of category `thought_level`
+(`runner/acp.rs::{effort_option, nearest_effort}`; a missing step becomes the nearest one, with a note in the chat). Steps per agent for the UI:
+`lib/format.ts::EFFORTS`. `AgentConfig` (access, plan mode, effort) is applied to live sessions before each turn; `ConfigureBlock` changes effort mid-turn.
 Code browser (`hub/src/code.rs`, `api/code.rs`): `GET /projects/{id}/code/{files,file,commits,diff}` and `POST …/code/refresh` (asks the
 branch's node to sync, waits ≤20 s). `local` = the Hub's branch tip with the latest snapshot laid over it; snapshot entries that were committed
 since are dropped. `origin` = `refs/remotes/origin/*`. Env files are listed, their contents are never returned.
@@ -227,8 +267,6 @@ an entry) edit the encrypted harness profiles and only ever return names. `GET /
 masking. `GET /agent-access/{harness}/sync` sends `HubRequest::InspectAgentSetup` (hashes keyed with a nonce per node); `GET …/entry` uses
 `ReadAgentEntry`, masked on the node. Import paths may be `mcp:<name>`. Instructions go with the ACP session on computers and into the agent's file
 in sandboxes (`runner/profile.rs`). Local-model chats run opencode with its free cloud models turned off.
-**A new `HubRequest` variant must bump `rpc::RPC_REVISION`**, and the Hub must check `NodeRegistry::rpc_revision_of` before sending it: an older
-daemon drops the connection on an unknown request. Upgrade the Hub before daemons.
 Sandboxes: `GET /nodes/{id}/providers` (`ProviderDiagnostic`: available, can do VMs, why not). The Incus provider (containers and
 `vm:<image>` VMs) installs git, Node, claude-agent-acp and a `turnoutd` (`TURNOUT_GUEST_DAEMON`) into the guest. `PATCH /projects/{id}` renames.
 Project delete is refused while a chat is running.
@@ -246,14 +284,19 @@ block re-submits it; `Runner::start_block` reuses the block's idle ACP session i
 the daemon died are reported `failed` on its next start (`local_cache::take_interrupted`). Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
 daemon anchor checkouts keep a detached HEAD so all branches live in `<repo>-turnout/<slug>` worktrees.
 Desktop seam (`crates/daemon/src/lib.rs`): `smart_attach(cfg) -> Attach::{External, InProcess(DaemonHandle)}`.
-Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<TURNOUT_HOME>/settings.json` (`node_name`, `code_root`,
+Daemon paths (`config.rs`, XDG on every OS): `config_dir()` = `~/.config/turnout` (`settings.json`), `state_dir()` = `~/.local/state/turnout`
+(`node.key`, `local_cache.db`, `blobs/`, `profiles/`, `firecracker/`, `daemon.lock`), `runtime_dir()` = `$XDG_RUNTIME_DIR/turnout`, else the state
+dir (`daemon.sock`). `TURNOUT_HOME` puts all three in one folder (dev, sandboxes), `TURNOUT_RUNTIME_DIR` moves only the socket (sandboxes:
+`/run/turnout`). Use these methods, never `cfg.home`. `daemon.lock` allows one daemon per state dir even when sessions disagree on the socket.
+The Hub is a system service and stays on FHS `/var/lib/turnout`.
+Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<config_dir>/settings.json` (`node_name`, `code_root`,
 `worktree_root`, `hub_url`, `cas_debounce_ms`) overlays env/CLI at startup; folder changes apply live, the rest set
 `restart_required`. `worktree_root` ⇒ worktrees at `<worktree_root>/<repo>/<branch-slug>` (default `<code_root>/<repo>-turnout/`).
 Daemon IPC ops (`ipc.rs`): `get_settings`, `update_settings {patch}` (empty string / `0` clears an override),
 `inspect_local_dir {path}` → `LocalDirInfo`. Desktop Tauri commands (`crates/desktop/src/main.rs`): `get_local_settings`,
 `update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (macOS osascript, Linux portal via `rfd`), `daemon_status`.
 Desktop (`crates/desktop`) loads `.env` via dotenvy (like hub/daemon/cli), builds `DaemonConfig` from env, and polls the
-daemon's IPC `status` every 5s: tray label + `daemon_status` IPC (`DaemonStatusView { mode…, hub_online }`) show Hub connectivity.
+daemon's IPC `status` every 5s: tray label + `daemon_status` IPC (`DaemonStatusView { mode…, hub_online, node_id }`) show Hub connectivity.
 Node join / enrollment (`daemon/src/hub_client.rs::run` + `enroll.rs`; Hub side `scheduler/daemon.rs::hello_inner`):
 the Hub accepts `Hello` with a valid one-time `join_token` (new node) **or** a known `node_id` whose stored
 `endpoint_id` matches the iroh peer (reconnect, no token). The daemon sends a join token only when it has never
@@ -270,7 +313,7 @@ Previews (`hub/src/proxy.rs`, `apps/web/src/lib/preview.ts`): `<branch>.<project
 `<branch>.<project>.localhost:<hub port>`, which the UI uses when the Hub is on the same computer. WebSockets (live reload) pass through.
 With nothing listening, browsers get a page that says which port to use and keeps retrying.
 
-**Change policy:** additive-only (new variants/fields/types). Never rename/remove. After
+**Change policy:** change whatever needs changing (see the rule at the top). After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run
 `make bindings`, commit `bindings.ts`, and update §5 here. Any `i64` exported to TS needs
 `#[specta(type = specta_typescript::Number)]`; `serde_json::Value` needs
@@ -307,7 +350,7 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 | `GITHUB_TOKEN` | optional; Hub-only GitHub credential |
 | `DATABASE_URL` | Hub SQLite (Makefile forces absolute `.dev/hub/hub.db`) |
 | `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_GITHUB_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub config (`crates/hub/src/config.rs`) |
-| `TURNOUT_HOME`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `<TURNOUT_HOME>/settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
+| `TURNOUT_HOME` (unset = XDG dirs), `TURNOUT_RUNTIME_DIR`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
 | `TURNOUT_NO_RUNNER`, `TURNOUT_NO_PROVIDER` | daemon role: `1` = never run chats / never launch sandboxes (default: both) |
 | `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
@@ -324,20 +367,23 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`); template with docs
 Each workstream only edits files it owns. Shared files (`Cargo.toml` deps, `crates/protocol`,
 `state.rs`, `provider/mod.rs` trait, migrations 0001/0002) are frozen except as noted;
 need a new dependency? Add it to the crate's own `Cargo.toml` **and** note it in your
-summary (root `[workspace.dependencies]` edits are allowed but append-only).
+summary (root `[workspace.dependencies]` edits are allowed).
 
 | WS | Scope | Owns |
 |---|---|---|
 | **W1** | CAS + compute providers + CLI | `crates/cas/**`, `crates/daemon/src/provider/{incus,proxmox,firecracker}.rs` + body of `detect()`, `crates/cli/**` |
-| **W2** | Hub core: DB, API, auth, WS, scheduler, crypto | `crates/hub/src/{main,lib,config,error,auth,crypto,ws}.rs`, `crates/hub/src/{api,db,scheduler}/**`, `crates/hub/tests/**`, new `migrations/hub/0003+`; append-only: `crates/protocol/src/{api,events}.rs` |
-| **W3** | Hub integrations: iroh transport, bare Git, GitHub, proxy | `crates/hub/src/{transport,git,github}/**`, `crates/hub/src/proxy.rs`; append-only: `crates/protocol/src/rpc.rs` (primary owner) |
-| **W4** | Daemon runner + hub client + local cache + IPC | `crates/daemon/src/**` except `provider/{incus,proxmox,firecracker}.rs`, `migrations/daemon/**`; append-only: `rpc.rs` (coordinate with W3) |
+| **W2** | Hub core: DB, API, auth, WS, scheduler, crypto | `crates/hub/src/{main,lib,config,error,auth,crypto,ws}.rs`, `crates/hub/src/{api,db,scheduler}/**`, `crates/hub/tests/**`, new `migrations/hub/0003+`, `crates/protocol/src/{api,events}.rs` |
+| **W3** | Hub integrations: iroh transport, bare Git, GitHub, proxy | `crates/hub/src/{transport,git,github}/**`, `crates/hub/src/proxy.rs`, `crates/protocol/src/rpc.rs` (primary owner) |
+| **W4** | Daemon runner + hub client + local cache + IPC | `crates/daemon/src/**` except `provider/{incus,proxmox,firecracker}.rs`, `migrations/daemon/**`, `rpc.rs` (coordinate with W3) |
 | **W5** | Web UI (PWA) + Tauri desktop | `apps/web/**` (except generated `bindings.ts`), `crates/desktop/**` |
 
 Only one agent at a time runs `make bindings`; whoever changes `crates/protocol` regenerates
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **XDG paths** — the daemon and desktop app follow the XDG base directories instead of `~/.turnout` (no migration: unreleased); sandbox socket in
+  `/run/turnout`, jailer default `/var/lib/turnout/jailer`. Also fixed: the UI stayed black on macOS (`Diff.tsx` next to `diff.ts`).
 
 * **Timeline through time, all branches, reconciliation, forms, agent setup** — every local and origin branch, branches without a chat, dirty
   work signal, agent merge/pull with `auto_finish`; `components/form`; Settings → Agents with logos and Compare nodes; Antigravity; sandboxes

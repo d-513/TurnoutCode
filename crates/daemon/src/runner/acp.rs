@@ -3,10 +3,9 @@
 //! harness profile injection (`inherit` vs `materialize` tmpfs), handoff context. OWNER: W4.
 //!
 //! One ACP connection (child process) per running block. The connection task owns the
-//! session and receives [`AcpCmd`]s (prompt / cancel / shutdown). Session updates are
-//! mapped to `SessionPayload`s ([`map_update`]) and emitted through [`SessionEmitter`]
-//! (local cache + outbox -> Hub). Agent text chunks are coalesced per turn into one
-//! `AgentMsg` (flushed before tool calls to preserve ordering).
+//! session and receives [`AcpCmd`]s (prompt / cancel / shutdown). What the agent sends goes
+//! through [`super::stream`]: live pieces straight to the Hub, finished messages and tool calls as
+//! `SessionPayload`s through [`SessionEmitter`] (local cache + outbox -> Hub).
 //!
 //! Turn end with nothing queued -> `BlockStatus::Completed`; the session stays alive for follow-ups
 //! (`Runner::start_block` reuses it). User prompts are recorded by the Hub, never re-emitted here.
@@ -17,7 +16,15 @@
 //! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `gemini` -> `gemini --experimental-acp` | npx, `antigravity` -> `agy acp`,
 //! `ollama` / `llama_cpp` / `lm_studio` -> `opencode acp`.
 
-use crate::{hub_client::HubLink, local_cache::LocalCache, runner::profile::MaterializedProfile};
+use crate::{
+    hub_client::HubLink,
+    local_cache::LocalCache,
+    runner::{
+        profile::MaterializedProfile,
+        stream::{Out, Stream},
+        tools::Access,
+    },
+};
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, UntypedMessage,
     schema::ProtocolVersion,
@@ -39,8 +46,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use turnout_protocol::{
     agent_setup,
+    events::LiveChunk,
     ids::{BlockId, SessionEventId},
-    model::{BlockKind, BlockStatus, HarnessKind, PermissionMode, SessionEvent, SessionPayload},
+    model::{
+        BlockKind, BlockStatus, Effort, HarnessKind, PermissionMode, SessionEvent, SessionPayload,
+    },
     now_ms,
     rpc::{DaemonEvent, Json},
 };
@@ -73,8 +83,12 @@ impl SessionEmitter {
     }
 
     pub async fn emit(&self, payload: SessionPayload) {
+        self.emit_as(SessionEventId::new(), payload).await;
+    }
+
+    async fn emit_as(&self, id: SessionEventId, payload: SessionPayload) {
         let ev = SessionEvent {
-            id: SessionEventId::new(),
+            id,
             block_id: self.block_id,
             seq: self.seq.fetch_add(1, Ordering::SeqCst) + 1,
             event_type: payload.event_type(),
@@ -85,6 +99,19 @@ impl SessionEmitter {
             tracing::warn!(error = %e, "caching session event failed");
         }
         self.link.emit(DaemonEvent::SessionEvent(Json(ev))).await;
+    }
+
+    /// The chat's last session with this agent on this node.
+    async fn session(&self, harness: HarnessKind) -> Option<String> {
+        let key = format!("acp_session:{}:{harness}", self.block_id);
+        self.cache.meta_get(&key).await.ok().flatten()
+    }
+
+    async fn remember_session(&self, harness: HarnessKind, id: &str) {
+        let key = format!("acp_session:{}:{harness}", self.block_id);
+        if let Err(e) = self.cache.meta_set(&key, id).await {
+            tracing::warn!(error = %e, "remembering the agent's session failed");
+        }
     }
 
     /// Something Turnout itself did or noticed, shown in the chat. Not an `AgentMsg`: the Hub
@@ -117,67 +144,6 @@ impl SessionEmitter {
                 detail,
             })
             .await;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Session update mapping (pure, unit-tested)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, PartialEq)]
-pub enum Mapped {
-    AgentText(String),
-    ToolCall {
-        tool_call_id: String,
-        title: String,
-        status: String,
-        raw: serde_json::Value,
-    },
-    Ignore,
-}
-
-/// Map an ACP `SessionUpdate` (as JSON, tag `sessionUpdate`) to our event model.
-/// `titles` remembers tool-call titles so updates (which often omit them) stay readable.
-pub fn map_update(v: &serde_json::Value, titles: &mut HashMap<String, String>) -> Mapped {
-    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
-    match v.get("sessionUpdate").and_then(|x| x.as_str()) {
-        Some("agent_message_chunk") => {
-            let c = &v["content"];
-            match (
-                c.get("type").and_then(|t| t.as_str()),
-                c.get("text").and_then(|t| t.as_str()),
-            ) {
-                (Some("text"), Some(t)) => Mapped::AgentText(t.to_owned()),
-                _ => Mapped::Ignore,
-            }
-        }
-        Some("tool_call") => {
-            let id = s("toolCallId").unwrap_or_default();
-            let title = s("title").unwrap_or_else(|| "tool".into());
-            titles.insert(id.clone(), title.clone());
-            Mapped::ToolCall {
-                tool_call_id: id,
-                title,
-                status: s("status").unwrap_or_else(|| "pending".into()),
-                raw: v.clone(),
-            }
-        }
-        Some("tool_call_update") => {
-            let id = s("toolCallId").unwrap_or_default();
-            if let Some(t) = s("title") {
-                titles.insert(id.clone(), t);
-            }
-            match s("status").as_deref() {
-                Some(st @ ("completed" | "failed")) => Mapped::ToolCall {
-                    title: titles.get(&id).cloned().unwrap_or_else(|| "tool".into()),
-                    tool_call_id: id,
-                    status: st.to_owned(),
-                    raw: v.clone(),
-                },
-                _ => Mapped::Ignore,
-            }
-        }
-        _ => Mapped::Ignore,
     }
 }
 
@@ -254,14 +220,24 @@ fn instruction_params(
             || serde_json::json!({"_meta": {"antigravity": {"systemPrompt": {"append": text}}}}),
         );
     }
-    if caps["sessionCapabilities"]["systemPrompt"].is_object() {
-        return Some(serde_json::json!({
-            "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": text}]}
-        }));
+    caps["sessionCapabilities"]["systemPrompt"]
+        .is_object()
+        .then(|| {
+            serde_json::json!({
+                "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": text}]}
+            })
+        })
+}
+
+/// Claude sends the output of a running command only to clients that say they can append it.
+fn init_params(harness: HarnessKind) -> serde_json::Value {
+    let mut p =
+        serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1)).unwrap_or_default();
+    if harness == HarnessKind::ClaudeCode {
+        p["clientCapabilities"]["_meta"] =
+            serde_json::json!({"terminal_output": true, "terminal_output_delta": true});
     }
-    // What Claude's adapter took before there was a standard field.
-    (harness == HarnessKind::ClaudeCode)
-        .then(|| serde_json::json!({"_meta": {"systemPrompt": {"append": text}}}))
+    p
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +301,50 @@ pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'sta
         // agent decide for itself. codex asks before edits only in `read-only`.
         PermissionMode::Ask => &["default", "read-only"],
     }
+}
+
+/// An agent's effort setting: the ACP config option of category `thought_level`. Its id, its
+/// steps and whether there is one depend on the agent and its model.
+#[derive(Debug, PartialEq)]
+struct EffortOption {
+    id: String,
+    current: String,
+    values: Vec<String>,
+}
+
+/// Find it in the `configOptions` of a session (JSON, so that kinds of options this version of
+/// the schema doesn't know can't get in the way).
+fn effort_option(options: &serde_json::Value) -> Option<EffortOption> {
+    let o = options
+        .as_array()?
+        .iter()
+        .find(|o| o["category"] == "thought_level" && o["options"].is_array())?;
+    let values = o["options"]
+        .as_array()?
+        .iter()
+        // Either values or named groups of them.
+        .flat_map(|v| match v["options"].as_array() {
+            Some(group) => group.iter().collect(),
+            None => vec![v],
+        })
+        .filter_map(|v| v["value"].as_str().map(str::to_owned))
+        .collect();
+    Some(EffortOption {
+        id: o["id"].as_str()?.to_owned(),
+        current: o["currentValue"].as_str().unwrap_or_default().to_owned(),
+        values,
+    })
+}
+
+/// The agent's value for `want`: that step, else the nearest one below, else above.
+fn nearest_effort(values: &[String], want: Effort) -> Option<&String> {
+    let at = Effort::ALL.iter().position(|e| *e == want)?;
+    let (below, above) = Effort::ALL.split_at(at + 1);
+    below
+        .iter()
+        .rev()
+        .chain(above)
+        .find_map(|e| values.iter().find(|v| *v == e.as_str()))
 }
 
 // ---------------------------------------------------------------------------
@@ -406,8 +426,17 @@ fn match_choice(req: &RequestPermissionRequest, choice: &str) -> Option<String> 
 // Sessions
 // ---------------------------------------------------------------------------
 
+/// How the agent works; can change during a session, from one turn to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AgentConfig {
+    pub permission_mode: PermissionMode,
+    pub plan_mode: bool,
+    pub effort: Option<Effort>,
+}
+
 pub enum AcpCmd {
     Prompt(String),
+    Configure(AgentConfig),
     Cancel,
     Shutdown,
 }
@@ -418,8 +447,7 @@ pub struct AcpStart {
     pub block_id: BlockId,
     pub block_kind: BlockKind,
     pub harness: HarnessKind,
-    pub permission_mode: PermissionMode,
-    pub plan_mode: bool,
+    pub config: AgentConfig,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub profile: Option<Arc<MaterializedProfile>>,
@@ -427,6 +455,25 @@ pub struct AcpStart {
     pub handoff_context: Option<String>,
     /// Override the harness command (tests).
     pub command: Option<String>,
+    /// Turnout's own tools.
+    pub tools: Option<Access>,
+}
+
+/// Where a session works.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+/// An agent's folder is fixed for the life of its process. To go on in another one, its session
+/// is resumed there by a new process.
+struct Resume {
+    session_id: String,
+    place: Place,
+    config: AgentConfig,
+    queue: VecDeque<String>,
+    cmd_rx: mpsc::UnboundedReceiver<AcpCmd>,
 }
 
 /// Notification sent to the runner when a prompt turn ends.
@@ -434,6 +481,8 @@ pub struct AcpStart {
 pub struct TurnEnded {
     pub block_id: BlockId,
     pub stop_reason: String,
+    /// Dropped once the chat's branch and folder agree again, see `Runner::settle`.
+    pub settled: Arc<Mutex<Option<oneshot::Sender<()>>>>,
 }
 
 struct Handle {
@@ -442,6 +491,12 @@ struct Handle {
     broker: PermissionBroker,
     /// A turn is in progress (or about to start), as opposed to an idle live session.
     busy: Arc<AtomicBool>,
+    /// Closed once the session has ended and reported everything.
+    ended: tokio::sync::watch::Receiver<()>,
+    /// The agent can be resumed in another folder (`None` until it has said so).
+    movable: Arc<Mutex<Option<bool>>>,
+    /// Go on here from the next turn on.
+    place: Arc<Mutex<Option<Place>>>,
 }
 
 pub struct AcpManager {
@@ -490,6 +545,9 @@ impl AcpManager {
         let (tx, rx) = mpsc::unbounded_channel();
         let broker = PermissionBroker::default();
         let busy = Arc::new(AtomicBool::new(true));
+        let (ending, ended) = tokio::sync::watch::channel(());
+        let movable = Arc::new(Mutex::new(None));
+        let place = Arc::new(Mutex::new(None));
         self.sessions.lock().unwrap().insert(
             start.block_id,
             Handle {
@@ -497,26 +555,61 @@ impl AcpManager {
                 start: start.clone(),
                 broker: broker.clone(),
                 busy: busy.clone(),
+                ended,
+                movable: movable.clone(),
+                place: place.clone(),
             },
         );
         let this = self.clone();
         let turn_tx = self.turn_tx.clone();
         tokio::spawn(async move {
+            let _ending = ending;
             let (block_id, harness) = (start.block_id, start.harness);
-            let result =
-                run_session(start, rx, emitter.clone(), broker, busy.clone(), turn_tx).await;
-            // Only forget the handle if it is still ours (not replaced by a restart).
-            {
+            let (mut start, mut rx) = (start, rx);
+            let mut queue = VecDeque::new();
+            // Its process has ended since (restart, branch lent to another node), its memory
+            // hasn't. With a context it is to start afresh.
+            let mut resume = match start.handoff_context {
+                Some(_) => None,
+                None => emitter.session(harness).await,
+            };
+            let result = loop {
+                let run = Run {
+                    emitter: emitter.clone(),
+                    broker: broker.clone(),
+                    busy: busy.clone(),
+                    turn_tx: turn_tx.clone(),
+                    movable: movable.clone(),
+                    place: place.clone(),
+                };
+                match run_session(start.clone(), resume.take(), queue, rx, run).await {
+                    Ok(Some(r)) => {
+                        tracing::info!(%block_id, cwd = %r.place.cwd.display(), "resuming the agent elsewhere");
+                        start.cwd = r.place.cwd;
+                        start.env = r.place.env;
+                        start.config = r.config;
+                        (start.initial_prompt, start.handoff_context) = (None, None);
+                        (resume, queue, rx) = (Some(r.session_id), r.queue, r.cmd_rx);
+                    }
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e),
+                }
+            };
+            // Only forget the handle if it is still ours (not stopped or replaced).
+            let ours = {
                 let mut map = this.sessions.lock().unwrap();
-                if map.get(&block_id).is_some_and(|h| h.cmd.same_channel(&tx)) {
+                let ours = map.get(&block_id).is_some_and(|h| h.cmd.same_channel(&tx));
+                if ours {
                     map.remove(&block_id);
                 }
-            }
+                ours
+            };
             match result {
                 Ok(()) => tracing::info!(%block_id, "acp session ended"),
                 // The last turn already reported its outcome (the chat may be waiting for
                 // review); a follow-up simply starts a new session.
-                Err(e) if !busy.load(Ordering::SeqCst) => {
+                // Some agents also complain when they are stopped in the middle of something.
+                Err(e) if !ours || !busy.load(Ordering::SeqCst) => {
                     tracing::info!(%block_id, error = %e, "idle acp session ended");
                 }
                 Err(e) => {
@@ -565,6 +658,30 @@ impl AcpManager {
         self.send(block_id, AcpCmd::Prompt(text))
     }
 
+    /// Applies from the next turn on. Nothing to do without a session: a new one starts with it.
+    pub fn configure(&self, block_id: BlockId, config: AgentConfig) {
+        if let Some(h) = self.sessions.lock().unwrap().get_mut(&block_id) {
+            h.start.config = config;
+            let _ = h.cmd.send(AcpCmd::Configure(config));
+        }
+    }
+
+    /// Whether the chat's agent can go on in another folder with its memory.
+    pub fn can_move(&self, block_id: BlockId) -> bool {
+        let map = self.sessions.lock().unwrap();
+        map.get(&block_id)
+            .is_some_and(|h| *h.movable.lock().unwrap() == Some(true))
+    }
+
+    /// Go on in another folder from the next turn on.
+    pub fn relocate(&self, block_id: BlockId, place: Place) {
+        if let Some(h) = self.sessions.lock().unwrap().get_mut(&block_id) {
+            h.start.cwd = place.cwd.clone();
+            h.start.env = place.env.clone();
+            *h.place.lock().unwrap() = Some(place);
+        }
+    }
+
     pub fn cancel(&self, block_id: BlockId) -> anyhow::Result<()> {
         self.send(block_id, AcpCmd::Cancel)
     }
@@ -591,6 +708,22 @@ impl AcpManager {
         let h = self.sessions.lock().unwrap().remove(&block_id)?;
         let _ = h.cmd.send(AcpCmd::Shutdown);
         Some(h.start)
+    }
+
+    /// [`Self::stop`], and wait until the agent's last words are on their way to the Hub.
+    pub async fn stop_and_wait(&self, block_id: BlockId) {
+        let Some(h) = self.sessions.lock().unwrap().remove(&block_id) else {
+            return;
+        };
+        let _ = h.cmd.send(AcpCmd::Shutdown);
+        let mut ended = h.ended;
+        // Nothing is ever sent: `changed` returns when the sender is dropped.
+        if tokio::time::timeout(std::time::Duration::from_secs(5), ended.changed())
+            .await
+            .is_err()
+        {
+            tracing::warn!(%block_id, "agent took too long to stop");
+        }
     }
 
     /// Cross-harness handoff: stop the current CLI, record a `Handoff` event, and start
@@ -674,7 +807,7 @@ fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         if let Some(dir) = start.profile.as_ref().and_then(|p| p.dir.as_ref()) {
             cfg = cfg.arg(format!("--gemini_dir={}", dir.join(".gemini").display()));
         }
-        if start.permission_mode == PermissionMode::Bypass && !start.plan_mode {
+        if start.config.permission_mode == PermissionMode::Bypass && !start.config.plan_mode {
             cfg = cfg.arg("--dangerously-skip-permissions");
         }
     }
@@ -688,38 +821,63 @@ fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
 /// ACP's error code for "log in first".
 const AUTH_REQUIRED: i32 = -32000;
 
-#[derive(Default)]
-struct TurnState {
-    text: String,
-    titles: HashMap<String, String>,
-}
-
-async fn flush_text(state: &Arc<Mutex<TurnState>>, emitter: &SessionEmitter, harness: HarnessKind) {
-    let text = std::mem::take(&mut state.lock().unwrap().text);
-    if !text.trim().is_empty() {
-        emitter
-            .emit(SessionPayload::AgentMsg { text, harness })
-            .await;
+/// Pass on what a [`Stream`] made of an update, in order.
+async fn deliver(emitter: &SessionEmitter, out: Vec<Out>) {
+    for o in out {
+        match o {
+            Out::Event(id, payload) => emitter.emit_as(id, payload).await,
+            Out::Live { id, part, at, text } => {
+                let chunk = LiveChunk {
+                    block_id: emitter.block_id,
+                    id,
+                    part,
+                    at,
+                    text,
+                };
+                emitter.link.emit(DaemonEvent::Live(chunk)).await;
+            }
+        }
     }
 }
 
-async fn run_session(
-    start: AcpStart,
-    mut cmd_rx: mpsc::UnboundedReceiver<AcpCmd>,
+/// What a session shares with the rest of the daemon.
+struct Run {
     emitter: SessionEmitter,
     broker: PermissionBroker,
     busy: Arc<AtomicBool>,
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
-) -> anyhow::Result<()> {
+    movable: Arc<Mutex<Option<bool>>>,
+    place: Arc<Mutex<Option<Place>>>,
+}
+
+/// Run one agent process. `Some`: go on with another one, in another folder.
+async fn run_session(
+    start: AcpStart,
+    resume: Option<String>,
+    mut queue: VecDeque<String>,
+    mut cmd_rx: mpsc::UnboundedReceiver<AcpCmd>,
+    run: Run,
+) -> anyhow::Result<Option<Resume>> {
+    let Run {
+        emitter,
+        broker,
+        busy,
+        turn_tx,
+        movable,
+        place,
+    } = run;
     let agent = build_agent(&start)?;
-    let state = Arc::new(Mutex::new(TurnState::default()));
+    let state = Arc::new(Mutex::new(Stream::new(start.harness, &start.cwd)));
     let harness = start.harness;
-    let mode = start.permission_mode;
+    // Shared with the handler of permission requests.
+    let mode = Arc::new(Mutex::new(start.config.permission_mode));
+    let p_mode = mode.clone();
 
     let n_state = state.clone();
     let n_emitter = emitter.clone();
     let p_emitter = emitter.clone();
     let p_state = state.clone();
+    let (r_state, r_emitter) = (state.clone(), emitter.clone());
 
     Client
         .v1()
@@ -727,19 +885,17 @@ async fn run_session(
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
                 let json = serde_json::to_value(&n.update).unwrap_or_default();
-                let mapped = {
-                    let mut st = n_state.lock().unwrap();
-                    let m = map_update(&json, &mut st.titles);
-                    if let Mapped::AgentText(t) = &m {
-                        st.text.push_str(t);
-                    }
-                    m
-                };
-                if let Mapped::ToolCall { tool_call_id, title, status, raw } = mapped {
-                    flush_text(&n_state, &n_emitter, harness).await;
-                    n_emitter
-                        .emit(SessionPayload::ToolCall { tool_call_id, title, status, raw })
-                        .await;
+                let out = n_state.lock().unwrap().update(&json);
+                deliver(&n_emitter, out).await;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_notification(
+            async move |n: UntypedMessage, _cx| {
+                if n.method() == "_claude/sdkMessage" {
+                    let out = r_state.lock().unwrap().raw_message(&n.params()["message"]);
+                    deliver(&r_emitter, out).await;
                 }
                 Ok(())
             },
@@ -749,15 +905,19 @@ async fn run_session(
             async move |req: RequestPermissionRequest, responder, _cx| {
                 let respond = |id: Option<String>| {
                     RequestPermissionResponse::new(match id {
-                        Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
+                        Some(id) => {
+                            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
+                        }
                         None => RequestPermissionOutcome::Cancelled,
                     })
                 };
+                let mode = *p_mode.lock().unwrap();
                 if mode != PermissionMode::Ask {
                     return responder.respond(respond(auto_choice(&req, mode)));
                 }
                 // Ask: surface to the Hub and answer later without holding the dispatch loop.
-                flush_text(&p_state, &p_emitter, harness).await;
+                let out = p_state.lock().unwrap().flush();
+                deliver(&p_emitter, out).await;
                 let request_id = uuid::Uuid::now_v7().to_string();
                 let tc = serde_json::to_value(&req.tool_call).unwrap_or_default();
                 let title = tc
@@ -767,7 +927,7 @@ async fn run_session(
                     .or_else(|| {
                         tc.get("toolCallId")
                             .and_then(|t| t.as_str())
-                            .and_then(|id| p_state.lock().unwrap().titles.get(id).cloned())
+                            .and_then(|id| p_state.lock().unwrap().title_of(id))
                     })
                     .unwrap_or_else(|| "Permission requested".into());
                 let rx = broker.register(request_id.clone());
@@ -784,7 +944,10 @@ async fn run_session(
                     let id = choice.as_deref().and_then(|c| match_choice(&req, c));
                     if let Some(c) = choice {
                         emitter
-                            .emit(SessionPayload::ApprovalRes { request_id, choice: c })
+                            .emit(SessionPayload::ApprovalRes {
+                                request_id,
+                                choice: c,
+                            })
                             .await;
                     }
                     let _ = responder.respond(respond(id));
@@ -796,10 +959,7 @@ async fn run_session(
         .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
             // As plain JSON: these types don't have every capability agents announce.
             let init = cx
-                .send_request(UntypedMessage::new(
-                    "initialize",
-                    InitializeRequest::new(ProtocolVersion::V1),
-                )?)
+                .send_request(UntypedMessage::new("initialize", init_params(harness))?)
                 .block_task()
                 .await?;
             let caps = &init["agentCapabilities"];
@@ -814,15 +974,35 @@ async fn run_session(
                 })
             };
             let no_servers = serde_json::Value::Null;
-            let (mcp, skipped) = mcp_servers_from_profile(
+            let can_resume = caps["sessionCapabilities"]["resume"].is_object();
+            *movable.lock().unwrap() = Some(can_resume);
+            let (mut mcp, skipped) = mcp_servers_from_profile(
                 profile.map_or(&no_servers, |p| &p.mcp_servers),
                 &caps["mcpCapabilities"],
                 &lookup,
             );
             if !skipped.is_empty() {
                 emitter
-                    .note("mcp", "Some MCP servers were left out", false, skipped.join("\n"))
+                    .note(
+                        "mcp",
+                        "Some MCP servers were left out",
+                        false,
+                        skipped.join("\n"),
+                    )
                     .await;
+            }
+            // Without `resume` the agent couldn't follow where its tools take it.
+            if let Some(t) = &start.tools
+                && can_resume
+                && caps["mcpCapabilities"]["http"] == true
+            {
+                let ours = serde_json::json!({
+                    "type": "http",
+                    "name": "turnout",
+                    "url": t.url,
+                    "headers": [{"name": "Authorization", "value": format!("Bearer {}", t.token)}],
+                });
+                mcp.extend(serde_json::from_value::<McpServer>(ours));
             }
             let mut params =
                 serde_json::to_value(NewSessionRequest::new(start.cwd.clone()).mcp_servers(mcp))
@@ -840,15 +1020,36 @@ async fn run_session(
                     _ => preamble = Some(format!("## Instructions from the user\n\n{text}\n\n")),
                 }
             }
-            let new_session = || UntypedMessage::new("session/new", params.clone());
+            if harness == HarnessKind::ClaudeCode {
+                // For tool input while it is being written, see `stream.rs`.
+                params["_meta"]["claudeCode"]["emitRawSDKMessages"] =
+                    serde_json::json!([{"type": "stream_event"}]);
+            }
+            // The folders of the other branches, which `switch_branch` leads to.
+            if caps["sessionCapabilities"]["additionalDirectories"].is_object()
+                && let Some(all) = start.cwd.parent()
+            {
+                params["additionalDirectories"] = serde_json::json!([all]);
+            }
+            let method = match &resume {
+                Some(id) => {
+                    params["sessionId"] = id.as_str().into();
+                    "session/resume"
+                }
+                None => "session/new",
+            };
+            let new_session = || UntypedMessage::new(method, params.clone());
             let mut session = cx.send_request(new_session()?).block_task().await;
             // `agy` ignores a key until asked to use it. Only then, so a Google login wins.
             if let Err(e) = &session
                 && harness == HarnessKind::Antigravity
                 && i32::from(e.code) == AUTH_REQUIRED
-                && let Some(method) = [("GEMINI_API_KEY", "gemini-api-key"), ("AGY_ADC_AUTH", "agent-platform")]
-                    .into_iter()
-                    .find_map(|(var, method)| lookup(var).filter(|v| !v.is_empty()).map(|_| method))
+                && let Some(method) = [
+                    ("GEMINI_API_KEY", "gemini-api-key"),
+                    ("AGY_ADC_AUTH", "agent-platform"),
+                ]
+                .into_iter()
+                .find_map(|(var, method)| lookup(var).filter(|v| !v.is_empty()).map(|_| method))
             {
                 cx.send_request(UntypedMessage::new(
                     "authenticate",
@@ -858,30 +1059,50 @@ async fn run_session(
                 .await?;
                 session = cx.send_request(new_session()?).block_task().await;
             }
-            let session: NewSessionResponse = serde_json::from_value(session?)
+            let mut resumed = resume.is_some();
+            if let Some(id) = &resume {
+                match &mut session {
+                    Ok(s) => s["sessionId"] = id.as_str().into(),
+                    Err(e) if i32::from(e.code) == AUTH_REQUIRED => {}
+                    // The agent has deleted it.
+                    Err(e) => {
+                        tracing::warn!(error = %e, "resuming the agent's session failed");
+                        let title = "The agent could not be resumed and starts without its memory";
+                        emitter.note("memory", title, false, e.to_string()).await;
+                        if let Some(p) = params.as_object_mut() {
+                            p.remove("sessionId");
+                        }
+                        let new = UntypedMessage::new("session/new", params.clone())?;
+                        session = cx.send_request(new).block_task().await;
+                        resumed = false;
+                    }
+                }
+            }
+            let session = session?;
+            let mut effort = effort_option(&session["configOptions"]);
+            let session: NewSessionResponse = serde_json::from_value(session)
                 .map_err(agent_client_protocol::Error::into_internal_error)?;
             let sid = session.session_id.clone();
-            if let Some(modes) = &session.modes {
-                let wanted = preferred_modes(start.permission_mode, start.plan_mode);
-                if let Some(m) = wanted.iter().find_map(|w| {
-                    modes.available_modes.iter().find(|m| m.id.to_string() == *w)
-                })
-                    && modes.current_mode_id != m.id
-                        && let Err(e) = cx
-                            .send_request(SetSessionModeRequest::new(sid.clone(), m.id.clone()))
-                            .block_task()
-                            .await
-                        {
-                            tracing::warn!(error = %e, "set session mode failed");
-                        }
+            if can_resume {
+                emitter.remember_session(harness, &sid.to_string()).await;
             }
+            let mut modes = session.modes;
+            // What "default" means for this agent, for going back to it.
+            let default_effort = effort.as_ref().map(|o| {
+                let named = o.values.iter().find(|v| *v == "default");
+                named.unwrap_or(&o.current).clone()
+            });
+            // Applied before the next prompt.
+            let mut config = Some(start.config);
+            let mut current = start.config;
 
-            let mut queue: VecDeque<String> = VecDeque::new();
             let first = match (&start.handoff_context, &start.initial_prompt) {
-                (Some(ctx), Some(p)) => Some(format!("## Handoff context\n\n{ctx}\n\n## Task\n\n{p}")),
-                (Some(ctx), None) => Some(format!(
-                    "## Handoff context\n\nYou are taking over this task from another coding agent.\n\n{ctx}\n\nContinue the work."
-                )),
+                (Some(ctx), Some(p)) => {
+                    Some(format!("## Handoff context\n\n{ctx}\n\n## Task\n\n{p}"))
+                }
+                (Some(ctx), None) => {
+                    Some(format!("## Handoff context\n\n{ctx}\n\nContinue the work."))
+                }
                 (None, Some(p)) => Some(p.clone()),
                 (None, None) => None,
             };
@@ -897,15 +1118,93 @@ async fn run_session(
                         }
                         match cmd_rx.recv().await {
                             Some(AcpCmd::Prompt(t)) => t,
+                            Some(AcpCmd::Configure(c)) => {
+                                config = Some(c);
+                                continue;
+                            }
                             Some(AcpCmd::Cancel) => continue,
                             Some(AcpCmd::Shutdown) | None => break,
                         }
                     }
                 };
-                if let Some(p) = preamble.take() {
+                busy.store(true, Ordering::SeqCst);
+                if let Some(c) = config {
+                    current = c;
+                }
+                // Back where it started? Then there is nothing to do.
+                let moved = place.lock().unwrap().take();
+                if let Some(place) = moved.filter(|p| p.cwd != start.cwd) {
+                    queue.push_front(text);
+                    return Ok(Some(Resume {
+                        session_id: sid.to_string(),
+                        place,
+                        config: current,
+                        queue,
+                        cmd_rx,
+                    }));
+                }
+                if let Some(p) = preamble.take().filter(|_| !resumed) {
                     text.insert_str(0, &p);
                 }
-                busy.store(true, Ordering::SeqCst);
+                if let Some(c) = config.take() {
+                    *mode.lock().unwrap() = c.permission_mode;
+                    if let Some(modes) = &mut modes
+                        && let Some(m) = preferred_modes(c.permission_mode, c.plan_mode)
+                            .iter()
+                            .find_map(|w| {
+                                modes
+                                    .available_modes
+                                    .iter()
+                                    .find(|m| m.id.to_string() == *w)
+                            })
+                            .map(|m| m.id.clone())
+                        && modes.current_mode_id != m
+                    {
+                        let req = SetSessionModeRequest::new(sid.clone(), m.clone());
+                        match cx.send_request(req).block_task().await {
+                            Ok(_) => modes.current_mode_id = m,
+                            Err(e) => tracing::warn!(error = %e, "set session mode failed"),
+                        }
+                    }
+                    let want = match (&effort, c.effort) {
+                        (Some(o), Some(e)) => nearest_effort(&o.values, e).cloned(),
+                        (Some(_), None) => default_effort.clone(),
+                        (None, _) => None,
+                    };
+                    if let Some(e) = c.effort
+                        && want.as_deref() != Some(e.as_str())
+                    {
+                        let title = match &want {
+                            Some(w) => {
+                                format!("This model has no effort level {e}, so it uses {w}")
+                            }
+                            None => "This agent has no effort levels here, so it uses its default"
+                                .into(),
+                        };
+                        emitter.note("effort", &title, true, String::new()).await;
+                    }
+                    if let (Some(o), Some(w)) = (&mut effort, want)
+                        && o.current != w
+                    {
+                        let req = UntypedMessage::new(
+                            "session/set_config_option",
+                            serde_json::json!({"sessionId": sid, "configId": o.id, "value": w}),
+                        )?;
+                        match cx.send_request(req).block_task().await {
+                            Ok(_) => o.current = w,
+                            Err(e) => {
+                                emitter
+                                    .note(
+                                        "effort",
+                                        "The agent refused the effort level",
+                                        false,
+                                        e.to_string(),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                }
                 // The Hub records every user prompt itself (create / `POST .../prompt`);
                 // re-emitting it here would duplicate it in the timeline.
                 emitter.status(BlockStatus::Running, None).await;
@@ -922,6 +1221,7 @@ async fn run_session(
                         r = &mut fut => break Some(r),
                         cmd = cmd_rx.recv() => match cmd {
                             Some(AcpCmd::Prompt(t)) => queue.push_back(t),
+                            Some(AcpCmd::Configure(c)) => config = Some(c),
                             Some(AcpCmd::Cancel) => {
                                 let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             }
@@ -929,7 +1229,8 @@ async fn run_session(
                         }
                     }
                 };
-                flush_text(&state, &emitter, harness).await;
+                let out = state.lock().unwrap().flush();
+                deliver(&emitter, out).await;
                 if shutdown {
                     break;
                 }
@@ -941,10 +1242,14 @@ async fn run_session(
                     Some(Err(e)) => return Err(e),
                     None => break,
                 };
+                let (settled, done) = oneshot::channel();
                 let _ = turn_tx.send(TurnEnded {
                     block_id: start.block_id,
                     stop_reason: stop_reason.clone(),
+                    settled: Arc::new(Mutex::new(Some(settled))),
                 });
+                // While the chat still counts as working, so nobody gets in between.
+                let _ = done.await;
                 // Turn over and nothing queued: the block is done for now. The session stays
                 // alive (idle) so a follow-up prompt — delivered as a fresh `StartBlock`
                 // after the Hub re-grants the (sticky) lease — keeps the agent's context.
@@ -961,7 +1266,7 @@ async fn run_session(
                     emitter.status(status, Some(stop_reason)).await;
                 }
             }
-            Ok(())
+            Ok(None)
         })
         .await
         .map_err(|e| anyhow::anyhow!("ACP ({}): {e}", harness.as_str()))
@@ -971,56 +1276,6 @@ async fn run_session(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn maps_updates() {
-        let mut titles = HashMap::new();
-        assert_eq!(
-            map_update(
-                &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
-                &mut titles
-            ),
-            Mapped::AgentText("hi".into())
-        );
-        let tc = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit foo.rs", "status": "pending"});
-        assert!(matches!(
-            map_update(&tc, &mut titles),
-            Mapped::ToolCall { ref title, ref status, .. } if title == "Edit foo.rs" && status == "pending"
-        ));
-        // In-progress updates are noise.
-        assert_eq!(
-            map_update(
-                &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"}),
-                &mut titles
-            ),
-            Mapped::Ignore
-        );
-        // Completion keeps the remembered title.
-        assert!(matches!(
-            map_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}), &mut titles),
-            Mapped::ToolCall { ref title, ref status, .. } if title == "Edit foo.rs" && status == "completed"
-        ));
-        assert_eq!(
-            map_update(
-                &json!({"sessionUpdate": "plan", "entries": []}),
-                &mut titles
-            ),
-            Mapped::Ignore
-        );
-    }
-
-    #[test]
-    fn real_session_update_serializes_with_tag() {
-        use agent_client_protocol::v1::schema::{ContentChunk, SessionUpdate};
-        let u = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-            TextContent::new("yo"),
-        )));
-        let v = serde_json::to_value(&u).unwrap();
-        assert_eq!(
-            map_update(&v, &mut HashMap::new()),
-            Mapped::AgentText("yo".into())
-        );
-    }
 
     #[test]
     fn mcp_profile_conversion() {
@@ -1047,6 +1302,35 @@ mod tests {
         );
         let none = mcp_servers_from_profile(&serde_json::Value::Null, &caps, &get);
         assert!(none.0.is_empty() && none.1.is_empty());
+    }
+
+    #[test]
+    fn effort_levels() {
+        // As announced by claude-agent-acp, agy and opencode.
+        let claude = json!([
+            {"id": "model", "category": "model", "options": [{"value": "opus"}]},
+            {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+             "options": (["default", "low", "medium", "high", "xhigh", "max"].map(|v| json!({"value": v})))}
+        ]);
+        let o = effort_option(&claude).unwrap();
+        assert_eq!((o.id.as_str(), o.current.as_str()), ("effort", "medium"));
+        assert_eq!(nearest_effort(&o.values, Effort::Max).unwrap(), "max");
+        let agy = json!([{"id": "thought_level", "category": "thought_level", "currentValue": "high",
+            "options": [{"group": "g", "options": (["low", "medium", "high", "xhigh"].map(|v| json!({"value": v})))}]}]);
+        let o = effort_option(&agy).unwrap();
+        assert_eq!(nearest_effort(&o.values, Effort::Max).unwrap(), "xhigh");
+        let opencode = ["low", "high", "max", "default"].map(str::to_owned);
+        assert_eq!(nearest_effort(&opencode, Effort::Medium).unwrap(), "low");
+        assert_eq!(
+            nearest_effort(&["high".to_owned()], Effort::Low).unwrap(),
+            "high"
+        );
+        assert_eq!(nearest_effort(&["on".to_owned()], Effort::Low), None);
+        assert_eq!(effort_option(&json!(null)), None);
+        assert_eq!(
+            effort_option(&json!([{"id": "x", "category": "thought_level", "type": "boolean"}])),
+            None
+        );
     }
 
     #[test]

@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BlockView } from "../blocks/BlockView";
+import { moveWarnings } from "../blocks/MoveControls";
+import { elapsed } from "../blocks/EventStream";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, callBody, event, mockFetch, pick, project } from "../../test/fixtures";
+import { block, callBody, event, lane, mockFetch, node, pick, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -50,6 +52,43 @@ describe("BlockView", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /allow_once/ })).toBeNull());
   });
 
+  it("renders replies as Markdown without loading or running anything in them", async () => {
+    setup();
+    const { container } = render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("On it.");
+    const text = "\n\n- [x] **Shipped** [docs](https://example.com) [file](src/a.ts:1) ![pic](https://example.com/p.png) <img src=x>";
+    handleServerEvent({ type: "session_event_appended", event: event("b1", 6, { type: "agent_msg", text, harness: "claude_code" }) });
+    expect((await screen.findByText("Shipped")).tagName).toBe("STRONG");
+    expect(screen.getByRole("link", { name: "docs" }).getAttribute("href")).toBe("https://example.com");
+    expect(screen.queryByRole("link", { name: "file" })).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("says how long the agent has been working, without a spinner", async () => {
+    setup();
+    const { container } = render(<BlockView blockId="b1" tab="session" />);
+    expect(await screen.findByText("Working")).toBeTruthy();
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect([elapsed(-5), elapsed(59_000), elapsed(84_000), elapsed(3_720_000)]).toEqual(["0s", "59s", "1m 24s", "1h 2m"]);
+  });
+
+  it("shows a command and its output while they are being written", async () => {
+    setup();
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    handleServerEvent({ type: "session_event_appended", event: event("b1", 6, { type: "tool_call", tool_call_id: "t2", title: "", status: "pending", raw: { kind: "execute" } }) });
+    const live = (part: "tool_input" | "tool_output" | "text", at: number, text: string, id = "t2") =>
+      handleServerEvent({ type: "live", chunk: { block_id: "b1", id, part, at, text } });
+    live("tool_input", 0, "git st");
+    expect(await screen.findByText("git st")).toBeTruthy();
+    live("tool_input", 6, "atus");
+    live("tool_output", 0, "On branch main");
+    expect(await screen.findByText("git status")).toBeTruthy();
+    expect(screen.getByText("On branch main")).toBeTruthy();
+    live("text", 0, "Nothing to", "m1");
+    expect(await screen.findByText("Nothing to")).toBeTruthy();
+  });
+
   it("settles and reopens the chat from the session header", async () => {
     setup();
     render(<BlockView blockId="b1" tab="session" />);
@@ -79,6 +118,47 @@ describe("BlockView", () => {
     await pick("Agent", /^Codex/);
     await userEvent.click(screen.getByRole("button", { name: /Hand off to Codex/ }));
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual({ action: "handoff", to: "codex" });
+  });
+
+  it("changes the effort, back to the agent's default too", async () => {
+    const { fetch } = setup({ effort: "high" });
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
+    await pick("Effort", /^Default effort/);
+    expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ effort: null });
+  });
+
+  it("switches branch at once when nothing is at stake, and asks before stopping the agent", async () => {
+    const graph = { project_id: "p1", lanes: [lane(), lane({ branch: "feat/x" })], dependencies: [], branches: ["main", "feat/x"] };
+    const open = async (status: "completed" | "running") => {
+      const { fetch } = setup({ status });
+      render(<BlockView blockId="b1" tab="session" />);
+      await screen.findByText("Add login");
+      act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph } })));
+      await pick("Branch", /^feat\/x/);
+      return fetch;
+    };
+    const move = { action: "move", branch: "feat/x", new_from: null, with_changes: false, node_id: null };
+    let fetch = await open("completed");
+    expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
+    cleanup();
+    resetAppStore();
+    fetch = await open("running");
+    expect(screen.getByText(/The agent is stopped/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Switch branch" }));
+    expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
+  });
+
+  it("says what a move costs", () => {
+    const b = block({ status: "completed", permission_mode: "bypass" });
+    const to = node({ name: "laptop" });
+    const move = { with_changes: false, node_id: to.id };
+    expect(moveWarnings({ block: { ...b, permission_mode: "auto" }, move, from: node(), to })).toEqual([]);
+    expect(moveWarnings({ block: b, move, from: node({ isolation_tier: "sandboxed", status: "offline" }), to })).toHaveLength(2);
+    const dirty = { files: 3, synced_at: 1, node_name: "laptop", node_online: true };
+    expect(moveWarnings({ block: b, move: { branch: "x", with_changes: false }, dirty })[0]).toMatch(/^3 uncommitted files stay on main/);
+    expect(moveWarnings({ block: b, move: { branch: "x", new_from: "main", with_changes: true }, dirty })).toEqual([]);
   });
 
   it("plan review offers Approve & continue / Split into branch steps", async () => {

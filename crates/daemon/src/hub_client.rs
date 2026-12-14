@@ -137,10 +137,10 @@ impl HubLink {
             .map(|s| s.welcome.clone())
     }
 
-    /// Ship an event to the Hub. Heartbeats are sent only when online; everything else
+    /// Ship an event to the Hub. Heartbeats and live text are sent only when online; everything else
     /// is persisted in the outbox first (delivered now or replayed after reconnect).
     pub async fn emit(&self, ev: DaemonEvent) {
-        if matches!(ev, DaemonEvent::Heartbeat { .. }) {
+        if matches!(ev, DaemonEvent::Heartbeat { .. } | DaemonEvent::Live(_)) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;
             }
@@ -595,7 +595,7 @@ pub async fn run(
             let (send, recv) = conn.open_bi().await?;
             let hello = Hello {
                 protocol_version: PROTOCOL_VERSION,
-                daemon_version: turnout_protocol::rpc::daemon_version(env!("CARGO_PKG_VERSION")),
+                daemon_version: env!("CARGO_PKG_VERSION").into(),
                 node_id,
                 join_token,
                 name: params.name.clone(),

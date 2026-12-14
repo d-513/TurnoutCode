@@ -15,12 +15,13 @@ use serde::Deserialize;
 use std::sync::Arc;
 use turnout_protocol::{
     api::{
-        BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, Page, PromptRequest,
-        UpdateBlockRequest,
+        BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, MoveChat, Page,
+        PromptRequest, UpdateBlockRequest,
     },
     ids::{BlockId, ProjectId},
-    model::{Block, BlockStatus, IsolationTier, SessionEvent},
+    model::{Block, BlockStatus, SessionEvent},
     now_ms,
+    rpc::HubRequest,
 };
 
 const DEFAULT_PAGE: i64 = 50;
@@ -92,6 +93,7 @@ pub async fn create(
                 .filter(|b| !b.is_empty()),
             harness: req.harness,
             permission_mode: req.permission_mode,
+            effort: req.effort,
             target_node_id: req.target_node_id,
             plan_mode: req.plan_mode,
             prompt: req.prompt,
@@ -116,6 +118,7 @@ pub async fn detail(
     };
     let pr = db::prs::for_branch(db, b.project_id, &b.branch).await?;
     Ok(Json(BlockDetail {
+        live: state.live.of(b.id),
         block: b,
         dependencies,
         lease,
@@ -160,30 +163,28 @@ pub async fn update(
         }
         b.permission_mode = m;
     }
-    let mut retarget = None;
-    if let Some(n) = req.target_node_id
-        && Some(n) != b.target_node_id
-    {
-        if active {
-            return Err(ApiErr::Conflict(
-                "cannot move a running block; cancel it first".into(),
-            ));
-        }
-        let node = db::nodes::get(&state.db, n)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
-        b.target_node_id = Some(n);
-        retarget = Some(node.isolation_tier == IsolationTier::Sandboxed);
+    let effort_changed = req.effort.is_some_and(|e| e != b.effort);
+    if let Some(e) = req.effort {
+        b.effort = e;
     }
     b.updated_at = now_ms();
     db::blocks::save(&state.db, &b).await?;
-    if let Some(sandboxed) = retarget {
-        db::blocks::set_sandbox_only(&state.db, b.id, sandboxed).await?;
-        db::leases::dequeue_block(&state.db, b.id).await?;
-    }
     sched.emit_block(b.id).await;
-    if retarget.is_some() && b.status == BlockStatus::QueuedForLease {
-        sched.schedule().await?;
+    if effort_changed && let Some(h) = db::leases::get_hold(&state.db, b.id).await? {
+        let req = HubRequest::ConfigureBlock {
+            block_id: b.id,
+            effort: b.effort,
+        };
+        sched.best_effort(h.node_id, req).await;
+    }
+    if let Some(n) = req.target_node_id
+        && Some(n) != b.target_node_id
+    {
+        let to = MoveChat {
+            node_id: Some(n),
+            ..Default::default()
+        };
+        return Ok(Json(sched.move_chat(b.id, to).await?));
     }
     Ok(Json(block(&state, &id).await?))
 }
@@ -208,6 +209,7 @@ pub async fn action(
         BlockAction::Handoff { to } => sched.handoff(b.id, to).await?,
         BlockAction::Snapshot => sched.snapshot(b.id).await?,
         BlockAction::Rebase => sched.rebase(b.id).await?,
+        BlockAction::Move(to) => sched.move_chat(b.id, to).await?,
     };
     Ok(Json(out))
 }

@@ -86,6 +86,10 @@ sqlx-prepare: db ## Refresh .sqlx offline query cache (commit it)
 bindings: ## Regenerate apps/web/src/bindings.ts from crates/protocol (specta)
 	$(CARGO) run -q -p turnout-protocol --example export_bindings
 
+.PHONY: icons
+icons: ## Regenerate every logo and icon file from brand/mark.svg
+	nix shell nixpkgs#librsvg -c node brand/build.mjs
+
 .PHONY: check-bindings
 check-bindings: bindings ## Fail if bindings.ts is stale
 	@git diff --exit-code -- $(WEB_DIR)/src/bindings.ts || \

@@ -25,7 +25,7 @@ use turnout_protocol::{
     },
     ids::{HarnessProfileId, NodeId},
     model::{HarnessKind, HarnessProfileMeta, HarnessProfileSecret, IsolationTier, Node},
-    rpc::{AgentSetupEntry, AgentSetupScan, DaemonResponse, HubRequest, RPC_REVISION},
+    rpc::{AgentSetupEntry, AgentSetupScan, DaemonResponse, HubRequest},
 };
 
 type Bound = Option<(HarnessProfileMeta, HarnessProfileSecret)>;
@@ -353,7 +353,6 @@ fn compare(
 }
 
 async fn sync_node(
-    state: &AppState,
     sched: &Scheduler,
     harness: HarnessKind,
     secret: Option<&HarnessProfileSecret>,
@@ -362,20 +361,12 @@ async fn sync_node(
     let sandbox = node.isolation_tier == IsolationTier::Sandboxed;
     let mut nonce = [0; 32];
     rand::fill(&mut nonce);
-    // Its daemon would hang up on a request it doesn't know.
-    let revision = state.nodes.rpc_revision_of(node.id).await;
-    let old = revision.is_some_and(|r| r < RPC_REVISION);
-    let scan: Option<AgentSetupScan> = if old {
-        None
-    } else {
-        let ask = sched.ask_node(node.id, HubRequest::InspectAgentSetup { harness, nonce });
-        match tokio::time::timeout(INSPECT_TIMEOUT, ask).await {
-            Ok(Ok(DaemonResponse::AgentSetup(scan))) => Some(scan),
-            _ => None,
-        }
+    let ask = sched.ask_node(node.id, HubRequest::InspectAgentSetup { harness, nonce });
+    let scan: Option<AgentSetupScan> = match tokio::time::timeout(INSPECT_TIMEOUT, ask).await {
+        Ok(Ok(DaemonResponse::AgentSetup(scan))) => Some(scan),
+        _ => None,
     };
-    // What an older sandbox gets is known without asking it.
-    let reachable = scan.is_some() || (old && sandbox);
+    let reachable = scan.is_some();
     let ours = secret
         .map(|s| turnout_entries(s, &nonce))
         .unwrap_or_default();
@@ -427,10 +418,9 @@ pub async fn sync(
         .await?
         .into_iter()
         .filter(|n| n.capabilities.runner.is_some());
-    let nodes = futures::future::join_all(
-        runners.map(|n| sync_node(&state, &sched, harness, secret.as_ref(), n)),
-    )
-    .await;
+    let nodes =
+        futures::future::join_all(runners.map(|n| sync_node(&sched, harness, secret.as_ref(), n)))
+            .await;
     Ok(Json(AgentSyncReport { harness, nodes }))
 }
 
@@ -451,12 +441,6 @@ pub async fn entry(
     let harness: HarnessKind = parse_id(&harness, "agent")?;
     if let Some(id) = q.node_id.as_deref().filter(|s| !s.is_empty()) {
         let id: NodeId = parse_id(id, "node")?;
-        let revision = state.nodes.rpc_revision_of(id).await;
-        if revision.is_some_and(|r| r < RPC_REVISION) {
-            return Err(ApiErr::Conflict(
-                "this node runs an older version of Turnout that can't show its files".into(),
-            ));
-        }
         let req = HubRequest::ReadAgentEntry {
             harness,
             kind: q.kind,

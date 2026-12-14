@@ -407,6 +407,18 @@ export function TurnoutMark({ size = 20, className, title }: { size?: number; cl
 }
 
 /** Brand tile: white rounded square with the obsidian mark (sidebar, login, empty states). */
+/** Effort as a rising scale: as many bars lit as the level is high. Unlit = the agent's default. */
+export function EffortMark({ effort }: { effort?: string | null }) {
+  const lit = ["low", "medium", "high", "xhigh", "max"].indexOf(effort ?? "") + 1;
+  return (
+    <svg width="13" height="12" viewBox="0 0 13 12" aria-hidden fill="currentColor">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <rect key={i} x={i * 2.75} y={9 - i * 2} width="1.5" height={3 + i * 2} opacity={i < lit ? 1 : 0.35} />
+      ))}
+    </svg>
+  );
+}
+
 export function TurnoutLogo({ size = 24, className }: { size?: number; className?: string }) {
   return (
     <span
@@ -415,14 +427,13 @@ export function TurnoutLogo({ size = 24, className }: { size?: number; className
       style={{
         width: size,
         height: size,
-        borderRadius: Math.round(size * 0.28),
+        borderRadius: Math.round(size * 0.2),
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
         flexShrink: 0,
         color: "var(--color-primary-ink)",
-        background: "linear-gradient(180deg, #ffffff 0%, #d4d4d8 100%)",
-        boxShadow: "inset 0 -1px 0 rgb(0 0 0 / 0.12), 0 0 0 1px rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.5)",
+        background: "var(--color-primary)",
       }}
     >
       <TurnoutMark size={Math.round(size * 0.68)} />

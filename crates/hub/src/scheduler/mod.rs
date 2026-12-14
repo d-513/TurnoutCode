@@ -25,6 +25,7 @@
 mod daemon;
 pub mod engine;
 mod merge;
+mod moves;
 pub mod ops;
 
 use crate::{
@@ -41,6 +42,7 @@ use tokio::sync::Mutex;
 use turnout_protocol::{
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
+    model::BlockStatus,
     now_ms,
     rpc::{
         DaemonEvent, DaemonRequest, DaemonResponse, Hello, HubRequest, HubResponse, RpcError,
@@ -93,6 +95,8 @@ pub struct Scheduler {
     merge_lock: Arc<Mutex<()>>,
     /// Merge chats whose merge the Hub is finishing right now.
     finishing: Arc<std::sync::Mutex<HashSet<BlockId>>>,
+    /// Chats being moved ([`moves`]): their agent is being stopped, which is no outcome.
+    moving: Arc<std::sync::Mutex<HashSet<BlockId>>>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -122,6 +126,7 @@ impl Scheduler {
             replay: Default::default(),
             merge_lock: Default::default(),
             finishing: Default::default(),
+            moving: Default::default(),
         }
     }
 
@@ -129,6 +134,12 @@ impl Scheduler {
 
     pub(crate) async fn emit_block(&self, id: BlockId) {
         if let Ok(Some(block)) = crate::db::blocks::get(&self.state.db, id).await {
+            if !matches!(
+                block.status,
+                BlockStatus::Running | BlockStatus::NeedsApproval
+            ) {
+                self.state.live.clear(id);
+            }
             self.state.emit(ServerEvent::BlockUpserted { block });
         }
     }

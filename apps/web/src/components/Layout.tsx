@@ -13,11 +13,11 @@ import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
 import { isTauri } from "../lib/tauri";
-import { STATUS_LABEL, STATUS_TONE } from "../lib/format";
+import { relativeTime } from "../lib/format";
 import { loadGraph, loadNodes, logout, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
-import { Uncommitted } from "./status";
+import { StatusMark, Uncommitted } from "./status";
 import { cx, Dot, IconButton, Kbd, Monogram, Tooltip } from "./ui";
 import { dragRegion, trafficLightInset, WindowControls } from "./WindowChrome";
 import {
@@ -642,15 +642,7 @@ function ChatRow({
   onRestore?: () => void;
 }) {
   const title = b.title || "Untitled chat";
-  const tone = STATUS_TONE[b.status];
-  const dot = (
-    <Dot
-      tone={tone}
-      pulse={b.status === "running"}
-      label={STATUS_LABEL[b.status]}
-      className={cx("size-1.5", settled && "opacity-60")}
-    />
-  );
+  const mark = <StatusMark status={b.status} className={settled ? "opacity-60" : undefined} />;
 
   if (collapsed) {
     return (
@@ -665,7 +657,7 @@ function ChatRow({
             active ? "bg-white/[0.06]" : "hover:bg-white/[0.035]",
           )}
         >
-          {dot}
+          {mark}
         </a>
       </li>
     );
@@ -705,20 +697,32 @@ function ChatRow({
         onClick={onOpen}
         aria-current={active ? "page" : undefined}
         title={title}
-        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-md py-1.5 pl-2 outline-none"
+        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-md py-1.5 pr-1 pl-2 outline-none"
       >
-        <span className="flex h-[18px] shrink-0 items-center">{dot}</span>
+        <span className="flex h-[18px] shrink-0 items-center">{mark}</span>
         <span className="min-w-0 flex-1">
-          <span className={cx("block truncate text-sm leading-[18px]", active ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
-            {title}
+          <span className="flex items-baseline gap-2">
+            <span className={cx("min-w-0 flex-1 truncate text-sm leading-[18px]", active ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+              {title}
+            </span>
+            {/* Makes room for the button that appears here. */}
+            <span className="shrink-0 text-2xs group-focus-within:invisible group-hover:invisible [@media(pointer:coarse)]:pr-6">
+              {b.status === "needs_approval" ? (
+                <span className="text-warn">Needs you</span>
+              ) : b.status === "failed" && !settled ? (
+                <span className="text-err">Failed</span>
+              ) : b.status === "running" ? null : (
+                <span className="text-ghost tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
+              )}
+            </span>
           </span>
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cx("truncate font-mono text-[10.5px] leading-4", settled ? "text-ghost" : "text-faint")}>{b.branch}</span>
+            <span className={cx("truncate font-mono text-[11px] leading-4", settled ? "text-ghost" : "text-faint")}>{b.branch}</span>
             <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
           </span>
         </span>
       </a>
-      {action}
+      <span className="absolute top-1 right-1">{action}</span>
     </li>
   );
 }

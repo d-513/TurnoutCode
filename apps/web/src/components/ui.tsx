@@ -83,22 +83,22 @@ export type ButtonSize = "xs" | "sm" | "md" | "lg";
 
 const VARIANT: Record<ButtonVariant, string> = {
   primary:
-    "bg-primary text-primary-ink font-medium hover:bg-primary-hover active:bg-[#d4d4d8] shadow-[inset_0_-1px_0_rgb(0_0_0/0.12),0_1px_2px_rgb(0_0_0/0.4)] disabled:bg-white/[0.07] disabled:text-faint disabled:shadow-none disabled:opacity-100",
+    "bg-primary text-primary-ink font-medium hover:bg-primary-hover active:bg-[#d4d4d8] disabled:bg-white/[0.07] disabled:text-faint disabled:opacity-100",
   accent:
-    "bg-accent text-accent-ink font-medium hover:bg-accent-hover shadow-[inset_0_1px_0_rgb(255_255_255/0.15),0_1px_2px_rgb(0_0_0/0.4)]",
+    "bg-accent text-accent-ink font-medium hover:bg-accent-hover",
   secondary:
-    "bg-raised text-fg ring-1 ring-inset ring-line-strong hover:bg-hover hover:ring-white/20 shadow-hairline",
+    "bg-raised text-fg ring-1 ring-inset ring-line-strong hover:bg-hover hover:ring-white/20",
   ghost: "text-muted hover:text-fg hover:bg-white/[0.05] active:bg-white/[0.08]",
   danger: "text-err ring-1 ring-inset ring-err/30 hover:bg-err/10 hover:ring-err/45",
 };
 const SIZE: Record<ButtonSize, string> = {
-  xs: "h-6 px-2 text-2xs gap-1 rounded-[5px]",
+  xs: "h-6 px-2 text-2xs gap-1 rounded-sm",
   sm: "h-7 px-2.5 text-xs gap-1.5 rounded-md",
   md: "h-8 px-3 text-sm gap-1.5 rounded-md",
   lg: "h-10 px-4 text-base gap-2 rounded-lg",
 };
 const ICON_SIZE: Record<ButtonSize, string> = {
-  xs: "size-6 rounded-[5px]",
+  xs: "size-6 rounded-sm",
   sm: "size-7 rounded-md",
   md: "size-8 rounded-md",
   lg: "size-10 rounded-lg",
@@ -110,7 +110,7 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
   busy?: boolean;
-  /** Icon rendered before the label (replaced by a spinner while `busy`). */
+  /** Icon rendered before the label (replaced by the busy mark while `busy`). */
   icon?: ReactNode;
   /** Keyboard hint rendered after the label, e.g. `⌘↵`. */
   shortcut?: string;
@@ -216,7 +216,7 @@ export function Badge({
     <span
       title={title}
       className={cx(
-        "inline-flex shrink-0 items-center gap-1 rounded-[5px] font-medium leading-none whitespace-nowrap ring-1 ring-inset tabular-nums",
+        "inline-flex shrink-0 items-center gap-1 rounded-sm font-medium leading-none whitespace-nowrap ring-1 ring-inset tabular-nums",
         size === "xs" ? "h-4 px-1 text-[10px]" : "h-5 px-1.5 text-2xs",
         TONE_SOFT[tone],
         className,
@@ -227,7 +227,7 @@ export function Badge({
   );
 }
 
-/** Status dot. `pulse` = a soft breathing halo (running, connecting) — never a strobe. */
+/** Status dot. `pulse` = something is going on (running, connecting): it slowly dims and returns. */
 export function Dot({ tone, pulse, className, label }: { tone: Tone; pulse?: boolean; className?: string; label?: string }) {
   return (
     <span
@@ -238,25 +238,26 @@ export function Dot({ tone, pulse, className, label }: { tone: Tone; pulse?: boo
         "relative inline-block size-2 shrink-0 rounded-full",
         TONE_BG[tone],
         TONE_TEXT[tone],
-        pulse && "animate-pulse-soft",
+        pulse && "animate-live",
         className,
       )}
     />
   );
 }
 
+/** Busy mark: a carriage shunting on a short piece of track. Nothing in this UI spins. */
 export function Spinner({ className, size = 12 }: { className?: string; size?: number }) {
   return (
     <svg
       aria-hidden
       width={size}
       height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      className={cx("shrink-0 animate-spin", className)}
+      viewBox="0 0 12 12"
+      fill="currentColor"
+      className={cx("shrink-0", className)}
     >
-      <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.75" />
-      <path d="M14.25 8A6.25 6.25 0 0 0 8 1.75" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <rect y="5.5" width="12" height="1" opacity="0.3" />
+      <rect y="4.5" width="5" height="3" className="animate-shunt" />
     </svg>
   );
 }
@@ -265,7 +266,7 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   return (
     <kbd
       className={cx(
-        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-white/[0.06] px-1 font-sans text-[10.5px] font-medium text-muted ring-1 ring-inset ring-white/[0.08]",
+        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm bg-white/[0.06] px-1 font-sans text-[10.5px] font-medium text-muted ring-1 ring-inset ring-white/[0.08]",
         className,
       )}
     >
@@ -298,7 +299,7 @@ export function Monogram({ name, size = 20, className }: { name: string; size?: 
       style={{
         width: size,
         height: size,
-        borderRadius: Math.max(4, Math.round(size * 0.26)),
+        borderRadius: "var(--radius-md)",
         fontSize: Math.round(size * 0.5),
         color,
         background: `color-mix(in oklab, ${color} 14%, transparent)`,
@@ -648,7 +649,7 @@ export function Segmented<T extends string>({
             className={cx(
               "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
               size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-9" : "h-7 px-3 text-sm pointer-coarse:h-9",
-              on ? "bg-active text-fg shadow-[0_1px_2px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.06)]" : o.disabled ? "cursor-not-allowed text-ghost" : "text-muted hover:text-fg",
+              on ? "bg-active text-fg" : o.disabled ? "cursor-not-allowed text-ghost" : "text-muted hover:text-fg",
             )}
           >
             {o.icon}
@@ -683,7 +684,7 @@ export function TabBar({
           {t.icon}
           {t.label}
           {t.badge}
-          {t.active ? <span className="absolute inset-x-2 -bottom-px h-px bg-fg" /> : null}
+          {t.active ? <span className="absolute inset-x-2 bottom-0 h-px bg-fg" /> : null}
         </a>
       ))}
     </nav>

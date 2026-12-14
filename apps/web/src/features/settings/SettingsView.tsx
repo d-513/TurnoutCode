@@ -1,6 +1,6 @@
 // Settings, three tabs (`#/settings/<tab>`):
 //  * Agents: logins, dotfiles, MCP servers and instructions per agent (`AgentSettings`).
-//  * This computer: the local node's `~/.turnout/settings.json`, edited over the desktop app's
+//  * This computer: the local node's `settings.json`, edited over the desktop app's
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
 //  * Hub: global settings (`/settings`).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -293,7 +293,7 @@ function LocalNodeSettings() {
       </FormActions>
 
       <div className="rounded-xl border border-line bg-surface/60">
-        <InfoRow label="Turnout home" value={settings.home_dir} />
+        <InfoRow label="Data folder" value={settings.state_dir} />
         <div className="border-t border-line" />
         <InfoRow label="Settings file" value={settings.settings_path} />
       </div>
@@ -309,7 +309,7 @@ function BrowserLocalCard() {
       description={
         <>
           Projects folder, worktrees folder, node name and Hub URL are stored on every device running the Turnout desktop
-          app or <span className="font-mono text-fg">turnoutd</span>, in <span className="font-mono text-fg">~/.turnout/settings.json</span>.
+          app or <span className="font-mono text-fg">turnoutd</span>, in <span className="font-mono text-fg">~/.config/turnout/settings.json</span>.
           Open the desktop app to edit them.
         </>
       }

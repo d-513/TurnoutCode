@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BranchGraph } from "../graph/BranchGraph";
@@ -150,6 +150,55 @@ describe("BranchGraph", () => {
       "oldDirectly on old, no isolation · offline",
       "boxSandbox on server",
     ]);
+  });
+
+  describe("default node", () => {
+    const win = window as { __TAURI_INTERNALS__?: unknown };
+    afterEach(() => {
+      delete win.__TAURI_INTERNALS__;
+    });
+    const open = (ids: string[]) => {
+      mockFetch({
+        "GET /projects": () => [project()],
+        "GET /nodes": () => ids.map((id) => node({ id, name: id })),
+        "GET /projects/p1/graph": () => sample().g,
+      });
+      return render(<NewChatView projectId="p1" />);
+    };
+
+    it("is this computer in the desktop app, until another is chosen, which is remembered", async () => {
+      win.__TAURI_INTERNALS__ = { invoke: async (cmd: string) => (cmd === "daemon_status" ? { node_id: "mac" } : null) };
+      // What the message bar saved before anyone chose a node.
+      localStorage.setItem("turnout.composer.v1", JSON.stringify({ harness: "codex", permission: "", node: "" }));
+      const first = open(["desk", "mac"]);
+      await screen.findByRole("button", { name: "Node: mac" });
+      await pick("Node", /^desk/);
+      first.unmount();
+      const second = open(["desk", "mac"]);
+      await screen.findByRole("button", { name: "Node: desk" });
+      await pick("Node", /^Any node/);
+      second.unmount();
+      open(["desk", "mac"]);
+      await waitFor(() => expect(appStore.get().nodes).toHaveLength(2));
+      expect(await screen.findByRole("button", { name: "Node: Any node" })).toBeTruthy();
+    });
+
+    it("goes back to this computer when the chosen node is gone", async () => {
+      win.__TAURI_INTERNALS__ = { invoke: async () => ({ node_id: "mac" }) };
+      localStorage.setItem("turnout.composer.v1", JSON.stringify({ node: "removed" }));
+      open(["desk", "mac"]);
+      expect(await screen.findByRole("button", { name: "Node: mac" })).toBeTruthy();
+    });
+
+    it("in a browser is the only computer, or any node when there are several", async () => {
+      const one = open(["mac"]);
+      await screen.findByRole("button", { name: "Node: mac" });
+      one.unmount();
+      resetAppStore();
+      open(["desk", "mac"]);
+      await waitFor(() => expect(appStore.get().nodes).toHaveLength(2));
+      expect(await screen.findByRole("button", { name: "Node: Any node" })).toBeTruthy();
+    });
   });
 
   it("a lane's New chat button starts a chat on that existing branch (no fork)", async () => {

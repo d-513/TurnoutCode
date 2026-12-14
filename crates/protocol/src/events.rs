@@ -6,6 +6,44 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// What an agent is producing right now, before it is a [`SessionEvent`]. Never stored: the Hub
+/// keeps it in memory until the event it becomes arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LivePart {
+    /// Message being written; `id` is that of its future `agent_msg` event.
+    Text,
+    /// Thinking out loud. Gone as soon as anything else comes.
+    Thought,
+    /// Command or file of a tool call being written; `id` is the `tool_call_id`, as below.
+    ToolInput,
+    /// What a tool prints while it runs, or the file content the agent is writing.
+    ToolOutput,
+}
+
+/// The next piece of a live text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LiveChunk {
+    pub block_id: BlockId,
+    pub id: String,
+    pub part: LivePart,
+    /// Length of the text before this piece, in UTF-16 units (JavaScript's `length`).
+    pub at: u32,
+    pub text: String,
+}
+
+/// A live text so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LiveItem {
+    pub id: String,
+    pub part: LivePart,
+    pub text: String,
+}
+
+pub fn utf16_len(s: &str) -> u32 {
+    s.encode_utf16().count() as u32
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
@@ -21,6 +59,9 @@ pub enum ServerEvent {
     },
     SessionEventAppended {
         event: SessionEvent,
+    },
+    Live {
+        chunk: LiveChunk,
     },
     LeaseChanged {
         lease: BranchLease,

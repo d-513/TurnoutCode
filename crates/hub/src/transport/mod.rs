@@ -148,7 +148,6 @@ type Pending = Mutex<HashMap<ReqId, oneshot::Sender<RpcResult<DaemonResponse>>>>
 struct NodeConn {
     conn: iroh::endpoint::Connection,
     endpoint_id: String,
-    rpc_revision: u32,
     tx: mpsc::Sender<HubToDaemon>,
     pending: Pending,
 }
@@ -194,7 +193,6 @@ async fn handle_connection(
         .await
         .map_err(|_| anyhow::anyhow!("handshake timed out"))??;
 
-    let rpc_revision = turnout_protocol::rpc::rpc_revision(&hello.daemon_version);
     let verdict = if hello.protocol_version != PROTOCOL_VERSION {
         Err(format!(
             "protocol version {} unsupported (hub speaks {PROTOCOL_VERSION})",
@@ -222,7 +220,6 @@ async fn handle_connection(
     let node = Arc::new(NodeConn {
         conn: conn.clone(),
         endpoint_id: endpoint_id.clone(),
-        rpc_revision,
         tx: tx.clone(),
         pending: Mutex::new(HashMap::new()),
     });
@@ -297,6 +294,8 @@ async fn control_reader(
         };
         match msg {
             DaemonToHub::Hello(_) => tracing::warn!(%node_id, "duplicate Hello ignored"),
+            // Not behind events that take long, such as one that starts the next chat.
+            DaemonToHub::Notify(ev @ DaemonEvent::Live(_)) => handler.on_event(node_id, ev).await,
             DaemonToHub::Notify(ev) => {
                 let _ = ev_tx.send(ev);
             }
@@ -467,11 +466,6 @@ impl NodeRegistry {
     /// iroh `EndpointId` of a connected node.
     pub async fn endpoint_id_of(&self, node_id: NodeId) -> Option<String> {
         self.get(node_id).await.map(|n| n.endpoint_id.clone())
-    }
-
-    /// `rpc::RPC_REVISION` of a connected node's daemon.
-    pub async fn rpc_revision_of(&self, node_id: NodeId) -> Option<u32> {
-        self.get(node_id).await.map(|n| n.rpc_revision)
     }
 
     /// Close a node's connection (e.g. node destroyed). `node_disconnected` still fires.

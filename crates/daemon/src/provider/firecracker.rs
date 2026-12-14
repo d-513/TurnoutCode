@@ -10,10 +10,10 @@
 //! | `TURNOUT_FC_BIN` / `TURNOUT_FC_JAILER` | binaries (default: `firecracker` / `jailer` on `$PATH`) |
 //! | `TURNOUT_FC_USE_JAILER` | `1` to launch through the Jailer (requires root) |
 //! | `TURNOUT_FC_UID` / `TURNOUT_FC_GID` | Jailer uid/gid (default 10000) |
-//! | `TURNOUT_FC_CHROOT_BASE` | Jailer chroot base (default `/srv/jailer`) |
+//! | `TURNOUT_FC_CHROOT_BASE` | Jailer chroot base (default `/var/lib/turnout/jailer`) |
 //! | `TURNOUT_FC_VCPUS` / `TURNOUT_FC_MEM_MIB` | machine size (default 2 / 2048) |
 //!
-//! Per-VM state lives in `<TURNOUT_HOME>/firecracker/<instance>/` (`rootfs.ext4` CoW clone via
+//! Per-VM state lives in `<state_dir>/firecracker/<instance>/` (`rootfs.ext4` CoW clone via
 //! `cp --reflink=auto`, `vm.json`, `mmds.json`, `firecracker.{sock,pid,log}`).
 //! Networking: one TAP device `tc<8hex>` per VM with a /30 in `172.16.0.0/16`; host NAT /
 //! forwarding is host configuration. The join token is **not** on the kernel cmdline: it is
@@ -70,7 +70,7 @@ impl FirecrackerConfig {
     pub fn from_lookup(
         get: impl Fn(&str) -> Option<String>,
         find_bin: impl Fn(&str) -> Option<PathBuf>,
-        home: &Path,
+        state: &Path,
     ) -> Option<Self> {
         let get = |k: &str| get(k).filter(|v| !v.trim().is_empty());
         let num = |k: &str, d: u32| get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -85,10 +85,10 @@ impl FirecrackerConfig {
             use_jailer: get("TURNOUT_FC_USE_JAILER").is_some_and(|v| v == "1" || v == "true"),
             kernel: PathBuf::from(get("TURNOUT_FC_KERNEL")?),
             rootfs: PathBuf::from(get("TURNOUT_FC_ROOTFS")?),
-            state_dir: home.join("firecracker"),
+            state_dir: state.join("firecracker"),
             chroot_base: get("TURNOUT_FC_CHROOT_BASE")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/srv/jailer")),
+                .unwrap_or_else(|| PathBuf::from("/var/lib/turnout/jailer")),
             uid: num("TURNOUT_FC_UID", 10000),
             gid: num("TURNOUT_FC_GID", 10000),
             vcpus: num("TURNOUT_FC_VCPUS", 2),
@@ -247,7 +247,7 @@ impl FirecrackerProvider {
 
     /// Linux + `/dev/kvm` + firecracker binary + kernel/rootfs configured and present.
     /// `Err` names the first missing piece.
-    pub async fn detect(home: &Path) -> Result<Self, Unavailable> {
+    pub async fn detect(state: &Path) -> Result<Self, Unavailable> {
         let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         if !cfg!(target_os = "linux") || !Path::new("/dev/kvm").exists() {
             return Err(Unavailable::absent(
@@ -276,7 +276,7 @@ impl FirecrackerProvider {
                  `turnoutd` with the settings it reads from MMDS.",
             ));
         }
-        FirecrackerConfig::from_lookup(|k| std::env::var(k).ok(), which, home)
+        FirecrackerConfig::from_lookup(|k| std::env::var(k).ok(), which, state)
             .map(Self::new)
             .ok_or_else(|| Unavailable::broken("Firecracker configuration is incomplete", ""))
     }
@@ -581,7 +581,7 @@ mod tests {
         FirecrackerConfig::from_lookup(
             |k| env.get(k).map(|v| v.to_string()),
             |b| Some(PathBuf::from(format!("/usr/bin/{b}"))),
-            Path::new("/home/u/.turnout"),
+            Path::new("/home/u/.local/state/turnout"),
         )
         .unwrap()
     }
@@ -598,7 +598,10 @@ mod tests {
         let c = cfg(false);
         assert_eq!(c.vcpus, 4);
         assert_eq!(c.mem_mib, 2048);
-        assert_eq!(c.state_dir, PathBuf::from("/home/u/.turnout/firecracker"));
+        assert_eq!(
+            c.state_dir,
+            PathBuf::from("/home/u/.local/state/turnout/firecracker")
+        );
     }
 
     #[test]
@@ -653,11 +656,11 @@ mod tests {
             args,
             [
                 "--api-sock",
-                "/home/u/.turnout/firecracker/tc-a-00000001/firecracker.sock",
+                "/home/u/.local/state/turnout/firecracker/tc-a-00000001/firecracker.sock",
                 "--config-file",
-                "/home/u/.turnout/firecracker/tc-a-00000001/vm.json",
+                "/home/u/.local/state/turnout/firecracker/tc-a-00000001/vm.json",
                 "--metadata",
-                "/home/u/.turnout/firecracker/tc-a-00000001/mmds.json",
+                "/home/u/.local/state/turnout/firecracker/tc-a-00000001/mmds.json",
             ]
         );
 
@@ -666,10 +669,10 @@ mod tests {
         assert_eq!(prog, PathBuf::from("/usr/bin/jailer"));
         let s = args.join(" ");
         assert!(s.starts_with("--id tc-a-00000001 --exec-file /usr/bin/firecracker --uid 10000"));
-        assert!(s.contains("--chroot-base-dir /srv/jailer --daemonize -- --api-sock"));
+        assert!(s.contains("--chroot-base-dir /var/lib/turnout/jailer --daemonize -- --api-sock"));
         assert_eq!(
             l.chroot_root(&c),
-            PathBuf::from("/srv/jailer/firecracker/tc-a-00000001/root")
+            PathBuf::from("/var/lib/turnout/jailer/firecracker/tc-a-00000001/root")
         );
 
         let tap = tap_up_commands(&l);

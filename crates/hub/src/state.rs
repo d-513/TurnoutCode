@@ -6,7 +6,9 @@
 //! * W2 (`scheduler`) implements [`DaemonHandler`] and drives nodes through
 //!   [`crate::transport::NodeRegistry`].
 
-use crate::{branches::Branches, config::HubConfig, git::RepoStore, transport::NodeRegistry};
+use crate::{
+    branches::Branches, config::HubConfig, git::RepoStore, live::Live, transport::NodeRegistry,
+};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -31,6 +33,8 @@ pub struct AppState {
     pub vault: BlobStore,
     /// Branch bookkeeping that needn't survive a restart.
     pub branches: Branches,
+    /// What agents are writing right now.
+    pub live: Live,
 }
 
 impl AppState {

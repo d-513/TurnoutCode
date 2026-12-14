@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import type { CodeDiff, FileDiff } from "../../bindings";
 import { Button, cx, Skeleton } from "../../components/ui";
 import { IconChevron } from "../../components/icons";
-import { parsePatch } from "./diff";
+import { parsePatch } from "./parsePatch";
 import { ChangeMark, CopyIcon, DiffStat, plural } from "./parts";
 
 /** A file with more changed lines than this starts collapsed. */

@@ -13,8 +13,8 @@ use turnout_protocol::{
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockDependency, BlockKind, BlockStatus, BranchLease, HarnessKind, IsolationTier,
-        Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
+        Block, BlockDependency, BlockKind, BlockStatus, BranchLease, Effort, HarnessKind,
+        IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
         SessionEventType, SessionPayload,
     },
     now_ms,
@@ -35,6 +35,7 @@ pub struct NewBlock {
     pub parent_branch: Option<String>,
     pub harness: HarnessKind,
     pub permission_mode: Option<PermissionMode>,
+    pub effort: Option<Effort>,
     pub target_node_id: Option<NodeId>,
     pub plan_mode: bool,
     pub prompt: Option<String>,
@@ -74,7 +75,7 @@ pub fn validate_branch(b: &str) -> ApiResult<()> {
     Ok(())
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(super) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_owned()
     } else {
@@ -129,7 +130,7 @@ pub fn parse_checklist(text: &str) -> Vec<String> {
 }
 
 impl Scheduler {
-    async fn block(&self, id: BlockId) -> ApiResult<Block> {
+    pub(super) async fn block(&self, id: BlockId) -> ApiResult<Block> {
         db::blocks::get(&self.state.db, id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("block {id}")))
@@ -243,6 +244,7 @@ impl Scheduler {
             permission_mode,
             target_node_id: nb.target_node_id,
             plan_mode: nb.plan_mode || nb.kind == BlockKind::Plan,
+            effort: nb.effort,
             files_changed: 0,
             lines_added: 0,
             lines_deleted: 0,
@@ -291,11 +293,48 @@ impl Scheduler {
 
     /// `POST /projects/{id}/branches`: a branch without a chat.
     pub async fn create_branch(&self, project: &Project, name: &str, from: &str) -> ApiResult<()> {
+        self.create_branch_at(project, name, from, None).await
+    }
+
+    /// `at`: a commit of `from` to start at instead of its tip.
+    pub(super) async fn create_branch_at(
+        &self,
+        project: &Project,
+        name: &str,
+        from: &str,
+        at: Option<&str>,
+    ) -> ApiResult<()> {
+        let start = self.check_new_branch(project, name, from).await?;
         let (p, repos, db) = (project.id, &self.state.repos, &self.state.db);
+        let (name, from) = (name.trim(), from.trim());
+        repos
+            .create_branch(p, name, at.unwrap_or(&start), false)
+            .await
+            .map_err(|e| ApiErr::Conflict(format!("creating {name} failed: {e:#}")))?;
+        let row = BranchRow {
+            branch: name.to_owned(),
+            parent_branch: Some(from.to_owned()),
+            created_at: now_ms(),
+        };
+        // Left over from an earlier branch of that name?
+        db::branches::delete(db, p, name).await?;
+        db::branches::insert(db, p, &row).await?;
+        branches::changed(&self.state, p);
+        Ok(())
+    }
+
+    /// Whether `name` can be created from `from`, and the commit it would start at.
+    pub(super) async fn check_new_branch(
+        &self,
+        project: &Project,
+        name: &str,
+        from: &str,
+    ) -> ApiResult<String> {
+        let (p, db) = (project.id, &self.state.db);
         let (name, from) = (name.trim(), from.trim());
         validate_branch(name)?;
         validate_branch(from)?;
-        let tips = repos.branch_tips(p).await?;
+        let tips = self.state.repos.branch_tips(p).await?;
         let names: BTreeSet<String> = tips
             .heads
             .keys()
@@ -320,25 +359,11 @@ impl Scheduler {
                 "a chat is already creating {name}"
             )));
         }
-        let start = tips
-            .heads
+        tips.heads
             .get(from)
             .or_else(|| tips.origin.get(from))
-            .ok_or_else(|| ApiErr::NotFound(format!("branch {from}")))?;
-        repos
-            .create_branch(p, name, &start.sha, false)
-            .await
-            .map_err(|e| ApiErr::Conflict(format!("creating {name} failed: {e:#}")))?;
-        let row = BranchRow {
-            branch: name.to_owned(),
-            parent_branch: Some(from.to_owned()),
-            created_at: now_ms(),
-        };
-        // Left over from an earlier branch of that name?
-        db::branches::delete(db, p, name).await?;
-        db::branches::insert(db, p, &row).await?;
-        branches::changed(&self.state, p);
-        Ok(())
+            .map(|t| t.sha.clone())
+            .ok_or_else(|| ApiErr::NotFound(format!("branch {from}")))
     }
 
     /// `BlockAction::Run`.
@@ -597,26 +622,44 @@ impl Scheduler {
             )),
         }
         s.push_str("\n## Recent turns\n");
-        let recent = db::events::recent(db, b.id, 40).await?;
-        let turns: Vec<String> = recent
+        for t in self.turns(b.id, 12, 600).await? {
+            s.push_str(&t);
+            s.push('\n');
+        }
+        Ok(s)
+    }
+
+    /// The last `max` messages of a chat as Markdown list items, each cut to `len` characters.
+    pub(super) async fn turns(
+        &self,
+        id: BlockId,
+        max: usize,
+        len: usize,
+    ) -> ApiResult<Vec<String>> {
+        let mut turns = Vec::new();
+        // By type, so that a long run of tool calls doesn't push the conversation out.
+        for t in [
+            SessionEventType::UserPrompt,
+            SessionEventType::AgentMsg,
+            SessionEventType::ApprovalRes,
+        ] {
+            turns.extend(db::events::list_of_type(&self.state.db, id, t).await?);
+        }
+        turns.sort_by_key(|e| e.seq);
+        let skip = turns.len().saturating_sub(max);
+        Ok(turns[skip..]
             .iter()
             .filter_map(|e| match &e.payload {
                 SessionPayload::UserPrompt { text } => {
-                    Some(format!("- **user**: {}", truncate(text, 600)))
+                    Some(format!("- **user**: {}", truncate(text, len)))
                 }
                 SessionPayload::AgentMsg { text, harness } => {
-                    Some(format!("- **{harness}**: {}", truncate(text, 600)))
+                    Some(format!("- **{harness}**: {}", truncate(text, len)))
                 }
                 SessionPayload::ApprovalRes { choice, .. } => Some(format!("- decision: {choice}")),
                 _ => None,
             })
-            .collect();
-        let start = turns.len().saturating_sub(12);
-        for t in &turns[start..] {
-            s.push_str(t);
-            s.push('\n');
-        }
-        Ok(s)
+            .collect())
     }
 
     /// `BlockAction::Handoff`: switch harness mid-block.
@@ -754,6 +797,7 @@ impl Scheduler {
                     parent_branch: b.parent_branch.clone(),
                     harness: b.harness,
                     permission_mode: Some(b.permission_mode),
+                    effort: b.effort,
                     target_node_id: b.target_node_id,
                     plan_mode: false,
                     prompt: Some(format!("{item}\n\n(Step of plan: {})", b.title)),
@@ -784,6 +828,7 @@ impl Scheduler {
             parent_branch: Some(project.default_branch.clone()),
             harness: b.harness,
             permission_mode: None,
+            effort: b.effort,
             target_node_id: b.target_node_id,
             plan_mode: false,
             prompt: Some(format!(

@@ -21,15 +21,15 @@ use turnout_hub::{
 };
 use turnout_protocol::{
     PROTOCOL_VERSION,
-    api::DependsOn,
+    api::{DependsOn, MoveChat},
     cas::{BlobHash, CasManifest},
-    events::ServerEvent,
+    events::{LiveChunk, LivePart, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockKind, BlockStatus, GithubPr, HarnessKind, HarnessProfileSecret, IsolationTier,
-        NodeCapabilities, NodeStatus, PermissionMode, PrState, ProviderCapability, ProviderKind,
-        RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload, Workspace,
-        WorkspaceKind,
+        Block, BlockKind, BlockStatus, Effort, GithubPr, HarnessKind, HarnessProfileSecret,
+        IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState, ProviderCapability,
+        ProviderKind, RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload,
+        Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{
@@ -131,6 +131,7 @@ async fn harness() -> H {
             .await
             .unwrap(),
         branches: Default::default(),
+        live: Default::default(),
     };
     let mock = Arc::new(MockDispatch::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));
@@ -232,6 +233,7 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         parent_branch: None,
         harness: HarnessKind::ClaudeCode,
         permission_mode: None,
+        effort: None,
         target_node_id: target,
         plan_mode: false,
         prompt: Some("do it".into()),
@@ -3345,10 +3347,15 @@ async fn branches_from_nodes_never_overwrite() {
         !offer(a, "from-agent", &child(&feat).await).await,
         "diverged"
     );
-    assert!(
-        !offer(a, "main", &child(&main).await).await,
-        "default branch"
-    );
+    let merged = child(&main).await;
+    let vm = h.runner("vm").await;
+    sqlx::query("UPDATE nodes SET isolation_tier = 'sandboxed' WHERE id = ?")
+        .bind(vm.to_string())
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    assert!(!offer(vm, "main", &merged).await, "default branch, sandbox");
+    assert!(offer(a, "main", &merged).await, "default branch, computer");
     assert!(!offer(a, "feat/x", &one).await, "name clash");
     // Another node works on it.
     h.new_block(p, "from-agent", Some(b)).await;
@@ -4289,4 +4296,496 @@ async fn retry_sends_the_last_prompt_again() {
     let starts = h.mock.starts();
     assert_eq!(starts.len(), 1);
     assert!(starts[0].1.prompt.as_deref().unwrap().contains("do it"));
+}
+
+// ---------------------------------------------------------------------------
+// Moving a chat
+// ---------------------------------------------------------------------------
+
+/// A project with a real mirror: `main` with one commit, and `feat/x` on it.
+async fn repo_project(h: &H) -> (ProjectId, String) {
+    let p = h.project().await;
+    let repos = &h.state.repos;
+    repos.init_bare(p, None).await.unwrap();
+    repos.ensure_initial_commit(p, "main").await.unwrap();
+    let tip = repos.tip(p, "main").await.unwrap().unwrap();
+    repos.create_branch(p, "feat/x", &tip, false).await.unwrap();
+    (p, tip)
+}
+
+/// A chat on `feat/x` that has answered once.
+async fn answered_chat(h: &H, p: ProjectId, node: NodeId) -> Block {
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    let says = SessionPayload::AgentMsg {
+        text: "The bug is in parser.rs".into(),
+        harness: HarnessKind::ClaudeCode,
+    };
+    h.sched.append_event(b.id, says).await.unwrap();
+    b
+}
+
+fn to_node(n: NodeId) -> MoveChat {
+    MoveChat {
+        node_id: Some(n),
+        ..Default::default()
+    }
+}
+
+async fn last_move(h: &H, id: BlockId) -> SessionPayload {
+    db::events::latest_of_type(&h.state.db, id, SessionEventType::Moved)
+        .await
+        .unwrap()
+        .expect("a moved event")
+        .payload
+}
+
+#[tokio::test]
+async fn idle_chat_moves_to_another_node_and_keeps_its_story() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, _) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    h.mock.take();
+
+    let moved = h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
+    assert_eq!(
+        (moved.status, moved.target_node_id),
+        (BlockStatus::Completed, Some(n2))
+    );
+    // The laptop saves everything and lets the branch go, so it may be closed now.
+    let sent = h.mock.take();
+    assert!(matches!(&sent[0], (n, HubRequest::StopBlock { .. }) if *n == n1));
+    assert!(matches!(&sent[1], (n, HubRequest::FlushAndRelease { .. }) if *n == n1));
+    assert_eq!(sent.len(), 2, "nothing starts before the user writes");
+    assert_eq!(h.lease(p, "feat/x").await.holder_node_id, None);
+
+    h.sched.prompt(b.id, "Fix it".into()).await.unwrap();
+    let (node, spec) = h.mock.starts().pop().unwrap();
+    assert_eq!((node, spec.prompt.as_deref()), (n2, Some("Fix it")));
+    let ctx = spec.handoff_context.unwrap();
+    assert!(
+        ctx.contains("The bug is in parser.rs") && ctx.contains("server (before: laptop)"),
+        "{ctx}"
+    );
+
+    // Until a turn has finished the new agent may know nothing: a retry tells it again.
+    h.status(n2, b.id, BlockStatus::Failed).await;
+    h.sched.run(b.id).await.unwrap();
+    assert!(h.mock.starts()[0].1.handoff_context.is_some());
+    h.status(n2, b.id, BlockStatus::Completed).await;
+    h.sched.prompt(b.id, "Thanks".into()).await.unwrap();
+    assert!(h.mock.starts()[0].1.handoff_context.is_none());
+
+    for (to, why) in [
+        (to_node(n2), "already there"),
+        (MoveChat::default(), "already there"),
+    ] {
+        let e = h.sched.move_chat(b.id, to).await.unwrap_err();
+        assert!(e.to_string().contains(why), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn working_chat_is_stopped_and_continues_on_the_other_node() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, _) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    let ask = SessionPayload::ApprovalReq {
+        request_id: "r1".into(),
+        title: "rm -rf".into(),
+        options: vec!["allow".into()],
+    };
+    h.sched.append_event(b.id, ask).await.unwrap();
+    h.mock.take();
+
+    let moved = h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
+    assert_eq!(
+        (moved.status, moved.target_node_id),
+        (BlockStatus::Running, Some(n2))
+    );
+    let (node, spec) = h.mock.starts().pop().unwrap();
+    assert_eq!((node, spec.prompt), (n2, None));
+    assert!(spec.handoff_context.unwrap().contains("interrupted"));
+    // Nobody is left to take the answer.
+    let res = db::events::latest_of_type(&h.state.db, b.id, SessionEventType::ApprovalRes);
+    assert!(res.await.unwrap().is_some());
+    // What the old agent still reports doesn't count.
+    h.status(n1, b.id, BlockStatus::Failed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+}
+
+#[tokio::test]
+async fn moving_away_from_an_offline_node_fences_it() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, _) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    h.sched.node_disconnected(n1).await;
+    let before = h.lease(p, "feat/x").await.lease_epoch;
+
+    let moved = h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
+    assert_eq!(moved.status, BlockStatus::Running);
+    let l = h.lease(p, "feat/x").await;
+    assert_eq!((l.lease_epoch, l.holder_node_id), (before + 1, Some(n2)));
+    let SessionPayload::Moved { note, .. } = last_move(&h, b.id).await else {
+        unreachable!()
+    };
+    assert!(note.unwrap().contains("laptop was offline"));
+    let e = h.sched.move_chat(b.id, to_node(n1)).await.unwrap_err();
+    assert!(e.to_string().contains("offline"), "{e}");
+}
+
+#[tokio::test]
+async fn new_branch_can_take_the_uncommitted_changes_along() {
+    let h = harness().await;
+    let n1 = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    let blob = h.put_blob(b"draft").await;
+    let mut m = manifest("feat/x", &[("notes.md", &blob)]);
+    m.base_commit = tip.clone();
+    let epoch = h.lease(p, "feat/x").await.lease_epoch;
+    h.sched.commit_cas(n1, p, epoch, m).await.unwrap();
+    h.status(n1, b.id, BlockStatus::Completed).await;
+
+    let to = MoveChat {
+        branch: Some("feat/y".into()),
+        new_from: Some("feat/x".into()),
+        with_changes: true,
+        node_id: None,
+    };
+    let moved = h.sched.move_chat(b.id, to.clone()).await.unwrap();
+    assert_eq!(
+        (moved.branch.as_str(), moved.parent_branch.as_deref()),
+        ("feat/y", Some("feat/x"))
+    );
+    assert_eq!(moved.target_node_id, Some(n1), "stays where it was");
+    assert_eq!(h.state.repos.tip(p, "feat/y").await.unwrap(), Some(tip));
+    // feat/x keeps its node and its copy.
+    assert_eq!(h.lease(p, "feat/x").await.holder_node_id, Some(n1));
+
+    h.mock.take();
+    h.sched.prompt(b.id, "go".into()).await.unwrap();
+    let (_, spec) = h.mock.starts().pop().unwrap();
+    let snap = spec.restore_snapshot.expect("the changes");
+    assert_eq!(
+        (snap.branch.as_str(), snap.files.get("notes.md")),
+        ("feat/y", Some(&blob))
+    );
+
+    let e = h.sched.move_chat(b.id, to).await.unwrap_err();
+    assert!(!e.to_string().is_empty());
+    let wrong = MoveChat {
+        branch: Some("feat/z".into()),
+        new_from: Some("main".into()),
+        with_changes: true,
+        node_id: None,
+    };
+    assert!(h.sched.move_chat(b.id, wrong).await.is_err());
+}
+
+#[tokio::test]
+async fn switching_branch_follows_the_branch_to_its_node() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, _) = repo_project(&h).await;
+    let other = h.new_block(p, "main", Some(n2)).await; // works on main, on the server
+    let b = answered_chat(&h, p, n1).await;
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    let to_main = |node_id| MoveChat {
+        branch: Some("main".into()),
+        node_id,
+        ..Default::default()
+    };
+    // Not to the laptop: main is in use on the server.
+    let e = h
+        .sched
+        .move_chat(b.id, to_main(Some(n1)))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains(&other.title), "{e}");
+    let moved = h.sched.move_chat(b.id, to_main(None)).await.unwrap();
+    assert_eq!(
+        (moved.branch.as_str(), moved.target_node_id),
+        ("main", Some(n2))
+    );
+    let nope = MoveChat {
+        branch: Some("nope".into()),
+        ..Default::default()
+    };
+    assert!(h.sched.move_chat(b.id, nope).await.is_err());
+}
+
+#[tokio::test]
+async fn full_access_does_not_leave_the_sandbox() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("vm").await, h.runner("laptop").await);
+    sqlx::query("UPDATE nodes SET isolation_tier = 'sandboxed' WHERE id = ?")
+        .bind(n1.to_string())
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    let (p, _) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    assert_eq!(b.permission_mode, PermissionMode::Bypass);
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    let moved = h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
+    assert_eq!(moved.permission_mode, PermissionMode::Auto);
+    assert!(!db::blocks::sandbox_only(&h.state.db, b.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn effort_over_the_api() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "main", Some(n)).await;
+    h.mock.take();
+    // Also while the agent works; the node hears about it right away.
+    let path = format!("/blocks/{}", b.id);
+    let (st, r) = srv.patch(&path, json!({"effort": "xhigh"})).await;
+    assert_eq!((st, r["effort"].as_str()), (200, Some("xhigh")));
+    assert!(h.mock.take().iter().any(|(_, r)| matches!(
+        r,
+        HubRequest::ConfigureBlock {
+            effort: Some(Effort::Xhigh),
+            ..
+        }
+    )));
+    let (_, r) = srv.patch(&path, json!({"title": "x"})).await;
+    assert_eq!(r["effort"], "xhigh", "unchanged when not mentioned");
+    let (_, r) = srv.patch(&path, json!({"effort": null})).await;
+    assert_eq!(r["effort"], Value::Null);
+    let (st, _) = srv
+        .post(
+            &format!("{path}/actions"),
+            json!({"action": "move", "branch": null, "new_from": null, "with_changes": false, "node_id": null}),
+        )
+        .await;
+    assert_eq!(st, 400, "a move to nowhere");
+}
+
+// ---------------------------------------------------------------------------
+// Live text
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn live_text_is_there_until_its_event_is() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (n1, n2) = (h.runner("n1").await, h.runner("n2").await);
+    let p = h.project().await;
+    let b = h.new_block(p, "main", Some(n1)).await;
+    let id = SessionEventId::new();
+    let mut rx = h.state.events.subscribe();
+    let chunk = |id: &str, part, at, text: &str| {
+        DaemonEvent::Live(LiveChunk {
+            block_id: b.id,
+            id: id.into(),
+            part,
+            at,
+            text: text.into(),
+        })
+    };
+    let msg = id.to_string();
+    h.sched
+        .on_event(n1, chunk("x", LivePart::Thought, 0, "hm"))
+        .await;
+    h.sched
+        .on_event(n1, chunk(&msg, LivePart::Text, 0, "Zażółć "))
+        .await;
+    h.sched
+        .on_event(n1, chunk(&msg, LivePart::Text, 7, "👍"))
+        .await;
+    h.sched
+        .on_event(n1, chunk(&msg, LivePart::Text, 9, "!"))
+        .await;
+    h.sched
+        .on_event(n1, chunk(&msg, LivePart::Text, 99, "lost its beginning"))
+        .await;
+    h.sched
+        .on_event(n2, chunk(&msg, LivePart::Text, 10, "not your chat"))
+        .await;
+    h.sched
+        .on_event(n1, chunk("t1", LivePart::ToolOutput, 0, "ok"))
+        .await;
+    let mut sent = 0;
+    while let Ok(e) = rx.try_recv() {
+        sent += usize::from(matches!(e, ServerEvent::Live { .. }));
+    }
+    assert_eq!(sent, 5);
+    let live = srv.get(&format!("/blocks/{}", b.id)).await.1["live"].clone();
+    assert_eq!(
+        live,
+        json!([{"id": msg, "part": "text", "text": "Zażółć 👍!"},
+               {"id": "t1", "part": "tool_output", "text": "ok"}])
+    );
+
+    let event = |id, payload: SessionPayload| {
+        DaemonEvent::SessionEvent(Json(SessionEvent {
+            id,
+            block_id: b.id,
+            seq: 1,
+            event_type: payload.event_type(),
+            payload,
+            created_at: now_ms(),
+        }))
+    };
+    let said = SessionPayload::AgentMsg {
+        text: "Zażółć 👍!".into(),
+        harness: HarnessKind::ClaudeCode,
+    };
+    h.sched.on_event(n1, event(id, said)).await;
+    let tool = |status: &str| SessionPayload::ToolCall {
+        tool_call_id: "t1".into(),
+        title: "ls".into(),
+        status: status.into(),
+        raw: json!({}),
+    };
+    h.sched
+        .on_event(n1, event(SessionEventId::new(), tool("pending")))
+        .await;
+    assert_eq!(h.state.live.of(b.id).len(), 1, "the call is still running");
+    h.sched
+        .on_event(n1, event(SessionEventId::new(), tool("completed")))
+        .await;
+    assert!(h.state.live.of(b.id).is_empty());
+    h.sched
+        .on_event(n1, chunk("t2", LivePart::ToolInput, 0, "ls"))
+        .await;
+    h.status(n1, b.id, BlockStatus::Failed).await;
+    assert!(h.state.live.of(b.id).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Agents that switch branch or node themselves
+// ---------------------------------------------------------------------------
+
+async fn ask_switch(
+    h: &H,
+    node: NodeId,
+    id: BlockId,
+    branch: &str,
+    new_from: Option<&str>,
+) -> RpcResult<turnout_protocol::rpc::StartBlockSpec> {
+    let req = DaemonRequest::SwitchBranch {
+        block_id: id,
+        branch: branch.into(),
+        new_from: new_from.map(str::to_owned),
+    };
+    match h.sched.on_request(node, req).await? {
+        HubResponse::Switched(s) => Ok(s),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[tokio::test]
+async fn agent_switches_branch_and_keeps_working() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, tip) = repo_project(&h).await;
+    let b = h.new_block(p, "feat/x", Some(n1)).await;
+    let beside = h.new_block(p, "main", Some(n1)).await; // same node: in parallel
+    h.mock.take();
+
+    let spec = ask_switch(&h, n1, b.id, "main", None).await.unwrap();
+    assert_eq!(spec.block.branch, "main");
+    assert!(h.mock.take().is_empty(), "nothing is stopped or started");
+    let now = h.block(b.id).await;
+    assert_eq!(
+        (now.branch.as_str(), now.status, now.target_node_id),
+        ("main", BlockStatus::Running, Some(n1))
+    );
+    assert_eq!(h.lease(p, "main").await.active_count, 2);
+    assert_eq!(h.lease(p, "feat/x").await.active_count, 0);
+
+    // A new branch, from another one than the current.
+    ask_switch(&h, n1, b.id, "feat/new", Some("feat/x"))
+        .await
+        .unwrap();
+    let now = h.block(b.id).await;
+    assert_eq!(now.parent_branch.as_deref(), Some("feat/x"));
+    assert_eq!(h.state.repos.tip(p, "feat/new").await.unwrap(), Some(tip));
+
+    // The server works on feat/x: not from here.
+    let there = h.new_block(p, "feat/x", Some(n2)).await;
+    assert_eq!(h.block(there.id).await.status, BlockStatus::Running);
+    let e = ask_switch(&h, n1, b.id, "feat/x", None).await.unwrap_err();
+    assert!(e.message.contains(&there.title), "{}", e.message);
+    assert_eq!(h.block(b.id).await.branch, "feat/new");
+    // It has finished: it hands the branch over.
+    h.status(n2, there.id, BlockStatus::Completed).await;
+    h.mock.take();
+    ask_switch(&h, n1, b.id, "feat/x", None).await.unwrap();
+    assert!(h.mock.take().iter().any(|(n, r)| *n == n2
+        && matches!(r, HubRequest::FlushAndRelease { branch, .. } if branch == "feat/x")));
+    assert_eq!(h.lease(p, "feat/x").await.holder_node_id, Some(n1));
+
+    // Only for chats that work on the asking node.
+    assert!(ask_switch(&h, n2, b.id, "main", None).await.is_err());
+    // One that has just finished there goes along, but stays finished.
+    h.status(n1, beside.id, BlockStatus::Completed).await;
+    let other = ask_switch(&h, n2, beside.id, "feat/new", None).await;
+    assert!(other.is_err());
+    ask_switch(&h, n1, beside.id, "feat/new", None)
+        .await
+        .unwrap();
+    let now = h.block(beside.id).await;
+    assert_eq!(
+        (now.branch.as_str(), now.status),
+        ("feat/new", BlockStatus::Completed)
+    );
+    assert_eq!(h.lease(p, "feat/new").await.active_count, 0);
+}
+
+#[tokio::test]
+async fn agent_moves_to_another_node_but_not_out_of_its_sandbox() {
+    let h = harness().await;
+    let (n1, _n2) = (h.runner("vm").await, h.runner("Server").await);
+    let (p, _) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n1).await;
+    let ask = |node: &str| {
+        let req = DaemonRequest::MoveToNode {
+            block_id: b.id,
+            node: node.into(),
+        };
+        h.sched.on_request(n1, req)
+    };
+    assert!(ask("nowhere").await.is_err());
+    db::blocks::set_sandbox_only(&h.state.db, b.id, true)
+        .await
+        .unwrap();
+    let e = ask("server").await.unwrap_err();
+    assert!(e.message.contains("sandbox"), "{}", e.message);
+    db::blocks::set_sandbox_only(&h.state.db, b.id, false)
+        .await
+        .unwrap();
+    ask("server").await.unwrap();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let hold = db::leases::get_hold(&h.state.db, b.id).await.unwrap();
+        if hold.is_some_and(|h| h.node_id != n1) {
+            break;
+        }
+    }
+    assert!(
+        matches!(last_move(&h, b.id).await, SessionPayload::Moved { to_node: Some(n), .. } if n == "Server")
+    );
+
+    let req = DaemonRequest::Overview { block_id: b.id };
+    assert!(
+        h.sched.on_request(n1, req.clone()).await.is_err(),
+        "it left"
+    );
+    let n2 = h.block(b.id).await.target_node_id.unwrap();
+    let HubResponse::Overview(s) = h.sched.on_request(n2, req).await.unwrap() else {
+        panic!()
+    };
+    assert!(
+        s.contains("You are on feat/x on Server") && s.contains("- main (default)"),
+        "{s}"
+    );
 }

@@ -7,7 +7,7 @@ import { useRoute } from "../../lib/router";
 import { appStore, resetAppStore } from "../../store/app";
 import { callBody, graph, lane, mockFetch, pick, project } from "../../test/fixtures";
 import { CodeView } from "../code/CodeView";
-import { parsePatch } from "../code/diff";
+import { parsePatch } from "../code/parsePatch";
 import { highlight } from "../code/highlight";
 import { buildTree, flatten, searchFiles } from "../code/tree";
 

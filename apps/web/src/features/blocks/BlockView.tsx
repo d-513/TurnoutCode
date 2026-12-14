@@ -2,38 +2,32 @@
 // switcher, in-flow approval + plan gates, and the docked composer.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Block, BlockAction, BlockDetail, HarnessKind, Node, Project } from "../../bindings";
+import type { Block, BlockAction, BlockDetail, HarnessKind, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { blockAction, forceUnlock, loadBlock, loadEvents, loadNodes, loadProjects, notify, updateBlockHarness, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { HARNESSES, harnessLabel, KIND_LABEL, NODE_TONE, shortId } from "../../lib/format";
-import { buildTimeline, pendingApprovals } from "../../lib/timeline";
-import { href, type BlockTab } from "../../lib/router";
+import { HARNESSES, KIND_LABEL } from "../../lib/format";
+import { buildTimeline, pendingApprovals, withLive } from "../../lib/timeline";
+import { href, navigate, type BlockTab } from "../../lib/router";
 import { AgentLogo } from "../../components/AgentLogo";
-import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Segmented, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
-import { PrBadge, StatusBadge, Uncommitted } from "../../components/status";
+import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import {
-  IconAlert,
-  IconBranch,
   IconCamera,
-  IconChat,
   IconCheck,
-  IconCode,
-  IconGlobe,
   IconGraph,
   IconMerge,
   IconPlay,
   IconRebase,
   IconRefresh,
-  IconServer,
   IconStop,
   IconTerminal,
   IconUnlock,
-  IconX,
 } from "../../components/icons";
-import { EventStream } from "./EventStream";
+import { EventStream, Gate } from "./EventStream";
 import { Composer, HandoffModal } from "./Composer";
+import { MoveControls } from "./MoveControls";
 import { PreviewPane } from "./PreviewPane";
 import { MergeDialog } from "../graph/MergeDialog";
 import { branchNames } from "../graph/NewChatView";
@@ -63,7 +57,10 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
     if (!nodes) loadNodes().catch(() => {});
   }, [blockId]);
 
-  const timeline = useMemo(() => buildTimeline(events), [events]);
+  const live = useApp((s) => s.live[blockId] ?? EMPTY);
+  const harness = detail?.block.harness ?? "claude_code";
+  const stored = useMemo(() => buildTimeline(events), [events]);
+  const { items: timeline, thought } = useMemo(() => withLive(stored, live, events, harness), [stored, live, events, harness]);
 
   if (!detail) return <Loading error={error} />;
 
@@ -73,66 +70,46 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
   const pending = pendingApprovals(timeline);
   const active = b.status === "running" || b.status === "needs_approval" || b.status === "queued_for_lease";
   const view = VIEW_OF[tab];
+  const gate = sessionGate(b, pending.length > 0);
   const guiUnavailable =
     node?.capabilities.runner && !node.capabilities.runner.gui ? `${node.name} has no headless GUI stack (Xvfb/Weston + WayVNC).` : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} hasSession={events.length > 0} />} />
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 py-1.5 md:px-4">
-        <Segmented<View>
-          label="Session views"
-          value={view}
-          onChange={(v) => {
-            location.hash = href({ name: "block", blockId, tab: TAB_OF[v] });
-          }}
-          options={[
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 border-b border-line px-1 md:px-2">
+        <TabBar
+          className="-mb-px self-end border-transparent! [&>a]:h-11"
+          tabs={[
             {
-              value: "chat",
               label: "Chat",
-              icon: (
-                <span className="relative inline-flex">
-                  <IconChat size={13} />
-                  {pending.length && view !== "chat" ? <Dot tone="warn" className="absolute -top-0.5 -right-1 size-1.5" /> : null}
-                </span>
-              ),
+              active: view === "chat",
+              href: href({ name: "block", blockId, tab: TAB_OF.chat }),
+              badge: pending.length && view !== "chat" ? <Dot tone="warn" className="size-1.5" label="Waiting for you" /> : null,
             },
-            { value: "terminal", label: "Terminal", icon: <IconTerminal size={13} /> },
-            { value: "preview", label: "Preview", icon: <IconGlobe size={13} /> },
+            { label: "Terminal", active: view === "terminal", href: href({ name: "block", blockId, tab: TAB_OF.terminal }) },
+            { label: "Preview", active: view === "preview", href: href({ name: "block", blockId, tab: TAB_OF.preview }) },
           ]}
         />
-        <div className="scrollbar-none ml-auto flex min-w-0 items-center gap-3 overflow-x-auto">
+        <div className="scrollbar-none ml-auto flex min-h-9 min-w-0 items-center gap-4 overflow-x-auto px-2 text-xs text-muted">
           {b.files_changed > 0 ? (
-            <span className="shrink-0 font-mono text-2xs text-faint tabular-nums" title={`${b.files_changed} files changed`}>
-              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok/80">+{b.lines_added}</span>{" "}
-              <span className="text-err/80">−{b.lines_deleted}</span>
+            <span className="shrink-0 tabular-nums" title={`${b.files_changed} files changed`}>
+              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}
+              <span className="text-err">−{b.lines_deleted}</span>
             </span>
           ) : null}
           {detail.pr ? <PrBadge pr={detail.pr} /> : null}
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" title="Agent">
-            <AgentLogo agent={b.harness} size={13} />
-            <span className="max-sm:sr-only">{harnessLabel(b.harness)}</span>
-          </span>
-          <a
-            href={href({ name: "project", projectId: b.project_id, branch: b.branch })}
-            className="inline-flex min-w-0 shrink-0 items-center gap-1.5 font-mono text-2xs text-muted transition-colors hover:text-fg"
-            title="Show on the timeline"
-          >
-            <IconBranch size={12} className="shrink-0 text-faint" />
-            <span className="max-w-56 truncate">{b.branch}</span>
-          </a>
-          <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} />
+          <MoveControls block={b} node={node} />
+          <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
           <a
             href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
-            className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted transition-colors hover:text-fg"
+            className="inline-flex shrink-0 items-center transition-colors hover:text-fg"
             title={`Browse the code on ${b.branch}`}
           >
-            <IconCode size={12} className="shrink-0 text-faint" />
             Code
           </a>
-          <NodePill node={node} fallbackId={b.target_node_id ?? null} />
-          {b.kind !== "chat" ? <span className="shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span> : null}
-          <StatusBadge status={b.status} />
+          {b.kind !== "chat" ? <span className="shrink-0">{KIND_LABEL[b.kind]}</span> : null}
+          <StatusDot status={b.status} showLabel />
         </div>
       </header>
 
@@ -145,8 +122,9 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
             <EventStream
               blockId={blockId}
               items={timeline}
+              thought={thought}
               running={b.status === "running"}
-              tail={<GateCard block={b} hasPendingRequest={pending.length > 0} />}
+              tail={gate ? <GateCard block={b} planReady={gate === "plan"} /> : null}
             />
             <Composer
               block={b}
@@ -154,9 +132,9 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
               disabled={b.status === "merged"}
               placeholder={
                 b.status === "merged"
-                  ? "This branch has been merged — the conversation is read-only."
+                  ? "This branch has been merged, so the chat is read-only"
                   : b.status === "completed" || b.status === "failed"
-                    ? "Send a follow-up to keep this chat going…"
+                    ? "Send a follow-up"
                     : undefined
               }
             />
@@ -190,20 +168,15 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
 function Loading({ error }: { error: string | null }) {
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-12 items-center gap-3 border-b border-line px-4">
-        <Skeleton className="size-7" />
-        <Skeleton className="h-5 w-24" />
-        <Skeleton className="h-4 w-56" />
-      </div>
-      <div className="mx-auto w-full max-w-3xl px-6 py-8">
+      <div className="h-11 shrink-0 border-b border-line" />
+      <div className="mx-auto w-full max-w-[47rem] px-6 pt-8">
         {error ? (
           <ErrorLine error={error} />
         ) : (
           <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading session…">
-            <Skeleton className="ml-auto h-10 w-2/3 rounded-xl" />
-            <Skeleton className="h-4 w-1/4" />
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-8 w-full" />
+            <Skeleton className="h-11 w-full" />
+            <Skeleton className="ml-8 h-4 w-2/3" />
+            <Skeleton className="ml-8 h-4 w-1/2" />
           </div>
         )}
       </div>
@@ -212,27 +185,7 @@ function Loading({ error }: { error: string | null }) {
 }
 
 function Centered({ children }: { children: ReactNode }) {
-  return <div className="dot-grid flex flex-1 items-center justify-center p-6 text-center text-xs text-muted">{children}</div>;
-}
-
-function NodePill({ node, fallbackId }: { node: Node | undefined; fallbackId: string | null }) {
-  if (!node && !fallbackId) return null;
-  return (
-    <span
-      className="hidden h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-2xs text-muted md:inline-flex"
-      title={node ? `Node ${node.name} · ${node.status}` : `Node ${fallbackId}`}
-    >
-      <IconServer size={12} className="text-faint" />
-      {node ? (
-        <>
-          <span className="max-w-32 truncate">{node.name}</span>
-          <Dot tone={NODE_TONE[node.status]} className="size-1.5" label={node.status} />
-        </>
-      ) : (
-        <span className="font-mono">{shortId(fallbackId)}</span>
-      )}
-    </span>
-  );
+  return <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted">{children}</div>;
 }
 
 // --- gates ------------------------------------------------------------------------------
@@ -247,71 +200,61 @@ function useAction(blockId: string) {
   return { busy, run };
 }
 
-/** Session-level gates rendered at the end of the conversation: plan review and approval. */
-function GateCard({ block, hasPendingRequest }: { block: Block; hasPendingRequest: boolean }) {
-  const { busy, run } = useAction(block.id);
-  const planReady = (block.kind === "plan" || block.plan_mode) && (block.status === "completed" || block.status === "needs_approval");
-  const gate = block.status === "needs_approval" && !hasPendingRequest && !planReady;
-  if (!planReady && !gate) return null;
+/** What the session itself waits for, apart from requests the agent made in the conversation. */
+function sessionGate(block: Block, hasPendingRequest: boolean): "plan" | "approval" | null {
+  if ((block.kind === "plan" || block.plan_mode) && (block.status === "completed" || block.status === "needs_approval")) return "plan";
+  return block.status === "needs_approval" && !hasPendingRequest ? "approval" : null;
+}
 
-  const title = planReady ? "Plan ready for review" : "Waiting for approval";
-  const body = planReady
+/** Session-level gates rendered at the end of the conversation: plan review and approval. */
+function GateCard({ block, planReady }: { block: Block; planReady: boolean }) {
+  const { busy, run } = useAction(block.id);
+  const title = planReady
     ? "Approve to have the agent carry out the plan here, or split its checklist into separate branch steps you can schedule independently."
     : block.kind === "merge"
       ? "The agent is done. Approving finishes the merge; if something is off, reply below instead."
       : "This session is paused until you give the go-ahead.";
 
   return (
-    <div role="group" aria-label={title} className="overflow-hidden rounded-xl border border-warn/30 bg-warn/[0.05] shadow-card">
-      <div className="flex items-center gap-2 border-b border-warn/15 px-3.5 py-2 text-2xs font-medium text-warn">
-        {planReady ? <IconGraph size={13} /> : <IconAlert size={13} />}
-        {planReady ? "Plan" : "Approval"}
-        <Dot tone="warn" pulse={block.status === "needs_approval"} className="ml-auto size-1.5" />
-      </div>
-      <div className="px-3.5 py-3">
-        <p className="text-sm font-medium text-fg">{title}</p>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted">{body}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+    <Gate
+      label={planReady ? "Plan ready for review" : "Waiting for approval"}
+      title={title}
+      actions={
+        <>
           {planReady ? (
             <>
-              <Button size="sm" variant="primary" icon={<IconPlay size={13} />} busy={busy === "run_here"} onClick={() => run("run_here", { action: "run_here" })}>
+              <Button variant="primary" busy={busy === "run_here"} onClick={() => run("run_here", { action: "run_here" })}>
                 Approve &amp; continue
               </Button>
-              <Button size="sm" icon={<IconGraph size={13} />} busy={busy === "explode"} onClick={() => run("explode", { action: "explode_to_graph" })}>
+              <Button busy={busy === "explode"} onClick={() => run("explode", { action: "explode_to_graph" })}>
                 Split into branch steps
               </Button>
             </>
           ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              icon={<IconCheck size={13} />}
-              busy={busy === "approve"}
-              onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}
-            >
+            <Button variant="primary" busy={busy === "approve"} onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}>
               {block.kind === "merge" ? "Approve & merge" : "Approve & continue"}
             </Button>
           )}
           {block.status === "needs_approval" ? (
-            <Button size="sm" variant="danger" icon={<IconX size={13} />} busy={busy === "reject"} onClick={() => run("reject", { action: "reject", request_id: null })}>
+            <Button variant="ghost" busy={busy === "reject"} onClick={() => run("reject", { action: "reject", request_id: null })}>
               Reject
             </Button>
           ) : null}
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    />
   );
 }
 
 /** Slim banner on Terminal / Preview while the session waits for approval. */
 function ApprovalBanner({ blockId }: { blockId: string }) {
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-warn/20 bg-warn/[0.06] px-4 py-1.5 text-xs">
-      <Dot tone="warn" pulse className="size-1.5" />
+    <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5 text-xs">
+      <Dot tone="warn" className="size-1.5" />
       <span className="font-medium text-warn">Needs your approval</span>
       <span className="hidden text-muted sm:inline">The agent is paused until you respond.</span>
-      <a href={href({ name: "block", blockId, tab: "session" })} className="ml-auto text-2xs font-medium text-fg hover:underline">
-        Review in chat →
+      <a href={href({ name: "block", blockId, tab: "session" })} className="ml-auto text-fg underline underline-offset-2">
+        Review in chat
       </a>
     </div>
   );
@@ -344,6 +287,11 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
   const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "merged");
 
   const items: MenuItem[] = [
+    {
+      label: "Show on timeline",
+      icon: <IconGraph size={14} />,
+      onSelect: () => navigate({ name: "project", projectId: b.project_id, branch: b.branch }),
+    },
     isSettled(b.id)
       ? { label: "Reopen chat", icon: <IconRefresh size={14} />, onSelect: () => unsettle(b.id) }
       : { label: "Settle chat", icon: <IconCheck size={14} />, onSelect: () => settle(b.id) },

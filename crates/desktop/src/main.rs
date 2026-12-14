@@ -3,16 +3,16 @@
 //! * The window opens on a bundled start page that finds the Hub and then loads the UI the
 //!   Hub serves ([`connect`]). Tauri IPC is only for OS plumbing (tray, windows, daemon attach).
 //! * Smart Attach (blueprint §3): `turnout_daemon::smart_attach` attaches to a standalone
-//!   `turnoutd` via `~/.turnout/daemon.sock`, else runs the daemon in-process. The handle is
+//!   `turnoutd` via `daemon.sock`, else runs the daemon in-process. The handle is
 //!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
 //! * Closing the window hides it to the system tray; the tray menu has Open / Status / Quit.
 //! * Loads `.env` (dotenvy) like `turnoutd`; first-time Hub enrollment is handled by the
 //!   daemon (`TURNOUT_JOIN_TOKEN`, or auto-enroll with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN`).
-//! * IPC command `daemon_status` → [`daemon::DaemonStatusView`] JSON (`{ mode: ..., hub_online }`);
+//! * IPC command `daemon_status` → [`daemon::DaemonStatusView`] JSON (`{ mode: ..., hub_online, node_id }`);
 //!   the tray label shows whether the daemon is connected to the Hub.
 //! * Local Daemon settings + local folders (Settings page / "add existing project"):
 //!   `get_local_settings`, `update_local_settings({ patch })` (daemon IPC, else
-//!   `<TURNOUT_HOME>/settings.json` directly), `inspect_local_dir({ path })`,
+//!   `settings.json` directly), `inspect_local_dir({ path })`,
 //!   `pick_folder({ title? })` (macOS `osascript`, Linux desktop portal; `null` = cancelled).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -153,7 +153,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_main(tray.app_handle(), None);
             }
         });
-    if let Some(icon) = app.default_window_icon() {
+    if cfg!(target_os = "macos") {
+        // The mark alone; the menu bar colours it.
+        tray = tray.icon_templated(tauri::include_image!("icons/tray.png"));
+    } else if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
@@ -170,7 +173,7 @@ fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    // Env + `.env` + in-app overrides from `<TURNOUT_HOME>/settings.json`.
+    // Env + `.env` + in-app overrides from `settings.json`.
     let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
 
     let app = tauri::Builder::default()
@@ -195,14 +198,15 @@ fn main() {
                 handle.state::<DaemonState>().set_attached(result);
                 // Keep the tray label honest: daemon liveness + whether it reached the Hub.
                 loop {
-                    let hub_online = turnout_daemon::ipc::request(
+                    let status = turnout_daemon::ipc::request(
                         &socket,
                         &turnout_daemon::ipc::IpcRequest::Status,
                     )
                     .await
-                    .ok()
-                    .and_then(|r| r.result["hub_online"].as_bool());
-                    handle.state::<DaemonState>().set_hub_online(hub_online);
+                    .ok();
+                    handle
+                        .state::<DaemonState>()
+                        .set_polled(status.as_ref().map(|r| &r.result));
                     refresh_status(&handle);
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     if handle.state::<Quitting>().0.load(Ordering::SeqCst) {

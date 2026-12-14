@@ -5,8 +5,8 @@ import type { ConnectionStatus } from "../api/ws";
 import { relativeTime, STATUS_LABEL, STATUS_TONE, shortId, type Tone } from "../lib/format";
 import { href } from "../lib/router";
 import { useApp } from "../store/app";
-import { Badge, cx, Dot, toneText } from "./ui";
-import { IconAlert, IconArrowDown, IconArrowUp, IconPR, IconQuarantine, IconServer, IconUncommitted } from "./icons";
+import { Badge, cx, Dot, Spinner, toneText } from "./ui";
+import { IconAlert, IconArrowDown, IconArrowUp, IconMerge, IconPR, IconQuarantine, IconServer, IconUncommitted, IconX } from "./icons";
 
 const CI_TONE: Record<string, Tone> = { pending: "warn", success: "ok", failure: "err" };
 const PR_TONE: Record<GithubPr["state"], Tone> = { draft: "muted", open: "info", merged: "merge", closed: "err" };
@@ -29,17 +29,44 @@ export function StatusBadge({ status }: { status: BlockStatus }) {
   );
 }
 
-/** Dot + plain label, no chip — for dense rows and the sidebar. */
-export function StatusDot({ status, showLabel }: { status: BlockStatus; showLabel?: boolean }) {
-  const quiet = QUIET_STATUS[status];
+/**
+ * What a chat is doing, as a shape: the marks of the track in a chat. Not a coloured dot, which reads
+ * as "online". Colour is left to what needs the user.
+ *   moving bar = working · filled square = waits for you · open square = hasn't started · dash = done
+ */
+export function StatusMark({ status, label = true, className }: { status: BlockStatus; label?: boolean; className?: string }) {
+  const mark =
+    status === "running" ? (
+      <Spinner size={12} className="text-fg" />
+    ) : status === "needs_approval" ? (
+      <span className="size-2 bg-warn" />
+    ) : status === "failed" ? (
+      <IconX size={12} className="text-err" />
+    ) : status === "merged" ? (
+      <IconMerge size={12} className="text-faint" />
+    ) : status === "completed" ? (
+      <span className="h-px w-2 bg-faint" />
+    ) : (
+      <span className="size-2 ring-1 ring-faint ring-inset" />
+    );
   return (
-    <span className={cx("inline-flex items-center gap-1.5 text-xs", quiet ? "text-faint" : toneText(STATUS_TONE[status]))}>
-      <Dot
-        tone={dotTone(status)}
-        pulse={status === "running"}
-        label={showLabel ? undefined : STATUS_LABEL[status]}
-        className={cx("size-1.5", quiet && "opacity-60")}
-      />
+    <span
+      role={label ? "img" : undefined}
+      aria-label={label ? STATUS_LABEL[status] : undefined}
+      title={label ? STATUS_LABEL[status] : undefined}
+      className={cx("inline-flex size-3 shrink-0 items-center justify-center", className)}
+    >
+      {mark}
+    </span>
+  );
+}
+
+/** Mark + plain label, no chip — for dense rows. */
+export function StatusDot({ status, showLabel }: { status: BlockStatus; showLabel?: boolean }) {
+  const loud = status === "needs_approval" || status === "failed";
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 text-xs", loud ? toneText(STATUS_TONE[status]) : "text-muted")}>
+      <StatusMark status={status} label={!showLabel} />
       {showLabel ? STATUS_LABEL[status] : null}
     </span>
   );

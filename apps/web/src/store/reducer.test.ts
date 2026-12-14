@@ -25,7 +25,7 @@ describe("reduceServerEvent", () => {
 
   it("block_upserted updates a loaded detail but ignores unknown projects", () => {
     const b = block({ project_id: "other" });
-    const s0: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [] } } };
+    const s0: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [], live: [] } } };
     const s = reduceServerEvent(s0, { type: "block_upserted", block: { ...b, status: "running" } });
     expect(s.details[b.id].block.status).toBe("running");
     expect(s.graphs).toBe(s0.graphs);
@@ -53,7 +53,7 @@ describe("reduceServerEvent", () => {
   it("lease_changed updates the lane and matching block details", () => {
     const b = block({ branch: "main" });
     const s0 = withGraph(graph([lane({ blocks: [b] })]));
-    s0.details[b.id] = { block: b, dependencies: [], lease: null };
+    s0.details[b.id] = { block: b, dependencies: [], lease: null, live: [] };
     const lease = { project_id: "p1", branch: "main", holder_node_id: "n1", lease_epoch: 3, active_count: 1, latest_seq: 9, base_commit: null, updated_at: 1 };
     const s = reduceServerEvent(s0, { type: "lease_changed", lease });
     expect(s.graphs.p1.lanes[0].lease).toEqual(lease);

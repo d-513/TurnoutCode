@@ -352,9 +352,28 @@ impl Scheduler {
             }));
         }
         let handoff_context = pending.iter().rev().find_map(|e| match &e.payload {
-            SessionPayload::Handoff { context, .. } => Some(context.clone()),
+            SessionPayload::Handoff { context, .. } => Some((e.seq, context.clone())),
             _ => None,
         });
+        // Not among `pending`: what the stopped agent still had to say may come after it.
+        let moved = match db::blocks::pending_move(db, block.id).await? {
+            Some(seq) => db::events::list(db, block.id, seq - 1, 1)
+                .await?
+                .into_iter()
+                .find_map(|e| match e.payload {
+                    SessionPayload::Moved { context, .. } if !context.is_empty() => {
+                        Some((e.seq, context))
+                    }
+                    _ => None,
+                }),
+            None => None,
+        };
+        // Each tells the whole story up to then, so the later one is enough.
+        let handoff_context = handoff_context
+            .into_iter()
+            .chain(moved)
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, context)| context);
 
         Ok(StartBlockSpec {
             harness_profile_id: db::harness::binding_for(db, block.harness).await?,

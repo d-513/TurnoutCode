@@ -78,8 +78,8 @@ turnout-code/
 
 ### Desktop Smart Attach
 Tauri v2 imports `turnout-daemon` as a library:
-1. Both standalone `turnoutd` and Desktop read the same `iroh` identity from `~/.turnout/node.key`.
-2. On launch, Desktop checks `~/.turnout/daemon.sock`: if standalone `turnoutd` is running, Desktop attaches to it; otherwise Desktop starts `turnout-daemon` in-process and minimizes to the system tray on window close.
+1. Both standalone `turnoutd` and Desktop read the same `iroh` identity from `~/.local/state/turnout/node.key` (XDG base directories).
+2. On launch, Desktop checks `$XDG_RUNTIME_DIR/turnout/daemon.sock` (`~/.local/state/turnout/daemon.sock` without a runtime dir): if standalone `turnoutd` is running, Desktop attaches to it; otherwise Desktop starts `turnout-daemon` in-process and minimizes to the system tray on window close.
 
 ---
 
@@ -143,7 +143,7 @@ Tauri v2 imports `turnout-daemon` as a library:
 *   **Layer 2 (Branch Lease):** Grants/queues `(project_id, branch)` leases once Layer 1 marks a Block runnable.
 
 ### Offline Mode & Lease Epochs (Fencing Tokens)
-*   Desktop UI routes through local `turnoutd` backed by `~/.turnout/local_cache.db` + outbox.
+*   Desktop UI routes through local `turnoutd` backed by `~/.local/state/turnout/local_cache.db` + outbox.
 *   Offline Blocks/events use locally generated **UUIDv7/ULID** IDs and run local ACP harnesses (Ollama / llama.cpp / LM Studio) with full local DAG scheduling.
 *   Every branch lease carries a monotonic **`lease_epoch`**:
     *   **Manual Force Unlock:** Increments `lease_epoch` on the Hub, revokes the offline Node, and grants the new epoch to another Node from the last synced `seq`.
@@ -312,5 +312,5 @@ CREATE INDEX idx_nodes_parent ON nodes(parent_node_id);
 ## 10. Explicitly Out of Scope for V1
 
 *   **Multi-user / RBAC / shared runner isolation:** Deferred; V1 is single-user with GitHub PRs handling team collaboration.
-*   **In-app self-modification / extension system:** UI shadowing, `~/.turnout/` overlays, and sidecar DBs deferred post-V1.
+*   **In-app self-modification / extension system:** UI shadowing, `~/.config/turnout/` overlays, and sidecar DBs deferred post-V1.
 *   **Push notification infrastructure:** Web Push / webhook alerts deferred.

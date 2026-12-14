@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { previewUrl } from "./preview";
 import { baseWeight, isQuarantineBranch, relativeTime, slug, visualWeight } from "./format";
 import { href, parseRoute } from "./router";
-import { buildTimeline, diffLineClass, pendingApprovals } from "./timeline";
+import { buildTimeline, diffLineClass, pendingApprovals, toolOutput } from "./timeline";
 import { block, event } from "../test/fixtures";
 
 describe("format", () => {
@@ -105,5 +105,26 @@ describe("preview address", () => {
     const remote = { protocol: "https:", hostname: "hub.example.com", port: "" };
     expect(previewUrl(b, p, "preview.example.com", remote)).toBe("https://feat-auth.my-api.preview.example.com/");
     expect(previewUrl(b, p, null, remote)).toBeNull();
+  });
+});
+
+describe("tool output", () => {
+  it("prefers what the tool printed and drops the fence agents add", () => {
+    const content = [{ type: "content", content: { type: "text", text: "```console\ntotal 8\n```" } }];
+    expect(toolOutput({ rawOutput: "total 8\n", content })).toBe("total 8");
+    expect(toolOutput({ content })).toBe("total 8");
+  });
+  it("shows edits as added and removed lines", () => {
+    expect(toolOutput({ content: [{ type: "diff", path: "a.ts", oldText: "x", newText: "y\nz\n" }] })).toBe("a.ts\n-x\n+y\n+z");
+  });
+  it("is null when there is nothing to read", () => {
+    for (const raw of [null, "x", {}, { rawOutput: " " }, { rawOutput: { code: 1 } }]) expect(toolOutput(raw)).toBeNull();
+  });
+  it("remembers the kind of a call, which only its first event carries", () => {
+    const [it0] = buildTimeline([
+      event("b", 1, { type: "tool_call", tool_call_id: "t", title: "Terminal", status: "pending", raw: { kind: "execute" } }),
+      event("b", 2, { type: "tool_call", tool_call_id: "t", title: "ls", status: "completed", raw: {} }),
+    ]);
+    expect(it0).toMatchObject({ toolKind: "execute", payload: { title: "ls" } });
   });
 });

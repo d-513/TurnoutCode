@@ -7,6 +7,7 @@ import type {
   BranchLane,
   BranchLease,
   GithubPr,
+  LiveItem,
   Node,
   NoticeLevel,
   Project,
@@ -15,6 +16,7 @@ import type {
   SessionEvent,
 } from "../bindings";
 import type { ConnectionStatus } from "../api/ws";
+import { applyChunk, settle } from "../lib/live";
 
 export interface Notice {
   id: number;
@@ -31,6 +33,8 @@ export interface AppState {
   details: Record<BlockId, BlockDetail>;
   /** Session events per block, sorted by `seq`, deduplicated. */
   events: Record<BlockId, SessionEvent[]>;
+  /** What agents are writing right now, for chats that are open (see `lib/live.ts`). */
+  live: Record<BlockId, LiveItem[]>;
   nodes: Node[] | null;
   prs: Record<ProjectId, GithubPr[]>;
   /** When each project was last compared with its origin, as far as this window knows. */
@@ -46,6 +50,7 @@ export const initialState = (token: string | null = null): AppState => ({
   graphs: {},
   details: {},
   events: {},
+  live: {},
   nodes: null,
   prs: {},
   synced: {},
@@ -131,8 +136,10 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       const b = ev.block;
       const graph = s.graphs[b.project_id];
       const detail = s.details[b.id];
+      const working = b.status === "running" || b.status === "needs_approval";
       return {
         ...s,
+        live: working || !s.live[b.id]?.length ? s.live : { ...s.live, [b.id]: [] },
         graphs: graph ? { ...s.graphs, [b.project_id]: upsertBlockInGraph(graph, b) } : s.graphs,
         details: detail ? { ...s.details, [b.id]: { ...detail, block: b } } : s.details,
       };
@@ -154,7 +161,18 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "session_event_appended": {
       const e = ev.event;
-      return { ...s, events: { ...s.events, [e.block_id]: mergeEvents(s.events[e.block_id], [e]) } };
+      const live = s.live[e.block_id];
+      return {
+        ...s,
+        events: { ...s.events, [e.block_id]: mergeEvents(s.events[e.block_id], [e]) },
+        live: live?.length ? { ...s.live, [e.block_id]: settle(live, e) } : s.live,
+      };
+    }
+
+    case "live": {
+      const c = ev.chunk;
+      const next = applyChunk(s.live[c.block_id] ?? [], c);
+      return next ? { ...s, live: { ...s.live, [c.block_id]: next } } : s;
     }
 
     case "lease_changed": {

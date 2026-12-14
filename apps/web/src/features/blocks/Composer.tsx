@@ -2,15 +2,15 @@
 // compact bottom bar for the agent (handoff), permission mode and plan indicator.
 // OWNER: W5 (Team B — session workspace).
 import { useState, type FormEvent } from "react";
-import type { Block, HarnessKind, PermissionMode } from "../../bindings";
+import type { Block, Effort, HarnessKind, PermissionMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { blockAction, handleServerEvent, notify, sendPrompt, updateBlockHarness } from "../../store/app";
-import { HARNESSES, harnessLabel } from "../../lib/format";
+import { effortOptions, EFFORTS, HARNESSES, harnessLabel } from "../../lib/format";
 import { AgentLogo } from "../../components/AgentLogo";
-import { Badge, Button, cx, Kbd, Modal, Spinner } from "../../components/ui";
+import { Button, cx, Modal, Spinner } from "../../components/ui";
 import { PromptArea } from "../../components/form";
 import { Picker } from "../../components/Popover";
-import { IconArrowUp, IconLock, IconSwap } from "../../components/icons";
+import { EffortMark, IconLock, IconSwap } from "../../components/icons";
 
 const PERMISSION: { mode: PermissionMode; label: string; hint: string }[] = [
   { mode: "ask", label: "Ask first", hint: "Agent asks before edits and commands" },
@@ -53,8 +53,8 @@ export function Composer({
     <form onSubmit={submit} className="shrink-0 px-3 pt-1 pb-3 md:px-6 md:pb-4">
       <div
         className={cx(
-          "mx-auto max-w-3xl rounded-xl border border-line-strong bg-raised shadow-card transition-[border-color,box-shadow] duration-150",
-          "has-[textarea:focus]:border-accent has-[textarea:focus]:shadow-(--focus-field)",
+          "mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-surface transition-colors duration-150",
+          "has-[textarea:focus]:border-faint",
           disabled && "opacity-60",
         )}
       >
@@ -63,31 +63,29 @@ export function Composer({
           onValue={setText}
           onSubmit={() => void submit()}
           disabled={disabled}
-          placeholder={placeholder ?? "Ask the agent to build, fix or explain something…"}
-          className="min-h-11 px-3.5 pt-3 pb-1.5 text-[13px]"
+          placeholder={placeholder ?? "Message the agent"}
+          className="min-h-11 px-3.5 pt-3 pb-1.5 text-[15px]"
         />
         <div className="flex items-center gap-1 px-2 pb-2">
           <AgentPicker block={block} hasSession={hasSession} />
+          <EffortPicker block={block} />
           <PermissionPicker block={block} />
           {block.plan_mode ? (
-            <Badge tone="info" size="xs" className="ml-0.5" title="Plan mode: the agent proposes a plan before changing code">
-              Plan
-            </Badge>
+            <span className="px-2 text-xs text-muted" title="The agent proposes a plan before changing code">
+              Plan first
+            </span>
           ) : null}
-          <span className="ml-auto hidden items-center gap-1 pr-1 text-2xs text-ghost sm:inline-flex">
-            <Kbd>↵</Kbd> send · <Kbd>⇧↵</Kbd> newline
-          </span>
           <Button
             type="submit"
-            variant={canSend ? "accent" : "secondary"}
+            variant={canSend ? "primary" : "ghost"}
             size="sm"
-            className="ml-auto size-7 px-0 pointer-coarse:size-10 sm:ml-1"
+            shortcut="↵"
+            className="ml-auto pointer-coarse:h-10"
             busy={busy}
             disabled={!canSend}
-            aria-label="Send"
-            title="Send (Enter)"
+            title="Send with Enter, new line with Shift+Enter"
           >
-            {busy ? null : <IconArrowUp size={14} />}
+            Send
           </Button>
         </div>
       </div>
@@ -123,6 +121,34 @@ export function AgentPicker({ block, hasSession }: { block: Block; hasSession: b
       />
       {handoffTo ? <HandoffModal block={block} to={handoffTo} onClose={() => setHandoffTo(null)} /> : null}
     </>
+  );
+}
+
+/** Also while the agent works: it applies from its next turn. */
+function EffortPicker({ block }: { block: Block }) {
+  const [busy, setBusy] = useState(false);
+  if (!EFFORTS[block.harness].length) return null;
+  const onPick = async (v: Effort | "") => {
+    setBusy(true);
+    try {
+      const updated = await api.updateBlock(block.id, { effort: v || null });
+      handleServerEvent({ type: "block_upserted", block: updated });
+    } catch (e) {
+      notify("error", `Change effort: ${errorMessage(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Picker
+      label="Effort"
+      className="pointer-coarse:h-10"
+      icon={<EffortMark effort={block.effort} />}
+      value={block.effort ?? ""}
+      disabled={busy || block.status === "merged"}
+      options={effortOptions(block.harness, block.effort)}
+      onChange={(v) => void onPick(v)}
+    />
   );
 }
 
@@ -183,8 +209,8 @@ export function HandoffModal({ block, to, onClose }: { block: Block; to: Harness
       }
     >
       <p className="text-[13px] leading-relaxed text-muted">
-        Turnout summarizes <span className="text-fg">{harnessLabel(block.harness)}</span>'s conversation — goal, decisions,{" "}
-        <code className="rounded-[4px] bg-white/[0.06] px-1 font-mono text-xs text-fg">git diff --stat</code> and recent turns — and starts a fresh{" "}
+        Turnout summarizes <span className="text-fg">{harnessLabel(block.harness)}</span>'s conversation (goal, decisions,{" "}
+        <code className="inline-code text-fg">git diff --stat</code> and recent turns) and starts a fresh{" "}
         <span className="text-fg">{harnessLabel(to)}</span> session with it. Your branch, workspace and uncommitted files stay exactly where they are.
       </p>
     </Modal>

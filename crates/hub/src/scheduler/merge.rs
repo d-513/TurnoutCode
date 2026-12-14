@@ -605,6 +605,7 @@ impl Scheduler {
                     .or(last.as_ref().map(|b| b.harness))
                     .unwrap_or(HarnessKind::ClaudeCode),
                 permission_mode: last.as_ref().map(|b| b.permission_mode),
+                effort: None,
                 target_node_id: None,
                 plan_mode: false,
                 prompt: Some(resolve_prompt(job, &what, paths)),

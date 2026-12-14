@@ -313,6 +313,12 @@ pub fn event(e: &SessionEvent) -> String {
             s
         }
         SessionPayload::Handoff { from, to, .. } => format!("handoff {from} -> {to}"),
+        SessionPayload::Moved {
+            to_branch, to_node, ..
+        } => match to_node {
+            Some(n) => format!("moved to {to_branch} on {n}"),
+            None => format!("moved to {to_branch}"),
+        },
         SessionPayload::ApprovalReq {
             request_id,
             title,
@@ -417,6 +423,7 @@ mod tests {
             harness: HarnessKind::ClaudeCode,
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
+            effort: None,
             plan_mode: false,
             files_changed: 3,
             lines_added: 10,

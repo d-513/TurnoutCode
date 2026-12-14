@@ -9,7 +9,7 @@ use turnout_protocol::{
 
 const COLS: &str = "id, project_id, branch, parent_branch, title, kind, status, harness, \
                     permission_mode, target_node_id, plan_mode, files_changed, lines_added, \
-                    lines_deleted, created_at, updated_at";
+                    lines_deleted, created_at, updated_at, effort";
 
 fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
     Ok(Block {
@@ -32,6 +32,7 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
         lines_deleted: r.try_get("lines_deleted")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
+        effort: parse_opt("effort", r.try_get("effort")?)?,
     })
 }
 
@@ -48,7 +49,7 @@ fn dep_from_row(r: &SqliteRow) -> Result<BlockDependency, sqlx::Error> {
 
 pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::Error> {
     sqlx::query(&format!(
-        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ))
     .bind(b.id.to_string())
     .bind(b.project_id.to_string())
@@ -66,6 +67,7 @@ pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::E
     .bind(b.lines_deleted)
     .bind(b.created_at)
     .bind(b.updated_at)
+    .bind(b.effort.map(|e| e.as_str()))
     .execute(e)
     .await?;
     Ok(())
@@ -76,7 +78,7 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
     Ok(sqlx::query(
         "UPDATE blocks SET branch = ?, parent_branch = ?, title = ?, kind = ?, status = ?, \
          harness = ?, permission_mode = ?, target_node_id = ?, plan_mode = ?, files_changed = ?, \
-         lines_added = ?, lines_deleted = ?, updated_at = ? WHERE id = ?",
+         lines_added = ?, lines_deleted = ?, updated_at = ?, effort = ? WHERE id = ?",
     )
     .bind(&b.branch)
     .bind(&b.parent_branch)
@@ -91,6 +93,7 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
     .bind(b.lines_added)
     .bind(b.lines_deleted)
     .bind(b.updated_at)
+    .bind(b.effort.map(|e| e.as_str()))
     .bind(b.id.to_string())
     .execute(e)
     .await?
@@ -212,6 +215,30 @@ pub async fn set_sandbox_only(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE blocks SET sandbox_only = ? WHERE id = ?")
         .bind(on)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Event of the last move whose context no agent has worked with yet (migration 0008).
+pub async fn pending_move(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT pending_move FROM blocks WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_one(e)
+        .await
+}
+
+pub async fn set_pending_move(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    seq: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET pending_move = ? WHERE id = ?")
+        .bind(seq)
         .bind(id.to_string())
         .execute(e)
         .await?;

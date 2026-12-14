@@ -4,17 +4,18 @@
 // Both define the chat right in the bar: mode, branch (existing, or a new one and where it
 // starts from), agent, access and node.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { BranchLane, CreateBlockRequest, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
+import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
-import { HARNESSES, harnessLabel } from "../../lib/format";
+import { effortOptions, EFFORTS, HARNESSES, harnessLabel } from "../../lib/format";
+import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
 import { Uncommitted, uncommittedText } from "../../components/status";
-import { IconArrowRight, IconArrowUp, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
+import { EffortMark, IconArrowRight, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
@@ -70,6 +71,7 @@ export function chatRequest(o: {
   /** Session kind; defaults to `"chat"`. */
   kind?: SessionMode;
   permission?: PermissionMode | null;
+  effort?: Effort | null;
 }): CreateBlockRequest {
   const kind = o.kind ?? "chat";
   return {
@@ -79,6 +81,7 @@ export function chatRequest(o: {
     parent_branch: o.forkFrom ?? null,
     harness: o.harness,
     permission_mode: o.permission ?? null,
+    effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
     target_node_id: o.machine || null,
     plan_mode: kind === "plan",
     prompt: o.prompt.trim() || null,
@@ -87,11 +90,13 @@ export function chatRequest(o: {
 }
 
 // Agent, access and node stay as last chosen: most people use the same ones all day.
-type Remembered = { harness: HarnessKind; permission: PermissionMode | ""; node: string };
+// `node`: an id, `ANY_NODE`, or "" = never chosen, which means this computer.
+const ANY_NODE = "any";
+type Remembered = { harness: HarnessKind; permission: PermissionMode | ""; effort: Effort | ""; node: string };
 const REMEMBER_KEY = "turnout.composer.v1";
 
 function remembered(): Remembered {
-  const fallback: Remembered = { harness: "claude_code", permission: "", node: "" };
+  const fallback: Remembered = { harness: "claude_code", permission: "", effort: "", node: "" };
   try {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
@@ -156,7 +161,7 @@ export function ChatComposer({
   const [prompt, setPrompt] = useState("");
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
-  const [{ harness, permission, node }, setSettings] = useState(remembered);
+  const [{ harness, permission, effort, node }, setSettings] = useState(remembered);
   const [mode, setMode] = useState<SessionMode>("chat");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -173,7 +178,8 @@ export function ChatComposer({
   const dirty = isNew ? null : lanes?.find((l) => l.branch === branch)?.dirty;
 
   const runners = nodes.filter((n) => n.capabilities.runner);
-  const nodeId = runners.some((n) => n.id === node) ? node : "";
+  const local = useLocalNodeId(nodes);
+  const nodeId = node === ANY_NODE ? "" : runners.some((n) => n.id === node) ? node : (local ?? "");
   const has = (h: HarnessKind) => runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
   const remember = (patch: Partial<Remembered>) =>
     setSettings((s) => {
@@ -210,7 +216,7 @@ export function ChatComposer({
     try {
       const b = await createBlock(
         project.id,
-        chatRequest({ prompt, branch, forkFrom: isNew ? base : null, harness, machine: nodeId, kind: mode, permission: permission || null }),
+        chatRequest({ prompt, branch, forkFrom: isNew ? base : null, harness, machine: nodeId, kind: mode, permission: permission || null, effort: effort || null }),
       );
       onClose?.();
       navigate({ name: "block", blockId: b.id, tab: "session" });
@@ -312,6 +318,15 @@ export function ChatComposer({
             }))}
             onChange={(v) => remember({ harness: v })}
           />
+          {EFFORTS[harness].length ? (
+            <Picker
+              label="Effort"
+              icon={<EffortMark effort={EFFORTS[harness].includes(effort as Effort) ? effort : null} />}
+              value={EFFORTS[harness].includes(effort as Effort) ? effort : ""}
+              options={effortOptions(harness)}
+              onChange={(v) => remember({ effort: v })}
+            />
+          ) : null}
           <Picker
             label="Access"
             icon={<IconLock size={12} />}
@@ -327,7 +342,7 @@ export function ChatComposer({
               { value: "", label: "Any node", icon: <IconServer size={13} />, hint: "Stays where the branch already is, otherwise picks a free one" },
               ...runnerOptions(nodes),
             ]}
-            onChange={(v) => remember({ node: v })}
+            onChange={(v) => remember({ node: v || ANY_NODE })}
           />
         </div>
         {!page ? (
@@ -338,14 +353,14 @@ export function ChatComposer({
         <Button
           type="submit"
           size="sm"
-          variant={prompt.trim() ? "accent" : "secondary"}
+          variant={prompt.trim() ? "primary" : "ghost"}
+          shortcut="↵"
           busy={busy}
           disabled={!prompt.trim()}
           aria-label="Start chat"
           title={has(harness) ? "Start (Enter)" : `Start. ${harnessLabel(harness)} must be installed on a node first`}
-          className="size-7 px-0"
         >
-          {busy ? null : <IconArrowUp size={14} />}
+          Start
         </Button>
       </div>
     </form>

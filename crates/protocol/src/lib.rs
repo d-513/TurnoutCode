@@ -76,6 +76,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::UpdateBlockRequest>()
         .register_mut::<api::BlockAction>()
         .register_mut::<api::BlockActionRequest>()
+        .register_mut::<api::MoveChat>()
         .register_mut::<api::PromptRequest>()
         .register_mut::<api::CreateJoinTokenRequest>()
         .register_mut::<api::JoinTokenResponse>()

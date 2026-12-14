@@ -26,6 +26,15 @@ pub struct DaemonStatusView {
     pub status: DaemonStatus,
     /// Daemon's Hub link (from its IPC `status`); `None` = unknown / daemon not answering.
     pub hub_online: Option<bool>,
+    /// This computer's node on the Hub; `None` until the daemon has joined.
+    pub node_id: Option<String>,
+}
+
+/// Last answer of the daemon's IPC `status`.
+#[derive(Clone, Debug, Default)]
+struct Polled {
+    hub_online: Option<bool>,
+    node_id: Option<String>,
 }
 
 impl DaemonStatusView {
@@ -72,11 +81,11 @@ impl DaemonStatus {
     }
 }
 
-pub struct DaemonState(Mutex<Inner>, Mutex<Option<bool>>);
+pub struct DaemonState(Mutex<Inner>, Mutex<Polled>);
 
 impl Default for DaemonState {
     fn default() -> Self {
-        Self(Mutex::new(Inner::Starting), Mutex::new(None))
+        Self(Mutex::new(Inner::Starting), Mutex::default())
     }
 }
 
@@ -106,15 +115,22 @@ impl DaemonState {
         };
     }
 
-    /// Record the daemon's Hub connectivity (polled via its IPC socket).
-    pub fn set_hub_online(&self, online: Option<bool>) {
-        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = online;
+    /// Record the daemon's IPC `status` (`None` = it didn't answer).
+    pub fn set_polled(&self, status: Option<&serde_json::Value>) {
+        let mut p = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        p.hub_online = status.and_then(|s| s["hub_online"].as_bool());
+        // Who we are doesn't change because one poll failed.
+        if let Some(s) = status {
+            p.node_id = s["node_id"].as_str().map(str::to_owned);
+        }
     }
 
     pub fn view(&self) -> DaemonStatusView {
+        let polled = self.1.lock().unwrap_or_else(|e| e.into_inner()).clone();
         DaemonStatusView {
             status: self.status(),
-            hub_online: *self.1.lock().unwrap_or_else(|e| e.into_inner()),
+            hub_online: polled.hub_online,
+            node_id: polled.node_id,
         }
     }
 
@@ -296,6 +312,18 @@ mod tests {
         assert_eq!(applescript_string("Pick"), "\"Pick\"");
         assert_eq!(applescript_string(r#"a "b" \c"#), r#""a \"b\" \\c""#);
         assert_eq!(applescript_string("x\ny"), "\"x y\"");
+    }
+
+    #[test]
+    fn node_id_survives_a_failed_poll() {
+        let state = DaemonState::default();
+        assert_eq!(state.view().node_id, None);
+        state.set_polled(Some(
+            &serde_json::json!({"hub_online": true, "node_id": "n1"}),
+        ));
+        state.set_polled(None);
+        assert_eq!(state.view().hub_online, None);
+        assert_eq!(state.view().node_id.as_deref(), Some("n1"));
     }
 
     #[test]

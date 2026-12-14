@@ -104,6 +104,8 @@ export type Block = {
 	permission_mode: PermissionMode,
 	target_node_id?: NodeId | null,
 	plan_mode: boolean,
+	/**  `None` = the agent's default. */
+	effort?: Effort | null,
 	files_changed: number,
 	lines_added: number,
 	lines_deleted: number,
@@ -113,19 +115,26 @@ export type Block = {
 
 export type BlockAction = 
 /**  Move `planned` -> scheduling (DAG + lease). */
-{ action: "run" } | { action: "cancel" } | 
+({ action: "run" }) & { choice?: never; request_id?: never; to?: never } | ({ action: "cancel" }) & { choice?: never; request_id?: never; to?: never } | 
 /**  Resolve a `needs_approval` gate / pending ACP permission request. */
-{ action: "approve"; request_id?: string | null; choice?: string | null } | { action: "reject"; request_id?: string | null } | 
+({ action: "approve"; request_id?: string | null; choice?: string | null }) & { to?: never } | ({ action: "reject"; request_id?: string | null }) & { choice?: never; to?: never } | 
 /**  Plan Mode: execute the checklist in this block. */
-{ action: "run_here" } | 
+({ action: "run_here" }) & { choice?: never; request_id?: never; to?: never } | 
 /**  Plan Mode: create linked `planned`/`blocked` blocks from the checklist. */
-{ action: "explode_to_graph" } | 
+({ action: "explode_to_graph" }) & { choice?: never; request_id?: never; to?: never } | 
 /**  Switch harness mid-block (cross-harness ACP handoff). */
-{ action: "handoff"; to: HarnessKind } | 
+({ action: "handoff"; to: HarnessKind }) & { choice?: never; request_id?: never } | 
 /**  Force a Git + CAS snapshot on the running node. */
-{ action: "snapshot" } | 
+({ action: "snapshot" }) & { choice?: never; request_id?: never; to?: never } | 
 /**  Create an Agent-Managed Rebase block onto `origin/<default>`. */
-{ action: "rebase" };
+({ action: "rebase" }) & { choice?: never; request_id?: never; to?: never } | 
+/**
+ *  Go on with the chat on another branch and/or node. A working agent is stopped and
+ *  continues there.
+ */
+{
+	action: "move",
+} & MoveChat;
 
 export type BlockActionRequest = BlockAction;
 
@@ -141,6 +150,8 @@ export type BlockDetail = {
 	lease?: BranchLease | null,
 	workspace?: Workspace | null,
 	pr?: GithubPr | null,
+	/**  What the agent is in the middle of, oldest first. */
+	live: LiveItem[],
 };
 
 /**  `blocks.id` */
@@ -333,6 +344,8 @@ export type CreateBlockRequest = {
 	harness: HarnessKind,
 	/**  Default derived from the target node's isolation tier. */
 	permission_mode?: PermissionMode | null,
+	/**  `None` = the agent's default. */
+	effort?: Effort | null,
 	/**  `None` = let the scheduler pick. */
 	target_node_id?: NodeId | null,
 	plan_mode: boolean,
@@ -366,6 +379,12 @@ export type DependsOn = {
 	block_id: BlockId,
 	require_approval: boolean,
 };
+
+/**
+ *  `blocks.effort`: how hard the agent thinks, weakest first. Agents call it effort, reasoning
+ *  effort or thinking level; not all of them know every step.
+ */
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type FileChange = {
 	path: string,
@@ -477,6 +496,37 @@ export type JoinTokenResponse = {
 	expires_at: number,
 };
 
+/**  The next piece of a live text. */
+export type LiveChunk = {
+	block_id: BlockId,
+	id: string,
+	part: LivePart,
+	/**  Length of the text before this piece, in UTF-16 units (JavaScript's `length`). */
+	at: number,
+	text: string,
+};
+
+/**  A live text so far. */
+export type LiveItem = {
+	id: string,
+	part: LivePart,
+	text: string,
+};
+
+/**
+ *  What an agent is producing right now, before it is a [`SessionEvent`]. Never stored: the Hub
+ *  keeps it in memory until the event it becomes arrives.
+ */
+export type LivePart = 
+/**  Message being written; `id` is that of its future `agent_msg` event. */
+"text" | 
+/**  Thinking out loud. Gone as soon as anything else comes. */
+"thought" | 
+/**  Command or file of a tool call being written; `id` is the `tool_call_id`, as below. */
+"tool_input" | 
+/**  What a tool prints while it runs, or the file content the agent is writing. */
+"tool_output";
+
 export type LoginRequest = {
 	username: string,
 	password: string,
@@ -519,6 +569,21 @@ export type MergeStatus =
 "fast_forward" | 
 /**  Needs a merge commit; no conflicts. */
 "clean" | "conflicts";
+
+/**  Where a chat goes on. Both parts are optional, but one has to change something. */
+export type MoveChat = {
+	/**  `None` = stay on the branch. */
+	branch?: string | null,
+	/**  Create `branch`, starting here. */
+	new_from?: string | null,
+	/**
+	 *  With `new_from` = the chat's branch: the new branch starts with a copy of the uncommitted
+	 *  changes. They also stay where they are.
+	 */
+	with_changes: boolean,
+	/**  `None` = where `branch` already is, else the chat's node. */
+	node_id?: NodeId | null,
+};
 
 export type Node = {
 	id: NodeId,
@@ -686,7 +751,7 @@ export type RunnerCapabilities = {
 
 export type ServerEvent = 
 /**  First frame after connect. */
-{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: GithubPr } | 
+{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: GithubPr } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
 /**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */
@@ -708,7 +773,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "approval_req" | "approval_res";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -722,6 +787,12 @@ stat: string;
 /**  Optional unified diff (may be truncated). */
 patch?: string | null } | { type: "handoff"; from: HarnessKind; to: HarnessKind; 
 /**  Synthesized Handoff Context Block (goal, decisions, diff stat, recent turns). */
+context: string } | 
+/**  The chat went on to another branch and/or node. Nodes by name: they may be gone later. */
+{ type: "moved"; from_branch: string; to_branch: string; from_node?: string | null; to_node?: string | null; 
+/**  What the user should know, e.g. that the old node was offline. */
+note?: string | null; 
+/**  The conversation so far, for the new agent session. Empty if there was none. */
 context: string } | { type: "approval_req"; request_id: string; title: string; options: string[] } | { type: "approval_res"; request_id: string; choice: string };
 
 /**  Uncommitted work included in a `local` version. */
@@ -758,6 +829,11 @@ export type UpdateBlockRequest = {
 	harness?: HarnessKind | null,
 	permission_mode?: PermissionMode | null,
 	target_node_id?: NodeId | null,
+	/**
+	 *  Outer `None` (absent) = unchanged, `null` = back to the agent's default. Also while the
+	 *  agent works: it applies from its next turn.
+	 */
+	effort?: Effort | null,
 };
 
 /**  `PATCH /settings`: `None` fields are left unchanged. */

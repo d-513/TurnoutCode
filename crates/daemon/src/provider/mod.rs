@@ -101,10 +101,11 @@ pub async fn detect(cfg: &DaemonConfig) -> Detected {
             .into(),
         };
     }
+    let state_dir = cfg.state_dir();
     let (incus, proxmox, fc) = tokio::join!(
         incus::IncusProvider::detect(),
         proxmox::ProxmoxProvider::detect(),
-        firecracker::FirecrackerProvider::detect(&cfg.home),
+        firecracker::FirecrackerProvider::detect(&state_dir),
     );
     let mut out = Detected::default();
     out.record(ProviderKind::Incus, incus);

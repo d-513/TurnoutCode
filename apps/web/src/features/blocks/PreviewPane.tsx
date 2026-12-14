@@ -108,7 +108,7 @@ export function PreviewPane({
                     target="_blank"
                     rel="noreferrer"
                     aria-label="Open preview in new tab"
-                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] text-muted transition-colors hover:bg-white/[0.05] hover:text-fg"
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted transition-colors hover:bg-white/[0.05] hover:text-fg"
                   >
                     <IconExternal size={13} />
                   </a>
@@ -153,7 +153,7 @@ function UrlText({ url }: { url: string }) {
 
 function Blank({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
-    <div className="dot-grid flex flex-1 items-center justify-center p-6">
+    <div className="flex flex-1 items-center justify-center p-6">
       <EmptyState icon={icon} title={title} className="max-w-md border-none bg-transparent">
         {children}
       </EmptyState>
@@ -214,7 +214,7 @@ export function VncPane({ blockId }: { blockId: string }) {
       <div className="relative min-h-0 flex-1 bg-black">
         <div ref={host} className="absolute inset-0" data-testid="vnc" />
         {idle ? (
-          <div className="dot-grid absolute inset-0 flex items-center justify-center bg-bg p-6">
+          <div className="absolute inset-0 flex items-center justify-center bg-bg p-6">
             <EmptyState
               icon={<IconMonitor size={18} />}
               title={state === "disconnected" ? "Desktop stream ended" : "Remote desktop"}

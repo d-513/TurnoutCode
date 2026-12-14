@@ -3,7 +3,7 @@
 //! * `inherit` (persistent hosts): never write to `$HOME` dotfiles. Only the profile's env
 //!   vars are injected; MCP servers and instructions travel over ACP session config.
 //! * `materialize` (ephemeral VMs): write profile files into a private RAM-backed dir
-//!   (`/dev/shm` or `$XDG_RUNTIME_DIR` when available, else `<TURNOUT_HOME>/profiles`),
+//!   (`/dev/shm` or `$XDG_RUNTIME_DIR` when available, else `<state_dir>/profiles`),
 //!   mode `0700`/`0600`, and point `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` /
 //!   `GEMINI_CLI_HOME` at it (`agy` has no such variable: `acp.rs` passes `--gemini_dir`).
 //!   The instructions are added to each agent's own file. The dir is deleted when the

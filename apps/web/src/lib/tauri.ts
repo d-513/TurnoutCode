@@ -3,7 +3,7 @@
 // `window.__TAURI_INTERNALS__.invoke` directly. In a plain browser `isTauri()` is false and the
 // calls reject with a clear error.
 
-/** Fields explicitly saved in `~/.turnout/settings.json` (absent = default / env). */
+/** Fields explicitly saved in `settings.json` in the config folder (absent = default / env). */
 export type LocalSettingsSaved = Partial<{
   node_name: string;
   code_root: string;
@@ -27,7 +27,8 @@ export type LocalSettings = {
   /** Roles of this node. At least one is on. Missing when the local daemon predates them. */
   run_chats?: boolean;
   launch_sandboxes?: boolean;
-  home_dir: string;
+  /** Node identity, local database, blobs. */
+  state_dir: string;
   settings_path: string;
   saved: LocalSettingsSaved;
   /** True when saved values differ from what the running daemon was started with. */
@@ -86,6 +87,11 @@ export function updateLocalSettings(patch: LocalSettingsPatch): Promise<LocalSet
 
 export function inspectLocalDir(path: string): Promise<LocalDirInfo> {
   return invoke<LocalDirInfo>("inspect_local_dir", { path });
+}
+
+/** The local daemon; `node_id` is unset until it has joined the Hub. */
+export function getDaemonStatus(): Promise<{ node_id?: string | null }> {
+  return invoke("daemon_status");
 }
 
 /** Native folder picker; resolves `null` when cancelled. */
