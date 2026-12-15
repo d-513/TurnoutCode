@@ -244,13 +244,31 @@ mod linux {
         maximized: bool,
         state: gtk::StateFlags,
     ) -> Result<(Option<String>, i32, i32), String> {
+        // Screen pixels per pixel of the page.
+        let target = f64::from(app.scale_factor()) * crate::scale::zoom();
         let window = gtk::OffscreenWindow::new();
         // Widgets take their scale from their window, and with it the theme's 1x or 2x pictures and
-        // the size icons and shadows are made in. An offscreen window has the scale of the one it is
-        // embedded in, or else 1. This has to come first: a later change starts a transition too.
-        window.realize();
-        let offscreen = window.window().ok_or("no offscreen window")?;
-        offscreen.offscreen_window_set_embedder(app);
+        // the size icons and shadows are made in. This has to come first: a later change starts a
+        // transition too.
+        match sharper(app, target) {
+            Some(screen) => {
+                window.set_screen(&screen);
+                // Without a parent window GDK puts it under the default display's root window.
+                let manager = gdk::DisplayManager::get();
+                let main = manager.default_display();
+                manager.set_default_display(&screen.display());
+                window.realize();
+                if let Some(main) = main {
+                    manager.set_default_display(&main);
+                }
+            }
+            None => {
+                // An offscreen window has the scale of the one it is embedded in, or else 1.
+                window.realize();
+                let offscreen = window.window().ok_or("no offscreen window")?;
+                offscreen.offscreen_window_set_embedder(app);
+            }
+        }
         if maximized {
             window.style_context().add_class("maximized");
         }
@@ -266,7 +284,7 @@ mod linux {
         let (_, size) = window.preferred_size();
         window.size_allocate(&gtk::Allocation::new(0, 0, size.width, size.height));
         let (width, height) = (button.allocated_width(), button.allocated_height());
-        let image = paint(&button, width, height);
+        let image = paint(&button, width, height, target);
         // SAFETY: nothing else has a reference to this window.
         unsafe { window.destroy() };
         Ok((
@@ -276,12 +294,46 @@ mod linux {
         ))
     }
 
+    unsafe extern "C" {
+        fn gdk_x11_display_set_window_scale(display: *mut gdk::ffi::GdkDisplay, scale: i32);
+    }
+
+    /// Where to draw for `target` screen pixels per pixel when that is more than GTK's whole scale: a
+    /// screen of a second connection to the same X server, at the next whole scale. At 1.25 on
+    /// Xwayland GTK's scale is 1, so themes hand over their 1x pictures (WhiteSur: 16px PNGs) and
+    /// icons, which blur when enlarged; their 2x ones made smaller stay sharp. GTK picks them by the
+    /// widget's scale, which comes from the display; the app's own one stays as it is.
+    fn sharper(app: &gdk::Window, target: f64) -> Option<gdk::Screen> {
+        use glib::translate::ToGlibPtr;
+        thread_local! {
+            static SCALED: std::cell::RefCell<Option<(i32, gdk::Display)>> = const { std::cell::RefCell::new(None) };
+        }
+        let own = app.scale_factor();
+        let whole = (target - 1e-6).ceil() as i32;
+        let main = app.display();
+        if whole <= own || !main.backend().is_x11() {
+            return None;
+        }
+        SCALED.with_borrow_mut(|scaled| {
+            if scaled.as_ref().is_none_or(|(s, _)| *s != whole) {
+                let display = gdk::Display::open(&main.name())?;
+                // SAFETY: an X11 display (same server as `main`), alive for the call.
+                unsafe { gdk_x11_display_set_window_scale(display.to_glib_none().0, whole) };
+                if let Some((_, old)) = scaled.replace((whole, display)) {
+                    old.close();
+                }
+            }
+            scaled.as_ref().map(|(_, d)| d.default_screen())
+        })
+    }
+
+    /// The button at `scale` image pixels per pixel, whatever scale it was made for.
     fn paint(
         button: &gtk::Button,
         width: i32,
         height: i32,
+        scale: f64,
     ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        let scale = f64::from(button.scale_factor()) * crate::scale::zoom();
         let (w, h) = (
             (f64::from(width) * scale).round() as i32,
             (f64::from(height) * scale).round() as i32,

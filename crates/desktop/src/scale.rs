@@ -7,10 +7,15 @@
 //! through Xwayland: GTK keeps its whole scale and the page is zoomed by the rest, so WebKit draws every
 //! pixel itself and `devicePixelRatio` says the truth. Whole scales and other desktops stay on Wayland,
 //! where GTK draws exactly already.
+//!
+//! WebKitGTK zooms every page by `gtk-xft-dpi` / 96 by itself, and KWin sets Xft's DPI to 96 × its scale
+//! for Xwayland. So the zoom given to WebKit is only what is missing after that ([`webkit_zoom`]); zooming
+//! by the whole scale on top made the window 1.25² = 1.56 times as big and the buttons blurred.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The page's zoom (an `f64`), for whoever draws pixels for it: [`crate::titlebar`].
+/// The zoom the page ends up with, WebKit's own included (an `f64`), for whoever draws pixels for it:
+/// [`crate::titlebar`].
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 static ZOOM: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000); // 1.0
 
@@ -36,6 +41,18 @@ fn xwayland_scale(kwinrc: &str) -> Option<f64> {
     None
 }
 
+/// What to pass to WebKit for a page `zoom` when it already zooms by `dpi` (in 1024ths, as GTK has it;
+/// 0 or less: unset, 96).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn webkit_zoom(zoom: f64, dpi: i32) -> f64 {
+    let own = if dpi > 0 {
+        f64::from(dpi) / 1024.0 / 96.0
+    } else {
+        1.0
+    };
+    zoom / own
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::{before_gtk, follow, start};
 
@@ -46,7 +63,7 @@ mod linux {
     use gtk::{gdk, gio, glib, prelude::*};
     use tauri::{LogicalSize, WebviewWindow};
 
-    use super::{ZOOM, xwayland_scale};
+    use super::{ZOOM, webkit_zoom, xwayland_scale};
 
     fn set(var: &str) -> bool {
         std::env::var_os(var).is_some_and(|v| !v.is_empty())
@@ -80,6 +97,10 @@ mod linux {
         gdk::Display::default().is_some_and(|d| d.backend().is_x11())
     }
 
+    fn xft_dpi() -> i32 {
+        gtk::Settings::default().map_or(0, |s| s.gtk_xft_dpi())
+    }
+
     /// The zoom the page needs on top of GTK's own scale: anything but 1 only on Xwayland under KWin.
     fn wanted(gtk_scale: i32) -> f64 {
         match kwin_scale() {
@@ -111,7 +132,7 @@ mod linux {
             let zoom = wanted(gtk_scale);
             let was = super::zoom();
             ZOOM.store(zoom.to_bits(), Ordering::Relaxed);
-            if let Err(e) = window.set_zoom(zoom) {
+            if let Err(e) = window.set_zoom(webkit_zoom(zoom, xft_dpi())) {
                 tracing::warn!("cannot zoom the page: {e}");
             }
             if zoom != was {
@@ -123,6 +144,10 @@ mod linux {
         apply(gtk_window.scale_factor());
         let on_scale = apply.clone();
         gtk_window.connect_scale_factor_notify(move |w| on_scale(w.scale_factor()));
+        if let Some(settings) = gtk::Settings::default() {
+            let (on_dpi, w) = (apply.clone(), gtk_window.clone());
+            settings.connect_gtk_xft_dpi_notify(move |_| on_dpi(w.scale_factor()));
+        }
         let path = glib::user_config_dir().join("kwinrc");
         match gio::File::for_path(&path)
             .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
@@ -140,7 +165,15 @@ mod linux {
 
 #[cfg(test)]
 mod tests {
-    use super::xwayland_scale;
+    use super::{webkit_zoom, xwayland_scale};
+
+    #[test]
+    fn webkit_zooms_by_xft_dpi_itself() {
+        // KWin at 1.25: Xft DPI 120, WebKit already zooms 1.25.
+        assert_eq!(webkit_zoom(1.25, 120 * 1024), 1.0);
+        assert_eq!(webkit_zoom(1.5, 96 * 1024), 1.5);
+        assert_eq!(webkit_zoom(1.25, -1), 1.25);
+    }
 
     #[test]
     fn kwinrc() {

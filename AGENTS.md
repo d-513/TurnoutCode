@@ -252,7 +252,8 @@ Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,
 
 **Desktop on Linux:** build and run inside `nix develop` (e.g. `nix develop -c make dev-desktop`). `flake.nix` supplies
 GTK 3, WebKitGTK 4.1, libsoup 3 and the dlopen'ed tray library; a new native dependency goes there and in the
-Makefile's `DESKTOP_LIBS`. macOS needs no shell.
+Makefile's `DESKTOP_LIBS`. It also puts Nix's *wrapped* `ld.lld` first on PATH: an unwrapped one (e.g. from the user's profile) gives the
+binary no RUNPATH, and it dies with `libwayland-client.so.0: cannot open shared object file`. macOS needs no shell.
 
 **Build speed** (keep it; measured: cold `cargo build --all-targets` 58 s, an edit + test build 3–7 s): dev builds have line tables only;
 dependencies are **unoptimized** and without debug info, except `blake3` (`Cargo.toml` profiles: optimizing them doubled a cold build and
@@ -438,7 +439,8 @@ window (`"create": false`), because `target="_blank"` links need a handler: `lin
 Window buttons follow the desktop. macOS floats its own (`titleBarStyle: Overlay`). On Linux `window_buttons` (`crates/desktop/src/titlebar.rs`) has GTK draw
 them with the user's theme, in the order and on the side of `gtk-decoration-layout`; `WindowChrome.tsx` and the start page show those images, or our own
 glyphs if a theme draws nothing. They are drawn in an offscreen window embedded in the app's, which gives them its scale (else GTK takes the theme's 1x pictures
-and enlarges them). `titlebar.rs` sends the page a `window-buttons` event when the theme or the scale changes, and both pages ask again. `WindowControls` only keeps
+and enlarges them); at a fractional scale on Xwayland, on a second X connection at the next whole scale (`sharper`), and made smaller. `WindowChrome.tsx`
+sizes and places them in whole screen pixels (`device`), or WebKit resamples them. `titlebar.rs` sends the page a `window-buttons` event when the theme or the scale changes, and both pages ask again. `WindowControls` only keeps
 room in a bar; the buttons themselves are drawn over dialogs (`z-[60]`), so keep other layers but menus and toasts below that. GTK 3 has whole scales only: at 1.25 the page is drawn at 2 and the compositor shrinks it.
 On Wayland GTK only reads GNOME's settings, so `follow_desktop` applies `gtk-3.0/settings.ini` (KDE) where those are unset, and
 watches it. Test window looks on Wayland, not only under Xvfb: they get their settings from different places. There is no Windows build (the daemon needs Unix sockets).
@@ -486,6 +488,7 @@ folder → `DaemonRequest::RenameBranch` renames every row in `db/collab.rs::NAM
 stops the fetches under it first (`WorkspaceManager::{remove, stop_fetches}`, `heal_checkout`).
 Desktop scale (`crates/desktop/src/scale.rs`): under KDE Wayland with a fractional `[Xwayland] Scale` in kwinrc (and no `GDK_BACKEND`), GTK uses X11 and the
 page is zoomed by scale ÷ GTK scale (window, minimum size, `titlebar.rs` buttons too), following changes; otherwise unchanged.
+WebKitGTK already zooms by `gtk-xft-dpi`/96 (KWin sets 96 × scale), so `set_zoom` gets only the rest (`scale.rs::webkit_zoom`); `scale::zoom()` is the total.
 
 Credentials (`protocol/src/credentials.rs` presets + DTOs; Hub `credentials.rs` store, `api/credentials.rs`, `db/credentials.rs`, `scheduler/credentials.rs`
 rules; daemon `runner/credentials.rs`, `logins.rs` (Use my login, checks), `mask.rs`): one encrypted store for tools' and agents' logins (Settings → Credentials,

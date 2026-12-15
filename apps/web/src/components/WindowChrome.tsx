@@ -3,6 +3,7 @@
 // the order and on the side the user has them. Renders nothing in a browser.
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { usePixelRatio } from "../lib/pixels";
 import { getWindowButtons, isMac, isMaximized, isTauri, windowControls, type WindowButton, type WindowButtons } from "../lib/tauri";
 import { cx } from "./ui";
 
@@ -79,6 +80,7 @@ type Corner = { side: "left" | "right"; top: number; height: number };
  */
 function Controls({ buttons, className }: { buttons: WindowButton[]; className?: string }) {
   const { focused, maximized } = useWindowState();
+  const r = usePixelRatio();
   const room = useRef<HTMLDivElement>(null);
   const [corner, setCorner] = useState<Corner | null>(null);
   const id = buttons[0].action;
@@ -107,11 +109,11 @@ function Controls({ buttons, className }: { buttons: WindowButton[]; className?:
               aria-label="Window"
               // Like a native title bar, they don't take the focus from what is open.
               onMouseDown={(e) => e.preventDefault()}
-              className="fixed z-[60] flex items-center"
-              style={{ [corner.side]: 0, top: corner.top, height: corner.height, gap: GAP, paddingInline: EDGE }}
+              className="fixed z-[60] flex items-start"
+              style={{ [corner.side]: 0, top: device(corner.top, r), height: device(corner.height, r), gap: device(GAP, r), paddingInline: device(EDGE, r) }}
             >
               {buttons.map((b) => (
-                <ControlButton key={b.action} button={b} focused={focused} maximized={maximized} />
+                <ControlButton key={b.action} button={b} focused={focused} maximized={maximized} r={r} bar={device(corner.height, r)} />
               ))}
             </div>,
             document.body,
@@ -127,13 +129,23 @@ const ACTION = {
   maximize: { label: "Maximize", run: windowControls.toggleMaximize },
 };
 
-function ControlButton({ button: b, focused, maximized }: { button: WindowButton; focused: boolean; maximized: boolean }) {
+/**
+ * `v` CSS pixels as a whole number of screen pixels. The window's edge is on the screen's grid, so a group
+ * laid out from it in such lengths puts each image of titlebar.rs (one pixel per screen pixel, its size
+ * rounded the same way) exactly on the screen's pixels; any other length makes WebKit resample it.
+ */
+const device = (v: number, r: number) => Math.round(v * r) / r;
+
+function ControlButton(props: { button: WindowButton; focused: boolean; maximized: boolean; r: number; bar: number }) {
+  const { button: b, focused, maximized, r, bar } = props;
   const { label, run } = ACTION[b.action];
   const restore = b.action === "maximize" && maximized;
   const look = restore ? (b.restore ?? b.look) : b.look;
-  const size = { width: b.width, height: b.height };
+  const size = { width: device(b.width, r), height: device(b.height, r) };
+  // Centred in the bar, on a whole screen pixel.
+  const top = Math.max(0, Math.floor(((bar - size.height) * r) / 2) / r);
   return (
-    <button type="button" aria-label={restore ? "Restore" : label} tabIndex={-1} onClick={run} className="group/button relative grid shrink-0 place-items-center text-faint hover:text-fg" style={size}>
+    <button type="button" aria-label={restore ? "Restore" : label} tabIndex={-1} onClick={run} className="group/button relative grid shrink-0 place-items-center text-faint hover:text-fg" style={{ ...size, marginTop: top }}>
       {look ? (
         <>
           <img src={focused ? look.normal : look.unfocused} alt="" draggable={false} style={size} className="group-hover/button:hidden" />

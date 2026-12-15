@@ -17,10 +17,19 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          # `.cargo/config.toml` links with `-fuse-ld=lld`. An unwrapped `ld.lld` from the user's profile skips Nix's
+          # linker wrapper, so the binary gets no RUNPATH and can't find GTK/WebKit. Put the wrapped one first.
+          wrappedLld = pkgs.runCommand "ld.lld-wrapped" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkgs.llvmPackages.bintools}/bin/ld.lld $out/bin/ld.lld
+          '';
         in
         {
           default = pkgs.mkShell {
-            nativeBuildInputs = [ pkgs.pkg-config ];
+            nativeBuildInputs = [
+              pkgs.pkg-config
+              wrappedLld
+            ];
             buildInputs = with pkgs; [
               dbus
               glib
