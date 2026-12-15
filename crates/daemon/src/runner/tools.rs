@@ -24,9 +24,14 @@ use turnout_protocol::ids::BlockId;
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
 const INSTRUCTIONS: &str = "You are working in Turnout. Every branch has a folder of its own, and you \
-are in the folder of this chat's branch. To work on another branch use `switch_branch` instead of \
-`git switch` or `git checkout`: git refuses a branch that is open in another folder. Everything else \
-is ordinary git, for example: `switch_branch` to main, `git merge feat/x` there, `switch_branch` back.";
+are in the folder of this chat's branch. Don't use `git switch` or `git checkout <branch>`: git refuses a \
+branch that is open in another folder. To do something on another branch and stay on yours (merge into it, \
+commit a fix, pull, push), use `open_branch`: it gives you that branch's folder and keeps others out of it \
+until you call `close_branch`. To go on working on another branch use `switch_branch`. Everything else is \
+ordinary git. For example, to merge your branch feat/x into main: commit, `open_branch` main, \
+`git -C <folder> merge feat/x`, solve conflicts there, `close_branch` main. Don't `git stash`: stashes \
+are shared by all folders of the repository and never leave this computer. Commit work in progress \
+instead.";
 
 /// How an agent reaches the server.
 #[derive(Clone, Debug)]
@@ -35,14 +40,17 @@ pub struct Access {
     pub token: String,
 }
 
+/// Whose token it is, and whether its agent gets `ask`.
+type Chats = Arc<Mutex<HashMap<String, (BlockId, bool)>>>;
+
 pub struct ToolServer {
     addr: SocketAddr,
-    chats: Arc<Mutex<HashMap<String, BlockId>>>,
+    chats: Chats,
 }
 
 struct Shared {
     addr: SocketAddr,
-    chats: Arc<Mutex<HashMap<String, BlockId>>>,
+    chats: Chats,
     runner: OnceLock<Weak<Runner>>,
 }
 
@@ -53,7 +61,7 @@ impl ToolServer {
     ) -> anyhow::Result<Self> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let addr = listener.local_addr()?;
-        let chats: Arc<Mutex<HashMap<String, BlockId>>> = Default::default();
+        let chats: Chats = Default::default();
         let shared = Arc::new(Shared {
             addr,
             chats: chats.clone(),
@@ -77,12 +85,13 @@ impl ToolServer {
         Ok(Self { addr, chats })
     }
 
-    /// Access for a chat's new agent process. Earlier ones of that chat stop working.
-    pub fn grant(&self, id: BlockId) -> Access {
+    /// Access for a chat's new agent process. Earlier ones of that chat stop working. `ask`: for
+    /// agents that can't ask the user over ACP themselves.
+    pub fn grant(&self, id: BlockId, ask: bool) -> Access {
         let token = hex::encode(rand::random::<[u8; 32]>());
         let mut chats = self.chats.lock().unwrap();
-        chats.retain(|_, b| *b != id);
-        chats.insert(token.clone(), id);
+        chats.retain(|_, (b, _)| *b != id);
+        chats.insert(token.clone(), (id, ask));
         Access {
             url: format!("http://{}/mcp", self.addr),
             token,
@@ -101,7 +110,7 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
     let chat = get(header::AUTHORIZATION)
         .and_then(|a| a.strip_prefix("Bearer "))
         .and_then(|t| s.chats.lock().unwrap().get(t).copied());
-    let Some(chat) = chat else {
+    let Some((chat, ask)) = chat else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let Some(id) = req.get("id").cloned() else {
@@ -112,14 +121,17 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             "protocolVersion": version(&req["params"]),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS,
+            "instructions": format!("{INSTRUCTIONS} {}", super::credentials::INSTRUCTIONS),
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": tools(ask) })),
         "tools/call" => {
             let p = &req["params"];
             let name = p["name"].as_str().unwrap_or_default();
             let out = match s.runner.get().and_then(Weak::upgrade) {
+                Some(_) if name == "ask" && !ask => {
+                    Err(anyhow::anyhow!("there is no tool \"ask\""))
+                }
                 Some(r) => call(&r, chat, name, &p["arguments"]).await,
                 None => Err(anyhow::anyhow!("Turnout is shutting down")),
             };
@@ -151,12 +163,57 @@ fn version(params: &Value) -> &'static str {
 }
 
 /// Claude otherwise hides them behind a search.
-fn tools() -> Value {
+fn tools(ask: bool) -> Value {
     let mut all = definitions();
+    if let (true, Some(a)) = (ask, all.as_array_mut()) {
+        a.push(ask_definition());
+    }
+    if let Some(list) = all.as_array_mut() {
+        list.extend(super::credentials::definitions());
+    }
     for t in all.as_array_mut().into_iter().flatten() {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
     }
     all
+}
+
+fn ask_definition() -> Value {
+    json!({
+        "name": "ask",
+        "description": "Ask the user one or more questions and wait for the answers. Use it when you need a decision or information only the user has; with options when there are clear choices (the user can still write their own answer). If the user doesn't answer within 10 minutes, end your turn: the answer comes later as the user's next message.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "The question, complete and specific"},
+                            "header": {"type": "string", "description": "A short label for it, a word or two"},
+                            "options": {
+                                "type": "array",
+                                "description": "Choices to pick from. Leave out for a free answer",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string"},
+                                        "description": {"type": "string", "description": "What it means or implies"},
+                                    },
+                                    "required": ["label"],
+                                },
+                            },
+                            "multiple": {"type": "boolean", "description": "The user may pick several options"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
+            "required": ["questions"],
+            "additionalProperties": false,
+        },
+    })
 }
 
 fn definitions() -> Value {
@@ -169,8 +226,32 @@ fn definitions() -> Value {
             "annotations": {"readOnlyHint": true},
         },
         {
+            "name": "open_branch",
+            "description": "Use the folder of another branch for a while, and stay on yours: for git work such as merging into it, committing there, pulling or pushing. Returns the folder. The branch is locked for you until `close_branch` or the end of your turn, so no other chat works in that folder. Waits up to 20 seconds if somebody does, then fails and says who.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "branch": text("Branch name"),
+                    "create": {"type": "boolean", "description": "Create the branch"},
+                    "from": text("With create: the branch to start from. Default: the current one"),
+                },
+                "required": ["branch"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "close_branch",
+            "description": "Done with a branch from `open_branch`: let others use it again. Call it as soon as you are done. Commit first; fails while a merge or rebase is unfinished there.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"branch": text("Branch name")},
+                "required": ["branch"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "switch_branch",
-            "description": "Go on with another branch, existing or new. Returns the folder to work in from now on. Use this instead of `git switch`/`git checkout <branch>`. Uncommitted changes go along to a new branch made from the current one, otherwise they stay where they are. Fails if another node is working on that branch.",
+            "description": "Go on with another branch, existing or new. Returns the folder to work in from now on. Use this instead of `git switch`/`git checkout <branch>`; if you only have something to do there, use `open_branch`. Uncommitted changes go along to a new branch made from the current one, otherwise they stay where they are. Fails if another node is working on that branch.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -203,13 +284,18 @@ async fn call(r: &Runner, chat: BlockId, name: &str, args: &Value) -> anyhow::Re
     let need = |k: &str| arg(k).ok_or_else(|| anyhow::anyhow!("{k} is missing"));
     match name {
         "status" => r.overview(chat).await,
-        "switch_branch" => {
-            let create = args["create"] == true;
+        "open_branch" | "switch_branch" => {
+            let (branch, create) = (need("branch")?, args["create"] == true);
             anyhow::ensure!(create || arg("from").is_none(), "`from` needs `create`");
-            r.switch_branch(chat, &need("branch")?, create, arg("from"))
-                .await
+            match name {
+                "open_branch" => r.open_branch(chat, &branch, create, arg("from")).await,
+                _ => r.switch_branch(chat, &branch, create, arg("from")).await,
+            }
         }
+        "close_branch" => r.close_branch(chat, &need("branch")?).await,
+        "ask" => r.ask(chat, args).await,
         "move_to_node" => r.move_to_node(chat, need("node")?).await,
+        n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
     }
 }
@@ -224,8 +310,8 @@ mod tests {
             .await
             .unwrap();
         let id = BlockId::new();
-        let old = s.grant(id);
-        let new = s.grant(id);
+        let old = s.grant(id, false);
+        let new = s.grant(id, true);
         let http = reqwest::Client::new();
         let ask = |token: &str, method: &str| {
             http.post(&new.url)
@@ -256,7 +342,27 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 3);
+        let names: Vec<&str> = v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 8);
+        assert!(names.contains(&"ask"));
+        let other = s.grant(BlockId::new(), false);
+        let v: Value = ask(&other.token, "tools/list")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            v["result"]["tools"].as_array().unwrap().len(),
+            7,
+            "no ask for agents that ask themselves"
+        );
         // What clients try first these days; they go on with `initialize`.
         let v: Value = ask(&new.token, "server/discover")
             .send()

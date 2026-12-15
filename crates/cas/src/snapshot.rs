@@ -7,14 +7,13 @@
 //! * `env_files`: **gitignored** files matching `.turnout.toml` `include_ignored` (literal
 //!   paths or globs) or the built-in [`DEFAULT_ENV_PATTERNS`] (`.env`, `.env.*` at any depth).
 //!
-//! Limitations (manifest format has no mode bits): symlinks are snapshotted by content
-//! (dangling ones are skipped) and the executable bit is not recorded; hydration preserves
-//! the existing mode of files it overwrites.
+//! * `modes`: which of `files` are executable or symlinks.
+//! * `unfinished`: the merge, … Git is in the middle of ([`crate::unfinished`]).
 
-use crate::{BlobStore, Result, walker};
+use crate::{BlobStore, Result, unfinished, walker};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use turnout_protocol::cas::{BlobHash, CasManifest};
+use turnout_protocol::cas::{BlobHash, CasManifest, FileMode};
 use turnout_protocol::config::RepoConfig;
 
 /// Gitignored env files always carried in snapshots (in addition to `include_ignored`).
@@ -40,11 +39,32 @@ pub async fn snapshot_worktree(
     let dirty = walker::dirty_tree(worktree).await?;
 
     let mut files = BTreeMap::new();
+    let mut modes = BTreeMap::new();
     for rel in &dirty.changed {
-        if let Some(h) = put_if_file(store, &worktree.join(rel)).await? {
+        let path = worktree.join(rel);
+        let (blob, mode) = match tokio::fs::symlink_metadata(&path).await {
+            Ok(m) if m.file_type().is_symlink() => {
+                let Ok(target) = tokio::fs::read_link(&path).await else {
+                    continue;
+                };
+                let target = target.into_os_string().into_encoded_bytes();
+                (
+                    Some(store.put_bytes(&target).await?),
+                    Some(FileMode::Symlink),
+                )
+            }
+            Ok(m) => (
+                put_if_file(store, &path).await?,
+                executable(&m).then_some(FileMode::Executable),
+            ),
+            Err(_) => continue, // gone again
+        };
+        if let Some(h) = blob {
             files.insert(rel.clone(), h);
+            modes.extend(mode.map(|m| (rel.clone(), m)));
         }
     }
+    let unfinished = unfinished::keep(worktree, &dirty).await?;
 
     let mut env_files = BTreeMap::new();
     for rel in env_candidates(worktree, cfg).await? {
@@ -63,9 +83,21 @@ pub async fn snapshot_worktree(
         files,
         deleted: dirty.deleted,
         env_files,
+        modes,
+        unfinished,
     };
     let blobs = manifest.blob_hashes().into_iter().cloned().collect();
     Ok(Snapshot { manifest, blobs })
+}
+
+fn executable(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o100 != 0;
+    #[cfg(not(unix))]
+    return {
+        let _ = m;
+        false
+    };
 }
 
 /// Store `path` if it is (or links to) a regular file; `None` if it vanished / is not a file.
@@ -87,7 +119,7 @@ async fn put_if_file(store: &BlobStore, path: &Path) -> Result<Option<BlobHash>>
 }
 
 /// Ignored env/config files to include, sorted + deduplicated.
-async fn env_candidates(worktree: &Path, cfg: &RepoConfig) -> Result<BTreeSet<String>> {
+pub async fn env_candidates(worktree: &Path, cfg: &RepoConfig) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let mut globs: Vec<&str> = DEFAULT_ENV_PATTERNS.to_vec();
     for p in &cfg.include_ignored {

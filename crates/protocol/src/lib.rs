@@ -20,13 +20,18 @@
 
 pub mod agent_setup;
 pub mod api;
+pub mod artifacts;
 pub mod cas;
+pub mod collab;
+pub mod commit_message;
 pub mod config;
+pub mod credentials;
 pub mod events;
 pub mod framing;
 pub mod ids;
 pub mod model;
 pub mod ports;
+pub mod questions;
 pub mod rpc;
 
 /// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
@@ -50,20 +55,47 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::NodeId>()
         .register_mut::<ids::BlockId>()
         .register_mut::<ids::SessionEventId>()
-        .register_mut::<ids::HarnessProfileId>();
+        .register_mut::<ids::HarnessProfileId>()
+        .register_mut::<ids::CredentialId>()
+        .register_mut::<ids::GrantId>();
     // model
     t.register_mut::<model::Project>()
         .register_mut::<model::Node>()
         .register_mut::<model::NodeCapabilities>()
         .register_mut::<model::BranchLease>()
         .register_mut::<model::CasSnapshotMeta>()
+        .register_mut::<model::Work>()
         .register_mut::<model::Block>()
         .register_mut::<model::BlockDependency>()
         .register_mut::<model::SessionEvent>()
-        .register_mut::<model::GithubPr>()
+        .register_mut::<model::PullRequest>()
+        .register_mut::<model::ForgeKind>()
         .register_mut::<model::HarnessProfileMeta>()
         .register_mut::<model::Workspace>();
     // cas / config
+    t.register_mut::<artifacts::Artifact>()
+        .register_mut::<artifacts::ArtifactKind>()
+        .register_mut::<artifacts::ArtifactList>()
+        .register_mut::<artifacts::MoveArtifactRequest>()
+        .register_mut::<artifacts::ArtifactViewUrl>();
+
+    t.register_mut::<collab::BringIn>()
+        .register_mut::<collab::Incoming>()
+        .register_mut::<collab::Restack>()
+        .register_mut::<collab::RestackRequest>()
+        .register_mut::<collab::GraphTag>();
+
+    t.register_mut::<credentials::CredentialPreset>()
+        .register_mut::<credentials::Credential>()
+        .register_mut::<credentials::CredentialUse>()
+        .register_mut::<credentials::SaveCredentialRequest>()
+        .register_mut::<credentials::LoginPreview>()
+        .register_mut::<credentials::CheckCredentialRequest>()
+        .register_mut::<credentials::CredentialCheck>()
+        .register_mut::<credentials::AnswerCredentialRequest>()
+        .register_mut::<model::CredentialPolicy>()
+        .register_mut::<model::GrantState>();
+
     t.register_mut::<cas::CasManifest>()
         .register_mut::<config::RepoConfig>();
     // api
@@ -92,6 +124,9 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::UpsertHarnessProfileRequest>()
         .register_mut::<api::HubSettings>()
         .register_mut::<api::UpdateHubSettingsRequest>()
+        .register_mut::<api::GitHost>()
+        .register_mut::<api::UpsertGitHostRequest>()
+        .register_mut::<api::GitHostCheck>()
         .register_mut::<api::UpdateProjectRequest>()
         .register_mut::<api::BranchCompare>()
         .register_mut::<api::CreateBranchRequest>()
@@ -108,6 +143,20 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::CodeDiff>()
         .register_mut::<api::CommitInfo>()
         .register_mut::<api::RefreshCodeRequest>()
+        .register_mut::<api::RewindRequest>()
+        .register_mut::<api::OpenEditRequest>()
+        .register_mut::<api::EditSession>()
+        .register_mut::<api::FileEdit>()
+        .register_mut::<api::SaveFilesRequest>()
+        .register_mut::<api::SaveFilesResponse>()
+        .register_mut::<api::CommitRequest>()
+        .register_mut::<api::CommitOutcome>()
+        .register_mut::<api::PendingCommit>()
+        .register_mut::<api::SuggestCommitRequest>()
+        .register_mut::<api::CommitSuggestion>()
+        .register_mut::<api::BranchUsage>()
+        .register_mut::<api::DeleteBranchesRequest>()
+        .register_mut::<api::DeleteBranchesResponse>()
         .register_mut::<api::ProviderDiagnostic>()
         .register_mut::<api::AgentAccess>()
         .register_mut::<api::UpdateAgentAccessRequest>()

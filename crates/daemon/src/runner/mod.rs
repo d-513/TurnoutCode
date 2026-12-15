@@ -1,17 +1,29 @@
 //! `runner` role (blueprint §3–§8). OWNER: W4.
 //!
 //! [`Runner`] ties the subsystems together and implements the runner half of
-//! `HubRequest` handling (`StartBlock`, `Prompt`, `ResolvePermission`, `CancelBlock`,
-//! `SwitchHarness`, `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`,
+//! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
+//! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`,
 //! `PtyResize`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
+pub mod artifacts;
 pub mod cas_sync;
+pub mod check;
+mod cleanup;
+pub mod credentials;
+mod edit;
+mod follow;
 pub mod git;
 pub mod git_proxy;
+pub mod memory;
+mod oneshot;
+mod open;
 pub mod profile;
 pub mod pty;
 pub mod publish;
+pub mod questions;
+mod reconcile;
+mod rename;
 pub mod stream;
 mod switch;
 pub mod tools;
@@ -26,10 +38,11 @@ use crate::{
 use acp::{AcpManager, AcpStart, AgentConfig, SessionEmitter, TurnEnded};
 use cas_sync::{CasSync, LeaseRevoked};
 use git_proxy::GitProxy;
+use memory::{AgentMemory, Input};
 use profile::{MaterializedProfile, ProfileMode};
 use pty::PtyManager;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -57,30 +70,74 @@ pub struct BlockState {
 
 pub struct Runner {
     tier: IsolationTier,
-    profiles_dir: PathBuf,
+    /// Every chat's private folder ([`credentials`]).
+    credentials: credentials::Credentials,
     link: HubLink,
     cache: LocalCache,
     pub workspaces: WorkspaceManager,
     pub ptys: PtyManager,
     pub acp: Arc<AcpManager>,
     pub cas: Arc<CasSync>,
+    /// The projects' artifacts folders.
+    pub artifacts: Arc<artifacts::Artifacts>,
     pub git_proxy: GitProxy,
     blocks: Mutex<HashMap<BlockId, BlockState>>,
     /// Chats whose `setup_cmd` is running; their agent starts afterwards.
-    setups: Arc<Mutex<HashMap<BlockId, Setup>>>,
+    setups: Arc<Mutex<HashMap<BlockId, CancellationToken>>>,
+    /// Chats can share a folder. One at a time gets it ready, and one runs its `setup_cmd`.
+    preparing: OnePer<(ProjectId, String)>,
+    setting_up: OnePer<PathBuf>,
     /// Turnout's own tools, for the agents.
     tools: tools::ToolServer,
     /// One change of branch at a time ([`switch`]).
     switching: tokio::sync::Mutex<()>,
+    /// Folders of other branches that chats have open ([`open`]).
+    opened: Mutex<HashMap<BlockId, Vec<WorkspaceInfo>>>,
     /// Chats that ended a turn with their folder on another branch while others worked in it.
     strays: Mutex<HashSet<BlockId>>,
+    /// How big folders are ([`cleanup`]).
+    sizes: Arc<cleanup::Sizes>,
+    /// The repo's check, per branch ([`check`]).
+    checks: check::Checks,
 }
 
-#[derive(Default)]
-struct Setup {
-    cancel: CancellationToken,
-    /// Prompts that arrived meanwhile.
-    prompts: Vec<String>,
+/// A lock for each key.
+#[derive(Clone)]
+struct OnePer<K>(Arc<Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>>);
+
+impl<K> Default for OnePer<K> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<K: Eq + std::hash::Hash> OnePer<K> {
+    async fn lock(&self, key: K) -> tokio::sync::OwnedMutexGuard<()> {
+        let one = self.0.lock().unwrap().entry(key).or_default().clone();
+        one.lock_owned().await
+    }
+}
+
+/// Run a `setup_cmd`, unless another chat was faster. `None`: there was nothing left to do.
+async fn run_setup_once(
+    folders: &OnePer<PathBuf>,
+    cache: &LocalCache,
+    (cmd, key): (&str, &str),
+    (cwd, env): (&std::path::Path, &[(String, String)]),
+    begin: impl AsyncFnOnce(),
+) -> Option<Result<String, String>> {
+    let _one = folders.lock(cwd.to_owned()).await;
+    if cache.meta_get(key).await.ok().flatten().as_deref() == Some(cmd) {
+        return None;
+    }
+    begin().await;
+    let result = workspace::run_setup_cmd(cwd, cmd, env).await;
+    if result.is_ok()
+        && let Err(e) = cache.meta_set(key, cmd).await
+    {
+        tracing::warn!(error = %e, "remembering setup failed");
+    }
+    Some(result)
 }
 
 impl Runner {
@@ -96,9 +153,21 @@ impl Runner {
         // It has to exist for the tools to call it, and they to be one of its fields.
         let (handle, weak) = tokio::sync::oneshot::channel();
         let tools = tools::ToolServer::start(weak, shutdown.clone()).await?;
+        let debounce = Duration::from_millis(cfg.cas_debounce_ms);
+        let artifacts = artifacts::Artifacts::new(
+            store.clone(),
+            link.clone(),
+            cache.clone(),
+            debounce,
+            shutdown.clone(),
+        );
         let runner = Arc::new(Self {
             tier: cfg.isolation_tier,
-            profiles_dir: cfg.profiles_dir(),
+            credentials: credentials::Credentials::new(
+                profile::tmpfs_base().unwrap_or_else(|| cfg.profiles_dir()),
+                cfg.isolation_tier == IsolationTier::Sandboxed,
+                link.masker().clone(),
+            ),
             link: link.clone(),
             cache: cache.clone(),
             workspaces: WorkspaceManager::new(
@@ -108,20 +177,36 @@ impl Runner {
             ),
             ptys: PtyManager::new(cfg.pty_ring_bytes),
             acp: Arc::new(AcpManager::new(link.clone(), cache.clone(), turn_tx)),
-            cas: Arc::new(CasSync::new(
-                store,
-                link,
-                cache,
-                Duration::from_millis(cfg.cas_debounce_ms),
-            )),
+            cas: Arc::new(CasSync::new(store, link, cache, debounce)),
+            artifacts,
             git_proxy,
             blocks: Default::default(),
             setups: Default::default(),
+            preparing: Default::default(),
+            setting_up: Default::default(),
             tools,
             switching: Default::default(),
+            opened: Default::default(),
             strays: Default::default(),
+            sizes: Default::default(),
+            checks: Default::default(),
         });
         let _ = handle.send(Arc::downgrade(&runner));
+        let weak = Arc::downgrade(&runner);
+        runner.artifacts.set_working(move |p| {
+            let Some(r) = weak.upgrade() else {
+                return vec![];
+            };
+            let ids: Vec<BlockId> = r
+                .blocks
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, b)| b.project.id == p)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter().filter(|b| r.acp.is_busy(*b)).collect()
+        });
         // Agents die with the daemon. Without this their chats would say "running" forever,
         // and keep their branches from being merged.
         for id in runner.cache.take_interrupted().await? {
@@ -133,7 +218,12 @@ impl Runner {
                 )
                 .await;
         }
+        if let Err(e) = runner.report_interrupted_checks().await {
+            tracing::warn!(error = %e, "reporting interrupted checks failed");
+        }
         tokio::spawn(Self::turn_loop(Arc::downgrade(&runner), turn_rx));
+        tokio::spawn(runner.cas.clone().unwatch_on(shutdown.clone()));
+        tokio::spawn(runner.cas.clone().keep_tidy(shutdown));
         Ok(runner)
     }
 
@@ -159,6 +249,7 @@ impl Runner {
         self.blocks_on(project_id, branch)
             .iter()
             .any(|b| self.acp.is_busy(*b) || self.setups.lock().unwrap().contains_key(b))
+            || self.is_open(project_id, branch)
     }
 
     fn worktree_of(&self, project_id: ProjectId, branch: &str) -> Option<PathBuf> {
@@ -188,8 +279,15 @@ impl Runner {
         tokio::spawn(Self::after_turn_loop(this.clone(), after));
         while let Some(t) = rx.recv().await {
             let Some(this) = this.upgrade() else { break };
+            if let Err(e) = this.close_all(t.block_id).await {
+                tracing::warn!(block = %t.block_id, error = %e, "closing branches failed");
+            }
             if let Err(e) = this.settle(t.block_id).await {
                 tracing::warn!(block = %t.block_id, error = %e, "settling the folder failed");
+            }
+            // While the chat still counts as working: what it wrote is its own.
+            if let Some(b) = this.block(t.block_id) {
+                this.artifacts.flush(b.project.id).await;
             }
             drop(t.settled.lock().unwrap().take());
             let _ = tx.send(t);
@@ -245,37 +343,100 @@ impl Runner {
             {
                 tracing::warn!(block = %t.block_id, error = %e, "publishing branches failed");
             }
+            // Not after the user stopped it: that work is unfinished.
+            if t.stop_reason != "cancelled" {
+                this.want_check(t.block_id);
+            }
+            this.start_checks((!t.more).then_some(t.block_id));
         }
     }
 
-    async fn fetch_profile(
+    pub fn sandboxed(&self) -> bool {
+        self.tier == IsolationTier::Sandboxed
+    }
+
+    /// The chat's folder, its credentials, and the agent's setup with its login.
+    async fn chat_setup(
         &self,
+        block_id: BlockId,
         harness: HarnessKind,
-        req: DaemonRequest,
-    ) -> anyhow::Result<Arc<MaterializedProfile>> {
-        let secret = match self.link.request(req).await? {
-            HubResponse::HarnessProfile(s) => s.0,
-            _ => anyhow::bail!("unexpected answer to FetchHarnessProfile"),
+        artifacts: &Path,
+    ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
+        let req = DaemonRequest::ChatSetup { block_id, harness };
+        let setup = match self.link.request(req).await? {
+            HubResponse::ChatSetup(s) => s.0,
+            _ => anyhow::bail!("unexpected answer to ChatSetup"),
         };
-        let base = self.profiles_dir.clone();
+        let (home, _) = self.credentials.open(block_id)?;
+        self.credentials.give(block_id, setup.credentials.clone())?;
+        self.agent_profile(setup, harness, home, artifacts).await
+    }
+
+    /// The agent's setup with its login, for a session: in sandboxes written into `home`.
+    async fn agent_profile(
+        &self,
+        setup: turnout_protocol::credentials::ChatSetup,
+        harness: HarnessKind,
+        home: PathBuf,
+        artifacts: &Path,
+    ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
+        if setup.profile.is_none() && setup.logins.is_empty() {
+            return Ok(None);
+        }
+        let mut secret = setup.profile.unwrap_or_default();
+        for l in setup.logins {
+            self.credentials.masker.add(l.secrets());
+            secret.env.extend(l.env);
+            secret.files.extend(l.files);
+        }
         let mode = ProfileMode::for_tier(self.tier);
+        let note = artifacts::note(artifacts);
         let p = tokio::task::spawn_blocking(move || {
-            profile::materialize(&secret, harness, mode, &base, false)
+            profile::materialize(&secret, harness, mode, &home, &note)
         })
         .await??;
-        Ok(Arc::new(p))
+        Ok(Some(Arc::new(p)))
+    }
+
+    /// Variables of a chat's processes: ports, and its credentials.
+    fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
+        let mut env = ws.env();
+        env.extend(self.credentials.env(id));
+        env
+    }
+
+    /// New variables reach a live agent through a new process that resumes its session: after
+    /// this turn, or now if it is idle.
+    fn refresh_agent_env(&self, id: BlockId) {
+        let Some(b) = self.block(id) else { return };
+        if !self.acp.can_move(id) {
+            return;
+        }
+        if self.acp.is_busy(id) {
+            let env = self.chat_env(id, &b.workspace);
+            self.acp.relocate(
+                id,
+                acp::Place {
+                    cwd: b.workspace.path.clone(),
+                    env,
+                },
+            );
+        } else {
+            self.acp.stop(id);
+        }
     }
 
     /// `HubRequest::StartBlock`: workspace, lease, hydrate, profile, watcher, ACP.
     pub async fn start_block(&self, spec: StartBlockSpec) -> anyhow::Result<()> {
         let block = &spec.block;
-        let emitter = SessionEmitter::new(block.id, self.link.clone(), self.cache.clone()).await?;
         if let Err(e) = self.cache.cache_block(block).await {
             tracing::warn!(error = %e, "caching block failed");
         }
         if let Err(e) = self.cache.set_block_active(block.id, true).await {
             tracing::warn!(error = %e, "caching block status failed");
         }
+        self.cache.set_turn(block.id, spec.turn).await?;
+        let emitter = SessionEmitter::new(block.id, self.link.clone(), self.cache.clone()).await?;
         if let Err(e) = self.free_branch(spec.project.id, &block.branch).await {
             emitter
                 .status(
@@ -286,6 +447,38 @@ impl Runner {
             return Err(e);
         }
         let ws = self.prepare(&spec).await?;
+        self.restore_open(&spec).await?;
+        let attached: Vec<String> = spec
+            .prompts
+            .iter()
+            .flat_map(|m| m.attachments.iter().cloned())
+            .collect();
+        if attached.is_empty() {
+            let (artifacts, p, dir) = (
+                self.artifacts.clone(),
+                spec.project.id,
+                ws.artifacts.clone(),
+            );
+            tokio::spawn(async move {
+                if let Err(e) = artifacts.follow(p, &dir, false).await {
+                    tracing::warn!(project = %p, error = %e, "following the artifacts failed");
+                }
+            });
+        } else if let Err(e) = self
+            .artifacts
+            .ready(spec.project.id, &ws.artifacts, &attached)
+            .await
+        {
+            let why = format!("{e:#}");
+            emitter
+                .note(
+                    "artifacts",
+                    "The attached files could not be fetched",
+                    false,
+                    why,
+                )
+                .await;
+        }
         // An agent may have left the worktree on another branch. Not while it still has its
         // session: then that is where it is working.
         if !self
@@ -305,13 +498,9 @@ impl Runner {
                 emitter.note("branch", &what, false, why.into()).await;
             }
         }
-        let profile = match spec.harness_profile_id {
-            Some(profile_id) => {
-                let req = DaemonRequest::FetchHarnessProfile { profile_id };
-                Some(self.fetch_profile(block.harness, req).await?)
-            }
-            None => None,
-        };
+        let profile = self
+            .chat_setup(block.id, block.harness, &ws.artifacts)
+            .await?;
         if let Err(e) = self.cas.watch(spec.project.id, &block.branch, &ws.path) {
             tracing::warn!(error = %e, "cas watcher failed to start");
         }
@@ -323,36 +512,86 @@ impl Runner {
             effort: block.effort,
         };
         self.configure(block.id, config);
-        // Follow-up on a block whose agent is still alive (idle after its last turn):
-        // reuse the session so the conversation context is kept.
-        if self.acp.is_running(block.id) && spec.handoff_context.is_none() {
-            if let Some(b) = self.blocks.lock().unwrap().get_mut(&block.id) {
-                b.lease_epoch = spec.lease_epoch;
-                b.workspace = ws.clone();
-            }
-            match spec.prompt.clone() {
-                Some(p) => self.acp.prompt(block.id, p)?,
-                // Nothing to do: hand the block straight back as completed.
-                None => {
-                    emitter
-                        .status(turnout_protocol::model::BlockStatus::Completed, None)
-                        .await
+        let mut input = Input {
+            messages: spec.prompts.clone(),
+            again: spec.again,
+            turn: spec.turn,
+            missed: None,
+        };
+        let news = self.credentials.take_news(block.id);
+        if let Some(last) = input.messages.last_mut().filter(|_| !news.is_empty()) {
+            last.text += &format!(
+                "\n\n---\nFrom Turnout, not from the user: {}",
+                news.join(" ")
+            );
+        }
+        if let Some(m) = &spec.merge {
+            let started = if self.is_branch_busy(spec.project.id, &block.branch) {
+                Err(anyhow::anyhow!("another chat is working in this folder"))
+            } else {
+                let _one = self.switching.lock().await;
+                reconcile::start_merge(&ws.path, &block.branch, m).await
+            };
+            if let Err(e) = started {
+                tracing::warn!(block = %block.id, error = %e, "starting the merge failed");
+                let todo = format!(
+                    "\n\n---\nFrom Turnout, not from the user: the merge could not be started for \
+                     you ({e:#}). See to that, then run `git fetch turnout {}` and `git merge {}`.",
+                    m.git_ref, m.commit
+                );
+                if let Some(last) = input.messages.last_mut() {
+                    last.text += &todo;
                 }
             }
+        }
+        if spec.turn.is_some() {
+            // What it would check is about to change.
+            self.stop_check(spec.project.id, &block.branch, true);
+        }
+        if spec.turn.is_none() {
+            // Nobody has said anything yet.
+            emitter
+                .status(turnout_protocol::model::BlockStatus::Completed, None)
+                .await;
             return Ok(());
         }
+        // Follow-up on a chat whose agent is still alive (idle after its last turn).
+        if self.acp.harness(block.id) == Some(block.harness) {
+            let memory = AgentMemory::new(
+                block.id,
+                block.harness,
+                self.link.clone(),
+                self.cache.clone(),
+            );
+            if memory.catch_up_live(&mut input).await? {
+                if let Some(b) = self.blocks.lock().unwrap().get_mut(&block.id) {
+                    b.lease_epoch = spec.lease_epoch;
+                    b.workspace = ws.clone();
+                }
+                if !input.messages.is_empty() || !self.acp.is_busy(block.id) {
+                    self.acp.prompt(block.id, input)?;
+                }
+                return Ok(());
+            }
+            input.missed = None;
+        }
+        // Another agent, or one that has to forget what the user has taken back.
+        self.acp.stop_and_wait(block.id).await;
         let acp_start = AcpStart {
             block_id: block.id,
             block_kind: block.kind,
             harness: block.harness,
             config,
             cwd: ws.path.clone(),
-            env: ws.env(),
+            env: self.chat_env(block.id, &ws),
             profile,
-            initial_prompt: spec.prompt.clone(),
-            handoff_context: spec.handoff_context.clone(),
+            input,
             command: None,
-            tools: Some(self.tools.grant(block.id)),
+            tools: Some(
+                self.tools
+                    .grant(block.id, !questions::asks_by_itself(block.harness)),
+            ),
+            artifacts: Some(ws.artifacts.clone()),
         };
         self.blocks.lock().unwrap().insert(
             block.id,
@@ -384,6 +623,7 @@ impl Runner {
     /// The folder of the branch in `spec`, created or brought up to date.
     async fn prepare(&self, spec: &StartBlockSpec) -> anyhow::Result<WorkspaceInfo> {
         let (project, branch) = (&spec.project, spec.block.branch.as_str());
+        let _one = self.preparing.lock((project.id, branch.to_owned())).await;
         let remote = self.git_proxy.url(project.id);
         let ws = self
             .workspaces
@@ -395,16 +635,19 @@ impl Runner {
                 Some(&remote),
             )
             .await?;
+        if let Some(m) = &spec.restore_snapshot {
+            self.cas
+                .restore(project.id, spec.lease_epoch, &ws.path, m, ws.created)
+                .await?;
+        }
         let latest = spec.restore_snapshot.as_ref().map(|m| m.seq).unwrap_or(0);
         self.cas
             .hold_lease(project.id, branch, spec.lease_epoch, latest)
             .await?;
-        if let Some(m) = &spec.restore_snapshot {
-            self.cas.hydrate(&ws.path, m).await?;
-        }
         // The branch may have moved on the Hub (merged into) while this worktree was idle.
-        if !ws.created && !self.is_branch_busy(project.id, branch) {
-            workspace::catch_up(&ws.path, branch).await;
+        let may_be_behind = !ws.created || spec.restore_snapshot.is_some();
+        if may_be_behind && !self.is_branch_busy(project.id, branch) {
+            self.cas.catch_up(project.id, &ws.path, branch).await;
         }
         if let Some(node_id) = self.cache.node_id().await? {
             self.link
@@ -490,69 +733,71 @@ impl Runner {
     /// often fix that; the chat shows what happened and the next one tries again.
     fn run_setup(&self, cmd: String, key: String, start: AcpStart, emitter: SessionEmitter) {
         let id = start.block_id;
-        let setup = Setup::default();
-        let cancel = setup.cancel.clone();
-        self.setups.lock().unwrap().insert(id, setup);
+        let cancel = CancellationToken::new();
+        self.setups.lock().unwrap().insert(id, cancel.clone());
         let (setups, acp, cache) = (self.setups.clone(), self.acp.clone(), self.cache.clone());
+        let folders = self.setting_up.clone();
         tokio::spawn(async move {
             use turnout_protocol::model::BlockStatus;
             let title = format!("Setup: {cmd}");
             emitter.status(BlockStatus::Running, None).await;
-            emitter
-                .note_status("setup", &title, "in_progress", String::new())
-                .await;
+            let begin = async || {
+                let out = String::new();
+                emitter
+                    .note_status("setup", &title, "in_progress", out)
+                    .await
+            };
+            let folder = (start.cwd.as_path(), start.env.as_slice());
             let result = tokio::select! {
-                r = workspace::run_setup_cmd(&start.cwd, &cmd, &start.env) => r,
+                r = run_setup_once(&folders, &cache, (&cmd, &key), folder, begin) => r,
                 () = cancel.cancelled() => return,
             };
             match result {
-                Ok(out) => {
-                    emitter.note("setup", &title, true, out).await;
-                    if let Err(e) = cache.meta_set(&key, &cmd).await {
-                        tracing::warn!(error = %e, "remembering setup failed");
-                    }
-                }
-                Err(out) => emitter.note("setup", &title, false, out).await,
+                Some(Ok(out)) => emitter.note("setup", &title, true, out).await,
+                Some(Err(out)) => emitter.note("setup", &title, false, out).await,
+                None => {}
             }
-            if setups.lock().unwrap().get(&id).is_none() {
-                return; // stopped in the meantime
+            if cancel.is_cancelled() {
+                return;
             }
             let started = acp.start(start).await;
-            let Some(queued) = setups.lock().unwrap().remove(&id) else {
+            if cancel.is_cancelled() {
                 acp.stop(id);
                 return;
-            };
+            }
+            setups.lock().unwrap().remove(&id);
             if let Err(e) = started {
                 emitter
                     .status(BlockStatus::Failed, Some(format!("{e:#}")))
                     .await;
-                return;
-            }
-            for p in queued.prompts {
-                if let Err(e) = acp.prompt(id, p) {
-                    tracing::warn!(error = %e, "queued prompt lost");
-                }
             }
         });
     }
 
     fn stop_block(&self, block_id: BlockId) {
         if let Some(s) = self.setups.lock().unwrap().remove(&block_id) {
-            s.cancel.cancel();
+            s.cancel();
         }
         self.acp.stop(block_id);
         self.ptys.close_block(block_id);
         self.blocks.lock().unwrap().remove(&block_id);
+        self.opened.lock().unwrap().remove(&block_id);
+        self.credentials.close(block_id);
     }
 
     /// Have the block's live session, if it has one, work like this from its next turn on.
     fn configure(&self, id: BlockId, config: AgentConfig) {
         if let Some(b) = self.blocks.lock().unwrap().get_mut(&id) {
-            let before = std::mem::replace(&mut b.acp.config, config);
             // `agy` is told on its command line never to ask, so only a new process asks again.
             let unguarded =
                 |c: AgentConfig| c.permission_mode == PermissionMode::Bypass && !c.plan_mode;
-            if b.acp.harness == HarnessKind::Antigravity && unguarded(before) != unguarded(config) {
+            let outdated = b.acp.harness == HarnessKind::Antigravity
+                && unguarded(b.acp.config) != unguarded(config);
+            if outdated && self.acp.is_busy(id) {
+                return; // comes again with the next message
+            }
+            b.acp.config = config;
+            if outdated {
                 self.acp.stop(id);
             }
         }
@@ -562,9 +807,10 @@ impl Runner {
     /// The chat goes on elsewhere: end its agent quietly, then sync the branch.
     async fn leave(&self, id: BlockId, project_id: ProjectId, branch: &str) -> RpcResult<()> {
         if let Some(s) = self.setups.lock().unwrap().remove(&id) {
-            s.cancel.cancel();
+            s.cancel();
         }
         self.acp.stop_and_wait(id).await;
+        self.sync_open(id).await;
         self.stop_block(id);
         if let Err(e) = self.cache.set_block_active(id, false).await {
             tracing::warn!(error = %e, "caching block status failed");
@@ -584,6 +830,7 @@ impl Runner {
     }
 
     fn stop_branch(&self, project_id: ProjectId, branch: &str) {
+        self.stop_check(project_id, branch, false);
         for b in self.blocks_on(project_id, branch) {
             self.stop_block(b);
         }
@@ -597,25 +844,6 @@ impl Runner {
                 self.start_block(spec).await.map_err(internal)?;
                 Ok(DaemonResponse::Ack)
             }
-            HubRequest::Prompt { block_id, text } => {
-                if let Some(s) = self.setups.lock().unwrap().get_mut(&block_id) {
-                    s.prompts.push(text);
-                    return Ok(DaemonResponse::Ack);
-                }
-                if !self.acp.is_running(block_id) {
-                    // Session ended (e.g. task finished): restart with this prompt.
-                    let b = self.block(block_id).ok_or_else(|| {
-                        rpc_err(codes::NOT_FOUND, format!("unknown block {block_id}"))
-                    })?;
-                    let mut start = b.acp.clone();
-                    start.initial_prompt = Some(text);
-                    start.handoff_context = None;
-                    self.acp.start(start).await.map_err(internal)?;
-                } else {
-                    self.acp.prompt(block_id, text).map_err(not_found)?;
-                }
-                Ok(DaemonResponse::Ack)
-            }
             HubRequest::ResolvePermission {
                 block_id,
                 request_id,
@@ -623,6 +851,16 @@ impl Runner {
             } => {
                 self.acp
                     .resolve_permission(block_id, &request_id, choice)
+                    .map_err(not_found)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::AnswerQuestion {
+                block_id,
+                request_id,
+                answer,
+            } => {
+                self.acp
+                    .answer_question(block_id, &request_id, answer.0)
                     .map_err(not_found)?;
                 Ok(DaemonResponse::Ack)
             }
@@ -634,32 +872,8 @@ impl Runner {
                         .sync_now(b.project.id, &b.branch, &b.workspace.path)
                         .await;
                 }
+                self.sync_open(block_id).await;
                 self.stop_block(block_id);
-                Ok(DaemonResponse::Ack)
-            }
-            HubRequest::SwitchHarness {
-                block_id,
-                to,
-                context,
-            } => {
-                let fallback = self.block(block_id).map(|b| b.acp);
-                // The other agent has its own keys, files and MCP servers.
-                let req = DaemonRequest::FetchHarnessProfileOf { harness: to };
-                let profile = match self.fetch_profile(to, req).await {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        tracing::info!(agent = %to, error = %e, "handoff without a profile");
-                        None
-                    }
-                };
-                self.acp
-                    .switch_harness(block_id, to, profile.clone(), context, fallback)
-                    .await
-                    .map_err(internal)?;
-                if let Some(b) = self.blocks.lock().unwrap().get_mut(&block_id) {
-                    b.acp.harness = to;
-                    b.acp.profile = profile;
-                }
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::Snapshot { project_id, branch } => {
@@ -702,6 +916,9 @@ impl Runner {
                     .worktree_path(project_id, &branch)
                     .await
                     .map_err(not_found)?;
+                if let Some(why) = switch::cant_leave(&wt, &branch).await {
+                    return Err(rpc_err(codes::UNFINISHED, why));
+                }
                 self.stop_branch(project_id, &branch);
                 workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
                     .await
@@ -732,6 +949,7 @@ impl Runner {
                 new_epoch,
             } => {
                 tracing::warn!(%branch, new_epoch, "lease revoked by hub (force unlock)");
+                self.forget_open(project_id, &branch);
                 self.stop_branch(project_id, &branch);
                 self.cas
                     .revoke(project_id, &branch)
@@ -765,7 +983,9 @@ impl Runner {
                     .await
                     .map_err(internal)?;
                 let _ = git::git(&wt, &["fetch", "--quiet", workspace::TURNOUT_REMOTE]).await;
-                workspace::fast_forward(&wt, &branch, &commit)
+                self.stop_check(project_id, &branch, true);
+                self.cas
+                    .follow(project_id, &wt, &branch, &commit)
                     .await
                     .map_err(internal)?;
                 // Re-base the snapshot on the new commit, else moving this branch to another
@@ -791,9 +1011,13 @@ impl Runner {
                 workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
                     .await
                     .map_err(internal)?;
-                let commit = git::commit_all(&wt, &branch, &message)
-                    .await
-                    .map_err(internal)?;
+                let commit = git::commit_all(&wt, &branch, &message).await.map_err(|e| {
+                    let code = match e.is::<git::Unfinished>() {
+                        true => codes::UNFINISHED,
+                        false => codes::INTERNAL,
+                    };
+                    rpc_err(code, format!("{e:#}"))
+                })?;
                 self.cas
                     .push_branch(project_id, &branch, &wt)
                     .await
@@ -803,10 +1027,81 @@ impl Runner {
                 }
                 Ok(DaemonResponse::Committed { commit })
             }
-            HubRequest::ConfigureBlock { block_id, effort } => {
+            HubRequest::SuggestCommitMessage {
+                project_id,
+                branch,
+                harness,
+                setup,
+            } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                let mut asked = None;
+                // Lives until the session is over.
+                let mut login_folder = None;
+                if let Some(harness) = harness {
+                    let profile = match setup {
+                        Some(setup) => {
+                            let artifacts = self
+                                .workspaces
+                                .artifacts_dir(project_id, &wt)
+                                .await
+                                .map_err(map_sync_err)?;
+                            // A folder of its own for the files of the login, gone afterwards.
+                            let folder = credentials::ChatFolder::create(
+                                &self.credentials.base(),
+                                &format!("commit-{}", uuid::Uuid::now_v7()),
+                                self.sandboxed(),
+                            )
+                            .map_err(|e| internal(e.into()))?;
+                            let p = self
+                                .agent_profile(setup.0, harness, folder.home(), &artifacts)
+                                .await
+                                .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "no login for a commit message"))
+                                .ok()
+                                .flatten();
+                            p.map(|p| (p, folder))
+                        }
+                        None => None,
+                    };
+                    let profile = profile.map(|(p, f)| {
+                        login_folder = Some(f);
+                        p
+                    });
+                    asked = Some(oneshot::Asked {
+                        harness,
+                        profile,
+                        command: None,
+                    });
+                }
+                let (message, agent) = oneshot::suggest_commit(&wt, asked)
+                    .await
+                    .map_err(internal)?;
+                drop(login_folder);
+                Ok(DaemonResponse::CommitMessage { message, agent })
+            }
+            HubRequest::EditBranch {
+                project_id,
+                branch,
+                lease_epoch,
+                edits,
+            } => {
+                let stale = self
+                    .edit_branch(project_id, &branch, lease_epoch, edits.0)
+                    .await?;
+                Ok(DaemonResponse::Edited { stale })
+            }
+            HubRequest::ConfigureBlock {
+                block_id,
+                harness,
+                permission_mode,
+                effort,
+            } => {
                 // Without one, the next `StartBlock` brings it.
-                if let Some(b) = self.block(block_id) {
+                if let Some(b) = self.block(block_id).filter(|b| b.acp.harness == harness) {
                     let config = AgentConfig {
+                        permission_mode,
                         effort,
                         ..b.acp.config
                     };
@@ -820,6 +1115,34 @@ impl Runner {
                 branch,
             } => {
                 self.leave(block_id, project_id, &branch).await?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::MeasureFolders {
+                project_id,
+                branches,
+                within_ms,
+            } => {
+                let within = Duration::from_millis(within_ms);
+                let found = self.folders(project_id, &branches, within).await;
+                Ok(DaemonResponse::Folders(found.map_err(internal)?))
+            }
+            HubRequest::DeleteFolder(r) => self.delete_folder(r).await,
+            HubRequest::Credentials {
+                block_id,
+                give,
+                take,
+                answered,
+            } => {
+                self.credentials_update(block_id, give, take, answered)
+                    .map_err(internal)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::ArtifactsUpdated {
+                project_id,
+                version,
+                files,
+            } => {
+                self.artifacts.updated(project_id, version, files);
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::PtyResize {
@@ -839,7 +1162,9 @@ impl Runner {
             | HubRequest::ScanAgentConfig
             | HubRequest::ReadAgentConfig { .. }
             | HubRequest::InspectAgentSetup { .. }
-            | HubRequest::ReadAgentEntry { .. } => Err(rpc_err(
+            | HubRequest::ReadAgentEntry { .. }
+            | HubRequest::ReadLogin { .. }
+            | HubRequest::CheckCredential { .. } => Err(rpc_err(
                 codes::UNSUPPORTED,
                 "provider request routed to runner",
             )),
@@ -863,7 +1188,7 @@ impl Runner {
                 } => {
                     let (path, env) = match self.block(block_id) {
                         Some(b) => {
-                            let mut env = b.workspace.env();
+                            let mut env = self.chat_env(block_id, &b.workspace);
                             if let Some(p) = &b.acp.profile {
                                 env.extend(p.env.iter().cloned());
                             }
@@ -918,6 +1243,22 @@ impl Runner {
         }
     }
 
+    /// After a restart: the branches still here are edited by others too (IDE, terminal), not only
+    /// by chats, so catch up and watch again.
+    async fn follow_files(&self, p: ProjectId, branch: &str, path: &Path) {
+        if self.cas.is_watching(p, branch)
+            || !matches!(self.cache.lease(p, branch).await, Ok(Some(l)) if !l.offline)
+        {
+            return;
+        }
+        if let Err(e) = self.cas.watch(p, branch, path) {
+            tracing::warn!(%branch, error = %e, "cas watcher failed to start");
+        }
+        if let Err(e) = self.cas.sync_now(p, branch, path).await {
+            tracing::warn!(%branch, error = %e, "cas sync failed");
+        }
+    }
+
     /// After (re)connecting: reconcile offline work.
     pub async fn on_connected(&self) {
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
@@ -927,18 +1268,67 @@ impl Runner {
                 .collect(),
             Err(_) => HashMap::new(),
         };
+        // The proxy's port changes on every daemon start.
+        for ((project_id, _), path) in &map {
+            if path.join(".git").exists()
+                && let Err(e) =
+                    workspace::ensure_remote(path, &self.git_proxy.url(*project_id)).await
+            {
+                tracing::warn!(error = %e, "updating the git remote failed");
+            }
+        }
         self.cas
             .reconcile_offline(|p, b| map.get(&(p, b.to_owned())).cloned())
             .await;
-        for ((project_id, _), path) in map {
+        for ((project_id, branch), path) in map {
             if !path.join(".git").exists() {
                 continue;
             }
-            // The proxy's port changes on every daemon start.
-            match workspace::ensure_remote(&path, &self.git_proxy.url(project_id)).await {
-                Ok(()) => self.follow_branches(project_id, &path).await,
-                Err(e) => tracing::warn!(error = %e, "updating the git remote failed"),
+            self.follow_branches(project_id, &path).await;
+            self.follow_files(project_id, &branch, &path).await;
+        }
+        // The Hub has forgotten what this node followed.
+        match self.workspaces.artifacts_dirs().await {
+            Ok(dirs) => {
+                for (p, dir) in dirs {
+                    if let Err(e) = self.artifacts.follow(p, &dir, true).await {
+                        tracing::warn!(project = %p, error = %e, "following the artifacts failed");
+                    }
+                }
             }
+            Err(e) => tracing::warn!(error = %e, "listing artifacts folders failed"),
+        }
+        self.collect_answers().await;
+    }
+
+    /// What the user answered while the Hub couldn't reach this node.
+    async fn collect_answers(&self) {
+        for (block_id, request_ids) in self.acp.waiting_questions() {
+            let req = DaemonRequest::Answers {
+                block_id,
+                request_ids,
+            };
+            match self.link.request(req).await {
+                Ok(HubResponse::Answers(all)) => {
+                    for (id, answer) in all.0 {
+                        let _ = self.acp.answer_question(block_id, &id, answer);
+                    }
+                }
+                Ok(_) => tracing::warn!("unexpected answer from the Hub"),
+                Err(e) => tracing::warn!(%block_id, error = %e, "asking for answers failed"),
+            }
+        }
+    }
+
+    /// Turnout's `ask` tool: the answer, or after [`questions::ASK_WAIT`] the request to end the
+    /// turn (the answer then comes as the next message).
+    pub async fn ask(&self, id: BlockId, args: &serde_json::Value) -> anyhow::Result<String> {
+        let asked = questions::from_ask(args).map_err(|e| anyhow::anyhow!(e))?;
+        let mut asking = self.acp.ask(id, &asked).await?;
+        match tokio::time::timeout(questions::ASK_WAIT, &mut asking.rx).await {
+            Ok(Ok(answer)) => Ok(questions::ask_result(&asked, &answer)),
+            Ok(Err(_)) => anyhow::bail!("the chat was stopped"),
+            Err(_) => Ok(questions::ASK_GAVE_UP.into()),
         }
     }
 
@@ -956,5 +1346,30 @@ fn map_sync_err(e: anyhow::Error) -> turnout_protocol::rpc::RpcError {
         rpc_err(codes::STALE_EPOCH, e)
     } else {
         rpc_err(codes::INTERNAL, e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn chats_in_one_folder_set_it_up_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = LocalCache::in_memory().await.unwrap();
+        let folders = OnePer::default();
+        let setup = |cmd: &'static str| {
+            let (folders, cache) = (&folders, &cache);
+            let folder = (dir.path(), &[][..]);
+            async move { run_setup_once(folders, cache, (cmd, "k"), folder, async || {}).await }
+        };
+        let ok = "echo x >> ran; sleep 0.2";
+        let (a, b) = tokio::join!(setup(ok), setup(ok));
+        assert!(matches!((&a, &b), (Some(Ok(_)), None)), "{a:?} {b:?}");
+        let ran = std::fs::read_to_string(dir.path().join("ran")).unwrap();
+        assert_eq!(ran, "x\n");
+        // The next one tries again if it didn't work.
+        assert!(matches!(setup("exit 1").await, Some(Err(_))));
+        assert!(matches!(setup("exit 1").await, Some(Err(_))));
     }
 }

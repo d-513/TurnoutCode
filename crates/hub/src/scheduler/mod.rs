@@ -17,18 +17,31 @@
 //!   `Merged`; same epoch & seq -> `FastForwarded`; otherwise quarantine into
 //!   `<branch>-offline-<node>` plus a `planned` Agent-Managed Merge block.
 //!
+//! * Deleting branches and folders ([`cleanup`]).
+//!
 //! Concurrency: one async mutex (`Scheduler::lock`) serializes every lease/state transition.
 //! RPCs to daemons are never awaited while holding it (a `FlushAndRelease` makes the daemon
 //! call back into `CommitCasSnapshot`). Daemon RPCs go through the [`Dispatch`] trait so
 //! tests can inject a recorder instead of the iroh `NodeRegistry`.
 
+mod cleanup;
+mod collab;
+mod commit;
+mod conversation;
+mod credentials;
 mod daemon;
+mod edit;
 pub mod engine;
 mod merge;
 mod moves;
 pub mod ops;
+mod questions;
+mod transcript;
+
+pub(crate) use merge::refusal;
 
 use crate::{
+    branches,
     error::ApiErr,
     state::{AppState, DaemonHandler},
     transport::NodeRegistry,
@@ -69,6 +82,11 @@ impl Dispatch for RegistryDispatch {
                     .request_with_timeout(node_id, req, PROVISION_TIMEOUT)
                     .await
             }
+            HubRequest::DeleteFolder(_) => {
+                self.0
+                    .request_with_timeout(node_id, req, DELETE_TIMEOUT)
+                    .await
+            }
             req => self.0.request(node_id, req).await,
         }
     }
@@ -80,27 +98,37 @@ pub struct Scheduler {
     dispatch: Arc<dyn Dispatch>,
     /// Serializes scheduling passes and lease/state transitions.
     lock: Arc<Mutex<()>>,
-    /// Branches whose previous holder is currently flushing (`FlushAndRelease` in flight).
+    /// Branches whose previous holder is currently flushing (`FlushAndRelease` in flight), or
+    /// deleting their folder ([`cleanup`]).
     transfers: Arc<std::sync::Mutex<HashSet<(ProjectId, String)>>>,
     /// Blocks whose `StartBlock` dispatch failed: retry not before this time (ms).
     backoff: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
-    /// Highest session-event seq already delivered to a daemon per block (StartBlock or
-    /// live `Prompt`), so resumes don't replay prompts. Lost on restart, where the
-    /// "since last agent message" rule applies alone.
-    delivered: Arc<std::sync::Mutex<HashMap<BlockId, i64>>>,
     /// Failed blocks the user retried: send the last prompt again even if the agent had
     /// started answering it.
     replay: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// One merge at a time ([`merge`]). Held across daemon RPCs, unlike `lock`.
     merge_lock: Arc<Mutex<()>>,
+    /// See [`edit`].
+    writing: Arc<std::sync::Mutex<edit::Writing>>,
     /// Merge chats whose merge the Hub is finishing right now.
     finishing: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// Chats being moved ([`moves`]): their agent is being stopped, which is no outcome.
     moving: Arc<std::sync::Mutex<HashSet<BlockId>>>,
+    /// Chats that are going back to an earlier message ([`conversation`]).
+    rewinding: Arc<std::sync::Mutex<HashSet<BlockId>>>,
+    /// Branches being deleted, not only their folders. They are in `transfers` too.
+    deleting: Arc<std::sync::Mutex<HashSet<cleanup::Key>>>,
+    /// When a node was last asked for what it was too busy or offline for (ms).
+    removal_tries: Arc<std::sync::Mutex<HashMap<crate::db::deleted::Removal, i64>>>,
+    /// See [`crate::artifacts`].
+    pub(crate) artifacts: Arc<crate::artifacts::Artifacts>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
 const PROVISION_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Saving the work in a folder first, and then hundreds of thousands of files.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Retry delay after a failed `StartBlock` dispatch.
 const DISPATCH_BACKOFF_MS: i64 = 5_000;
@@ -122,11 +150,15 @@ impl Scheduler {
             lock: Arc::new(Mutex::new(())),
             transfers: Default::default(),
             backoff: Default::default(),
-            delivered: Default::default(),
             replay: Default::default(),
             merge_lock: Default::default(),
+            writing: Default::default(),
             finishing: Default::default(),
             moving: Default::default(),
+            rewinding: Default::default(),
+            deleting: Default::default(),
+            removal_tries: Default::default(),
+            artifacts: Default::default(),
         }
     }
 
@@ -147,12 +179,21 @@ impl Scheduler {
     pub(crate) async fn emit_lease(&self, project_id: ProjectId, branch: &str) {
         if let Ok(Some(lease)) = crate::db::leases::get(&self.state.db, project_id, branch).await {
             self.state.emit(ServerEvent::LeaseChanged { lease });
+            // Whether it can be edited by hand.
+            branches::changed(&self.state, project_id);
         }
     }
 
     pub(crate) async fn emit_node(&self, id: NodeId) {
         if let Ok(Some(node)) = crate::db::nodes::get(&self.state.db, id).await {
             self.state.emit(ServerEvent::NodeUpserted { node });
+        }
+        // Same here: not while its node is offline.
+        for p in crate::db::leases::projects_on(&self.state.db, id)
+            .await
+            .unwrap_or_default()
+        {
+            branches::changed(&self.state, p);
         }
     }
 
@@ -230,6 +271,12 @@ impl Scheduler {
         }
         crate::db::sessions::delete_expired(db, now).await?;
         crate::db::join_tokens::delete_expired(db, now).await?;
+        self.expire_edits()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.finish_removals()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         self.schedule().await.map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
     }
@@ -245,7 +292,7 @@ pub(crate) fn rpc_err(code: &str, message: impl Into<String>) -> RpcError {
 pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
     let code = match &e {
         ApiErr::NotFound(_) => rpc_error_codes::NOT_FOUND,
-        ApiErr::Unauthorized | ApiErr::BadRequest(_) | ApiErr::Conflict(_) => {
+        ApiErr::Unauthorized | ApiErr::BadRequest(_) | ApiErr::Conflict(_) | ApiErr::Stale(_) => {
             rpc_error_codes::UNSUPPORTED
         }
         ApiErr::NodeOffline(_) | ApiErr::PortClosed { .. } | ApiErr::Internal(_) => {
@@ -283,6 +330,14 @@ pub async fn spawn_background(state: AppState) {
 pub async fn run_background(sched: Arc<Scheduler>) {
     if let Err(e) = sched.resume_merges().await {
         tracing::warn!(error = %e, "resuming merges failed");
+    }
+    if let Err(e) = sched.resume_deletions().await {
+        tracing::warn!(error = %e, "resuming deletions failed");
+    }
+    // Editors couldn't reach the Hub while it was down.
+    let now = now_ms();
+    if let Err(e) = crate::db::edits::touch_all(&sched.state.db, now).await {
+        tracing::warn!(error = %e, "keeping edit sessions failed");
     }
     let mut iv = tokio::time::interval(TICK);
     iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

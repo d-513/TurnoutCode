@@ -13,9 +13,9 @@ use turnout_protocol::{
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockDependency, BlockKind, BlockStatus, BranchLease, Effort, HarnessKind,
-        IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
-        SessionEventType, SessionPayload,
+        ApprovalKind, Block, BlockDependency, BlockKind, BlockStatus, BranchLease, Effort,
+        HarnessKind, IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project,
+        SessionEvent, SessionEventType, SessionPayload,
     },
     now_ms,
     rpc::{DaemonResponse, HubRequest, ProviderOp},
@@ -39,6 +39,8 @@ pub struct NewBlock {
     pub target_node_id: Option<NodeId>,
     pub plan_mode: bool,
     pub prompt: Option<String>,
+    /// Paths in the project's artifacts that go with `prompt`.
+    pub attachments: Vec<String>,
     pub depends_on: Vec<DependsOn>,
     /// `true`: submit to the scheduler immediately; `false`: leave `planned`
     /// (or `blocked` if it has unsatisfied parents) until `BlockAction::Run`.
@@ -136,21 +138,22 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::NotFound(format!("block {id}")))
     }
 
-    /// Append a Hub-originated session event and broadcast it.
+    /// Append a Hub-originated session event and broadcast it. It belongs to what the agent is
+    /// doing, or was last.
     pub async fn append_event(
         &self,
         block_id: BlockId,
         payload: SessionPayload,
     ) -> ApiResult<SessionEvent> {
-        let ev = db::events::append(
-            &self.state.db,
-            SessionEventId::new(),
-            block_id,
-            &payload,
-            now_ms(),
-        )
-        .await?
-        .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("duplicate session event id")))?;
+        let db = &self.state.db;
+        let id = SessionEventId::new();
+        let turn = match payload {
+            SessionPayload::UserPrompt { .. } => Some(id),
+            _ => db::events::given(db, block_id).await?,
+        };
+        let ev = db::events::append(db, id, block_id, &payload, now_ms(), turn)
+            .await?
+            .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("duplicate session event id")))?;
         self.state
             .emit(ServerEvent::SessionEventAppended { event: ev.clone() });
         Ok(ev)
@@ -170,6 +173,7 @@ impl Scheduler {
         let project = db::projects::get(db, nb.project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", nb.project_id)))?;
+        self.check_attached(project.id, &nb.attachments).await?;
         let target = match nb.target_node_id {
             Some(t) => Some(
                 db::nodes::get(db, t)
@@ -207,6 +211,20 @@ impl Scheduler {
             },
         };
         let now = now_ms();
+        // With a parent it is a new branch that happens to have the name of a deleted one.
+        let on_origin = self
+            .state
+            .repos
+            .tip(project.id, &nb.branch)
+            .await?
+            .is_some();
+        if nb.parent_branch.is_none() && !on_origin {
+            self.usable(project.id, &nb.branch).await?;
+        }
+        let deleted = db::deleted::get(db, project.id, &nb.branch)
+            .await?
+            .is_some();
+        self.revive(project.id, &nb.branch).await?;
         let known = db::branches::get(db, project.id, &nb.branch).await?;
         let parent_branch = nb
             .parent_branch
@@ -218,15 +236,11 @@ impl Scheduler {
         // The chat creates this branch.
         let new_branch = (known.is_none()
             && nb.branch != project.default_branch
-            && self
-                .state
-                .repos
-                .tip(project.id, &nb.branch)
-                .await?
-                .is_none()
-            && db::blocks::list_for_branch(db, project.id, &nb.branch)
-                .await?
-                .is_empty())
+            && !on_origin
+            && (deleted
+                || db::blocks::list_for_branch(db, project.id, &nb.branch)
+                    .await?
+                    .is_empty()))
         .then(|| BranchRow {
             branch: nb.branch.clone(),
             parent_branch: parent_branch.clone(),
@@ -250,6 +264,7 @@ impl Scheduler {
             lines_deleted: 0,
             created_at: now,
             updated_at: now,
+            work: None,
         };
         let mut tx = db::begin_write(db).await?;
         db::blocks::insert(&mut *tx, &block).await?;
@@ -275,13 +290,10 @@ impl Scheduler {
         }
         tx.commit().await?;
         self.emit_block(block.id).await;
-        if let Some(p) = nb
-            .prompt
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        {
-            self.append_event(block.id, SessionPayload::UserPrompt { text: p.to_owned() })
+        let first = nb.prompt.clone().unwrap_or_default();
+        if !first.trim().is_empty() || !nb.attachments.is_empty() {
+            let (text, attachments) = super::conversation::said(first, nb.attachments.clone())?;
+            self.append_event(block.id, SessionPayload::UserPrompt { text, attachments })
                 .await?;
         }
         if nb.submit {
@@ -307,6 +319,7 @@ impl Scheduler {
         let start = self.check_new_branch(project, name, from).await?;
         let (p, repos, db) = (project.id, &self.state.repos, &self.state.db);
         let (name, from) = (name.trim(), from.trim());
+        self.revive(p, name).await?;
         repos
             .create_branch(p, name, at.unwrap_or(&start), false)
             .await
@@ -354,7 +367,8 @@ impl Scheduler {
                 "Git can't have both {name} and {other}. Choose another name."
             )));
         }
-        if !db::blocks::list_for_branch(db, p, name).await?.is_empty() {
+        let deleted = db::deleted::get(db, p, name).await?.is_some();
+        if !deleted && !db::blocks::list_for_branch(db, p, name).await?.is_empty() {
             return Err(ApiErr::Conflict(format!(
                 "a chat is already creating {name}"
             )));
@@ -371,7 +385,7 @@ impl Scheduler {
         let b = self.block(id).await?;
         match b.status {
             BlockStatus::Planned => self.submit(id).await,
-            BlockStatus::Failed => {
+            BlockStatus::Failed | BlockStatus::Stopped => {
                 self.replay.lock().unwrap().insert(id);
                 self.submit(id).await
             }
@@ -387,7 +401,7 @@ impl Scheduler {
         }
     }
 
-    /// `BlockAction::Cancel`: stop on the node (best effort), release lease, mark failed.
+    /// `BlockAction::Cancel`: stop on the node (best effort), release the lease, mark stopped.
     pub async fn cancel(&self, id: BlockId) -> ApiResult<Block> {
         let hold = {
             let _g = self.lock.lock().await;
@@ -395,9 +409,11 @@ impl Scheduler {
             if b.status.is_terminal() {
                 return Err(ApiErr::Conflict(format!("block is already {}", b.status)));
             }
-            let hold = self.release_hold(id).await?;
+            let hold = self.release_all(id).await?;
             db::leases::dequeue_block(&self.state.db, id).await?;
-            db::blocks::set_status(&self.state.db, id, BlockStatus::Failed, now_ms()).await?;
+            self.close_questions(id, false, super::questions::GONE)
+                .await?;
+            db::blocks::set_status(&self.state.db, id, BlockStatus::Stopped, now_ms()).await?;
             self.emit_block(id).await;
             hold
         };
@@ -472,21 +488,18 @@ impl Scheduler {
                     })
                     .ok_or_else(|| ApiErr::Conflict("no pending approval request".into()))?,
             };
+            let offered = |kinds: [ApprovalKind; 2]| {
+                kinds
+                    .iter()
+                    .find_map(|k| options.iter().find(|o| o.kind == *k))
+                    .map(|o| o.id.clone())
+            };
             let choice = if approve {
                 choice
-                    .or_else(|| {
-                        options
-                            .iter()
-                            .find(|o| o.starts_with("allow") || o.starts_with("approve"))
-                            .cloned()
-                    })
-                    .or_else(|| options.first().cloned())
+                    .or_else(|| offered([ApprovalKind::AllowOnce, ApprovalKind::AllowAlways]))
                     .unwrap_or_else(|| "allow".into())
             } else {
-                options
-                    .iter()
-                    .find(|o| o.starts_with("reject") || o.starts_with("deny"))
-                    .cloned()
+                offered([ApprovalKind::RejectOnce, ApprovalKind::RejectAlways])
                     .unwrap_or_else(|| "reject".into())
             };
             self.dispatch
@@ -556,144 +569,6 @@ impl Scheduler {
         self.block(id).await
     }
 
-    /// `POST /blocks/{id}/prompt`: record the prompt; forward if running, resume if idle.
-    pub async fn prompt(&self, id: BlockId, text: String) -> ApiResult<SessionEvent> {
-        let text = text.trim().to_owned();
-        if text.is_empty() {
-            return Err(ApiErr::BadRequest("prompt must not be empty".into()));
-        }
-        let b = self.block(id).await?;
-        if b.status == BlockStatus::Merged {
-            return Err(ApiErr::Conflict("block is merged".into()));
-        }
-        let ev = self
-            .append_event(id, SessionPayload::UserPrompt { text: text.clone() })
-            .await?;
-        match db::leases::get_hold(&self.state.db, id).await? {
-            Some(h) => {
-                if self
-                    .best_effort(h.node_id, HubRequest::Prompt { block_id: id, text })
-                    .await
-                {
-                    self.delivered.lock().unwrap().insert(id, ev.seq);
-                } else {
-                    self.notice(
-                        NoticeLevel::Warn,
-                        format!(
-                            "prompt saved; node {} unreachable, it will be delivered on resume",
-                            h.node_id
-                        ),
-                    );
-                }
-            }
-            // Includes a finished turn waiting for review: the reply continues the chat.
-            None if matches!(
-                b.status,
-                BlockStatus::Completed | BlockStatus::Failed | BlockStatus::NeedsApproval
-            ) =>
-            {
-                self.submit(id).await?;
-            }
-            None => {} // planned / blocked / queued: delivered with StartBlock
-        }
-        Ok(ev)
-    }
-
-    /// Synthesize the Handoff Context Block (goal, diff stat, recent turns).
-    pub async fn handoff_context(&self, b: &Block, to: HarnessKind) -> ApiResult<String> {
-        let db = &self.state.db;
-        let mut s = format!(
-            "# Handoff Context\n\nGoal: {}\nBranch: {}\nHandoff: {} -> {}\n",
-            b.title, b.branch, b.harness, to
-        );
-        s.push_str("\n## Changes so far\n");
-        match db::events::latest_of_type(db, b.id, SessionEventType::Diff).await? {
-            Some(SessionEvent {
-                payload: SessionPayload::Diff { stat, .. },
-                ..
-            }) if !stat.trim().is_empty() => {
-                s.push_str("```\n");
-                s.push_str(stat.trim_end());
-                s.push_str("\n```\n");
-            }
-            _ => s.push_str(&format!(
-                "{} files changed, +{} -{}\n",
-                b.files_changed, b.lines_added, b.lines_deleted
-            )),
-        }
-        s.push_str("\n## Recent turns\n");
-        for t in self.turns(b.id, 12, 600).await? {
-            s.push_str(&t);
-            s.push('\n');
-        }
-        Ok(s)
-    }
-
-    /// The last `max` messages of a chat as Markdown list items, each cut to `len` characters.
-    pub(super) async fn turns(
-        &self,
-        id: BlockId,
-        max: usize,
-        len: usize,
-    ) -> ApiResult<Vec<String>> {
-        let mut turns = Vec::new();
-        // By type, so that a long run of tool calls doesn't push the conversation out.
-        for t in [
-            SessionEventType::UserPrompt,
-            SessionEventType::AgentMsg,
-            SessionEventType::ApprovalRes,
-        ] {
-            turns.extend(db::events::list_of_type(&self.state.db, id, t).await?);
-        }
-        turns.sort_by_key(|e| e.seq);
-        let skip = turns.len().saturating_sub(max);
-        Ok(turns[skip..]
-            .iter()
-            .filter_map(|e| match &e.payload {
-                SessionPayload::UserPrompt { text } => {
-                    Some(format!("- **user**: {}", truncate(text, len)))
-                }
-                SessionPayload::AgentMsg { text, harness } => {
-                    Some(format!("- **{harness}**: {}", truncate(text, len)))
-                }
-                SessionPayload::ApprovalRes { choice, .. } => Some(format!("- decision: {choice}")),
-                _ => None,
-            })
-            .collect())
-    }
-
-    /// `BlockAction::Handoff`: switch harness mid-block.
-    pub async fn handoff(&self, id: BlockId, to: HarnessKind) -> ApiResult<Block> {
-        let b = self.block(id).await?;
-        if b.harness == to {
-            return Err(ApiErr::BadRequest(format!("block already uses {to}")));
-        }
-        let context = self.handoff_context(&b, to).await?;
-        self.append_event(
-            id,
-            SessionPayload::Handoff {
-                from: b.harness,
-                to,
-                context: context.clone(),
-            },
-        )
-        .await?;
-        db::blocks::set_harness(&self.state.db, id, to, now_ms()).await?;
-        self.emit_block(id).await;
-        if let Some(h) = db::leases::get_hold(&self.state.db, id).await? {
-            self.best_effort(
-                h.node_id,
-                HubRequest::SwitchHarness {
-                    block_id: id,
-                    to,
-                    context,
-                },
-            )
-            .await;
-        }
-        self.block(id).await
-    }
-
     /// `BlockAction::Snapshot`: force a Git + CAS snapshot on the running node.
     pub async fn snapshot(&self, id: BlockId) -> ApiResult<Block> {
         let b = self.block(id).await?;
@@ -750,13 +625,14 @@ impl Scheduler {
         if !(b.plan_mode || b.kind == BlockKind::Plan) {
             return Err(ApiErr::BadRequest("not a Plan Mode block".into()));
         }
+        self.usable(b.project_id, &b.branch).await?;
         let mut nb = b.clone();
         nb.plan_mode = false;
         nb.updated_at = now_ms();
         db::blocks::save(&self.state.db, &nb).await?;
         self.emit_block(id).await;
         let text = "Execute the plan checklist above in this block, step by step.".to_string();
-        self.prompt(id, text).await?;
+        self.prompt(id, text, vec![]).await?;
         if b.status == BlockStatus::Planned {
             self.submit(id).await?;
         }
@@ -771,6 +647,7 @@ impl Scheduler {
         if !(b.plan_mode || b.kind == BlockKind::Plan) {
             return Err(ApiErr::BadRequest("not a Plan Mode block".into()));
         }
+        self.usable(b.project_id, &b.branch).await?;
         let msgs = db::events::list_of_type(&self.state.db, id, SessionEventType::AgentMsg).await?;
         let text: String = msgs
             .iter()
@@ -801,6 +678,7 @@ impl Scheduler {
                     target_node_id: b.target_node_id,
                     plan_mode: false,
                     prompt: Some(format!("{item}\n\n(Step of plan: {})", b.title)),
+                    attachments: vec![],
                     depends_on: vec![DependsOn {
                         block_id: prev,
                         require_approval: false,
@@ -816,6 +694,7 @@ impl Scheduler {
     /// `BlockAction::Rebase`: Agent-Managed Rebase block onto `origin/<default>`.
     pub async fn rebase(&self, id: BlockId) -> ApiResult<Block> {
         let b = self.block(id).await?;
+        self.usable(b.project_id, &b.branch).await?;
         let project = db::projects::get(&self.state.db, b.project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", b.project_id)))?;
@@ -837,6 +716,7 @@ impl Scheduler {
                  for approval.",
                 b.branch
             )),
+            attachments: vec![],
             depends_on: vec![],
             submit: true,
         })
@@ -870,6 +750,8 @@ impl Scheduler {
                 .ok_or_else(|| ApiErr::NotFound(format!("no lease for branch {branch}")))?;
             let old_holder = lease.holder_node_id;
             let holds = db::leases::delete_holds_for_branch(&mut *tx, project_id, branch).await?;
+            db::leases::delete_lock(&mut *tx, project_id, branch).await?;
+            db::edits::delete_on(&mut *tx, project_id, branch).await?;
             let new_holder = match grant_to {
                 Some(n) => Some(n),
                 None => db::leases::queue_for_branch(&mut *tx, project_id, branch)
@@ -915,14 +797,14 @@ impl Scheduler {
                         .await?
                         .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease vanished")))?;
                     let b = self.block(*id).await?;
-                    actions.push(self.grant(&b, n, &lease, now).await?);
+                    actions.push(self.start(&b, n, &lease, now).await?);
                 }
             }
             (old_holder, lease.lease_epoch, actions)
         };
         self.notice(
             NoticeLevel::Warn,
-            format!("Force Unlock: {branch} now at epoch {new_epoch}"),
+            format!("{branch} is unlocked. The node that had it can't save to it any more."),
         );
         if let Some(old) = old_holder
             && Some(old) != grant_to
@@ -1092,11 +974,13 @@ impl Scheduler {
     /// Delete a node row and every reference to it; re-queue its running blocks.
     pub async fn remove_node(&self, id: NodeId) -> ApiResult<()> {
         let db = &self.state.db;
+        let had_branches = db::leases::projects_on(db, id).await?;
         let touched = {
             let _g = self.lock.lock().await;
             let now = now_ms();
             let mut tx = db::begin_write(db).await?;
             let holds = db::leases::holds_for_node(&mut *tx, id).await?;
+            let locks = db::leases::delete_locks_on_node(&mut *tx, id).await?;
             for h in &holds {
                 db::leases::delete_hold(&mut *tx, h.block_id).await?;
                 db::blocks::set_status(&mut *tx, h.block_id, BlockStatus::QueuedForLease, now)
@@ -1108,7 +992,7 @@ impl Scheduler {
             db::leases::clear_snapshot_node(&mut *tx, id).await?;
             db::join_tokens::delete_for_node(&mut *tx, id).await?;
             db::nodes::delete(&mut *tx, id).await?;
-            for h in &holds {
+            for h in holds.iter().chain(&locks) {
                 db::leases::refresh_active_count(&mut *tx, h.project_id, &h.branch, now).await?;
             }
             tx.commit().await?;
@@ -1118,6 +1002,9 @@ impl Scheduler {
         for h in &touched {
             self.emit_block(h.block_id).await;
             self.emit_lease(h.project_id, &h.branch).await;
+        }
+        for p in had_branches {
+            branches::changed(&self.state, p);
         }
         self.schedule_soon(Duration::from_millis(0));
         Ok(())

@@ -2,6 +2,7 @@
 import type {
   BlockAction,
   BlockId,
+  CommitRequest,
   CreateBlockRequest,
   CreateBranchRequest,
   CreateProjectRequest,
@@ -11,7 +12,11 @@ import type {
   PrAction,
   ProjectId,
   PullBranchRequest,
+  RestackRequest,
   ServerEvent,
+  SessionEvent,
+  SessionEventId,
+  UpdateBlockRequest,
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
 import { connectEvents } from "../api/ws";
@@ -117,7 +122,7 @@ export function startRealtime(): () => void {
       void loadProjects().catch(() => {});
       if (s.nodes) void loadNodes().catch(() => {});
       Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
-      Object.keys(s.events).forEach((bid) => void loadEvents(bid).catch(() => {}));
+      Object.keys(s.events).forEach((bid) => void loadEvents(bid, true).catch(() => {}));
       Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
     },
   });
@@ -197,6 +202,13 @@ export async function pullBranch(projectId: ProjectId, req: PullBranchRequest) {
   if (res.outcome !== "conflicts") await loadGraph(projectId).catch(() => {});
   return res;
 }
+/** Put a branch whose parent was squashed onto where that went; conflicts start a chat. */
+export async function restackBranch(projectId: ProjectId, req: RestackRequest) {
+  const res = await api.restackBranch(projectId, req);
+  if (res.chat) handleServerEvent({ type: "block_upserted", block: res.chat });
+  await loadGraph(projectId).catch(() => {});
+  return res;
+}
 /** Fetch from origin (and pull requests) now, then reload the branches. */
 export async function syncProject(projectId: ProjectId) {
   await api.syncProject(projectId);
@@ -208,6 +220,23 @@ export async function pushBranch(projectId: ProjectId, branch: string) {
   notify("info", `Pushed ${branch} to origin`);
   await loadGraph(projectId).catch(() => {});
   return res;
+}
+
+/** Commit everything on `branch`, or after the turn of the agent that works there. Says how it went. */
+export async function commitBranch(projectId: ProjectId, req: CommitRequest) {
+  const res = await guarded(api.commit(projectId, req), "Not committed");
+  if (res.outcome === "queued") notify("info", `${req.branch} is committed when the agent's turn ends`);
+  else {
+    const what = `Committed ${res.commit.sha.slice(0, 7)} on ${req.branch}`;
+    if (res.push_error) notify("error", `${what}, but pushing failed: ${res.push_error}`);
+    else notify("info", req.push ? `${what} and pushed` : what);
+  }
+  await loadGraph(projectId).catch(() => {});
+  return res;
+}
+export async function cancelCommit(projectId: ProjectId, branch: string) {
+  await guarded(api.cancelCommit(projectId, branch), "Not cancelled");
+  await loadGraph(projectId).catch(() => {});
 }
 
 export async function loadGraph(projectId: ProjectId) {
@@ -232,7 +261,6 @@ export async function prAction(projectId: ProjectId, action: PrAction, label: st
 export async function forceUnlock(projectId: ProjectId, branch: string) {
   const lease = await guarded(api.forceUnlock(projectId, { branch, grant_to: null }), "Force unlock");
   handleServerEvent({ type: "lease_changed", lease });
-  notify("warn", `Lease on ${branch} force-unlocked (epoch ${lease.lease_epoch})`);
   return lease;
 }
 
@@ -258,15 +286,45 @@ export async function loadBlock(id: BlockId) {
   }
 }
 
-export async function loadEvents(id: BlockId) {
-  const existing = appStore.get().events[id];
-  const after = existing?.length ? existing[existing.length - 1].seq : undefined;
-  const evs = await api.listEvents(id, after);
-  set((s) => ({ ...s, events: { ...s.events, [id]: mergeEvents(s.events[id], evs) } }));
+/** What the Hub sends at most in one answer. */
+const EVENTS_PAGE = 1000;
+const loadingEvents = new Map<BlockId, Promise<void>>();
+
+/**
+ * The conversation of a chat, or what is new in it. `fresh`: all of it again, because something may have been
+ * missed, also that the chat went back.
+ */
+export function loadEvents(id: BlockId, fresh = false): Promise<void> {
+  const busy = loadingEvents.get(id);
+  if (busy) return busy;
+  const run = fetchEvents(id, fresh).finally(() => loadingEvents.delete(id));
+  loadingEvents.set(id, run);
+  return run;
 }
 
-export async function sendPrompt(id: BlockId, text: string) {
-  const ev = await guarded(api.prompt(id, text), "Send prompt");
+async function fetchEvents(id: BlockId, fresh: boolean) {
+  const known = appStore.get().events[id];
+  // From here on the store keeps what arrives for this chat (`session_event_appended`).
+  if (!known) set((s) => ({ ...s, events: { ...s.events, [id]: [] } }));
+  const all: SessionEvent[] = [];
+  let after = fresh ? undefined : known?.at(-1)?.seq;
+  try {
+    for (;;) {
+      const page = await api.listEvents(id, after);
+      all.push(...page);
+      if (page.length < EVENTS_PAGE) break;
+      after = page[page.length - 1].seq;
+    }
+  } catch (e) {
+    if (!known) set(({ events: { [id]: _, ...events }, ...s }) => ({ ...s, events }));
+    throw e;
+  }
+  const stale = new Set(fresh ? known : []);
+  set((s) => ({ ...s, events: { ...s.events, [id]: mergeEvents(s.events[id]?.filter((e) => !stale.has(e)), all) } }));
+}
+
+export async function sendPrompt(id: BlockId, text: string, attachments: string[]) {
+  const ev = await guarded(api.prompt(id, text, attachments), "Send prompt");
   handleServerEvent({ type: "session_event_appended", event: ev });
   return ev;
 }
@@ -277,10 +335,23 @@ export async function blockAction(id: BlockId, action: BlockAction) {
   return block;
 }
 
-export async function updateBlockHarness(id: BlockId, harness: CreateBlockRequest["harness"]) {
-  const block = await guarded(api.updateBlock(id, { harness }), "Change harness");
+/** Harness, effort and access. All apply from the next message on, also while the agent works. */
+export async function updateBlock(id: BlockId, change: UpdateBlockRequest, label: string) {
+  const block = await guarded(api.updateBlock(id, change), label);
   handleServerEvent({ type: "block_upserted", block });
   return block;
+}
+
+/** Back to an earlier message of the user: without it (`said: null`) or with another text and attachments. */
+export async function rewind(id: BlockId, to: SessionEventId, said: { text: string; attachments: string[] } | null) {
+  const block = await guarded(api.rewind(id, said ? { event_id: to, ...said } : { event_id: to, text: null }), said === null ? "Delete message" : "Edit message");
+  handleServerEvent({ type: "block_upserted", block });
+  await loadEvents(id, true).catch(() => {});
+}
+
+export async function pinMessage(id: BlockId, event: SessionEventId, on: boolean) {
+  const pins = await guarded(on ? api.pin(id, event) : api.unpin(id, event), on ? "Pin" : "Unpin").catch(() => null);
+  if (pins) handleServerEvent({ type: "pins_changed", block_id: id, pins });
 }
 
 // --- nodes ------------------------------------------------------------------------------

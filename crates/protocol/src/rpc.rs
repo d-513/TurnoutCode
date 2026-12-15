@@ -14,19 +14,22 @@
 //!
 //! ## Encoding caveat
 //! Frames are `postcard`, which cannot (de)serialize `serde_json::Value` or internally
-//! tagged enums. Such model types ([`SessionEvent`], [`HarnessProfileSecret`]) are
+//! tagged enums. Such model types ([`SessionEvent`], [`ChatSetup`]) are
 //! carried inside [`Json<T>`], which encodes them as a JSON string.
 
 use crate::{
-    api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, ProviderDiagnostic},
+    api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, FileEdit, ProviderDiagnostic},
+    artifacts::{ArtifactChange, ArtifactFiles},
     cas::{BlobHash, CasManifest},
     config::RepoConfig,
+    credentials::{ChatSetup, Delivered, LoginRead, Offer, RequestOutcome},
     events::LiveChunk,
-    ids::{BlockId, HarnessProfileId, NodeId, ProjectId},
+    ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockStatus, BranchLease, Effort, HarnessKind, HarnessProfileSecret, IsolationTier,
-        NodeCapabilities, NodeStatus, Project, ProviderKind, SessionEvent, Workspace,
+        Block, BlockStatus, Effort, HarnessKind, IsolationTier, NodeCapabilities, NodeStatus,
+        PermissionMode, Project, ProviderKind, SessionEvent, Workspace,
     },
+    questions::Answer,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -132,6 +135,10 @@ pub mod rpc_error_codes {
     pub const NOT_FOUND: &str = "not_found";
     pub const NOT_LEASE_HOLDER: &str = "not_lease_holder";
     pub const UNSUPPORTED: &str = "unsupported";
+    /// Git is in the middle of something in that folder which can only be finished there.
+    pub const UNFINISHED: &str = "unfinished";
+    /// A chat is working there. Try again later.
+    pub const BUSY: &str = "busy";
     pub const INTERNAL: &str = "internal";
     /// Target node has no live connection to the Hub.
     pub const NODE_OFFLINE: &str = "node_offline";
@@ -193,6 +200,11 @@ pub enum HubToDaemon {
     },
 }
 
+/// The message of the user that an agent was working on when something happened. Once the user has
+/// gone back to before that message, the Hub ignores whatever still arrives about it. `None`: a
+/// chat without any message.
+pub type Turn = Option<SessionEventId>;
+
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonEvent {
@@ -203,6 +215,7 @@ pub enum DaemonEvent {
         block_id: BlockId,
         status: BlockStatus,
         detail: Option<String>,
+        turn: Turn,
     },
     /// Daemon assigns `id` (UUIDv7) and `seq`; Hub dedupes by `id`.
     SessionEvent(Json<SessionEvent>),
@@ -213,8 +226,21 @@ pub enum DaemonEvent {
         lines_deleted: i64,
     },
     /// Never queued: without a connection it is dropped, the finished event isn't.
-    Live(LiveChunk),
+    Live {
+        chunk: LiveChunk,
+        turn: Turn,
+    },
     WorkspaceReady(Workspace),
+    /// The chat is done with a branch it had opened ([`DaemonRequest::OpenBranch`]).
+    BranchClosed {
+        block_id: BlockId,
+        branch: String,
+    },
+    /// `refs/remotes/origin/*` moved in a folder of this project (an agent pushed to or fetched
+    /// from the real origin): the Hub fetches origin too.
+    OriginMoved {
+        project_id: ProjectId,
+    },
     /// Provider role: lifecycle of a child node it manages.
     ChildNodeStatus {
         child_node_id: NodeId,
@@ -237,23 +263,20 @@ pub enum DaemonRequest {
         branch: String,
     },
     /// Returns the subset of `hashes` the Hub vault does not have yet.
-    MissingBlobs {
-        hashes: Vec<BlobHash>,
-    },
-    /// Increment `active_count` for a local parallel block on the current holder.
-    AcquireLease {
-        project_id: ProjectId,
-        branch: String,
+    MissingBlobs { hashes: Vec<BlobHash> },
+    /// The agent's setup and the credentials a chat starts with. `harness`: the agent about to
+    /// start, which must be the chat's. Answered with [`HubResponse::ChatSetup`].
+    ChatSetup {
         block_id: BlockId,
+        harness: HarnessKind,
     },
-    ReleaseLease {
-        project_id: ProjectId,
-        branch: String,
+    /// What the agent of a chat sees in `credentials()`. Answered with [`HubResponse::Offers`].
+    Credentials { block_id: BlockId },
+    /// The agent asks for a credential by name. Answered with [`HubResponse::Requested`].
+    RequestCredential {
         block_id: BlockId,
-        lease_epoch: i64,
-    },
-    FetchHarnessProfile {
-        profile_id: HarnessProfileId,
+        name: String,
+        reason: String,
     },
     /// Offline-mode reconnect reconciliation (blueprint §6).
     ReconcileOffline {
@@ -264,9 +287,15 @@ pub enum DaemonRequest {
         head_commit: String,
         manifest: Option<CasManifest>,
     },
-    /// The profile bound to an agent (handoff to another one). `not_found` if there is none.
-    FetchHarnessProfileOf {
+    /// What has an agent's session missed of the conversation? Answered with
+    /// [`HubResponse::CatchUp`].
+    CatchUp {
+        block_id: BlockId,
         harness: HarnessKind,
+        /// Messages of the user the session has been given, oldest first. Empty: a new session.
+        known: Vec<SessionEventId>,
+        /// Those it gets right after this, so they are not part of the answer.
+        next: Vec<SessionEventId>,
     },
     /// The agent of a running chat goes on with another branch, on this node. With `new_from` the
     /// branch is created from there. Answered with [`HubResponse::Switched`]; from then on this
@@ -276,15 +305,43 @@ pub enum DaemonRequest {
         branch: String,
         new_from: Option<String>,
     },
+    /// The agent of a running chat wants to use the folder of another branch for a while, on this
+    /// node, and stay on its own. Nobody else starts there until [`DaemonEvent::BranchClosed`].
+    /// Waits a little if the branch is in use. Answered with [`HubResponse::Switched`].
+    OpenBranch {
+        block_id: BlockId,
+        branch: String,
+        new_from: Option<String>,
+    },
     /// The agent wants to go on on another node (by name). Answered once that is possible; the
     /// chat is moved right after.
-    MoveToNode {
+    MoveToNode { block_id: BlockId, node: String },
+    /// After a turn of `block_id`: the folder of `from` was renamed to `to` with `git branch -m`,
+    /// and `from` is gone there. The branch is called `to` in Turnout from now on. Answered with
+    /// `Ack`.
+    RenameBranch {
         block_id: BlockId,
-        node: String,
+        from: String,
+        to: String,
     },
     /// Branches, nodes and who works where, as text for the agent.
-    Overview {
+    Overview { block_id: BlockId },
+    /// The answers the user has given to these questions of a chat, e.g. while this node was
+    /// offline. Answered with [`HubResponse::Answers`].
+    Answers {
         block_id: BlockId,
+        request_ids: Vec<String>,
+    },
+    /// The node keeps the project's artifacts folder from now on (until it disconnects): answered
+    /// with [`HubResponse::Artifacts`]; later states come as [`HubRequest::ArtifactsUpdated`].
+    FollowArtifacts { project_id: ProjectId },
+    /// Files changed in the node's artifacts folder; blobs are uploaded. `block_id`: the chat that
+    /// did it, if the node can tell (the only one of the project working there). Answered with
+    /// [`HubResponse::Artifacts`], the state after it.
+    ArtifactsChanged {
+        project_id: ProjectId,
+        block_id: Option<BlockId>,
+        changes: Vec<ArtifactChange>,
     },
 }
 
@@ -297,12 +354,37 @@ pub enum HubResponse {
     },
     CasSnapshot(Option<CasManifest>),
     MissingBlobs(Vec<BlobHash>),
-    Lease(BranchLease),
-    HarnessProfile(Json<HarnessProfileSecret>),
+    ChatSetup(Json<ChatSetup>),
+    Offers(Vec<Offer>),
+    Requested(RequestOutcome),
     Reconciled(ReconcileOutcome),
     /// Everything needed to set up the branch's workspace. The prompt in it is to be ignored.
     Switched(StartBlockSpec),
     Overview(String),
+    CatchUp {
+        /// How many of `known` are still part of the conversation. If not all, the user has gone
+        /// back, and the session has to go back to before the first of the others.
+        kept: u32,
+        /// What to tell a session that knows just those.
+        missed: Option<String>,
+    },
+    /// `(request_id, answer)`: those that have one.
+    Answers(Json<Vec<(String, Answer)>>),
+    /// The whole artifacts folder of a project.
+    Artifacts {
+        version: i64,
+        files: ArtifactFiles,
+    },
+}
+
+/// A branch's folder on a node ([`HubRequest::MeasureFolders`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderInfo {
+    pub branch: String,
+    /// `None`: not measured yet.
+    pub bytes: Option<u64>,
+    /// Stashes made on the branch (`git stash list`), newest first.
+    pub stashes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -315,14 +397,27 @@ pub enum ReconcileOutcome {
     /// Agent-Managed Merge block was created.
     Quarantined {
         branch: String,
-        merge_block_id: BlockId,
+        /// `None`: the branch itself was deleted, so there is nothing to merge into.
+        merge_block_id: Option<BlockId>,
     },
+}
+
+/// A message of the user on its way to the agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserMessage {
+    pub event_id: SessionEventId,
+    pub text: String,
+    /// Paths in the project's artifacts. The node has them in its folder before the agent gets
+    /// the message, and passes them as the agent understands them (links, embedded text, images).
+    pub attachments: Vec<String>,
 }
 
 /// Everything a runner needs to start/resume a block.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StartBlockSpec {
     pub block: Block,
+    /// Other branches the chat still has open from an earlier turn ([`DaemonRequest::OpenBranch`]).
+    pub open_branches: Vec<String>,
     pub project: Project,
     pub lease_epoch: i64,
     /// Workspace port slot (see [`crate::ports`]).
@@ -330,10 +425,25 @@ pub struct StartBlockSpec {
     pub repo_config: RepoConfig,
     /// Hydrate this snapshot before starting (moving compute between nodes).
     pub restore_snapshot: Option<CasManifest>,
-    pub prompt: Option<String>,
-    /// Cross-harness handoff context to inject into the new ACP session.
-    pub handoff_context: Option<String>,
-    pub harness_profile_id: Option<HarnessProfileId>,
+    /// What no agent has been given yet, oldest first. Empty: go on with what was interrupted.
+    pub prompts: Vec<UserMessage>,
+    /// `prompts` is the last message once more, because the user retries.
+    pub again: bool,
+    /// What the agent is working on from now on, see [`Turn`].
+    pub turn: Turn,
+    /// The merge this chat is there to finish. Started before the agent is, unless it already is
+    /// or has been.
+    pub merge: Option<StartMerge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartMerge {
+    /// Commit to merge into the branch, and the ref the Hub has it under.
+    pub commit: String,
+    pub git_ref: String,
+    /// What to call it in conflict markers.
+    pub name: String,
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,23 +458,21 @@ pub enum ProviderOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HubRequest {
     StartBlock(StartBlockSpec),
-    Prompt {
-        block_id: BlockId,
-        text: String,
-    },
     /// Answer a pending ACP `session/request_permission`.
     ResolvePermission {
         block_id: BlockId,
         request_id: String,
         choice: String,
     },
+    /// Answer a question the agent is waiting on (`SessionPayload::Question`). `NOT_FOUND`: nobody
+    /// waits for it (any more).
+    AnswerQuestion {
+        block_id: BlockId,
+        request_id: String,
+        answer: Json<Answer>,
+    },
     CancelBlock {
         block_id: BlockId,
-    },
-    SwitchHarness {
-        block_id: BlockId,
-        to: HarnessKind,
-        context: String,
     },
     /// Run a Git + CAS snapshot now.
     Snapshot {
@@ -411,11 +519,30 @@ pub enum HubRequest {
         op: ProviderOp,
     },
     /// Commit everything in the branch's (idle) worktree and push it to the Hub. No-op for a
-    /// clean worktree. Sent before merging.
+    /// clean worktree. Concludes a merge whose conflicts are all resolved; refused
+    /// ([`rpc_error_codes::UNFINISHED`]) for any other operation that isn't finished. Sent before
+    /// merging.
     CommitBranch {
         project_id: ProjectId,
         branch: String,
         message: String,
+    },
+    /// A commit message for what is uncommitted in the branch's folder, from a one-shot session of
+    /// `harness` (no tools, small model), else made from the changed files. Answers within ~20 s.
+    SuggestCommitMessage {
+        project_id: ProjectId,
+        branch: String,
+        harness: Option<HarnessKind>,
+        /// The agent's setup and login, as for a chat in this project here.
+        setup: Option<Json<ChatSetup>>,
+    },
+    /// Change files in the branch's (idle) worktree by hand, all or nothing, and sync it. Without
+    /// `edits`: only bring the worktree up to date and sync it. `NOT_FOUND`: there is none here.
+    EditBranch {
+        project_id: ProjectId,
+        branch: String,
+        lease_epoch: i64,
+        edits: Json<Vec<FileEdit>>,
     },
     /// Which compute providers work on this node, and why the others don't.
     ProviderDiagnostics,
@@ -438,18 +565,74 @@ pub enum HubRequest {
         kind: AgentEntryKind,
         name: String,
     },
-    /// Change how a live agent works, from its next turn on.
+    /// Change how a live agent works, from its next turn on. Ignored if it is not `harness`.
     ConfigureBlock {
         block_id: BlockId,
+        harness: HarnessKind,
+        permission_mode: PermissionMode,
         effort: Option<Effort>,
     },
-    /// The chat leaves this node or branch: end its agent without reporting an outcome and sync
-    /// the branch. Answered when both are done.
+    /// The chat leaves this node or branch, or goes back to an earlier message: end its agent
+    /// without reporting an outcome and sync the branch. Answered when both are done.
     StopBlock {
         block_id: BlockId,
         project_id: ProjectId,
         branch: String,
     },
+    /// What the folders of these branches take up. Answered within about `within_ms`, with the
+    /// ones measured by then; the rest is ready the next time.
+    MeasureFolders {
+        project_id: ProjectId,
+        branches: Vec<String>,
+        within_ms: u64,
+    },
+    DeleteFolder(DeleteFolder),
+    /// The artifacts of a project changed: the whole new state, to a node that follows it
+    /// ([`DaemonRequest::FollowArtifacts`]). Answered with `Ack`.
+    ArtifactsUpdated {
+        project_id: ProjectId,
+        version: i64,
+        files: ArtifactFiles,
+    },
+    /// Credentials of a chat on this node changed: `give` puts them into its folder (new, or
+    /// changed), `take` removes them. `answered`: the user answered the request with that id.
+    /// Answered with `Ack`; a chat the node doesn't have is ignored.
+    Credentials {
+        block_id: BlockId,
+        give: Vec<Delivered>,
+        take: Vec<CredentialId>,
+        answered: Option<(GrantId, bool)>,
+    },
+    /// *Use my login*: read the login of preset `tool` here. `path`: the file the user named, for
+    /// presets that read one. With `masked` the values are masked on the node, for showing.
+    ReadLogin {
+        tool: String,
+        path: Option<String>,
+        masked: bool,
+    },
+    /// Run a credential's check with it, in a folder of its own. Answered with
+    /// [`DaemonResponse::Checked`]; the output is masked.
+    CheckCredential {
+        check: String,
+        credential: Delivered,
+    },
+}
+
+/// Remove the folder of a branch, if there is one, and everything the node remembers about it.
+/// Answered with [`DaemonResponse::FolderDeleted`] or [`DaemonResponse::FolderKept`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeleteFolder {
+    pub project: Project,
+    pub branch: String,
+    /// The branch was deleted: remove it from the node's repository too.
+    pub branch_too: bool,
+    /// Make sure first that the Hub has all work in it. What the Hub doesn't take for this branch
+    /// (it was deleted, or another node has it now) goes into a branch of its own.
+    pub save: bool,
+    /// Although there are files that Git ignores and that can't be made again.
+    pub force: bool,
+    /// Chats to forget.
+    pub chats: Vec<BlockId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -468,11 +651,35 @@ pub enum DaemonResponse {
     Committed {
         commit: String,
     },
+    /// `agent`: who wrote it; `None` = made from the changed files.
+    CommitMessage {
+        message: String,
+        agent: Option<HarnessKind>,
+    },
+    /// `stale`: files that are not what the edits started from; then nothing was changed.
+    Edited {
+        stale: Vec<String>,
+    },
     ProviderDiagnostics(Vec<ProviderDiagnostic>),
     AgentConfig(Vec<AgentConfigItem>),
     AgentConfigFiles(SecretFiles),
     AgentSetup(AgentSetupScan),
     AgentEntry(AgentEntryContent),
+    Folders(Vec<FolderInfo>),
+    FolderDeleted {
+        freed_bytes: u64,
+        /// What the user should know, e.g. files that could not be removed.
+        note: Option<String>,
+    },
+    /// Nothing was deleted, because this would be lost.
+    FolderKept {
+        why: String,
+    },
+    Login(LoginRead),
+    Checked {
+        ok: bool,
+        output: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -505,7 +712,7 @@ impl std::fmt::Debug for SecretFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{SessionEventType, SessionPayload};
+    use crate::model::{HarnessProfileSecret, SessionEventType, SessionPayload};
 
     fn rt<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(v: &T) {
         let bytes = postcard::to_stdvec(v).unwrap();
@@ -531,13 +738,17 @@ mod tests {
                 status: "completed".into(),
                 raw: serde_json::json!({"a": [1, 2]}),
             },
+            turn: Some(SessionEventId::new()),
             created_at: 1,
         };
         rt(&DaemonToHub::Notify(DaemonEvent::SessionEvent(Json(ev))));
         rt(&HubToDaemon::Response {
             req_id: 7,
-            result: Ok(HubResponse::HarnessProfile(Json(HarnessProfileSecret {
-                mcp_servers: serde_json::json!({"mcpServers": {}}),
+            result: Ok(HubResponse::ChatSetup(Json(ChatSetup {
+                profile: Some(HarnessProfileSecret {
+                    mcp_servers: serde_json::json!({"mcpServers": {}}),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }))),
         });

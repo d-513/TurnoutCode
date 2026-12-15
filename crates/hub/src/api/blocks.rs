@@ -15,13 +15,11 @@ use serde::Deserialize;
 use std::sync::Arc;
 use turnout_protocol::{
     api::{
-        BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, MoveChat, Page,
-        PromptRequest, UpdateBlockRequest,
+        BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, Page, PromptRequest,
+        RewindRequest, UpdateBlockRequest,
     },
-    ids::{BlockId, ProjectId},
-    model::{Block, BlockStatus, SessionEvent},
-    now_ms,
-    rpc::HubRequest,
+    ids::{BlockId, ProjectId, SessionEventId},
+    model::{Block, SessionEvent},
 };
 
 const DEFAULT_PAGE: i64 = 50;
@@ -97,6 +95,7 @@ pub async fn create(
             target_node_id: req.target_node_id,
             plan_mode: req.plan_mode,
             prompt: req.prompt,
+            attachments: req.attachments,
             depends_on: req.depends_on,
             submit: true,
         })
@@ -119,6 +118,7 @@ pub async fn detail(
     let pr = db::prs::for_branch(db, b.project_id, &b.branch).await?;
     Ok(Json(BlockDetail {
         live: state.live.of(b.id),
+        pins: db::pins::list(db, b.id).await?,
         block: b,
         dependencies,
         lease,
@@ -134,59 +134,8 @@ pub async fn update(
     req: Result<Json<UpdateBlockRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
-    let mut b = block(&state, &id).await?;
-    let active = matches!(b.status, BlockStatus::Running | BlockStatus::NeedsApproval);
-    if let Some(t) = req.title {
-        let t = t.trim();
-        if t.is_empty() {
-            return Err(ApiErr::BadRequest("title must not be empty".into()));
-        }
-        b.title = t.to_owned();
-    }
-    if let Some(h) = req.harness
-        && h != b.harness
-    {
-        if active {
-            return Err(ApiErr::Conflict(
-                "block is running; use the `handoff` action to switch harness".into(),
-            ));
-        }
-        b.harness = h;
-    }
-    if let Some(m) = req.permission_mode
-        && m != b.permission_mode
-    {
-        if active {
-            return Err(ApiErr::Conflict(
-                "cannot change permissions of a running block".into(),
-            ));
-        }
-        b.permission_mode = m;
-    }
-    let effort_changed = req.effort.is_some_and(|e| e != b.effort);
-    if let Some(e) = req.effort {
-        b.effort = e;
-    }
-    b.updated_at = now_ms();
-    db::blocks::save(&state.db, &b).await?;
-    sched.emit_block(b.id).await;
-    if effort_changed && let Some(h) = db::leases::get_hold(&state.db, b.id).await? {
-        let req = HubRequest::ConfigureBlock {
-            block_id: b.id,
-            effort: b.effort,
-        };
-        sched.best_effort(h.node_id, req).await;
-    }
-    if let Some(n) = req.target_node_id
-        && Some(n) != b.target_node_id
-    {
-        let to = MoveChat {
-            node_id: Some(n),
-            ..Default::default()
-        };
-        return Ok(Json(sched.move_chat(b.id, to).await?));
-    }
-    Ok(Json(block(&state, &id).await?))
+    let b = block(&state, &id).await?;
+    Ok(Json(sched.update(b.id, req).await?))
 }
 
 pub async fn action(
@@ -204,9 +153,9 @@ pub async fn action(
             sched.approve(b.id, request_id, choice).await?
         }
         BlockAction::Reject { request_id } => sched.reject(b.id, request_id).await?,
+        BlockAction::Answer(a) => sched.answer(b.id, a).await?,
         BlockAction::RunHere => sched.run_here(b.id).await?,
         BlockAction::ExplodeToGraph => sched.explode(b.id).await?,
-        BlockAction::Handoff { to } => sched.handoff(b.id, to).await?,
         BlockAction::Snapshot => sched.snapshot(b.id).await?,
         BlockAction::Rebase => sched.rebase(b.id).await?,
         BlockAction::Move(to) => sched.move_chat(b.id, to).await?,
@@ -222,7 +171,44 @@ pub async fn prompt(
 ) -> ApiResult<Json<SessionEvent>> {
     let req = body(req)?;
     let b = block(&state, &id).await?;
-    Ok(Json(sched.prompt(b.id, req.text).await?))
+    Ok(Json(sched.prompt(b.id, req.text, req.attachments).await?))
+}
+
+pub async fn rewind(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<RewindRequest>, JsonRejection>,
+) -> ApiResult<Json<Block>> {
+    let req = body(req)?;
+    let b = block(&state, &id).await?;
+    Ok(Json(
+        sched
+            .rewind(b.id, req.event_id, req.text, req.attachments)
+            .await?,
+    ))
+}
+
+pub async fn pin(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, event)): Path<(String, String)>,
+) -> ApiResult<Json<Vec<SessionEventId>>> {
+    let b = block(&state, &id).await?;
+    Ok(Json(
+        sched.pin(b.id, parse_id(&event, "event")?, true).await?,
+    ))
+}
+
+pub async fn unpin(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, event)): Path<(String, String)>,
+) -> ApiResult<Json<Vec<SessionEventId>>> {
+    let b = block(&state, &id).await?;
+    Ok(Json(
+        sched.pin(b.id, parse_id(&event, "event")?, false).await?,
+    ))
 }
 
 pub async fn events(

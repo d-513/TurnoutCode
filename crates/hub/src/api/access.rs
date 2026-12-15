@@ -1,5 +1,5 @@
-//! `/agent-access`: what each agent gets injected (API keys, config files, MCP servers,
-//! instructions), edited entry by entry. A friendlier view of the encrypted harness
+//! `/agent-access`: what each agent gets injected (variables, config files, MCP servers,
+//! instructions), edited entry by entry. Its login is a credential (`crate::credentials`). A friendlier view of the encrypted harness
 //! profiles in [`super::harness`]: responses carry names, never values. [`sync`] compares that
 //! with what each runner has (by hash), [`entry`] shows one entry with its secrets masked.
 
@@ -23,6 +23,7 @@ use turnout_protocol::{
         AgentSyncEntry, AgentSyncReport, AgentSyncState, ImportAgentConfigRequest,
         UpdateAgentAccessRequest, UpsertHarnessProfileRequest,
     },
+    credentials,
     ids::{HarnessProfileId, NodeId},
     model::{HarnessKind, HarnessProfileMeta, HarnessProfileSecret, IsolationTier, Node},
     rpc::{AgentSetupEntry, AgentSetupScan, DaemonResponse, HubRequest},
@@ -268,12 +269,6 @@ async fn bound_secret(
     })
 }
 
-fn is_login_file(path: &str) -> bool {
-    HarnessKind::ALL
-        .iter()
-        .any(|h| agent_setup::login_files(*h).contains(&path))
-}
-
 /// What Turnout has, in the form nodes report theirs.
 fn turnout_entries(secret: &HarnessProfileSecret, nonce: &[u8; 32]) -> Vec<AgentSetupEntry> {
     let entry = |kind, name: &str, hash| AgentSetupEntry {
@@ -286,12 +281,7 @@ fn turnout_entries(secret: &HarnessProfileSecret, nonce: &[u8; 32]) -> Vec<Agent
         out.push(entry(AgentEntryKind::Variable, k, content_hash(nonce, v)));
     }
     for (path, text) in &secret.files {
-        let kind = if is_login_file(path) {
-            AgentEntryKind::Login
-        } else {
-            AgentEntryKind::File
-        };
-        out.push(entry(kind, path, content_hash(nonce, text)));
+        out.push(entry(AgentEntryKind::File, path, content_hash(nonce, text)));
     }
     for (name, def) in mcp_map(&secret.mcp_servers) {
         out.push(entry(
@@ -326,7 +316,7 @@ fn compare(
             .map(|o| o.hash.clone())
     };
     let ours_there = ours.iter().map(|e| {
-        let per_chat = sandbox || !matches!(e.kind, AgentEntryKind::File | AgentEntryKind::Login);
+        let per_chat = sandbox || e.kind != AgentEntryKind::File;
         let state = match find(theirs, e) {
             _ if sandbox => AgentSyncState::PerChat,
             Some(hash) if hash == e.hash => AgentSyncState::InSync,
@@ -352,10 +342,34 @@ fn compare(
     out
 }
 
+/// Where an agent gets a login from the credentials: on computers (variables; files there are the
+/// computer's own), in sandboxes.
+#[derive(Clone, Copy, Default)]
+struct Logins {
+    computers: bool,
+    sandboxes: bool,
+}
+
+async fn logins(state: &AppState, harness: HarnessKind) -> ApiResult<Logins> {
+    let mut out = Logins::default();
+    for c in db::credentials::list(&state.db).await? {
+        if !credentials::agents_of(&c.tool).contains(&harness) {
+            continue;
+        }
+        let vars = agent_setup::login_vars(harness)
+            .iter()
+            .any(|v| c.env_names.iter().any(|n| n == v));
+        out.computers |= c.on_computers && vars;
+        out.sandboxes |= c.in_sandboxes && (vars || !c.file_paths.is_empty());
+    }
+    Ok(out)
+}
+
 async fn sync_node(
     sched: &Scheduler,
     harness: HarnessKind,
     secret: Option<&HarnessProfileSecret>,
+    logins: Logins,
     node: Node,
 ) -> AgentNodeSync {
     let sandbox = node.isolation_tier == IsolationTier::Sandboxed;
@@ -375,17 +389,14 @@ async fn sync_node(
         .map(|s| s.entries.as_slice())
         .unwrap_or_default();
 
-    let from_turnout = secret.is_some_and(|s| {
-        agent_setup::login_vars(harness)
-            .iter()
-            .any(|v| s.env.get(*v).is_some_and(|v| !v.is_empty()))
-            || (sandbox
-                && agent_setup::login_files(harness)
-                    .iter()
-                    .any(|f| s.files.contains_key(*f)))
-    });
+    let from_turnout = if sandbox {
+        logins.sandboxes
+    } else {
+        logins.computers
+    };
     // With a profile, a sandboxed agent doesn't look at the sandbox's own home directory.
-    let own_login = scan.as_ref().is_some_and(|s| s.signed_in) && (!sandbox || secret.is_none());
+    let own_login = scan.as_ref().is_some_and(|s| s.signed_in)
+        && (!sandbox || (secret.is_none() && !logins.sandboxes));
     let listed = node
         .capabilities
         .runner
@@ -418,9 +429,11 @@ pub async fn sync(
         .await?
         .into_iter()
         .filter(|n| n.capabilities.runner.is_some());
-    let nodes =
-        futures::future::join_all(runners.map(|n| sync_node(&sched, harness, secret.as_ref(), n)))
-            .await;
+    let logins = logins(&state, harness).await?;
+    let nodes = futures::future::join_all(
+        runners.map(|n| sync_node(&sched, harness, secret.as_ref(), logins, n)),
+    )
+    .await;
     Ok(Json(AgentSyncReport { harness, nodes }))
 }
 
@@ -463,13 +476,9 @@ pub async fn entry(
             secret.env.get(&q.name).ok_or_else(missing)?;
             hidden
         }
-        AgentEntryKind::Login | AgentEntryKind::File => {
+        AgentEntryKind::File => {
             let text = secret.files.get(&q.name).ok_or_else(missing)?;
-            if q.kind == AgentEntryKind::Login || is_login_file(&q.name) {
-                hidden
-            } else {
-                shown(agent_setup::mask_file(&q.name, text))
-            }
+            shown(agent_setup::mask_file(&q.name, text))
         }
         AgentEntryKind::McpServer => {
             let servers = mcp_map(&secret.mcp_servers);
@@ -502,7 +511,6 @@ mod tests {
                 (".claude/settings.json", "{}"),
                 (".claude/CLAUDE.md", "a"),
                 (".claude/agents/x.md", "x"),
-                (".claude/.credentials.json", "{}"),
             ]
             .map(|(p, c)| (p.to_owned(), c.to_owned()))
             .into(),
@@ -552,7 +560,6 @@ mod tests {
             (".claude/settings.json", InSync),
             (".claude/CLAUDE.md", Differs),
             (".claude/agents/x.md", OnlyTurnout),
-            (".claude/.credentials.json", OnlyTurnout),
             ("same", InSync),
             ("other", Differs),
             ("ours", PerChat),

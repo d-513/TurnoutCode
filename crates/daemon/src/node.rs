@@ -164,6 +164,26 @@ impl HubHandler for Node {
                 let scan = agent_config::inspect(home, harness, nonce).await;
                 Ok(DaemonResponse::AgentSetup(scan))
             }
+            HubRequest::ReadLogin { tool, path, masked } => {
+                let home = agent_config::home()
+                    .ok_or_else(|| rpc_err(codes::NOT_FOUND, "no home directory"))?;
+                let read = crate::logins::read(&home, &tool, path.as_deref())
+                    .await
+                    .map_err(|e| rpc_err(codes::NOT_FOUND, e))?;
+                Ok(DaemonResponse::Login(if masked {
+                    crate::logins::masked(read)
+                } else {
+                    read
+                }))
+            }
+            HubRequest::CheckCredential { check, credential } => {
+                let base = crate::runner::profile::tmpfs_base().unwrap_or_else(std::env::temp_dir);
+                let sandbox = self.runner.as_ref().is_some_and(|r| r.sandboxed());
+                let (ok, output) = crate::logins::check(&base, sandbox, &check, credential)
+                    .await
+                    .map_err(|e| rpc_err(codes::INTERNAL, e))?;
+                Ok(DaemonResponse::Checked { ok, output })
+            }
             HubRequest::ReadAgentEntry {
                 harness,
                 kind,

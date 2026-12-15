@@ -179,7 +179,7 @@ export function McpDialog({
             {found.length ? (
               <section aria-label="What will be added" className="mb-4">
                 <h3 className="mb-1.5 text-xs font-medium text-muted">What will be added</h3>
-                <ul className="divide-y divide-line overflow-hidden rounded-lg bg-raised ring-1 ring-line-strong ring-inset">
+                <ul className="divide-y divide-line overflow-hidden rounded-lg bg-raised outline outline-line-strong -outline-offset-1">
                   {found.map((s, i) => (
                     <Preview
                       key={i}
@@ -275,7 +275,7 @@ export function Transport({ config }: { config: McpConfig }) {
   return (
     <span
       title={remote ? "Runs somewhere else and is reached over the network" : "A program started next to the agent"}
-      className="inline-flex shrink-0 items-center rounded-[4px] bg-white/[0.05] px-1.5 py-0.5 text-2xs text-muted"
+      className="inline-flex shrink-0 items-center rounded-[4px] bg-fg/[0.05] px-1.5 py-0.5 text-2xs text-muted"
     >
       {transportLabel(config)}
     </span>
@@ -363,7 +363,7 @@ function AgentChooser({ agents, to, onChange }: { agents: AgentAccess[]; to: Set
         {agents.map((a) => (
           <label
             key={a.harness}
-            className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 ring-1 ring-line-strong transition-colors ring-inset hover:bg-white/[0.03] has-checked:bg-white/[0.05] pointer-coarse:min-h-10"
+            className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 outline outline-line-strong transition-colors -outline-offset-1 hover:bg-fg/[0.03] has-checked:bg-fg/[0.05] pointer-coarse:min-h-10"
           >
             <Checkbox
               aria-label={harnessLabel(a.harness)}

@@ -1,21 +1,22 @@
 //! Scheduling passes: DAG promotion (Layer 1) and branch-lease grants (Layer 2).
 
-use super::{DISPATCH_BACKOFF_MS, Scheduler};
+use super::{DISPATCH_BACKOFF_MS, Scheduler, conversation::message};
 use crate::{
     db::{self, leases::LeaseHold},
     error::{ApiErr, ApiResult},
 };
 use std::collections::HashMap;
 use turnout_protocol::{
+    cas::CasManifest,
     config::RepoConfig,
     events::NoticeLevel,
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionPayload,
-        Workspace, WorkspaceKind,
+        Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionEventType,
+        SessionPayload, Work, Workspace, WorkspaceKind,
     },
     now_ms,
-    rpc::{HubRequest, StartBlockSpec},
+    rpc::{HubRequest, RpcError, StartBlockSpec, rpc_error_codes},
 };
 
 /// Work decided under the scheduler lock, executed (RPCs) after releasing it.
@@ -24,6 +25,8 @@ pub(crate) enum Action {
     Start {
         node_id: NodeId,
         spec: Box<StartBlockSpec>,
+        /// `blocks.delivered_seq` before this, in case it doesn't arrive.
+        delivered: i64,
     },
     Flush {
         project_id: ProjectId,
@@ -63,6 +66,7 @@ fn supports_harness(n: &Node, b: &Block) -> bool {
 impl Scheduler {
     /// Run scheduling passes until nothing changes (bounded).
     pub async fn schedule(&self) -> ApiResult<()> {
+        self.start_pending_commits().await?;
         for _ in 0..8 {
             let actions = {
                 let _g = self.lock.lock().await;
@@ -165,6 +169,14 @@ impl Scheduler {
             return Ok(None); // no eligible node online: stay queued
         };
 
+        // An old folder there is to be deleted first.
+        if db::deleted::removal(db, node, b.project_id, &b.branch)
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+
         // FIFO: entries ahead of us belonging to *other online* nodes win.
         let queue = db::leases::queue_for_branch(db, b.project_id, &b.branch).await?;
         let mut ahead = false;
@@ -179,7 +191,13 @@ impl Scheduler {
         }
         let key = (b.project_id, b.branch.clone());
         let transferring = self.transfers.lock().unwrap().contains(&key);
+        // Opened by a chat on another branch, or the user is editing it: wait, also on the same node.
+        let opened = db::leases::lock_on(db, b.project_id, &b.branch)
+            .await?
+            .is_some_and(|l| l.block_id != b.id)
+            || db::edits::on(db, b.project_id, &b.branch).await?.is_some();
         let free = match lease.holder_node_id {
+            _ if opened => false,
             None => true,
             Some(h) => h == node || lease.active_count == 0,
         };
@@ -201,7 +219,22 @@ impl Scheduler {
                     lease_epoch: lease.lease_epoch,
                 }));
             }
-            return self.grant(b, node, &lease, now).await.map(Some);
+            // Its holder can't be asked any more.
+            if let Some(h) = lease.holder_node_id.filter(|h| *h != node)
+                && let Some(u) = self.stuck(b.project_id, &b.branch).await?
+            {
+                let at = db::nodes::get(db, h)
+                    .await?
+                    .map_or_else(|| "another node".into(), |n| n.name);
+                let why = format!(
+                    "a {u} is not finished on {}, and that can only be done where it was \
+                     started: on {at}, which is offline.",
+                    b.branch
+                );
+                self.refuse_start(b, &why).await?;
+                return Ok(None);
+            }
+            return self.start(b, node, &lease, now).await.map(Some);
         }
 
         if entry.is_none() {
@@ -211,6 +244,80 @@ impl Scheduler {
         Ok(None)
     }
 
+    /// The operation that is unfinished on `branch`, if it is one that can't be taken along.
+    pub(crate) async fn stuck(
+        &self,
+        p: ProjectId,
+        branch: &str,
+    ) -> ApiResult<Option<&'static str>> {
+        let m = db::leases::latest_snapshot(&self.state.db, p, branch).await?;
+        let u = m.and_then(|(_, m)| m.unfinished);
+        Ok(u.filter(|u| u.kept.is_none())
+            .map(|u| super::merge::op_name(u.kind)))
+    }
+
+    /// The chat can't work on its branch as things are. Caller holds the lock.
+    async fn refuse_start(&self, b: &Block, why: &str) -> ApiResult<()> {
+        let db = &self.state.db;
+        db::leases::dequeue_block(db, b.id).await?;
+        db::blocks::set_status(db, b.id, BlockStatus::Failed, now_ms()).await?;
+        let note = SessionPayload::ToolCall {
+            tool_call_id: format!("turnout-branch-{}", now_ms()),
+            title: format!("{} can't be taken to this node", b.branch),
+            status: "failed".into(),
+            raw: serde_json::json!({ "turnout": "branch", "output": why }),
+        };
+        self.append_event(b.id, note).await?;
+        self.emit_block(b.id).await;
+        self.notice(
+            NoticeLevel::Warn,
+            format!("\"{}\" was not started: {why}", b.title),
+        );
+        Ok(())
+    }
+
+    /// [`Self::grant`], with everything the user has said that no agent has been given yet.
+    pub(crate) async fn start(
+        &self,
+        b: &Block,
+        node: NodeId,
+        lease: &BranchLease,
+        now: i64,
+    ) -> ApiResult<Action> {
+        let db = &self.state.db;
+        let last = db::events::latest_of_type(db, b.id, SessionEventType::UserPrompt).await?;
+        let work = last.as_ref().map(|e| Work {
+            turn: e.id,
+            harness: b.harness,
+            since: now,
+        });
+        db::blocks::set_work(db, b.id, work.as_ref()).await?;
+        let mut spec = self.grant(b, node, lease, now).await?;
+        let delivered = db::blocks::delivered(db, b.id).await?;
+        let retry = self.replay.lock().unwrap().remove(&b.id);
+        spec.prompts = self.undelivered(b.id).await?;
+        spec.turn = last.as_ref().map(|e| e.id);
+        if let Some(last) = last {
+            db::blocks::set_delivered(db, b.id, last.seq).await?;
+            if retry && spec.prompts.is_empty() {
+                spec.prompts.extend(message(last));
+                spec.again = true;
+            }
+            let from = db::blocks::agent(db, b.id).await?;
+            db::blocks::set_agent(db, b.id, Some(b.harness)).await?;
+            if let Some(from) = from.filter(|a| *a != b.harness) {
+                let to = b.harness;
+                self.append_event(b.id, SessionPayload::Handoff { from, to })
+                    .await?;
+            }
+        }
+        Ok(Action::Start {
+            node_id: node,
+            spec: Box::new(spec),
+            delivered,
+        })
+    }
+
     /// Grant `lease` to `node` for block `b` (caller holds the lock) and mark it running.
     pub(crate) async fn grant(
         &self,
@@ -218,7 +325,7 @@ impl Scheduler {
         node: NodeId,
         lease: &BranchLease,
         now: i64,
-    ) -> ApiResult<Action> {
+    ) -> ApiResult<StartBlockSpec> {
         let db = &self.state.db;
         db::leases::insert_hold(
             db,
@@ -247,18 +354,15 @@ impl Scheduler {
         let block = db::blocks::get(db, b.id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("block {}", b.id)))?;
-        let spec = self.build_spec(block, node, lease.lease_epoch, now).await?;
-        Ok(Action::Start {
-            node_id: node,
-            spec: Box::new(spec),
-        })
+        self.build_spec(block, node, lease, now).await
     }
 
+    /// Without any messages, see [`Self::start`]. `lease`: as it was before `node` got it.
     pub(crate) async fn build_spec(
         &self,
         block: Block,
         node: NodeId,
-        lease_epoch: i64,
+        lease: &BranchLease,
         now: i64,
     ) -> ApiResult<StartBlockSpec> {
         let db = &self.state.db;
@@ -279,6 +383,7 @@ impl Scheduler {
         // Branches only origin has so far: the node fetches from the Hub's.
         for b in [Some(&block.branch), block.parent_branch.as_ref()] {
             if let Some(b) = b
+                && db::deleted::get(db, project.id, b).await?.is_none()
                 && let Err(e) = self.state.repos.ensure_local(project.id, b).await
             {
                 tracing::warn!(project_id = %project.id, branch = %b, error = %e, "creating the Hub's copy failed");
@@ -312,87 +417,63 @@ impl Scheduler {
             }
         };
 
-        // Moving compute: hydrate the latest snapshot unless this node produced it.
+        // Moving compute: hydrate the latest snapshot unless it describes this node's own folder, or
+        // another chat works there: its files are newer. Also if nothing is uncommitted any more,
+        // since an old folder there may still have something.
+        let shared = db::leases::users_of_branch(db, block.project_id, &block.branch)
+            .await?
+            .iter()
+            .any(|h| h.block_id != block.id);
         let restore_snapshot = db::leases::latest_snapshot(db, block.project_id, &block.branch)
             .await?
-            .filter(|(meta, _)| meta.created_by_node != Some(node))
-            .map(|(_, m)| m)
-            // Nothing uncommitted: the branch itself has it all, and may have moved past
-            // `base_commit` since (merged on the Hub).
-            .filter(|m| !m.files.is_empty() || !m.deleted.is_empty() || !m.env_files.is_empty());
-
-        // Pending input: user prompts / handoff context since the last agent message.
-        let events = db::events::recent(db, block.id, 100).await?;
-        let last_agent = events
-            .iter()
-            .rposition(|e| matches!(e.payload, SessionPayload::AgentMsg { .. }));
-        let delivered = self
-            .delivered
-            .lock()
-            .unwrap()
-            .get(&block.id)
-            .copied()
-            .unwrap_or(0);
-        let pending: Vec<_> = events[last_agent.map_or(0, |i| i + 1)..]
-            .iter()
-            .filter(|e| e.seq > delivered)
-            .collect();
-
-        let mut prompts: Vec<&str> = pending
-            .iter()
-            .filter_map(|e| match &e.payload {
-                SessionPayload::UserPrompt { text } => Some(text.as_str()),
-                _ => None,
+            .filter(|(meta, _)| {
+                let its_own =
+                    meta.created_by_node == Some(node) && lease.holder_node_id == Some(node);
+                !shared && !its_own
             })
-            .collect();
-        if self.replay.lock().unwrap().remove(&block.id) && prompts.is_empty() {
-            prompts.extend(events.iter().rev().find_map(|e| match &e.payload {
-                SessionPayload::UserPrompt { text } => Some(text.as_str()),
-                _ => None,
-            }));
-        }
-        let handoff_context = pending.iter().rev().find_map(|e| match &e.payload {
-            SessionPayload::Handoff { context, .. } => Some((e.seq, context.clone())),
-            _ => None,
-        });
-        // Not among `pending`: what the stopped agent still had to say may come after it.
-        let moved = match db::blocks::pending_move(db, block.id).await? {
-            Some(seq) => db::events::list(db, block.id, seq - 1, 1)
-                .await?
-                .into_iter()
-                .find_map(|e| match e.payload {
-                    SessionPayload::Moved { context, .. } if !context.is_empty() => {
-                        Some((e.seq, context))
-                    }
-                    _ => None,
-                }),
-            None => None,
-        };
-        // Each tells the whole story up to then, so the later one is enough.
-        let handoff_context = handoff_context
-            .into_iter()
-            .chain(moved)
-            .max_by_key(|(seq, _)| *seq)
-            .map(|(_, context)| context);
+            .and_then(|(meta, m)| match &m.unfinished {
+                // Force-unlocked in the middle of a rebase. Half of it helps nobody, and the branch
+                // is as it was before.
+                Some(u) if u.kept.is_none() => {
+                    (meta.created_by_node != Some(node)).then(|| CasManifest {
+                        seq: m.seq,
+                        branch: m.branch,
+                        ..Default::default()
+                    })
+                }
+                _ => Some(m),
+            });
 
+        let open_branches = db::leases::locks_of(db, block.id)
+            .await?
+            .into_iter()
+            .map(|l| l.branch)
+            .collect();
         Ok(StartBlockSpec {
-            harness_profile_id: db::harness::binding_for(db, block.harness).await?,
+            merge: self.merge_to_start(&block).await?,
+            open_branches,
             block,
             project,
-            lease_epoch,
+            lease_epoch: lease.lease_epoch,
             slot_id: u16::try_from(slot).unwrap_or(u16::MAX),
             repo_config: RepoConfig::default(),
             restore_snapshot,
-            prompt: (!prompts.is_empty()).then(|| prompts.join("\n\n")),
-            handoff_context,
+            prompts: Vec::new(),
+            again: false,
+            turn: None,
         })
     }
 
     pub(crate) async fn execute(&self, actions: Vec<Action>) {
         for a in actions {
             match a {
-                Action::Start { node_id, spec } => {
-                    let bid = spec.block.id;
+                Action::Start {
+                    node_id,
+                    spec,
+                    delivered,
+                } => {
+                    let (bid, again) = (spec.block.id, spec.again);
+                    self.before_start(&spec).await;
                     match self
                         .dispatch
                         .request(node_id, HubRequest::StartBlock(*spec))
@@ -400,16 +481,14 @@ impl Scheduler {
                     {
                         Ok(_) => {
                             self.backoff.lock().unwrap().remove(&bid);
-                            if let Ok(ev) = db::events::recent(&self.state.db, bid, 1).await
-                                && let Some(last) = ev.last()
-                            {
-                                self.delivered.lock().unwrap().insert(bid, last.seq);
-                            }
                         }
                         Err(e) => {
                             tracing::warn!(%bid, %node_id, code = %e.code, msg = %e.message, "StartBlock failed; re-queueing");
-                            if let Err(err) = self.rollback_start(bid, node_id).await {
+                            if let Err(err) = self.rollback_start(bid, node_id, delivered).await {
                                 tracing::error!(%bid, error = %err, "rollback failed");
+                            }
+                            if again {
+                                self.replay.lock().unwrap().insert(bid);
                             }
                             self.backoff
                                 .lock()
@@ -431,19 +510,26 @@ impl Scheduler {
                     from,
                     lease_epoch,
                 } => {
-                    self.best_effort(
-                        from,
-                        HubRequest::FlushAndRelease {
-                            project_id,
-                            branch: branch.clone(),
-                            lease_epoch,
-                        },
-                    )
-                    .await;
+                    let req = HubRequest::FlushAndRelease {
+                        project_id,
+                        branch: branch.clone(),
+                        lease_epoch,
+                    };
+                    let flushed = self.dispatch.request(from, req).await;
+                    if let Err(e) = &flushed {
+                        tracing::warn!(node_id = %from, %branch, code = %e.code, msg = %e.message, "handing over a branch failed");
+                    }
                     {
                         let _g = self.lock.lock().await;
                         let db = &self.state.db;
-                        if let Ok(Some(l)) = db::leases::get(db, project_id, &branch).await
+                        if let Err(e) = &flushed
+                            && e.code == rpc_error_codes::UNFINISHED
+                        {
+                            if let Err(e) = self.refuse_waiting(project_id, &branch, from, e).await
+                            {
+                                tracing::warn!(%branch, error = %e, "refusing chats failed");
+                            }
+                        } else if let Ok(Some(l)) = db::leases::get(db, project_id, &branch).await
                             && l.holder_node_id == Some(from)
                             && l.active_count == 0
                         {
@@ -458,9 +544,29 @@ impl Scheduler {
         }
     }
 
-    async fn rollback_start(&self, bid: BlockId, node: NodeId) -> ApiResult<()> {
+    /// `from` can't give the branch away: the chats that want it on another node won't get it.
+    async fn refuse_waiting(
+        &self,
+        p: ProjectId,
+        branch: &str,
+        from: NodeId,
+        why: &RpcError,
+    ) -> ApiResult<()> {
+        for q in db::leases::queue_for_branch(&self.state.db, p, branch).await? {
+            if q.target_node_id != from
+                && let Some(b) = db::blocks::get(&self.state.db, q.block_id).await?
+            {
+                self.refuse_start(&b, &format!("{}.", why.message)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn rollback_start(&self, bid: BlockId, node: NodeId, delivered: i64) -> ApiResult<()> {
         let _g = self.lock.lock().await;
         let db = &self.state.db;
+        let delivered = delivered.min(db::blocks::delivered(db, bid).await?);
+        db::blocks::set_delivered(db, bid, delivered).await?;
         if let Some(h) = db::leases::get_hold(db, bid).await?
             && h.node_id == node
         {
@@ -469,10 +575,26 @@ impl Scheduler {
         if let Some(b) = db::blocks::get(db, bid).await?
             && b.status == BlockStatus::Running
         {
-            db::blocks::set_status(db, bid, BlockStatus::QueuedForLease, now_ms()).await?;
-            self.emit_block(bid).await;
+            self.requeue(bid).await?;
         }
         Ok(())
+    }
+
+    /// Caller holds the lock.
+    pub(crate) async fn requeue(&self, bid: BlockId) -> ApiResult<()> {
+        db::blocks::set_status(&self.state.db, bid, BlockStatus::QueuedForLease, now_ms()).await?;
+        self.emit_block(bid).await;
+        Ok(())
+    }
+
+    /// The status of a chat that is to run.
+    pub(crate) async fn queued(&self, bid: BlockId) -> ApiResult<BlockStatus> {
+        let waits = db::blocks::unsatisfied_parent_count(&self.state.db, bid).await? > 0;
+        Ok(if waits {
+            BlockStatus::Blocked
+        } else {
+            BlockStatus::QueuedForLease
+        })
     }
 
     /// Drop a block's lease hold (idempotent). Caller holds the lock.
@@ -486,6 +608,24 @@ impl Scheduler {
         Ok(h)
     }
 
+    /// Close a branch that a chat had opened. Caller holds the lock.
+    pub(crate) async fn unlock(&self, l: &LeaseHold) -> ApiResult<()> {
+        let db = &self.state.db;
+        db::leases::delete_lock(db, l.project_id, &l.branch).await?;
+        db::leases::refresh_active_count(db, l.project_id, &l.branch, now_ms()).await?;
+        self.emit_lease(l.project_id, &l.branch).await;
+        Ok(())
+    }
+
+    /// [`Self::release_hold`], and close what else the chat has open. Not at the end of a turn:
+    /// then the node says what is closed, since an unfinished merge stays open.
+    pub(crate) async fn release_all(&self, bid: BlockId) -> ApiResult<Option<LeaseHold>> {
+        for l in db::leases::locks_of(&self.state.db, bid).await? {
+            self.unlock(&l).await?;
+        }
+        self.release_hold(bid).await
+    }
+
     /// Submit a block for execution: `blocked` (DAG) or `queued_for_lease`, then schedule.
     pub async fn submit(&self, bid: BlockId) -> ApiResult<Block> {
         {
@@ -494,13 +634,13 @@ impl Scheduler {
             let b = db::blocks::get(db, bid)
                 .await?
                 .ok_or_else(|| ApiErr::NotFound(format!("block {bid}")))?;
+            self.usable(b.project_id, &b.branch).await?;
             match b.status {
-                BlockStatus::Planned | BlockStatus::Failed | BlockStatus::Completed => {
-                    let next = if db::blocks::unsatisfied_parent_count(db, bid).await? > 0 {
-                        BlockStatus::Blocked
-                    } else {
-                        BlockStatus::QueuedForLease
-                    };
+                BlockStatus::Planned
+                | BlockStatus::Failed
+                | BlockStatus::Stopped
+                | BlockStatus::Completed => {
+                    let next = self.queued(bid).await?;
                     db::blocks::set_status(db, bid, next, now_ms()).await?;
                     self.backoff.lock().unwrap().remove(&bid);
                     self.emit_block(bid).await;

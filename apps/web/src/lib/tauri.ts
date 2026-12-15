@@ -107,6 +107,23 @@ export const isMac = () => typeof navigator !== "undefined" && /Mac OS X|Macinto
 
 const win = (cmd: string) => void invoke(`plugin:window|${cmd}`, { label: "main" }).catch(() => {});
 
+export const isMaximized = () => invoke<boolean>("plugin:window|is_maximized", { label: "main" });
+
+/** A window button as the user's desktop theme draws it: PNG data URIs of `width` × `height` at the window's scale. */
+export type ButtonLook = { normal: string; hover: string; pressed: string; unfocused: string };
+export type WindowButton = {
+  action: "close" | "minimize" | "maximize";
+  width: number;
+  height: number;
+  /** `null`: the theme draws nothing, use our own glyph. */
+  look: ButtonLook | null;
+  restore: ButtonLook | null;
+};
+export type WindowButtons = { left: WindowButton[]; right: WindowButton[] };
+
+/** Linux: the desktop's window buttons for the scale the window has now, in its order and on its side (`crates/desktop/src/titlebar.rs`). */
+export const getWindowButtons = () => invoke<WindowButtons>("window_buttons");
+
 export const windowControls = {
   minimize: () => win("minimize"),
   toggleMaximize: () => win("toggle_maximize"),
@@ -115,7 +132,8 @@ export const windowControls = {
   startDragging: () => win("start_dragging"),
 };
 
-/** What pages without a background of their own sit on. Dark for us; previews expect white. */
-export const setPageBackdrop = (color: "#ffffff" | "#09090b") => {
-  if (isTauri()) void invoke("plugin:webview|set_webview_background_color", { label: "main", value: color }).catch(() => {});
+/** What the window shows before the page has painted: the page colour (`--color-bg`). */
+export const setPageBackdrop = () => {
+  const page = window.matchMedia("(prefers-color-scheme: dark)").matches ? "#121513" : "#fafbfa";
+  if (isTauri()) void invoke("plugin:webview|set_webview_background_color", { label: "main", value: page }).catch(() => {});
 };

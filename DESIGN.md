@@ -1,0 +1,264 @@
+---
+name: Turnout Code
+description: Ink on paper, and the reverse. Colour is information.
+colors:
+  bg: "oklch(0.988 0.002 155)"
+  bg-dark: "oklch(0.19 0.004 155)"
+  surface: "oklch(0.962 0.004 155)"
+  surface-dark: "oklch(0.162 0.004 155)"
+  raised: "oklch(0.948 0.005 155)"
+  raised-dark: "oklch(0.235 0.005 155)"
+  overlay: "oklch(1 0 0)"
+  overlay-dark: "oklch(0.255 0.005 155)"
+  fg: "oklch(0.205 0.006 155)"
+  fg-dark: "oklch(0.95 0.004 155)"
+  muted: "oklch(0.4 0.008 155)"
+  muted-dark: "oklch(0.78 0.006 155)"
+  faint: "oklch(0.49 0.008 155)"
+  faint-dark: "oklch(0.69 0.007 155)"
+  ghost: "oklch(0.66 0.008 155)"
+  ghost-dark: "oklch(0.47 0.007 155)"
+  field: "oklch(1 0 0)"
+  field-dark: "oklch(0.155 0.004 155)"
+  ok: "oklch(0.49 0.115 155)"
+  ok-dark: "oklch(0.78 0.11 155)"
+  warn: "oklch(0.5 0.12 58)"
+  warn-dark: "oklch(0.82 0.14 75)"
+  err: "oklch(0.53 0.19 26)"
+  err-dark: "oklch(0.72 0.16 26)"
+  rail-1: "oklch(0.54 0.13 245)"
+  rail-1-dark: "oklch(0.76 0.1 245)"
+  rail-2: "oklch(0.54 0.15 335)"
+  rail-2-dark: "oklch(0.76 0.12 335)"
+  rail-3: "oklch(0.54 0.09 195)"
+  rail-3-dark: "oklch(0.76 0.08 195)"
+  rail-4: "oklch(0.54 0.11 118)"
+  rail-4-dark: "oklch(0.76 0.1 118)"
+  rail-5: "oklch(0.54 0.16 292)"
+  rail-5-dark: "oklch(0.76 0.11 292)"
+typography:
+  display:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1.5rem"
+    fontWeight: 600
+    lineHeight: "2rem"
+    letterSpacing: "-0.02em"
+  headline:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1.25rem"
+    fontWeight: 600
+    lineHeight: "1.75rem"
+    letterSpacing: "-0.01em"
+  title:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 600
+    lineHeight: "1.5rem"
+    letterSpacing: "-0.01em"
+  chat:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.9375rem"
+    fontWeight: 400
+    lineHeight: "1.5rem"
+    letterSpacing: "0em"
+  body:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.8125rem"
+    fontWeight: 400
+    lineHeight: "1.25rem"
+    letterSpacing: "0em"
+  label:
+    fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 500
+    lineHeight: "1rem"
+    letterSpacing: "0em"
+  mono:
+    fontFamily: "Atkinson Hyperlegible Mono Variable, SF Mono, ui-monospace, monospace"
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: "1.125rem"
+    letterSpacing: "-0.03em"
+rounded:
+  sm: "2px"
+  md: "3px"
+  lg: "4px"
+  xl: "6px"
+  2xl: "8px"
+spacing:
+  xs: "4px"
+  sm: "8px"
+  md: "16px"
+  lg: "24px"
+  section: "48px"
+components:
+  button-primary:
+    backgroundColor: "{colors.fg}"
+    textColor: "{colors.bg}"
+    typography: "{typography.body}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  button-secondary:
+    backgroundColor: "{colors.overlay}"
+    textColor: "{colors.fg}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  button-quiet:
+    textColor: "{colors.muted}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  field:
+    backgroundColor: "{colors.field}"
+    textColor: "{colors.fg}"
+    rounded: "{rounded.md}"
+    padding: "0 10px"
+    height: "32px"
+  prompt:
+    backgroundColor: "{colors.raised}"
+    textColor: "{colors.fg}"
+    typography: "{typography.chat}"
+    rounded: "{rounded.md}"
+    padding: "10px 14px"
+---
+
+# Design System: Turnout Code
+
+## Overview
+
+**Creative North Star: "The Signal Diagram"**
+
+Turnout looks like a signalling diagram printed in ink: lines that mean something, words next to them, and almost nothing else. The interface itself has no colour. Buttons, selection, focus and checked controls are ink on paper in light mode and paper on ink in dark mode.
+
+Because the interface is quiet, the few things that do have a colour are seen at once: amber waits for you, red failed, and each branch on the timeline has a line of its own.
+
+It is used all day next to an editor and, for a minute at a time, on a phone. So it is dense, it reads left to right, and the state of a thing comes before its details.
+
+**Key Characteristics:**
+- Light and dark follow the system; neither is the afterthought
+- Colour is information, never decoration
+- A state is a word or a shape, never a coloured dot
+- Lists divided by lines instead of boxes
+- Nothing spins, glows or blurs
+
+## Colors
+
+Near-neutral greys with a trace of green (hue 155), and colour only where it says something. Names ending in `-dark` are the same token in dark mode; in code there is one name (`--color-bg`) and a media query.
+
+### Primary
+- **Ink** (`fg`): text, main buttons, selection, focus, checked controls.
+
+### Neutral
+- **Paper** (`bg`): the page.
+- **Margin** (`surface`): the sidebar, the phone navigation, code and tool output.
+- **Raised** (`raised`): what the user wrote in a chat.
+- **Overlay** (`overlay`): menus, dialogs, chats on the timeline.
+- **Muted, Faint** (`muted`, `faint`): secondary and tertiary text; both readable on every surface.
+- **Ghost** (`ghost`): lines and glyphs, never text.
+
+### Signals
+- **Amber** (`warn`): needs you, or not committed. A waiting row gets a 10% tint.
+- **Red** (`err`): failed, deleted lines.
+- **Green** (`ok`): passed checks and added lines, nothing else.
+
+### Branches
+- **Rails** (`rail-1` to `rail-5`): blue, plum, teal, olive, violet, all equally light. The default branch is ink. Only lines and marks on the timeline use them, and project logos.
+
+**The Ink Rule.** The interface is ink. If a button, link, tab or focus ring has a hue, it is wrong.
+
+**The Two Alarms Rule.** Amber means "needs you" or "not committed". Red means "failed" or "removed". They are never used for anything else, and never as a branch colour.
+
+**The Word or Shape Rule.** Every state can be read without colour: moving bar = working, filled square = needs you, open square = not started, cross = failed, dash = done or stopped.
+
+## Typography
+
+**Body Font:** Atkinson Hyperlegible Next. **Mono Font:** Atkinson Hyperlegible Mono. Both are bundled. It was drawn to keep similar letters apart, which is what branch names, hashes and commands need.
+
+### Hierarchy
+- **Display** (600, 24px/32px): the sign-in page.
+- **Headline** (600, 20px/28px): rare, one per page.
+- **Title** (600, 16px/24px): sections, such as a project or "Runners".
+- **Chat** (400, 15px/24px): the conversation, at most 47rem wide.
+- **Body** (400, 13px/20px): everything else. Names in a list are weight 500.
+- **Label** (500, 12px/16px): secondary lines and times.
+- **Mono** (400, 12 to 13px): branches, paths, commands, hashes. Never product or agent names.
+
+**The Twelve Pixel Rule.** No text is smaller than 12px.
+
+## Layout
+
+A 240px sidebar (56px collapsed), one 44px top bar, and the page. The timeline, code and terminal run edge to edge; lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
+
+Below 768px the sidebar becomes a drawer and a bottom bar takes over; it shows how many chats need you. A row that does not fit drops its actions to a second line before it shortens the name. The chat header puts status and branch first, because the rest scrolls.
+
+## Elevation & Depth
+
+Flat. Depth comes from the neutral steps and from lines.
+
+**Shadow Vocabulary**
+- **Pop** (`--shadow-pop`): menus, tooltips, the message bar on the timeline.
+- **Modal** (`--shadow-modal`): dialogs.
+
+**The Floating Rule.** Only what floats above the page casts a shadow: menus, dialogs and labels on the timeline. Everything on the page is flat.
+
+## Shapes
+
+Edges are only just taken off: 3px on controls, 4px on chats on the timeline, 6 to 8px on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. A dashed line means "not committed yet".
+
+**The Pixel Rule.** A line covers whole screen pixels, at every scale (1, 1.25, 1.5, 2, and the desktop app's zoom). A CSS pixel is often 1.25 or 1.5 screen pixels; a line that falls between them turns into a grey smear two pixels wide.
+- Hairlines are a `border`, or an `outline` when they must not take room (inset: `outline -outline-offset-1`). Never `ring-*`, an inset `box-shadow` or a box 1px high: browsers snap borders and outlines to screen pixels, nothing else. Box shadows are for shadows and the focus ring.
+- Things are placed by layout (`left`/`top`, flex, grid, margins), never by `transform`, which puts edges and text between pixels. To centre on a point, use a box of no width (`flex w-0 justify-center`). Transforms are for motion.
+- Lines in SVG go through `lib/pixels.ts` (`lineAt`, `strokeWidth`, `snap`, with `usePixelRatio()`); curves end where the straight lines are. Widths round down to whole screen pixels, at least one, as browsers do with borders: at 1.25 a rail is 2 screen pixels, at 1.5 it is 3.
+- Monospaced text is a whole pixel per character (`index.css`), so a 1x screen spaces it evenly.
+- macOS smoothing thickens dark text on 1x screens; it is turned off only on fine screens and in dark mode.
+
+## Components
+
+### Buttons
+Plain and text only. Primary is ink, secondary has a 1px line, quiet has neither until hovered. One primary per view. 32px high, 28px in bars, 40px on touch. Focus is a 2px ink ring with a 2px gap; disabled is grey text on a grey fill. Stopping something is a secondary button; red is for deleting.
+
+### Lists
+The default container. A line above, between and below; hover tints the row with 4% ink. Identity on the left, facts in the middle, state and actions on the right.
+
+### Inputs
+White (light) or near-black (dark) field with a 1px line that turns to ink on focus; an error shows a red line and a sentence. All of them come from `components/form`.
+
+### Navigation
+**The Standing Rule.** The navigation has the same frame on every page: the Turnout mark and Projects on top, Nodes and Settings at the bottom, and one project in between under its switcher. Leaving a project does not take it away. Other projects are not listed; one amber line above Nodes says when a chat there needs you. The phone keeps its four tabs the same way.
+
+**Project logo.** A project shows its name's first letter on a tint of a colour the name picks (`ProjectLogo`), wherever the project is named: sidebar, its menu, the breadcrumb, the Projects page. It is how you tell projects apart at a glance, so it stays.
+
+An icon and a word per page in the sidebar; the current page has a grey fill and its icon turns from grey to ink. Tabs are words with a 2px ink line below the current one.
+
+### Status mark
+One 12px shape per state (see the Word or Shape Rule), in `components/status.tsx`. The busy mark is a small bar shunting back and forth.
+
+### Timeline
+Branches are lines through time that leave their parent and come back on a merge; chats are small sheets on the line, as long as they took: mark, title, facts in one line as far as there is room. Chats at the same time run side by side like a passing loop and join again. Far out the sheets become marks and the names stand at the ends of the lines. Everything that goes on ends at Now; behind it, in a column of its own, is the "+" that goes on with the branch.
+
+**The Still Rule.** Nothing on the timeline moves or grows because the pointer is over it. Hovering only adds ink, fills places that were kept free, and says more in the bar below. Things move when you scroll, zoom or click, or when there is news.
+
+### Chat
+One vertical track: a filled square for what you wrote, the agent's logo for its answer, ticks for tool calls. A question from the agent stops the track with an amber square, shows the command in full and offers the agent's own answers once, the least far-reaching first.
+
+What you write while the agent works stands below the open end of the track, with an open square and one quiet line that says when it is sent and to whom. The answer goes on growing above it.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.
+- **Do** put "Needs you" first, in those words, wherever a chat waits.
+- **Do** divide lists with 1px lines (`line`) and group with space.
+- **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation.
+- **Do** give touch screens 40px targets (`pointer-coarse`).
+- **Do** show an action where it applies, and the rest in its menu.
+
+### Don't:
+- **Don't** use coloured or pulsing dots, pills, chips, or icons in tinted tiles. The one tile with a letter is a project's logo.
+- **Don't** put a coloured stripe along one side of a box, or a box inside a box.
+- **Don't** use gradients, glass, glow or blur as decoration.
+- **Don't** use Tailwind's own palette or a hex value in a component.
+- **Don't** write counts and labels that repeat what the list already shows.
+- **Don't** join facts with middle dots or dashes; use a comma or leave one out.

@@ -10,27 +10,35 @@
 //! | `db`          | W2    | sqlx pool, migrations, typed repositories                       |
 //! | `auth`        | W2    | admin login, session tokens, bearer middleware                  |
 //! | `api`         | W2    | axum router for `/api/v1` (see `turnout_protocol::api`)         |
+//! | `artifacts`   | W2    | the shared folder of each project: changes, conflicts, followers|
 //! | `branches`    | W2    | branch graph, background fetches, branches coming from nodes    |
 //! | `code`        | W2    | code browser: files/commits/diffs incl. uncommitted work        |
+//! | `edit`        | W2    | editing a branch by hand: what no node has checked out          |
 //! | `ws`          | W2    | `/api/v1/ws` ServerEvent fan-out                                |
 //! | `scheduler`   | W2    | DAG + branch leases + `DaemonHandler` impl                      |
 //! | `crypto`      | W2    | harness profile encryption (ChaCha20-Poly1305)                  |
+//! | `gc`          | W2    | deletes unused blobs, tidies the mirrors                        |
 //! | `settings`    | W2    | effective global settings (config + `hub_settings` overrides)   |
 //! | `transport`   | W3    | iroh endpoint, handshake, `NodeRegistry`, blob/git streams      |
 //! | `git`         | W3    | `RepoStore`: bare repos, fetch/push origin, stateless-rpc       |
-//! | `github`      | W3    | octocrab ETag polling, PR/CI/review sync, PR actions            |
+//! | `forge`       | W3    | Git hosts (GitHub, GitLab, Gitea): PR/CI/review sync, PR actions |
 //! | `proxy`       | W3    | web preview reverse proxy, PTY/VNC WebSocket bridges            |
 
 pub mod api;
+pub mod artifacts;
 pub mod auth;
 pub mod branches;
 pub mod code;
+pub mod collab;
 pub mod config;
+pub mod credentials;
 pub mod crypto;
 pub mod db;
+pub mod edit;
 pub mod error;
+pub mod forge;
+pub mod gc;
 pub mod git;
-pub mod github;
 pub mod live;
 pub mod proxy;
 pub mod scheduler;
@@ -41,7 +49,7 @@ pub mod ws;
 
 use std::{future::IntoFuture, sync::Arc};
 
-/// Boot the Hub: DB + migrations, vault, repos, iroh transport, GitHub sync, HTTP server.
+/// Boot the Hub: DB + migrations, vault, repos, iroh transport, origin sync, HTTP server.
 pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     let key = crypto::SecretKey::from_hex(&cfg.secret_key)
         .map_err(|e| anyhow::anyhow!("TURNOUT_SECRET_KEY: {e}"))?;
@@ -77,11 +85,15 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         live: Default::default(),
     };
 
+    if let Err(e) = credentials::adopt_agent_logins(&state).await {
+        tracing::warn!(error = %e, "agents' logins were not moved into the credentials");
+    }
     let sched = Arc::new(scheduler::Scheduler::new(state.clone()));
     let handler: Arc<dyn state::DaemonHandler> = sched.clone();
     tokio::spawn(transport::serve(state.clone(), endpoint.clone(), handler));
-    tokio::spawn(github::spawn_sync(state.clone()));
+    tokio::spawn(forge::spawn_sync(state.clone()));
     tokio::spawn(scheduler::run_background(sched.clone()));
+    tokio::spawn(gc::run_background(state.clone()));
 
     let app = api::router_with(state.clone(), sched);
     let listener = tokio::net::TcpListener::bind(&cfg.http_addr).await?;

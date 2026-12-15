@@ -1,8 +1,8 @@
 //! Hub -> UI realtime events over `GET /api/v1/ws` (JSON text frames, tagged by `type`).
 
 use crate::{
-    ids::{BlockId, NodeId, ProjectId},
-    model::{Block, BranchLease, GithubPr, Node, SessionEvent},
+    ids::{BlockId, NodeId, ProjectId, SessionEventId},
+    model::{Block, BranchLease, Node, PullRequest, SessionEvent},
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,9 @@ pub enum LivePart {
     ToolInput,
     /// What a tool prints while it runs, or the file content the agent is writing.
     ToolOutput,
+    /// What the repo's check prints while it runs; `id` is the `check_id`. It runs after the
+    /// turn, so it outlives the agent's work, until its `check` event ends it.
+    Check,
 }
 
 /// The next piece of a live text.
@@ -60,6 +63,15 @@ pub enum ServerEvent {
     SessionEventAppended {
         event: SessionEvent,
     },
+    /// The user went back: these are no longer part of the chat.
+    SessionRewound {
+        block_id: BlockId,
+        removed: Vec<SessionEventId>,
+    },
+    PinsChanged {
+        block_id: BlockId,
+        pins: Vec<SessionEventId>,
+    },
     Live {
         chunk: LiveChunk,
     },
@@ -73,7 +85,7 @@ pub enum ServerEvent {
         node_id: NodeId,
     },
     PrUpdated {
-        pr: GithubPr,
+        pr: PullRequest,
     },
     /// Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts.
     OriginUpdated {
@@ -84,6 +96,13 @@ pub enum ServerEvent {
     /// Branches appeared, vanished or moved, or uncommitted work changed: reload the graph.
     BranchesChanged {
         project_id: ProjectId,
+    },
+    /// Files of a project's artifacts were written, moved or deleted.
+    ArtifactsChanged {
+        project_id: ProjectId,
+        #[specta(type = specta_typescript::Number)]
+        version: i64,
+        paths: Vec<String>,
     },
     /// Generic toast-level notice.
     Notice {

@@ -31,7 +31,7 @@ describe("ProjectsView", () => {
     });
     render(<ProjectsView />);
     expect(await screen.findByText("api")).toBeTruthy();
-    expect(await screen.findByText("4 behind")).toBeTruthy();
+    expect(await screen.findByText("main is 4 behind origin")).toBeTruthy();
     expect(screen.getByText("acme/api")).toBeTruthy();
 
     const rowA = screen.getByText("feat/a").closest("li")!;
@@ -40,7 +40,7 @@ describe("ProjectsView", () => {
 
     const rowB = screen.getByText("feat/b").closest("li")!;
     expect(within(rowB).getByRole("button", { name: /Fix CI/ })).toBeTruthy();
-    expect(within(rowB).getByRole("img", { name: "CI failure" })).toBeTruthy();
+    expect(within(rowB).getByRole("img", { name: "checks failed" })).toBeTruthy();
   });
 
   it("renames and deletes a project from its menu", async () => {
@@ -137,7 +137,7 @@ describe("ProjectCard sync", () => {
         graphLoads += 1;
         return graph([lane({ branch: "main" })]);
       },
-      "POST /projects/p1/sync": () => ({ github_synced: false, updated_prs: [], updated_branches: ["main", "feat/a"] }),
+      "POST /projects/p1/sync": () => ({ prs_synced: false, updated_prs: [], updated_branches: ["main", "feat/a"] }),
     });
     render(<ProjectsView />);
     await screen.findByText("api");

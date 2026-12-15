@@ -21,7 +21,7 @@ function Toast({ n }: { n: Notice }) {
   return (
     <div
       role={n.level === "error" ? "alert" : "status"}
-      className="flex animate-slide-up items-start gap-2.5 rounded-lg bg-overlay/95 py-2.5 pr-2 pl-3 text-sm shadow-pop backdrop-blur-md"
+      className="flex animate-slide-up items-start gap-2.5 rounded-lg bg-overlay py-2.5 pr-2 pl-3 text-sm shadow-pop"
     >
       <Icon size={15} className={cx("mt-0.5 shrink-0", color)} />
       <p className="min-w-0 flex-1 leading-5 break-words text-fg">{n.message}</p>
@@ -29,7 +29,7 @@ function Toast({ n }: { n: Notice }) {
         type="button"
         aria-label="Dismiss"
         onClick={() => dismissNotice(n.id)}
-        className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-white/[0.06] hover:text-fg"
+        className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-fg/[0.06] hover:text-fg"
       >
         <IconX size={13} />
       </button>
@@ -43,7 +43,7 @@ export function Toasts() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-[80] flex flex-col items-end gap-2 md:right-4 md:bottom-4 md:left-auto md:w-[22rem]"
+      className="pointer-events-none fixed inset-x-3 top-[calc(var(--header-h)+env(safe-area-inset-top)+0.5rem)] z-[80] flex flex-col items-end gap-2 md:right-4 md:left-auto md:w-[22rem]"
     >
       {notices.map((n) => (
         <div key={n.id} className="pointer-events-auto w-full">

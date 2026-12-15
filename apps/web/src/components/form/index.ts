@@ -7,5 +7,5 @@ export { Select, type SelectOption } from "./select";
 export { KeyValueList, keyValueErrors, parseEnv, type KeyValue } from "./keyvalue";
 export { CodeInput, parseProblem, type CodeLanguage, type CodeProblem } from "./code";
 export { PromptArea } from "./prompt";
-export { FileInput } from "./file";
+export { FileInput, useFileDialog } from "./file";
 export { FormActions } from "./actions";

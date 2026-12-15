@@ -32,6 +32,7 @@ const UI_PERMISSIONS: &[&str] = &[
     "allow-update-local-settings",
     "allow-inspect-local-dir",
     "allow-pick-folder",
+    "allow-window-buttons",
 ];
 
 /// Address of the configured Hub, for the start page's input.

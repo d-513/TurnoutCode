@@ -213,6 +213,147 @@ impl RepoStore {
         Ok(None)
     }
 
+    /// How many commits only `branch` has: they are in no other branch here or on origin.
+    /// `on_origin`: `origin/<branch>` doesn't count either, it goes too.
+    pub async fn own_commits(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        on_origin: bool,
+    ) -> anyhow::Result<u32> {
+        check_branch(branch)?;
+        let theirs = format!("{ORIGIN}{branch}");
+        let mut from = vec![
+            format!("refs/heads/{branch}"),
+            // What its folder has checked out instead.
+            format!("refs/turnout/worktree/{branch}"),
+        ];
+        if on_origin {
+            from.push(theirs);
+        }
+        let mut args = vec!["rev-list".to_owned(), "--count".into()];
+        for name in from {
+            args.extend(self.rev_parse(project_id, &name).await?);
+        }
+        if args.len() == 2 {
+            return Ok(0);
+        }
+        args.push("--not".into());
+        args.push(format!("--exclude={branch}"));
+        args.push("--branches".into());
+        if on_origin {
+            args.push(format!("--exclude=origin/{branch}"));
+        }
+        args.push("--remotes".into());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(self.git(project_id, &args).await?.parse()?)
+    }
+
+    /// How many commits of `commit` are in no branch. Fails if the Hub doesn't have it.
+    pub async fn unsaved_commits(
+        &self,
+        project_id: ProjectId,
+        commit: &str,
+    ) -> anyhow::Result<u32> {
+        let args = [
+            "rev-list",
+            "--count",
+            commit,
+            "--not",
+            "--branches",
+            "--remotes",
+        ];
+        Ok(self.git(project_id, &args).await?.parse()?)
+    }
+
+    /// Delete the Hub's copy of `branch` and all that nodes have set aside for it.
+    pub async fn forget_branch(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
+        check_branch(branch)?;
+        let mut names: Vec<String> = [
+            "refs/heads",
+            "refs/turnout/worktree",
+            "refs/turnout/offline",
+        ]
+        .map(|at| format!("{at}/{branch}"))
+        .into();
+        let incoming = self
+            .list_refs(project_id, crate::branches::INCOMING)
+            .await?;
+        names.extend(
+            incoming
+                .into_keys()
+                .filter(|n| n.split_once('/').is_some_and(|(_, b)| b == branch))
+                .map(|n| format!("{}{n}", crate::branches::INCOMING)),
+        );
+        let mut script = String::new();
+        for name in names {
+            if self.rev_parse(project_id, &name).await?.is_some() {
+                script.push_str(&format!("delete {name}\n"));
+            }
+        }
+        self.update_refs(project_id, script).await
+    }
+
+    /// Delete `branch` on origin, if it is still as the Hub knows it. Returns whether origin has
+    /// one of that name afterwards: a folder's own remote is not touched.
+    pub async fn delete_on_origin(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<bool> {
+        check_branch(branch)?;
+        let folder = self.origin_folder(project_id).await?.is_some();
+        let known = match folder {
+            true => format!("{FOLDER_REFS}/heads/{branch}"),
+            false => format!("{ORIGIN}{branch}"),
+        };
+        let theirs = format!("{ORIGIN}{branch}");
+        if let Some(sha) = self.rev_parse(project_id, &known).await? {
+            let lease = format!("--force-with-lease=refs/heads/{branch}:{sha}");
+            let spec = format!(":refs/heads/{branch}");
+            let args = ["push", "--quiet", "--no-verify", &lease, "origin", &spec];
+            if let Err(e) = self.net(project_id, &[], None, &args).await {
+                let text = e.to_string();
+                if text.contains("(stale info)") {
+                    anyhow::bail!("it has changed there meanwhile. Sync and look again");
+                }
+                if text.contains("deletion of the current branch") {
+                    anyhow::bail!("it is checked out in the project's folder");
+                }
+                // Deleted there already.
+                if !text.contains("remote ref does not exist") {
+                    return Err(e);
+                }
+            }
+            if folder {
+                self.update_refs(project_id, format!("delete {known}\n"))
+                    .await?;
+                let before = self.list_refs(project_id, ORIGIN).await?;
+                self.compose_folder_origin(project_id, &before).await?;
+            } else {
+                self.update_refs(project_id, format!("delete {theirs}\n"))
+                    .await?;
+            }
+        }
+        Ok(self.rev_parse(project_id, &theirs).await?.is_some())
+    }
+
+    /// Pack what piled up, and drop old objects that nothing refers to. Does nothing while there
+    /// is little.
+    pub async fn tidy(&self, project_id: ProjectId) -> anyhow::Result<()> {
+        // Mirrors never do this by themselves (`gc.auto` is 0), in the middle of a request.
+        let args = [
+            "-c",
+            "gc.auto=2000",
+            "-c",
+            "gc.autoDetach=false",
+            "gc",
+            "--auto",
+            "--quiet",
+        ];
+        self.git(project_id, &args).await.map(drop)
+    }
+
     /// The branch that `branch` was most likely started from: the one it has the fewest
     /// commits on top of. Ties go to `prefer`.
     pub async fn closest_branch(
@@ -243,6 +384,23 @@ impl RepoStore {
             })
             .min()
             .map(|(.., name)| name.to_owned()))
+    }
+
+    /// A branch, here or on origin (`origin/…`), whose latest commit is `commit`.
+    pub async fn branch_at(
+        &self,
+        project_id: ProjectId,
+        commit: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let at = format!("--points-at={commit}");
+        let args = ["for-each-ref", &at, "--format=%(refname)"];
+        let args = [&args[..], &["refs/heads/", ORIGIN]].concat();
+        let refs = self.git(project_id, &args).await?;
+        Ok(refs.lines().find_map(|r| {
+            let origin = || Some(format!("origin/{}", r.strip_prefix(ORIGIN)?));
+            let local = r.strip_prefix("refs/heads/").map(str::to_owned);
+            local.or_else(origin).filter(|b| b != "origin/HEAD")
+        }))
     }
 
     /// Which of `paths` have conflict markers in `commit` that `before` didn't have.

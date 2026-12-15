@@ -1,6 +1,8 @@
 //! BLAKE3 CAS manifest (blueprint §4, Layer 2). Describes the *dirty working tree only*
-//! relative to `base_commit`. Never contains `.git` objects or build artifacts.
+//! relative to `base_commit`, and what Git is in the middle of there ([`Unfinished`]). Never
+//! contains `.git` objects or build artifacts.
 
+use crate::api::UnfinishedKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -88,12 +90,77 @@ pub struct CasManifest {
     pub deleted: Vec<String>,
     /// `.turnout.toml` `include_ignored` files (e.g. `.env.local`).
     pub env_files: BTreeMap<String, BlobHash>,
+    /// Those of `files` that aren't plain ones.
+    pub modes: BTreeMap<String, FileMode>,
+    /// The merge, rebase, … that stopped half-way in this worktree.
+    pub unfinished: Option<Unfinished>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FileMode {
+    Executable,
+    /// The blob is the target, as in Git.
+    Symlink,
+}
+
+/// A Git operation that stopped in the worktree, usually at conflicts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Unfinished {
+    pub kind: UnfinishedKind,
+    /// Commits being brought in (a rebase: the one it goes onto). Empty for conflicts that record
+    /// no second parent: `merge --squash`, `stash pop`.
+    pub theirs: Vec<String>,
+    /// Every path that conflicted, resolved ones too.
+    pub conflicts: Vec<Conflict>,
+    /// What another node needs to go on with it. `None`: it can only be finished where it is.
+    pub kept: Option<Kept>,
+}
+
+/// A path that conflicted, with its versions as Git's index has them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Conflict {
+    pub path: String,
+    /// Common ancestor.
+    pub base: Option<Version>,
+    pub ours: Option<Version>,
+    pub theirs: Option<Version>,
+    /// Marked as resolved (`git add`). Whether that is true is for the file's contents to say.
+    pub added: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Version {
+    pub mode: String,
+    pub oid: String,
+}
+
+/// The state of an operation, outside of the files it changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Kept {
+    /// A commit that only exists to keep the objects alive and to carry them: its tree has the
+    /// index under `index/`, its parents are the commits involved. On the Hub under
+    /// [`UNFINISHED_REFS`] by its own name.
+    pub commit: String,
+    /// `MERGE_HEAD`, `MERGE_MSG`, … by their names in the Git directory.
+    pub files: BTreeMap<String, String>,
+}
+
+/// `<this><sha>` is the commit `<sha>` ([`Kept::commit`]), so nobody can overwrite another's.
+pub const UNFINISHED_REFS: &str = "refs/turnout/unfinished/";
 
 impl CasManifest {
     /// Every blob referenced by this manifest (files + env_files), deduplicated.
     pub fn blob_hashes(&self) -> std::collections::BTreeSet<&BlobHash> {
         self.files.values().chain(self.env_files.values()).collect()
+    }
+
+    /// Nothing that the commit `base_commit` doesn't have.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+            && self.deleted.is_empty()
+            && self.env_files.is_empty()
+            && self.unfinished.is_none()
     }
 }
 
@@ -111,6 +178,7 @@ mod tests {
             files: [("crates/auth/src/routes.rs".to_string(), h.clone())].into(),
             deleted: vec!["crates/auth/src/old.rs".into()],
             env_files: [(".env.local".to_string(), h.clone())].into(),
+            ..Default::default()
         };
         let json = serde_json::to_value(&m).unwrap();
         assert_eq!(json["files"]["crates/auth/src/routes.rs"], h.as_str());

@@ -1,0 +1,673 @@
+//! One-shot agent sessions: one question, one answer. No tools, no MCP servers, the quickest model
+//! the agent offers and the least effort, an empty folder, and nothing remembered afterwards. Apart
+//! from chats ([`super::acp`]) on purpose. Today: commit messages ([`suggest_commit`]).
+
+use super::{
+    acp::{self, AcpStart, AgentConfig},
+    git,
+    memory::Input,
+    profile::MaterializedProfile,
+};
+use agent_client_protocol::{
+    Agent, Client, UntypedMessage,
+    schema::ProtocolVersion,
+    v1::{
+        ConnectionTo,
+        schema::{
+            InitializeRequest, RequestPermissionOutcome, RequestPermissionRequest,
+            RequestPermissionResponse,
+        },
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::oneshot;
+use turnout_cas::unfinished::{self, Op};
+use turnout_protocol::{
+    api::FileStatus,
+    commit_message,
+    ids::BlockId,
+    model::{BlockKind, HarnessKind, PermissionMode},
+};
+
+/// Longest wait for an answer, start of the agent included.
+pub const LIMIT: Duration = Duration::from_secs(20);
+/// Most of the diff an agent is shown.
+const MAX_DIFF: usize = 16 * 1024;
+
+/// An agent to ask.
+pub struct Asked {
+    pub harness: HarnessKind,
+    pub profile: Option<Arc<MaterializedProfile>>,
+    /// Instead of the harness's own command (tests).
+    pub command: Option<String>,
+}
+
+/// What is uncommitted in a folder, for a commit message.
+#[derive(Debug, Default, PartialEq)]
+pub struct Changes {
+    /// Newest first.
+    pub subjects: Vec<String>,
+    pub files: Vec<(String, FileStatus)>,
+    pub stat: String,
+    /// At most [`MAX_DIFF`].
+    pub diff: String,
+    pub cut: bool,
+    /// Git is merging: the message it prepared.
+    pub merging: Option<String>,
+}
+
+/// Everything as `git add --all` would have it, without touching the folder's own index.
+pub async fn changes(wt: &Path) -> anyhow::Result<Changes> {
+    let subjects = match git::is_unborn(wt).await {
+        true => String::new(),
+        false => {
+            let n = format!("-{}", commit_message::RECENT);
+            git::git(wt, &["log", &n, "--format=%s", "HEAD"]).await?
+        }
+    };
+    let subjects = subjects.lines().map(str::to_owned).collect();
+    if git::unfinished(wt).await == Some(Op::Merge) {
+        let prepared = std::fs::read_to_string(unfinished::git_dir(wt).join("MERGE_MSG"));
+        let first = prepared.unwrap_or_default();
+        let first = first
+            .lines()
+            .find(|l| !l.trim().is_empty() && !l.starts_with('#'));
+        return Ok(Changes {
+            subjects,
+            merging: Some(first.unwrap_or("Merge").trim().to_owned()),
+            ..Default::default()
+        });
+    }
+    let index = scratch_index(wt).await?;
+    let res = staged(wt, &index).await;
+    let _ = std::fs::remove_file(&index);
+    let (files, stat, diff) = res?;
+    let cut = diff.len() > MAX_DIFF;
+    Ok(Changes {
+        subjects,
+        files,
+        stat,
+        diff: match cut {
+            true => diff[..diff.floor_char_boundary(MAX_DIFF)].to_owned(),
+            false => diff,
+        },
+        cut,
+        merging: None,
+    })
+}
+
+/// A copy of the folder's index (so that unchanged files aren't read again).
+async fn scratch_index(wt: &Path) -> anyhow::Result<PathBuf> {
+    let own = git::git(
+        wt,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )
+    .await?;
+    let copy = std::env::temp_dir().join(format!("turnout-index-{}", uuid::Uuid::now_v7()));
+    if tokio::fs::copy(&own, &copy).await.is_err() && !git::is_unborn(wt).await {
+        let env = [("GIT_INDEX_FILE", copy.to_str().unwrap_or_default())];
+        git::git_env(wt, &["read-tree", "HEAD"], &env).await?;
+    }
+    Ok(copy)
+}
+
+async fn staged(
+    wt: &Path,
+    index: &Path,
+) -> anyhow::Result<(Vec<(String, FileStatus)>, String, String)> {
+    let env = [("GIT_INDEX_FILE", index.to_str().unwrap_or_default())];
+    let run = async |args: &[&str]| git::git_env(wt, args, &env).await;
+    run(&["add", "--all"]).await?;
+    let names = run(&["diff", "--cached", "--name-status", "-z"]).await?;
+    let stat = run(&["diff", "--cached", "--stat=100"]).await?;
+    let diff = run(&["diff", "--cached", "--no-color", "--no-ext-diff", "-U2"]).await?;
+    Ok((name_status(&names), stat, diff))
+}
+
+/// `git diff --name-status -z`: status, then one path (two for renames and copies).
+fn name_status(out: &str) -> Vec<(String, FileStatus)> {
+    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    let mut files = vec![];
+    while let Some(status) = parts.next() {
+        let (status, paths) = match status.chars().next() {
+            Some('A') => (FileStatus::Added, 1),
+            Some('D') => (FileStatus::Deleted, 1),
+            Some('R') => (FileStatus::Renamed, 2),
+            Some('C') => (FileStatus::Added, 2),
+            _ => (FileStatus::Modified, 1),
+        };
+        let path = (0..paths).filter_map(|_| parts.next()).last();
+        files.extend(path.map(|p| (p.to_owned(), status)));
+    }
+    files
+}
+
+/// What an agent is asked for a commit message.
+pub fn commit_prompt(c: &Changes) -> String {
+    let style = match c.subjects.as_slice() {
+        [] => "This repository has no commits yet.".to_owned(),
+        s => {
+            let conventional = match commit_message::conventional(s) {
+                true => {
+                    " They follow Conventional Commits (`type(scope): subject`); so must yours."
+                }
+                false => "",
+            };
+            let list: String = s.iter().map(|s| format!("- {s}\n")).collect();
+            format!("Its latest commits, newest first:{conventional}\n{list}")
+        }
+    };
+    let cut = match c.cut {
+        true => " (cut off; the list of files above is complete)",
+        false => "",
+    };
+    format!(
+        "Write the commit message for the uncommitted changes below, in the style of this \
+         repository.\n\n{style}\n\
+         One subject line, at most 72 characters, saying what the change does, in the same \
+         language, mood and capitalisation as those commits. Only if the change needs explaining: \
+         a blank line and a short body. Answer with the message alone: no quotes, no code block, \
+         no remarks. Don't use any tools.\n\n\
+         Changed files:\n{}\n\nDiff{cut}:\n{}\n",
+        c.stat, c.diff
+    )
+}
+
+/// The message in an agent's answer: without fences, quotes and labels. `None` if there is none.
+pub fn parse_message(answer: &str) -> Option<String> {
+    let lines: Vec<&str> = answer
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim_start().starts_with("```"))
+        .collect();
+    let mut lines = lines.into_iter().skip_while(|l| l.trim().is_empty());
+    let first = lines.next()?.trim();
+    let first = ["commit message:", "message:", "subject:"]
+        .iter()
+        .find_map(|p| {
+            first
+                .get(..p.len())
+                .filter(|h| h.eq_ignore_ascii_case(p))
+                .map(|_| first[p.len()..].trim())
+        })
+        .unwrap_or(first);
+    let quotes: &[char] = &['"', '\'', '`', '“', '”'];
+    let subject = first.trim_matches(quotes).trim();
+    if subject.is_empty() {
+        return None;
+    }
+    let body: Vec<&str> = lines.collect();
+    let body = body.join("\n");
+    let body = body.trim().trim_end_matches(quotes).trim_end();
+    Some(match body.is_empty() {
+        true => subject.to_owned(),
+        false => format!("{subject}\n\n{body}"),
+    })
+}
+
+/// A message for what is uncommitted in `wt`: the agent's, else one made from the files. Returns
+/// who wrote it.
+pub async fn suggest_commit(
+    wt: &Path,
+    agent: Option<Asked>,
+) -> anyhow::Result<(String, Option<HarnessKind>)> {
+    let c = changes(wt).await?;
+    if let Some(m) = c.merging {
+        return Ok((m, None));
+    }
+    if let Some(a) = agent.filter(|_| !c.files.is_empty()) {
+        match tokio::time::timeout(LIMIT, ask(&a, commit_prompt(&c))).await {
+            Ok(Ok(answer)) => match parse_message(&answer) {
+                Some(m) => return Ok((m, Some(a.harness))),
+                None => {
+                    tracing::warn!(harness = %a.harness.as_str(), "no commit message in the answer")
+                }
+            },
+            Ok(Err(e)) => {
+                tracing::warn!(harness = %a.harness.as_str(), error = %format!("{e:#}"), "asking for a commit message failed");
+            }
+            Err(_) => tracing::warn!(harness = %a.harness.as_str(), "no commit message in time"),
+        }
+    }
+    Ok((commit_message::fallback(&c.files, &c.subjects), None))
+}
+
+/// Ask once and return the answer's text. Not limited in time: the caller is.
+pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
+    // Always the same, so that agents which file sessions by folder don't make a new heap each time.
+    let cwd = std::env::temp_dir().join("turnout-oneshot");
+    tokio::fs::create_dir_all(&cwd).await?;
+    let start = AcpStart {
+        block_id: BlockId::new(),
+        block_kind: BlockKind::Chat,
+        harness: a.harness,
+        config: AgentConfig {
+            permission_mode: PermissionMode::Ask,
+            plan_mode: false,
+            effort: None,
+        },
+        cwd: cwd.clone(),
+        env: vec![],
+        profile: a.profile.clone(),
+        input: Input::default(),
+        command: a.command.clone(),
+        tools: None,
+        artifacts: None,
+    };
+    let agent = acp::build_agent(&start)?;
+    let harness = a.harness;
+    let text = Arc::new(Mutex::new(String::new()));
+    let said = text.clone();
+    let (tx, rx) = oneshot::channel::<Result<String, agent_client_protocol::Error>>();
+    let session = tokio::spawn(async move {
+        let res = Client
+            .v1()
+            .name("turnoutd")
+            .on_receive_notification(
+                async move |n: UntypedMessage, _cx| {
+                    let u = &n.params()["update"];
+                    if n.method() == "session/update"
+                        && u["sessionUpdate"] == "agent_message_chunk"
+                        && let Some(t) = u["content"]["text"].as_str()
+                    {
+                        said.lock().unwrap().push_str(t);
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            // Nothing is allowed.
+            .on_receive_request(
+                async move |_: RequestPermissionRequest, responder, _cx| {
+                    responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                let answer = converse(&cx, harness, &cwd, prompt).await;
+                let answer = answer.map(|()| std::mem::take(&mut *text.lock().unwrap()));
+                let _ = tx.send(answer);
+                Ok(())
+            })
+            .await;
+        if let Err(e) = res {
+            tracing::debug!(error = %e, "one-shot agent ended");
+        }
+    });
+    // Dropping the session kills the agent; once it has answered, it may end in its own time.
+    let abort = session.abort_handle();
+    let answer = rx.await;
+    if answer.is_err() {
+        abort.abort();
+    }
+    match answer {
+        Ok(a) => a.map_err(|e| anyhow::anyhow!("{} answered: {e}", harness.as_str())),
+        Err(_) => anyhow::bail!("{} ended without an answer", harness.as_str()),
+    }
+}
+
+async fn request(
+    cx: &ConnectionTo<Agent>,
+    method: &str,
+    params: Value,
+) -> Result<Value, agent_client_protocol::Error> {
+    cx.send_request(UntypedMessage::new(method, params)?)
+        .block_task()
+        .await
+}
+
+async fn converse(
+    cx: &ConnectionTo<Agent>,
+    harness: HarnessKind,
+    cwd: &Path,
+    prompt: String,
+) -> Result<(), agent_client_protocol::Error> {
+    let init = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1))
+        .map_err(agent_client_protocol::Error::into_internal_error)?;
+    request(cx, "initialize", init).await?;
+    let mut params = json!({"cwd": cwd, "mcpServers": []});
+    if harness == HarnessKind::ClaudeCode {
+        params["_meta"]["claudeCode"]["options"] =
+            json!({"tools": [], "maxTurns": 1, "persistSession": false});
+    }
+    let session = request(cx, "session/new", params).await?;
+    let sid = session["sessionId"].clone();
+    // Each is only a wish: an agent that refuses still answers.
+    let mut options = session["configOptions"].clone();
+    if let Some((id, value)) = quick_choice(&options, "model", QUICK_MODELS) {
+        let set = json!({"sessionId": sid, "configId": id, "value": value});
+        if let Ok(r) = request(cx, "session/set_config_option", set).await
+            && r["configOptions"].is_array()
+        {
+            options = r["configOptions"].clone();
+        }
+    } else if let Some(model) = quick_model(&session["models"]) {
+        let set = json!({"sessionId": sid, "modelId": model});
+        let _ = request(cx, "session/set_model", set).await;
+    }
+    if let Some((id, value)) = quick_choice(&options, "thought_level", LEAST_EFFORT) {
+        let set = json!({"sessionId": sid, "configId": id, "value": value});
+        let _ = request(cx, "session/set_config_option", set).await;
+    }
+    if let Some(mode) = asking_mode(&session["modes"]) {
+        let _ = request(
+            cx,
+            "session/set_mode",
+            json!({"sessionId": sid, "modeId": mode}),
+        )
+        .await;
+    }
+    let prompt = json!({"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]});
+    request(cx, "session/prompt", prompt).await?;
+    Ok(())
+}
+
+/// Words that name an agent's quick models, best first.
+const QUICK_MODELS: &[&str] = &["haiku", "lite", "flash", "mini", "nano", "small", "fast"];
+const LEAST_EFFORT: &[&str] = &["low", "minimal", "none"];
+
+fn words(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+}
+
+/// `(option id, value)` of a config option in `category` whose value or name has one of `wanted`
+/// in it, the first of them that any has. `None` if none has, or it is chosen already.
+fn quick_choice(options: &Value, category: &str, wanted: &[&str]) -> Option<(String, String)> {
+    let o = options
+        .as_array()?
+        .iter()
+        .find(|o| o["category"] == category && o["options"].is_array())?;
+    let values: Vec<&Value> = o["options"]
+        .as_array()?
+        .iter()
+        .flat_map(|v| match v["options"].as_array() {
+            Some(group) => group.iter().collect(),
+            None => vec![v],
+        })
+        .collect();
+    let value = wanted.iter().find_map(|w| {
+        values.iter().find_map(|v| {
+            let value = v["value"].as_str()?;
+            let name = v["name"].as_str().unwrap_or_default();
+            words(value)
+                .chain(words(name))
+                .any(|x| x == *w)
+                .then_some(value)
+        })
+    })?;
+    let id = o["id"].as_str()?;
+    (o["currentValue"].as_str() != Some(value)).then(|| (id.to_owned(), value.to_owned()))
+}
+
+/// The same from the older `models` of a session.
+fn quick_model(models: &Value) -> Option<String> {
+    let all = models["availableModels"].as_array()?;
+    let id = QUICK_MODELS.iter().find_map(|w| {
+        all.iter().find_map(|m| {
+            let id = m["modelId"].as_str()?;
+            let name = m["name"].as_str().unwrap_or_default();
+            words(id).chain(words(name)).any(|x| x == *w).then_some(id)
+        })
+    })?;
+    (models["currentModelId"].as_str() != Some(id)).then(|| id.to_owned())
+}
+
+/// A mode in which the agent asks before it does anything, if it is in another one.
+fn asking_mode(modes: &Value) -> Option<String> {
+    let available = modes["availableModes"].as_array()?;
+    let id = acp::preferred_modes(PermissionMode::Ask, false)
+        .iter()
+        .find(|w| available.iter().any(|m| m["id"] == **w))?;
+    (modes["currentModeId"] != *id).then(|| (*id).to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn sh(dir: &Path, cmd: &str) {
+        let ok = Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{cmd}");
+    }
+
+    fn repo(subjects: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        sh(
+            dir.path(),
+            "git init -q -b main && git config user.email t@t && git config user.name t",
+        );
+        for (i, s) in subjects.iter().enumerate() {
+            let file = format!("f{i}.txt");
+            std::fs::write(dir.path().join(&file), format!("{i}\n")).unwrap();
+            sh(
+                dir.path(),
+                &format!("git add -A && git -c commit.gpgsign=false commit -q -m '{s}'"),
+            );
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn gathers_changes_without_touching_the_index() {
+        let r = repo(&["feat: one", "fix(x): two"]);
+        let d = r.path();
+        std::fs::write(d.join("f0.txt"), "changed\n").unwrap();
+        std::fs::write(d.join("new.txt"), "hello\n").unwrap();
+        std::fs::remove_file(d.join("f1.txt")).unwrap();
+        let c = changes(d).await.unwrap();
+        assert_eq!(c.subjects, ["fix(x): two", "feat: one"]);
+        let mut files = c.files.clone();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            files,
+            [
+                ("f0.txt".to_owned(), FileStatus::Modified),
+                ("f1.txt".to_owned(), FileStatus::Deleted),
+                ("new.txt".to_owned(), FileStatus::Added),
+            ]
+        );
+        assert!(c.stat.contains("new.txt"));
+        assert!(c.diff.contains("+hello"));
+        assert!(!c.cut);
+        // `new.txt` is still untracked.
+        let status = git::git(d, &["status", "--porcelain"]).await.unwrap();
+        assert!(status.contains("?? new.txt"), "{status}");
+    }
+
+    #[tokio::test]
+    async fn changes_on_an_unborn_branch() {
+        let r = repo(&[]);
+        std::fs::write(r.path().join("a.txt"), "a\n").unwrap();
+        let c = changes(r.path()).await.unwrap();
+        assert!(c.subjects.is_empty());
+        assert_eq!(c.files, [("a.txt".to_owned(), FileStatus::Added)]);
+    }
+
+    #[test]
+    fn prompt_shows_style_files_and_diff() {
+        let c = Changes {
+            subjects: vec!["feat: a".into(), "fix: b".into()],
+            files: vec![("x.rs".into(), FileStatus::Modified)],
+            stat: " x.rs | 2 +-".into(),
+            diff: "-old\n+new".into(),
+            cut: true,
+            merging: None,
+        };
+        let p = commit_prompt(&c);
+        assert!(p.contains("- feat: a\n- fix: b\n"));
+        assert!(p.contains("Conventional Commits"));
+        assert!(p.contains(" x.rs | 2 +-"));
+        assert!(p.contains("Diff (cut off"));
+        assert!(p.contains("+new"));
+        let plain = commit_prompt(&Changes {
+            subjects: vec!["Add a thing".into()],
+            ..Default::default()
+        });
+        assert!(!plain.contains("Conventional"));
+        assert!(commit_prompt(&Changes::default()).contains("no commits yet"));
+    }
+
+    #[test]
+    fn parses_answers() {
+        assert_eq!(
+            parse_message("Add a button\n").as_deref(),
+            Some("Add a button")
+        );
+        assert_eq!(
+            parse_message("```\nfeat(ui): add a button\n\nIt commits.\n```").as_deref(),
+            Some("feat(ui): add a button\n\nIt commits.")
+        );
+        assert_eq!(
+            parse_message("Commit message: \"Fix the crash\"").as_deref(),
+            Some("Fix the crash")
+        );
+        assert_eq!(
+            parse_message("\n\n  `Tidy up`  ").as_deref(),
+            Some("Tidy up")
+        );
+        assert_eq!(parse_message("```\n```"), None);
+        assert_eq!(parse_message(""), None);
+    }
+
+    #[test]
+    fn picks_quick_models_and_little_effort() {
+        let options = json!([
+            {"id": "model", "category": "model", "currentValue": "default", "options": [
+                {"value": "default", "name": "Default (Opus)"},
+                {"value": "sonnet", "name": "Sonnet"},
+                {"value": "haiku", "name": "Haiku 4.5"},
+            ]},
+            {"id": "effort", "category": "thought_level", "currentValue": "high", "options": [
+                {"value": "high"}, {"value": "low"}, {"value": "medium"},
+            ]},
+        ]);
+        assert_eq!(
+            quick_choice(&options, "model", QUICK_MODELS),
+            Some(("model".into(), "haiku".into()))
+        );
+        assert_eq!(
+            quick_choice(&options, "thought_level", LEAST_EFFORT),
+            Some(("effort".into(), "low".into()))
+        );
+        // "gemini" is not "mini".
+        let gemini = json!([{"id": "m", "category": "model", "currentValue": "gemini-2.5-pro", "options": [
+            {"value": "gemini-2.5-pro"}, {"value": "gemini-2.5-flash"}, {"value": "gemini-2.5-flash-lite"},
+        ]}]);
+        assert_eq!(
+            quick_choice(&gemini, "model", QUICK_MODELS),
+            Some(("m".into(), "gemini-2.5-flash-lite".into()))
+        );
+        let chosen = json!([{"id": "m", "category": "model", "currentValue": "haiku", "options": [{"value": "haiku"}]}]);
+        assert_eq!(quick_choice(&chosen, "model", QUICK_MODELS), None);
+        let models = json!({"currentModelId": "gpt-5", "availableModels": [
+            {"modelId": "gpt-5", "name": "GPT-5"}, {"modelId": "gpt-5-mini", "name": "GPT-5 mini"},
+        ]});
+        assert_eq!(quick_model(&models).as_deref(), Some("gpt-5-mini"));
+        let modes = json!({"currentModeId": "bypassPermissions", "availableModes": [
+            {"id": "default"}, {"id": "bypassPermissions"},
+        ]});
+        assert_eq!(asking_mode(&modes).as_deref(), Some("default"));
+    }
+
+    /// Answers every prompt with the text in `$1/answer`, and logs what it is sent.
+    const AGENT: &str = r#"
+        dir=$1
+        say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
+        while IFS= read -r line; do
+          printf '%s\n' "$line" >> "$dir/log"
+          id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9]*\),"method".*/\1/p')
+          case "$line" in
+          *'"method":"initialize"'*)
+            say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}" ;;
+          *'"method":"session/new"'*)
+            say "\"id\":$id,\"result\":{\"sessionId\":\"s\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"type\":\"select\",\"category\":\"model\",\"currentValue\":\"big\",\"options\":[{\"value\":\"big\",\"name\":\"Big\"},{\"value\":\"small\",\"name\":\"Small\"}]}]}" ;;
+          *'"method":"session/prompt"'*)
+            text=$(cat "$dir/answer")
+            say "\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}}"
+            say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
+          *'"id":'*) say "\"id\":$id,\"result\":{}" ;;
+          esac
+        done
+    "#;
+
+    fn scripted(answer: &str) -> (tempfile::TempDir, Asked) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("agent.sh"), AGENT).unwrap();
+        std::fs::write(dir.path().join("answer"), answer).unwrap();
+        let command = format!(
+            "sh {}/agent.sh {}",
+            dir.path().display(),
+            dir.path().display()
+        );
+        let asked = Asked {
+            harness: HarnessKind::ClaudeCode,
+            profile: None,
+            command: Some(command),
+        };
+        (dir, asked)
+    }
+
+    #[tokio::test]
+    async fn asks_a_scripted_agent() {
+        let r = repo(&["Add one"]);
+        std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
+        let (agent, asked) = scripted("Change the first file");
+        let (message, by) = suggest_commit(r.path(), Some(asked)).await.unwrap();
+        assert_eq!(message, "Change the first file");
+        assert_eq!(by, Some(HarnessKind::ClaudeCode));
+        let log = std::fs::read_to_string(agent.path().join("log")).unwrap();
+        assert!(log.contains(r#""tools":[]"#), "{log}");
+        assert!(log.contains(r#""mcpServers":[]"#), "{log}");
+        assert!(log.contains(r#""value":"small""#), "{log}");
+        assert!(log.contains("- Add one"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn falls_back_when_the_agent_fails_or_says_nothing() {
+        let r = repo(&["Add one"]);
+        std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
+        let (_agent, asked) = scripted("");
+        let got = suggest_commit(r.path(), Some(asked)).await.unwrap();
+        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+        let broken = Asked {
+            harness: HarnessKind::Codex,
+            profile: None,
+            command: Some("sh -c 'exit 1'".into()),
+        };
+        let got = suggest_commit(r.path(), Some(broken)).await.unwrap();
+        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+        let got = suggest_commit(r.path(), None).await.unwrap();
+        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+    }
+
+    #[tokio::test]
+    async fn a_merge_keeps_its_message() {
+        let r = repo(&["Add one"]);
+        let d = r.path();
+        sh(
+            d,
+            "git switch -q -c side && echo s > f0.txt && git -c commit.gpgsign=false commit -qam side \
+             && git switch -q main && echo m > f0.txt && git -c commit.gpgsign=false commit -qam main \
+             && (git merge side >/dev/null 2>&1 || true)",
+        );
+        let (_agent, asked) = scripted("never asked");
+        let (message, by) = suggest_commit(d, Some(asked)).await.unwrap();
+        assert_eq!(message, "Merge branch 'side'");
+        assert_eq!(by, None);
+    }
+}

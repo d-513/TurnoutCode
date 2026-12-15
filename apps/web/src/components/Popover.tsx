@@ -235,9 +235,9 @@ export function Picker<T extends string>({
         className={cx(
           "inline-flex items-center text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
           variant === "pill"
-            ? "h-7 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-white/[0.06] hover:text-fg"
+            ? "h-7 pointer-coarse:h-10 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
             : "field-box field-select",
-          variant === "pill" && open && "bg-white/[0.06] text-fg",
+          variant === "pill" && open && "bg-fg/[0.06] text-fg",
           mono && "font-mono text-2xs",
           className,
         )}
@@ -290,7 +290,7 @@ export function Picker<T extends string>({
                   onClick={() => choose(i)}
                   className={cx(
                     "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5",
-                    i === cursor && "bg-white/[0.06]",
+                    i === cursor && "bg-fg/[0.06]",
                     o.disabled ? "cursor-not-allowed text-faint" : "text-fg",
                   )}
                 >
@@ -310,7 +310,7 @@ export function Picker<T extends string>({
                   data-active={cursor === shown.length}
                   onMouseMove={() => setCursor(shown.length)}
                   onClick={() => choose(shown.length)}
-                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 text-fg", cursor === shown.length && "bg-white/[0.06]")}
+                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 text-fg", cursor === shown.length && "bg-fg/[0.06]")}
                 >
                   <IconPlus size={13} className="shrink-0 text-faint" />
                   <span className="min-w-0 truncate">{create!.label(newName)}</span>

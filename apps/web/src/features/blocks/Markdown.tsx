@@ -1,9 +1,26 @@
-// Agent replies are Markdown (GFM: lists, task lists, tables, fenced code). Raw HTML is not rendered,
-// and nothing is loaded from the network: images become links.
-import { isValidElement, memo, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+// Agent replies are Markdown (GFM: lists, task lists, tables, fenced code) with formulas and Mermaid diagrams. Raw HTML is not
+// rendered, and nothing is loaded from the network: images become links.
+import { createContext, isValidElement, lazy, memo, Suspense, useContext, useDeferredValue, useMemo, type ReactNode } from "react";
+import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { CopyButton } from "../../components/ui";
+import { mathMarkdown } from "../../lib/math";
+import { CopyButton, cx } from "../../components/ui";
+
+// KaTeX, its styles and fonts: only for chats with a formula in them.
+const MathMarkdown = lazy(() => import("./MathMarkdown").then((m) => ({ default: m.MathMarkdown })));
+// Mermaid: only for messages with a diagram in them.
+const Mermaid = lazy(() => import("../artifacts/whiteboard/Mermaid"));
+/** What "Open as whiteboard" on a diagram does; it is only offered when given. */
+const OpenWhiteboard = createContext<((code: string) => void) | undefined>(undefined);
+
+function Diagram({ code }: { code: string }) {
+  const open = useContext(OpenWhiteboard);
+  return (
+    <Suspense fallback={<CodeBlock code={code} lang="mermaid" />}>
+      <Mermaid code={code} onOpenWhiteboard={open} />
+    </Suspense>
+  );
+}
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
   // Agents also link to files (`src/a.ts:12`); those lead nowhere in this app.
@@ -15,41 +32,73 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   );
 }
 
-export function CodeBlock({ code, lang }: { code: string; lang: string }) {
+/** The code scrolls sideways under its own bar, so the button never covers any of it. One line needs no bar. */
+export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+  const short = !code.includes("\n");
   return (
-    <div className="group/code relative">
-      <pre className="overflow-x-auto rounded-md border border-line bg-surface px-3.5 py-3 font-mono text-[13px] leading-[1.55]">{code}</pre>
-      <span className="absolute top-1.5 right-1.5 flex items-center gap-2 rounded-md bg-surface pl-2 text-2xs text-faint">
-        {lang ? <span className="pr-1.5 group-focus-within/code:hidden group-hover/code:hidden">{lang}</span> : null}
-        <span className="not-group-focus-within/code:not-group-hover/code:not-pointer-coarse:sr-only">
-          <CopyButton text={code} label="Copy code" />
-        </span>
-      </span>
+    <div className={cx("flex min-w-0 rounded-md border border-line bg-surface", !short && "flex-col")}>
+      <div
+        className={cx(
+          "flex shrink-0 items-center text-xs text-faint select-none",
+          short ? "order-last gap-1 self-start py-1 pr-1 pl-2" : "justify-between border-b border-line-soft py-0.5 pr-1 pl-3.5",
+        )}
+      >
+        <span className="max-w-32 truncate">{lang}</span>
+        <CopyButton text={code} label="Copy code">
+          Copy
+        </CopyButton>
+      </div>
+      <pre className={cx("min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3.5 font-mono text-[13px] leading-[1.55]", short ? "py-2 pointer-coarse:py-3.5" : "py-3")}>{code}</pre>
     </div>
   );
 }
 
-const COMPONENTS: Components = {
+export const COMPONENTS: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => <Link href={typeof src === "string" ? src : undefined}>{alt || "Image"}</Link>,
   pre: ({ children }) => {
-    const p = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : {};
-    return <CodeBlock code={String(p.children ?? "").replace(/\n$/, "")} lang={/language-(\S+)/.exec(p.className ?? "")?.[1] ?? ""} />;
+    const { children: code, className } = isValidElement<{ children?: ReactNode; className?: string }>(children) ? children.props : {};
+    const text = String(code ?? "").replace(/\n$/, "");
+    const lang = /language-(\S+)/.exec(className ?? "")?.[1];
+    return lang === "mermaid" ? <Diagram code={text} /> : <CodeBlock code={text} lang={lang} />;
   },
   table: ({ children }) => (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto overscroll-x-contain">
       <table>{children}</table>
     </div>
   ),
 };
 const PLUGINS = [remarkGfm];
 
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+/** What a viewer adds: its own links and images (artifacts), its own plugins. Keep both stable. */
+export type MarkdownExtras = {
+  components?: Components;
+  rehypePlugins?: Options["rehypePlugins"];
+  /** Offered on Mermaid diagrams: "Open as whiteboard". */
+  onOpenWhiteboard?(code: string): void;
+};
+
+export const Markdown = memo(function Markdown({ text, components, rehypePlugins, onOpenWhiteboard }: { text: string } & MarkdownExtras) {
+  // Text that streams in is parsed again with every piece; scrolling and typing go first.
+  const shown = useDeferredValue(text);
+  const math = useMemo(() => mathMarkdown(shown), [shown]);
+  const all = useMemo(() => (components ? { ...COMPONENTS, ...components } : COMPONENTS), [components]);
+  const plain = (
+    <ReactMarkdown remarkPlugins={PLUGINS} rehypePlugins={rehypePlugins} components={all}>
+      {shown}
+    </ReactMarkdown>
+  );
   return (
-    <div className="prose-chat">
-      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
-        {text}
-      </ReactMarkdown>
-    </div>
+    <OpenWhiteboard.Provider value={onOpenWhiteboard}>
+      <div className="prose-chat">
+        {math === null ? (
+          plain
+        ) : (
+          <Suspense fallback={plain}>
+            <MathMarkdown text={math} components={components} rehypePlugins={rehypePlugins} />
+          </Suspense>
+        )}
+      </div>
+    </OpenWhiteboard.Provider>
   );
 });

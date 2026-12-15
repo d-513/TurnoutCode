@@ -1,25 +1,26 @@
 //! `DaemonHandler` bodies: handshake, daemon events, daemon requests.
 
-use super::{Scheduler, api_to_rpc, ops::NewBlock, rpc_err};
+use super::{Scheduler, api_to_rpc, ops::NewBlock, questions, rpc_err};
 use crate::{
     branches, crypto, db,
-    db::leases::LeaseHold,
+    db::branches::BranchRow,
     error::{ApiErr, ApiResult},
 };
 use std::time::Duration;
 use turnout_protocol::{
     PROTOCOL_VERSION,
+    api::CheckResult,
     cas::CasManifest,
-    events::{NoticeLevel, ServerEvent},
+    events::{LivePart, NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        BlockKind, BlockStatus, BranchLease, HarnessKind, IsolationTier, Node, NodeStatus,
-        SessionPayload,
+        BlockKind, BlockStatus, BranchLease, CheckState, HarnessKind, IsolationTier, Node,
+        NodeStatus, SessionPayload,
     },
     now_ms,
     rpc::{
-        DaemonEvent, DaemonRequest, Hello, HubResponse, Json, ReconcileOutcome, RpcResult, Welcome,
-        rpc_error_codes as codes,
+        DaemonEvent, DaemonRequest, Hello, HubResponse, Json, ReconcileOutcome, RpcResult, Turn,
+        Welcome, rpc_error_codes as codes,
     },
 };
 
@@ -52,6 +53,7 @@ impl Scheduler {
                 ApiErr::NotFound(m)
                 | ApiErr::BadRequest(m)
                 | ApiErr::Conflict(m)
+                | ApiErr::Stale(m)
                 | ApiErr::NodeOffline(m) => m,
                 e @ (ApiErr::Unauthorized | ApiErr::PortClosed { .. }) => e.to_string(),
             })
@@ -135,6 +137,7 @@ impl Scheduler {
     }
 
     pub(crate) async fn handle_disconnect(&self, node_id: NodeId) {
+        self.artifacts.forget(node_id);
         let db = &self.state.db;
         match db::nodes::get(db, node_id).await {
             Ok(Some(n)) if n.status != NodeStatus::Destroying => {
@@ -157,7 +160,7 @@ impl Scheduler {
     }
 
     /// Whether `node_id` may report on block `bid` (fencing after Force Unlock / moves).
-    async fn owns_block(&self, node_id: NodeId, bid: BlockId) -> ApiResult<bool> {
+    pub(crate) async fn owns_block(&self, node_id: NodeId, bid: BlockId) -> ApiResult<bool> {
         let db = &self.state.db;
         if let Some(h) = db::leases::get_hold(db, bid).await? {
             return Ok(h.node_id == node_id);
@@ -183,8 +186,9 @@ impl Scheduler {
                 block_id,
                 status,
                 detail,
+                turn,
             } => {
-                self.apply_block_status(node_id, block_id, status, detail)
+                self.apply_block_status(node_id, block_id, status, detail, turn)
                     .await?;
             }
             DaemonEvent::SessionEvent(Json(ev)) => {
@@ -197,10 +201,18 @@ impl Scheduler {
                         b.id
                     )));
                 }
+                // The agent withdrew a question the user (or the Hub) has closed already.
+                if let SessionPayload::Answer { request_id, .. } = &ev.payload
+                    && self.answered(b.id, request_id).await?
+                {
+                    return Ok(());
+                }
                 let Some(stored) =
-                    db::events::append(db, ev.id, b.id, &ev.payload, ev.created_at).await?
+                    db::events::append(db, ev.id, b.id, &ev.payload, ev.created_at, ev.turn)
+                        .await?
                 else {
-                    return Ok(()); // duplicate (daemon retry / outbox replay)
+                    // Duplicate (daemon retry / outbox replay), or the user went back.
+                    return Ok(());
                 };
                 self.state.live.settle(&stored);
                 self.state
@@ -223,7 +235,9 @@ impl Scheduler {
                         .await?;
                         self.emit_block(b.id).await;
                     }
-                    SessionPayload::ApprovalReq { .. } if b.status == BlockStatus::Running => {
+                    SessionPayload::ApprovalReq { .. } | SessionPayload::Question { .. }
+                        if b.status == BlockStatus::Running =>
+                    {
                         let _g = self.lock.lock().await;
                         db::blocks::set_status(db, b.id, BlockStatus::NeedsApproval, now).await?;
                         self.emit_block(b.id).await;
@@ -235,6 +249,36 @@ impl Scheduler {
                         let _g = self.lock.lock().await;
                         db::blocks::set_status(db, b.id, BlockStatus::Running, now).await?;
                         self.emit_block(b.id).await;
+                    }
+                    SessionPayload::Answer { .. } => self.back_to_work(b.id).await?,
+                    SessionPayload::Check {
+                        command,
+                        state,
+                        exit_code,
+                        duration_ms,
+                        commit,
+                        snapshot,
+                        ..
+                    } => {
+                        let (p, branch) = (b.project_id, b.branch.as_str());
+                        match state {
+                            CheckState::Running => db::checks::started(db, p, branch, now).await?,
+                            CheckState::Stopped => db::checks::stopped(db, p, branch).await?,
+                            CheckState::Passed | CheckState::Failed | CheckState::TimedOut => {
+                                let r = CheckResult {
+                                    state: *state,
+                                    command: command.clone(),
+                                    exit_code: *exit_code,
+                                    duration_ms: *duration_ms,
+                                    commit: commit.clone(),
+                                    dirty: snapshot.is_some(),
+                                    block_id: b.id,
+                                    finished_at: now,
+                                };
+                                db::checks::finished(db, p, branch, &r).await?
+                            }
+                        }
+                        branches::changed(&self.state, p);
                     }
                     _ => {}
                 }
@@ -258,11 +302,34 @@ impl Scheduler {
                     self.emit_block(block_id).await;
                 }
             }
-            DaemonEvent::Live(chunk) => {
-                let hold = db::leases::get_hold(db, chunk.block_id).await?;
-                if hold.is_some_and(|h| h.node_id == node_id) && self.state.live.append(&chunk) {
+            DaemonEvent::Live { chunk, turn } => {
+                // The check runs after the turn, when the chat no longer holds its branch.
+                let reports = match chunk.part {
+                    LivePart::Check => self.owns_block(node_id, chunk.block_id).await?,
+                    _ => db::leases::get_hold(db, chunk.block_id)
+                        .await?
+                        .is_some_and(|h| h.node_id == node_id),
+                };
+                if reports
+                    && self.still_said(chunk.block_id, turn).await?.is_some()
+                    && self.state.live.append(&chunk)
+                {
                     self.state.emit(ServerEvent::Live { chunk });
                 }
+            }
+            DaemonEvent::BranchClosed { block_id, branch } => {
+                {
+                    let _g = self.lock.lock().await;
+                    let locks = db::leases::locks_of(db, block_id).await?;
+                    let Some(l) = locks
+                        .iter()
+                        .find(|l| l.branch == branch && l.node_id == node_id)
+                    else {
+                        return Ok(()); // unlocked by the user in the meantime
+                    };
+                    self.unlock(l).await?;
+                }
+                self.schedule().await?;
             }
             DaemonEvent::WorkspaceReady(mut w) => {
                 w.node_id = node_id; // a node only reports its own workspaces
@@ -271,6 +338,16 @@ impl Scheduler {
                 db::workspaces::delete_slot_conflict(&mut *tx, &w).await?;
                 db::workspaces::upsert(&mut *tx, &w).await?;
                 tx.commit().await?;
+            }
+            DaemonEvent::OriginMoved { project_id } => {
+                // Only for projects it has folders of; the fetch itself is harmless.
+                let has = db::workspaces::list_for_node(db, node_id)
+                    .await?
+                    .iter()
+                    .any(|w| w.project_id == project_id);
+                if has {
+                    crate::branches::refresh_now(&self.state, project_id);
+                }
             }
             DaemonEvent::ChildNodeStatus {
                 child_node_id,
@@ -301,13 +378,26 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Apply a daemon-reported block status (fenced to the owning node).
+    /// `seq` of the message that a report is about (0: none). `None`: the user has gone back to
+    /// before it, so the report doesn't count any more.
+    async fn still_said(&self, bid: BlockId, turn: Turn) -> ApiResult<Option<i64>> {
+        Ok(match turn {
+            None => Some(0),
+            Some(t) => db::events::get(&self.state.db, bid, t)
+                .await?
+                .map(|e| e.seq),
+        })
+    }
+
+    /// Apply a daemon-reported block status (fenced to the owning node and to messages that are
+    /// still there).
     pub async fn apply_block_status(
         &self,
         node_id: NodeId,
         bid: BlockId,
         status: BlockStatus,
         detail: Option<String>,
+        turn: Turn,
     ) -> ApiResult<()> {
         let db = &self.state.db;
         let mut finish = false;
@@ -323,20 +413,51 @@ impl Scheduler {
             if self.moving.lock().unwrap().contains(&bid) {
                 return Ok(()); // stopped for the move, see `moves`
             }
+            let Some(turn) = self.still_said(bid, turn).await? else {
+                return Ok(());
+            };
             if b.status.is_terminal()
                 && !(b.status == BlockStatus::Completed && status == BlockStatus::Merged)
             {
                 return Ok(());
             }
             let now = now_ms();
+            let delivered = db::blocks::delivered(db, bid).await?;
+            if status == BlockStatus::Completed
+                && db::events::prompts_after(db, bid, turn)
+                    .await?
+                    .iter()
+                    .any(|p| p.seq <= delivered)
+            {
+                return Ok(()); // the agent has been given another message in the meantime
+            }
+            if matches!(status, BlockStatus::Completed | BlockStatus::Failed) {
+                self.close_questions(bid, false, questions::GONE).await?;
+            }
+            // What the user has written meanwhile. It goes on with that, however this turn ended.
+            let waiting = matches!(status, BlockStatus::Completed | BlockStatus::Failed)
+                && db::leases::get_hold(db, bid).await?.is_some()
+                && !self.undelivered(bid).await?.is_empty();
+            if status == BlockStatus::Failed {
+                // Whatever it was given may never have been worked on.
+                let answered = db::events::answered(db, bid).await?;
+                db::blocks::set_delivered(db, bid, delivered.min(answered)).await?;
+            }
             let next = match status {
+                BlockStatus::Completed | BlockStatus::Failed if waiting => {
+                    match status {
+                        BlockStatus::Completed => self.release_hold(bid).await?,
+                        _ => self.release_all(bid).await?,
+                    };
+                    Some(BlockStatus::QueuedForLease)
+                }
                 BlockStatus::Running | BlockStatus::NeedsApproval => Some(status),
                 BlockStatus::Completed => {
+                    // Waiting for the user while it worked isn't parked: that is over now.
+                    let parked = b.status == BlockStatus::NeedsApproval
+                        && db::leases::get_hold(db, bid).await?.is_none();
                     self.release_hold(bid).await?;
-                    db::blocks::set_pending_move(db, bid, None).await?;
-                    if b.status == BlockStatus::NeedsApproval
-                        && db::leases::get_hold(db, bid).await?.is_none()
-                    {
+                    if parked {
                         None // already parked at an approval gate
                     } else if b.kind == BlockKind::Merge
                         && db::merges::request_for(db, bid)
@@ -347,11 +468,9 @@ impl Scheduler {
                         finish = true;
                         Some(BlockStatus::Running)
                     } else {
-                        let gated = b.kind == BlockKind::Merge
-                            || db::blocks::children_of(db, bid)
-                                .await?
-                                .iter()
-                                .any(|d| d.require_approval);
+                        // Also when a question of `ask` is still open: its answer goes on.
+                        let gated =
+                            self.gated(&b).await? || !self.open_questions(bid).await?.is_empty();
                         Some(if gated {
                             BlockStatus::NeedsApproval
                         } else {
@@ -360,13 +479,14 @@ impl Scheduler {
                     }
                 }
                 BlockStatus::Failed | BlockStatus::Merged => {
-                    // Whatever it was given may never have been worked on.
-                    self.delivered.lock().unwrap().remove(&bid);
-                    self.release_hold(bid).await?;
+                    self.release_all(bid).await?;
                     Some(status)
                 }
                 // Scheduler-owned states are never set by daemons.
-                BlockStatus::Planned | BlockStatus::Blocked | BlockStatus::QueuedForLease => None,
+                BlockStatus::Planned
+                | BlockStatus::Blocked
+                | BlockStatus::QueuedForLease
+                | BlockStatus::Stopped => None,
             };
             if let Some(s) = next
                 && s != b.status
@@ -401,6 +521,20 @@ impl Scheduler {
     ) -> RpcResult<HubResponse> {
         let db = &self.state.db;
         match req {
+            DaemonRequest::FollowArtifacts { project_id } => self
+                .follow_artifacts(node_id, project_id)
+                .await
+                .map(|(version, files)| HubResponse::Artifacts { version, files })
+                .map_err(api_to_rpc),
+            DaemonRequest::ArtifactsChanged {
+                project_id,
+                block_id,
+                changes,
+            } => self
+                .artifacts_from_node(node_id, project_id, block_id, changes)
+                .await
+                .map(|(version, files)| HubResponse::Artifacts { version, files })
+                .map_err(api_to_rpc),
             DaemonRequest::CommitCasSnapshot {
                 project_id,
                 lease_epoch,
@@ -418,26 +552,6 @@ impl Scheduler {
             DaemonRequest::MissingBlobs { hashes } => Ok(HubResponse::MissingBlobs(
                 self.state.vault.missing(&hashes).await,
             )),
-            DaemonRequest::AcquireLease {
-                project_id,
-                branch,
-                block_id,
-            } => self
-                .acquire_local(node_id, project_id, &branch, block_id)
-                .await
-                .map(HubResponse::Lease),
-            DaemonRequest::ReleaseLease {
-                project_id,
-                branch,
-                block_id,
-                lease_epoch,
-            } => {
-                let lease = self
-                    .release_remote(node_id, project_id, &branch, block_id, lease_epoch)
-                    .await?;
-                self.schedule_soon(Duration::from_millis(0));
-                Ok(HubResponse::Lease(lease))
-            }
             DaemonRequest::SwitchBranch {
                 block_id,
                 branch,
@@ -447,8 +561,29 @@ impl Scheduler {
                 .await
                 .map(HubResponse::Switched)
                 .map_err(api_to_rpc),
+            DaemonRequest::OpenBranch {
+                block_id,
+                branch,
+                new_from,
+            } => self
+                .agent_open(node_id, block_id, branch, new_from)
+                .await
+                .map(HubResponse::Switched)
+                .map_err(api_to_rpc),
             DaemonRequest::MoveToNode { block_id, node } => self
                 .agent_move(node_id, block_id, &node)
+                .await
+                .map(|()| HubResponse::Ack)
+                .map_err(api_to_rpc),
+            DaemonRequest::Answers {
+                block_id,
+                request_ids,
+            } => self
+                .answers_for(node_id, block_id, &request_ids)
+                .await
+                .map_err(api_to_rpc),
+            DaemonRequest::RenameBranch { block_id, from, to } => self
+                .rename_branch(node_id, block_id, &from, &to)
                 .await
                 .map(|()| HubResponse::Ack)
                 .map_err(api_to_rpc),
@@ -457,46 +592,34 @@ impl Scheduler {
                 .await
                 .map(HubResponse::Overview)
                 .map_err(api_to_rpc),
-            DaemonRequest::FetchHarnessProfileOf { harness } => {
-                let profile_id = db::harness::binding_for(db, harness)
-                    .await
-                    .map_err(|e| api_to_rpc(e.into()))?
-                    .ok_or_else(|| {
-                        rpc_err(codes::NOT_FOUND, format!("harness profile for {harness}"))
-                    })?;
-                Box::pin(
-                    self.handle_request(node_id, DaemonRequest::FetchHarnessProfile { profile_id }),
-                )
+            DaemonRequest::CatchUp {
+                block_id,
+                harness,
+                known,
+                next,
+            } => self
+                .catch_up(node_id, block_id, harness, &known, &next)
                 .await
-            }
-            DaemonRequest::FetchHarnessProfile { profile_id } => {
-                // An agent in a sandbox can ask as its node: only logins its chats use.
-                let sandbox = db::nodes::get(db, node_id)
-                    .await
-                    .map_err(|e| api_to_rpc(e.into()))?
-                    .is_none_or(|n| n.isolation_tier == IsolationTier::Sandboxed);
-                if sandbox
-                    && !db::harness::used_on_node(db, profile_id, node_id)
-                        .await
-                        .map_err(|e| api_to_rpc(e.into()))?
-                {
-                    return Err(rpc_err(
-                        codes::NOT_FOUND,
-                        format!("no chat on this node uses profile {profile_id}"),
-                    ));
-                }
-                let blob = db::harness::get_blob(db, profile_id)
-                    .await
-                    .map_err(|e| api_to_rpc(e.into()))?
-                    .ok_or_else(|| {
-                        rpc_err(codes::NOT_FOUND, format!("harness profile {profile_id}"))
-                    })?;
-                let key = crypto::SecretKey::from_hex(&self.state.config.secret_key)
-                    .map_err(|e| rpc_err(codes::INTERNAL, e.to_string()))?;
-                let secret = crypto::decrypt_profile(&key, profile_id, &blob)
-                    .map_err(|e| rpc_err(codes::INTERNAL, e.to_string()))?;
-                Ok(HubResponse::HarnessProfile(Json(secret)))
-            }
+                .map_err(api_to_rpc),
+            DaemonRequest::ChatSetup { block_id, harness } => self
+                .chat_setup(node_id, block_id, harness)
+                .await
+                .map(|s| HubResponse::ChatSetup(Json(s)))
+                .map_err(super::credentials::to_rpc),
+            DaemonRequest::Credentials { block_id } => self
+                .credential_offers(node_id, block_id)
+                .await
+                .map(HubResponse::Offers)
+                .map_err(super::credentials::to_rpc),
+            DaemonRequest::RequestCredential {
+                block_id,
+                name,
+                reason,
+            } => self
+                .request_credential(node_id, block_id, &name, &reason)
+                .await
+                .map(HubResponse::Requested)
+                .map_err(super::credentials::to_rpc),
             DaemonRequest::ReconcileOffline {
                 project_id,
                 branch,
@@ -536,13 +659,17 @@ impl Scheduler {
                 format!("{} referenced blobs are not in the vault", missing.len()),
             ));
         }
+        branches::keep_unfinished(&self.state, project_id, &manifest)
+            .await
+            .map_err(|e| rpc_err(codes::NOT_FOUND, format!("{e:#}")))?;
         let internal = |e: sqlx::Error| rpc_err(codes::INTERNAL, e.to_string());
         let now = now_ms();
         let mut tx = db::begin_write(&self.state.db).await.map_err(internal)?;
         let mut lease = db::leases::get(&mut *tx, project_id, &manifest.branch)
             .await
             .map_err(internal)?
-            .ok_or_else(|| rpc_err(codes::NOT_LEASE_HOLDER, "no lease for branch"))?;
+            // Deleted.
+            .ok_or_else(|| rpc_err(codes::STALE_EPOCH, "no lease for branch"))?;
         if lease_epoch != lease.lease_epoch {
             return Err(rpc_err(
                 codes::STALE_EPOCH,
@@ -571,122 +698,12 @@ impl Scheduler {
         lease.updated_at = now;
         db::leases::save(&mut *tx, &lease).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
+        if let Err(e) = branches::drop_finished(&self.state, project_id).await {
+            tracing::warn!(%project_id, error = %e, "cleaning up finished merges failed");
+        }
         self.emit_lease(project_id, &manifest.branch).await;
         branches::changed(&self.state, project_id);
         Ok(manifest.seq)
-    }
-
-    /// `DaemonRequest::AcquireLease`: local parallel block on the current holder.
-    async fn acquire_local(
-        &self,
-        node_id: NodeId,
-        project_id: ProjectId,
-        branch: &str,
-        block_id: BlockId,
-    ) -> RpcResult<BranchLease> {
-        let _g = self.lock.lock().await;
-        let db = &self.state.db;
-        let inner = async {
-            let b = db::blocks::get(db, block_id)
-                .await?
-                .ok_or_else(|| ApiErr::NotFound(format!("block {block_id}")))?;
-            if b.project_id != project_id || b.branch != branch {
-                return Err(ApiErr::BadRequest("block is on another branch".into()));
-            }
-            let now = now_ms();
-            db::leases::ensure(db, project_id, branch, now).await?;
-            let lease = db::leases::get(db, project_id, branch)
-                .await?
-                .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease vanished")))?;
-            let online: Vec<NodeId> = db::nodes::list_by_status(db, NodeStatus::Online)
-                .await?
-                .into_iter()
-                .map(|n| n.id)
-                .collect();
-            let others_waiting = db::leases::queue_for_branch(db, project_id, branch)
-                .await?
-                .iter()
-                .any(|q| q.target_node_id != node_id && online.contains(&q.target_node_id));
-            let transferring = self
-                .transfers
-                .lock()
-                .unwrap()
-                .contains(&(project_id, branch.to_owned()));
-            let ok = match lease.holder_node_id {
-                Some(h) if h == node_id => !transferring,
-                None => !others_waiting && !transferring,
-                Some(_) => lease.active_count == 0 && !others_waiting && !transferring,
-            };
-            if !ok {
-                return Ok(None);
-            }
-            db::leases::insert_hold(
-                db,
-                &LeaseHold {
-                    block_id,
-                    project_id,
-                    branch: branch.to_owned(),
-                    node_id,
-                    lease_epoch: lease.lease_epoch,
-                    acquired_at: now,
-                },
-            )
-            .await?;
-            db::leases::set_holder(db, project_id, branch, Some(node_id), now).await?;
-            db::leases::refresh_active_count(db, project_id, branch, now).await?;
-            db::leases::dequeue_block(db, block_id).await?;
-            db::blocks::set_target(db, block_id, Some(node_id), now).await?;
-            db::blocks::set_status(db, block_id, BlockStatus::Running, now).await?;
-            self.emit_block(block_id).await;
-            self.emit_lease(project_id, branch).await;
-            Ok(db::leases::get(db, project_id, branch).await?)
-        };
-        match inner.await {
-            Ok(Some(l)) => Ok(l),
-            Ok(None) => Err(rpc_err(
-                codes::NOT_LEASE_HOLDER,
-                "branch is leased to another node",
-            )),
-            Err(e) => Err(api_to_rpc(e)),
-        }
-    }
-
-    async fn release_remote(
-        &self,
-        node_id: NodeId,
-        project_id: ProjectId,
-        branch: &str,
-        block_id: BlockId,
-        lease_epoch: i64,
-    ) -> RpcResult<BranchLease> {
-        let _g = self.lock.lock().await;
-        let db = &self.state.db;
-        let lease = db::leases::get(db, project_id, branch)
-            .await
-            .map_err(|e| api_to_rpc(e.into()))?
-            .ok_or_else(|| rpc_err(codes::NOT_FOUND, "no lease for branch"))?;
-        if lease_epoch != lease.lease_epoch {
-            return Err(rpc_err(
-                codes::STALE_EPOCH,
-                format!("epoch {lease_epoch} != current {}", lease.lease_epoch),
-            ));
-        }
-        if let Some(h) = db::leases::get_hold(db, block_id)
-            .await
-            .map_err(|e| api_to_rpc(e.into()))?
-        {
-            if h.node_id != node_id {
-                return Err(rpc_err(
-                    codes::NOT_LEASE_HOLDER,
-                    "hold belongs to another node",
-                ));
-            }
-            self.release_hold(block_id).await.map_err(api_to_rpc)?;
-        }
-        db::leases::get(db, project_id, branch)
-            .await
-            .map_err(|e| api_to_rpc(e.into()))?
-            .ok_or_else(|| rpc_err(codes::NOT_FOUND, "no lease for branch"))
     }
 
     /// Offline-mode reconnect reconciliation (blueprint §6).
@@ -706,7 +723,7 @@ impl Scheduler {
         let node = db::nodes::get(db, node_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("node {node_id}")))?;
-        db::projects::get(db, project_id)
+        let project = db::projects::get(db, project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {project_id}")))?;
         if let Some(m) = &manifest {
@@ -716,12 +733,38 @@ impl Scheduler {
                     "manifest references blobs not in the vault".into(),
                 ));
             }
+            branches::keep_unfinished(&self.state, project_id, m).await?;
         }
         let now = now_ms();
         let (outcome, notice) = {
             let _g = self.lock.lock().await;
             let lease = db::leases::get(db, project_id, branch).await?;
+            let tombstone = db::deleted::get(db, project_id, branch).await?;
+            // The node still has a branch that the user deleted.
+            let deleted = tombstone.is_some()
+                || db::deleted::removal(db, node_id, project_id, branch)
+                    .await?
+                    .is_some_and(|r| r.branch_too);
+            if deleted {
+                let clean = manifest.as_ref().is_none_or(|m| {
+                    m.files.is_empty() && m.deleted.is_empty() && m.unfinished.is_none()
+                });
+                let last = tombstone.as_ref().and_then(|d| d.head_commit.as_deref());
+                let repos = &self.state.repos;
+                if clean
+                    && (head_commit.is_empty()
+                        || last == Some(head_commit.as_str())
+                        || repos.unsaved_commits(project_id, &head_commit).await? == 0
+                        || match last {
+                            Some(last) => repos.is_ancestor(project_id, &head_commit, last).await?,
+                            None => false,
+                        })
+                {
+                    return Ok(ReconcileOutcome::Merged); // nothing that the user hasn't seen
+                }
+            }
             let accept = match &lease {
+                _ if deleted => None,
                 None => Some(ReconcileOutcome::Merged),
                 Some(l)
                     if base_epoch == l.lease_epoch
@@ -746,7 +789,7 @@ impl Scheduler {
                     base_commit: None,
                     updated_at: now,
                 });
-                self.store_reconciled(&mut l, node_id, &head_commit, manifest, now)
+                self.store_reconciled(&mut l, Some(node_id), &head_commit, manifest, now)
                     .await?;
                 (outcome, None)
             } else {
@@ -754,7 +797,9 @@ impl Scheduler {
                 let base = format!("{branch}-offline-{}", slug(&node.name));
                 let mut q = base.clone();
                 let mut i = 2;
-                while db::leases::get(db, project_id, &q).await?.is_some() {
+                while db::leases::get(db, project_id, &q).await?.is_some()
+                    || self.state.repos.tip(project_id, &q).await?.is_some()
+                {
                     q = format!("{base}-{i}");
                     i += 1;
                 }
@@ -772,8 +817,6 @@ impl Scheduler {
                     m.branch = q.clone();
                     m
                 });
-                self.store_reconciled(&mut l, node_id, &head_commit, manifest, now)
-                    .await?;
                 // The node has pushed its commits to a side ref: make them a branch.
                 if !head_commit.is_empty()
                     && let Err(e) = self
@@ -782,20 +825,43 @@ impl Scheduler {
                         .create_branch(project_id, &q, &head_commit, false)
                         .await
                 {
+                    if deleted {
+                        // The node deletes its folder once this has gone well.
+                        return Err(ApiErr::Conflict(format!("creating {q} failed: {e:#}")));
+                    }
                     tracing::warn!(branch = %q, error = %e, "quarantined commits are not on the Hub");
                 }
-                (
-                    ReconcileOutcome::Quarantined {
-                        branch: q.clone(),
-                        merge_block_id: BlockId::new(), // replaced below
-                    },
-                    Some((q, base_epoch, base_seq)),
-                )
+                // On no node: its folder is the one of `branch`.
+                self.store_reconciled(&mut l, None, &head_commit, manifest, now)
+                    .await?;
+                let outcome = ReconcileOutcome::Quarantined {
+                    branch: q.clone(),
+                    merge_block_id: None, // added below
+                };
+                (outcome, Some((q, deleted)))
             }
         };
-        let Some((q, base_epoch, base_seq)) = notice else {
+        let Some((q, deleted)) = notice else {
             return Ok(outcome);
         };
+        if deleted {
+            let row = BranchRow {
+                branch: q.clone(),
+                parent_branch: Some(project.default_branch.clone()),
+                created_at: now,
+            };
+            db::branches::insert(db, project_id, &row).await?;
+            branches::changed(&self.state, project_id);
+            self.notice(
+                NoticeLevel::Warn,
+                format!(
+                    "{} had work on {branch} that was not synced when you deleted it. It is now \
+                     on {q}.",
+                    node.name
+                ),
+            );
+            return Ok(outcome);
+        }
         let harness = db::blocks::list_for_branch(db, project_id, branch)
             .await?
             .last()
@@ -819,6 +885,7 @@ impl Scheduler {
                      preserving the intent of both sides, run the repo check_cmd, then stop for approval.",
                     node.name
                 )),
+                attachments: vec![],
                 depends_on: vec![],
                 submit: false,
             })
@@ -832,14 +899,14 @@ impl Scheduler {
         );
         Ok(ReconcileOutcome::Quarantined {
             branch: q,
-            merge_block_id: merge.id,
+            merge_block_id: Some(merge.id),
         })
     }
 
     async fn store_reconciled(
         &self,
         l: &mut BranchLease,
-        node_id: NodeId,
+        node_id: Option<NodeId>,
         head_commit: &str,
         manifest: Option<CasManifest>,
         now: i64,
@@ -851,7 +918,7 @@ impl Scheduler {
             l.active_count = cur.active_count;
         }
         if l.holder_node_id.is_none() {
-            l.holder_node_id = Some(node_id);
+            l.holder_node_id = node_id;
         }
         l.base_commit = Some(head_commit.to_owned());
         l.updated_at = now;
@@ -860,15 +927,8 @@ impl Scheduler {
             m.branch = l.branch.clone();
             // Persist the lease first (FK-free, but keeps seq monotonic).
             db::leases::save(&mut *tx, l).await?;
-            db::leases::insert_snapshot(
-                &mut *tx,
-                l.project_id,
-                l.lease_epoch,
-                &m,
-                Some(node_id),
-                now,
-            )
-            .await?;
+            db::leases::insert_snapshot(&mut *tx, l.project_id, l.lease_epoch, &m, node_id, now)
+                .await?;
             l.latest_seq = m.seq;
         }
         db::leases::save(&mut *tx, l).await?;

@@ -1,6 +1,6 @@
 [package]
 name = "turnout-hub"
-description = "Turnout Hub control plane: axum API + WS, sqlx SQLite state, iroh transport, bare Git mirrors, BLAKE3 vault, GitHub sync, DAG + branch-lease scheduler, reverse proxy."
+description = "Turnout Hub control plane: axum API + WS, sqlx SQLite state, iroh transport, bare Git mirrors, BLAKE3 vault, origin sync (GitHub, GitLab, Gitea), DAG + branch-lease scheduler, reverse proxy."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,10 +36,13 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 reqwest = { workspace = true }
 sqlx = { workspace = true }
-octocrab = { workspace = true }
 blake3 = { workspace = true }
 chacha20poly1305 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 subtle = { workspace = true }
 tempfile = { workspace = true }
+
+[dev-dependencies]
+# The real runner, for tests/{cleanup,editing}_tests.rs.
+turnout-daemon = { workspace = true }

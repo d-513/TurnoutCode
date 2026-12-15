@@ -1,7 +1,7 @@
 //! Read-only plumbing for the code browser ([`crate::code`]): trees, blobs, history and
 //! diffs of a bare mirror. Callers pass full SHAs (resolve and authorize first), except
-//! where noted. Nothing here writes to the mirror: trees of uncommitted work are built in a
-//! temporary object directory ([`Scratch`]).
+//! where noted. Nothing here changes a ref of the mirror, and trees of uncommitted work are built
+//! in a temporary object directory ([`Scratch`]) unless they are about to be committed.
 
 use super::{RepoStore, check_branch};
 use std::{
@@ -39,10 +39,12 @@ pub struct TreeEntry {
 
 pub type Tree = BTreeMap<String, TreeEntry>;
 
-/// Blobs and trees that exist only for the duration of one diff.
+/// An index of its own, and unless it is for a commit also a place for blobs and trees that exist
+/// only for the duration of one diff.
 pub struct Scratch {
     dir: tempfile::TempDir,
-    alternates: PathBuf,
+    /// `None`: new objects go into the project's repository.
+    alternates: Option<PathBuf>,
 }
 
 impl Scratch {
@@ -51,12 +53,14 @@ impl Scratch {
     }
 
     fn apply(&self, cmd: &mut Command) {
-        // `:` separates alternates; a double-quoted entry is taken literally.
-        let alt = self.alternates.display().to_string();
-        let alt = alt.replace('\\', "\\\\").replace('"', "\\\"");
-        cmd.env("GIT_OBJECT_DIRECTORY", self.dir.path().join("objects"))
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{alt}\""))
-            .env("GIT_INDEX_FILE", self.dir.path().join("index"));
+        cmd.env("GIT_INDEX_FILE", self.dir.path().join("index"));
+        if let Some(alt) = &self.alternates {
+            // `:` separates alternates; a double-quoted entry is taken literally.
+            let alt = alt.display().to_string();
+            let alt = alt.replace('\\', "\\\\").replace('"', "\\\"");
+            cmd.env("GIT_OBJECT_DIRECTORY", self.dir.path().join("objects"))
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{alt}\""));
+        }
     }
 }
 
@@ -203,6 +207,39 @@ impl RepoStore {
     pub async fn read_blob(&self, project_id: ProjectId, oid: &str) -> anyhow::Result<Vec<u8>> {
         self.git_raw(project_id, None, &["cat-file", "blob", oid], None)
             .await
+    }
+
+    /// Contents of several blobs, in order.
+    pub async fn read_blobs(
+        &self,
+        project_id: ProjectId,
+        oids: &[String],
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        if oids.is_empty() {
+            return Ok(vec![]);
+        }
+        let list = oids.join("\n") + "\n";
+        let out = self
+            .git_raw(
+                project_id,
+                None,
+                &["cat-file", "--batch"],
+                Some(list.into_bytes()),
+            )
+            .await?;
+        // For each `<oid> blob <size>\n<contents>\n`.
+        let mut rest = out.as_slice();
+        let mut blobs = Vec::with_capacity(oids.len());
+        for oid in oids {
+            let blob = rest.iter().position(|b| *b == b'\n').and_then(|nl| {
+                let size: usize = lossy(&rest[..nl]).rsplit(' ').next()?.parse().ok()?;
+                let blob = rest.get(nl + 1..nl + 1 + size)?.to_vec();
+                rest = rest.get(nl + size + 2..)?;
+                Some(blob)
+            });
+            blobs.push(blob.ok_or_else(|| anyhow::anyhow!("no blob {oid}"))?);
+        }
+        Ok(blobs)
     }
 
     /// Git object ids the `files` would have, in order. With `scratch` they are stored there.
@@ -388,7 +425,78 @@ impl RepoStore {
         tokio::fs::create_dir(dir.path().join("objects")).await?;
         let alternates =
             tokio::fs::canonicalize(self.bare_path(project_id).join("objects")).await?;
-        Ok(Scratch { dir, alternates })
+        Ok(Scratch {
+            dir,
+            alternates: Some(alternates),
+        })
+    }
+
+    /// For [`Self::edit_tree`] of something that is going to be committed.
+    pub fn index(&self) -> anyhow::Result<Scratch> {
+        Ok(Scratch {
+            dir: tempfile::tempdir()?,
+            alternates: None,
+        })
+    }
+
+    /// Which of `paths` Git would ignore, given these `.gitignore` files.
+    pub async fn ignored(
+        &self,
+        ignore_files: &[(String, Vec<u8>)],
+        paths: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        if ignore_files.is_empty() || paths.is_empty() {
+            return Ok(vec![]);
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for (path, text) in ignore_files {
+            let f = root.join(path);
+            if let Some(parent) = f.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(f, text).await?;
+        }
+        let git = || {
+            let mut cmd = Command::new("git");
+            cmd.arg("-C")
+                .arg(root)
+                .env("LC_ALL", "C")
+                .kill_on_drop(true);
+            cmd
+        };
+        let init = git().args(["init", "--quiet"]).output().await?;
+        anyhow::ensure!(init.status.success(), "git init failed");
+        // Only what the project says, not this computer.
+        let mut child = git()
+            .args(["-c", "core.excludesFile=/dev/null", "check-ignore"])
+            .args(["-z", "--stdin", "--no-index"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut list = paths.join("\0").into_bytes();
+        list.push(0);
+        let pipe = child.stdin.take();
+        let feed = async move {
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.write_all(&list).await;
+            }
+        };
+        let (_, out) = tokio::join!(feed, child.wait_with_output());
+        let out = out?;
+        // 1: none of them.
+        anyhow::ensure!(
+            matches!(out.status.code(), Some(0 | 1)),
+            "git check-ignore failed: {}",
+            lossy(&out.stderr).trim()
+        );
+        Ok(out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(lossy)
+            .collect())
     }
 
     /// Tree of `commit` (`None`: nothing) with `edits` applied. Lives in `scratch`.

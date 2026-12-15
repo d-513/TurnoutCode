@@ -1,33 +1,33 @@
 // App shell. OWNER: W5 (design system) / Team 1 (navigation hierarchy).
-//  Navigation hierarchy:
-//   • Top level (`#/projects`, `#/nodes`, `#/settings`): sidebar shows Projects / Nodes / Settings + a quick project list.
-//   • Inside a project (`#/projects/:id`, `#/blocks/:id`): the sidebar locks into that project —
-//     project switcher, Timeline, Code, `+ New chat`, the project's active chats (newest first, settle on
-//     hover), a collapsed "Settled (N)" group, and a quiet utility footer (Hub, Nodes, Settings, sign out).
-//  Health indicators stay calm (muted) when healthy; only anomalies (reconnecting/offline) get colour.
+//  One sidebar that stays the same everywhere: the Turnout mark and Projects on top, Nodes and Settings at
+//  the bottom, and one project in between: its switcher, Timeline, Code, New chat, its chats (newest
+//  first, settle on hover) and a collapsed "Settled (N)" group. Outside a project that is the last one
+//  you were in (`useShownProject`). Chats of other projects only show up when they need you.
+//  The Hub is only mentioned while it is not connected. Its version and signing out are in Settings > Hub.
 //  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
 //  the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
 //  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
-import { isTauri } from "../lib/tauri";
-import { relativeTime } from "../lib/format";
-import { loadGraph, loadNodes, logout, useApp } from "../store/app";
+import { relativeTime, STATUS_LABEL } from "../lib/format";
+import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
+import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
-import { cx, Dot, IconButton, Kbd, Monogram, Tooltip } from "./ui";
-import { dragRegion, trafficLightInset, WindowControls } from "./WindowChrome";
+import { cx, IconButton, Kbd, ProjectLogo, Spinner, Tooltip } from "./ui";
+import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
+import { IconArtifacts } from "../features/artifacts/glyphs";
 import {
+  IconAlert,
   IconChat,
   IconCheck,
   IconChevron,
   IconChevronUpDown,
   IconCode,
   IconGraph,
-  IconLogout,
   IconMenu,
   IconNodes,
   IconPlus,
@@ -35,7 +35,6 @@ import {
   IconRefresh,
   IconSettings,
   IconSidebar,
-  IconUser,
   IconX,
   TurnoutLogo,
 } from "./icons";
@@ -66,11 +65,8 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" || route.name === "code" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" ? route.projectId : fromBlock;
 }
-
-type Section = "projects" | "nodes" | "settings";
-const section = (r: Route): Section => (r.name === "nodes" ? "nodes" : r.name === "settings" ? "settings" : "projects");
 
 const COLLAPSE_KEY = "turnout.sidebar.collapsed";
 
@@ -105,6 +101,31 @@ function useCollapsed(): [boolean, () => void] {
   return [collapsed, toggle];
 }
 
+const PROJECT_KEY = "turnout.sidebar.project";
+
+/** The project in the sidebar: the one you are in, else the last one, else the first. */
+function useShownProject(current: string | undefined): Project | undefined {
+  const projects = useApp((s) => s.projects);
+  const [last, setLast] = useState(() => {
+    try {
+      return localStorage.getItem(PROJECT_KEY);
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (!current) return;
+    setLast(current);
+    try {
+      localStorage.setItem(PROJECT_KEY, current);
+    } catch {
+      /* storage unavailable */
+    }
+  }, [current]);
+  const id = current ?? last;
+  return projects?.find((p) => p.id === id) ?? projects?.[0];
+}
+
 /** Where `PageHeader` puts the page's actions: the right side of the top bar. */
 const HeaderSlot = createContext<HTMLElement | null>(null);
 
@@ -129,16 +150,28 @@ export function Layout({
   const trail = crumbs?.length ? crumbs : title ? [{ label: title }] : [];
   const projectId = useActiveProjectId(route);
 
-  // Inside a project the sidebar lists its chats: make sure the graph (and nodes for the footer)
-  // are loaded even when a chat URL is opened directly.
-  const hasGraph = useApp((s) => (projectId ? !!s.graphs[projectId] : true));
+  const shown = useShownProject(projectId);
+
+  // Every project's graph, so that a chat that needs you is noticed wherever you are.
+  const projects = useApp((s) => s.projects);
+  useEffect(() => {
+    for (const p of projects ?? []) if (!appStore.get().graphs[p.id]) void loadGraph(p.id).catch(() => {});
+  }, [projects]);
   const hasNodes = useApp((s) => s.nodes !== null);
+  const hasProjects = useApp((s) => s.projects !== null);
   useEffect(() => {
-    if (projectId && !hasGraph) void loadGraph(projectId).catch(() => {});
-  }, [projectId, hasGraph]);
+    if (!hasProjects) void loadProjects().catch(() => {});
+  }, [hasProjects]);
   useEffect(() => {
-    if (projectId && !hasNodes) void loadNodes().catch(() => {});
-  }, [projectId, hasNodes]);
+    if (!hasNodes) void loadNodes().catch(() => {});
+  }, [hasNodes]);
+
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrawer(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
 
   // `C`: new chat, from anywhere inside a project.
   useEffect(() => {
@@ -155,6 +188,7 @@ export function Layout({
   // Close the mobile drawer on navigation (route objects are rebuilt per render; key by href).
   const routeKey = href(route);
   useEffect(() => setDrawer(false), [routeKey]);
+  const { left, right, leftWidth } = useWindowButtons();
 
   return (
     <div className="flex h-dvh overflow-hidden bg-bg">
@@ -164,32 +198,34 @@ export function Layout({
           collapsed ? "w-[var(--sidebar-w-collapsed)]" : "w-[var(--sidebar-w)]",
         )}
       >
-        <SidebarContent route={route} projectId={projectId} collapsed={collapsed} onToggle={toggleCollapsed} />
+        <SidebarContent route={route} project={shown} collapsed={collapsed} onToggle={toggleCollapsed} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none">
           <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-4">
+            {/* Narrow windows have no sidebar, so what sits in its corner sits here. */}
+            {left.length ? <WindowControls buttons={left} className="-ml-3 md:hidden" /> : leftWidth ? <span className="shrink-0 md:hidden" style={{ width: leftWidth - 12 }} /> : null}
             <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="md:hidden">
               <IconMenu size={17} />
             </IconButton>
+            <a href="#/projects" aria-label="Turnout home" className="mr-1 flex shrink-0 rounded-md md:hidden">
+              <TurnoutLogo size={22} />
+            </a>
             {collapsed ? (
-              <span className={cx("hidden md:inline-flex", trafficLightInset() && "pl-6")}>
+              <span className="hidden md:inline-flex" style={{ paddingLeft: Math.max(0, leftWidth - COLLAPSED_W - 8) }}>
                 <IconButton label="Expand sidebar" onClick={toggleCollapsed}>
                   <IconSidebar size={16} />
                 </IconButton>
               </span>
             ) : null}
-            <Breadcrumbs trail={trail} />
+            <Breadcrumbs trail={trail} chat={route.name === "block"} />
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
               {actions}
-              <span className="md:hidden">
-                <HubStatus compact />
-              </span>
+              <HubStatus className="md:hidden" />
             </div>
-            <WindowControls className="ml-1" />
-            {isTauri() && !trafficLightInset() ? null : <span className="w-1 md:w-2" />}
+            {right.length ? <WindowControls buttons={right} className="-ml-1" /> : <span className="w-1 md:w-2" />}
           </div>
         </header>
 
@@ -197,16 +233,16 @@ export function Layout({
           <HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider>
         </main>
 
-        <BottomNav route={route} projectId={projectId} onOpenChats={() => setDrawer(true)} />
+        <BottomNav route={route} onOpenChats={() => setDrawer(true)} />
       </div>
 
       {drawer ? (
-        <div className="fixed inset-0 z-40 animate-fade-in bg-black/60 backdrop-blur-[2px] md:hidden" onClick={() => setDrawer(false)}>
+        <div className="fixed inset-0 z-40 animate-fade-in bg-scrim md:hidden" onClick={() => setDrawer(false)}>
           <div
             className="pt-safe pb-safe flex h-full w-[min(18rem,85vw)] animate-slide-in-left flex-col border-r border-line bg-surface shadow-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <SidebarContent route={route} projectId={projectId} collapsed={false} onClose={() => setDrawer(false)} />
+            <SidebarContent route={route} project={shown} collapsed={false} onClose={() => setDrawer(false)} />
           </div>
         </div>
       ) : null}
@@ -218,20 +254,24 @@ export function Layout({
 
 type SidebarProps = {
   route: Route;
-  projectId?: string;
+  project: Project | undefined;
   collapsed: boolean;
   onToggle?: () => void;
   onClose?: () => void;
 };
 
-function SidebarContent(props: SidebarProps) {
-  return props.projectId ? <ProjectSidebar {...props} projectId={props.projectId} /> : <GlobalSidebar {...props} />;
-}
+/** `--sidebar-w-collapsed`. The window buttons reach past it, over the top bar. */
+const COLLAPSED_W = 56;
 
-/** Strip above the sidebar for macOS's floating window buttons. */
-function TrafficLights({ collapsed }: { collapsed: boolean }) {
-  if (!trafficLightInset()) return null;
-  return <div {...dragRegion()} className={cx("shrink-0", collapsed ? "h-[var(--header-h)]" : "h-8")} />;
+/** Strip above the sidebar for window buttons on the left: macOS floats its own there, on Linux they are ours. */
+function WindowButtonStrip({ collapsed }: { collapsed: boolean }) {
+  const { left, leftWidth } = useWindowButtons();
+  if (!leftWidth) return null;
+  return (
+    <div {...dragRegion()} className={cx("relative z-40 flex shrink-0 items-center", collapsed ? "h-[var(--header-h)]" : "h-9")}>
+      <WindowControls buttons={left} />
+    </div>
+  );
 }
 
 function SidebarChrome({ collapsed, onToggle, onClose }: Pick<SidebarProps, "collapsed" | "onToggle" | "onClose">) {
@@ -253,105 +293,173 @@ function SidebarChrome({ collapsed, onToggle, onClose }: Pick<SidebarProps, "col
   );
 }
 
-// Top level: Projects / Nodes / Settings + quick project entry.
-function GlobalSidebar({ route, collapsed, onToggle, onClose }: SidebarProps) {
+function SidebarContent({ route, project, collapsed, onToggle, onClose }: SidebarProps) {
   const projects = useApp((s) => s.projects);
-  const active = section(route);
+  const online = useApp((s) => (s.nodes ? s.nodes.filter((n) => n.status === "online").length : null));
 
   return (
     <>
-      <TrafficLights collapsed={collapsed} />
+      <WindowButtonStrip collapsed={collapsed} />
       <div {...dragRegion()} className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-2", collapsed ? "justify-center px-2" : "px-3")}>
         <a
           href="#/projects"
+          onClick={onClose}
           className="flex min-w-0 items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-90"
           aria-label="Turnout home"
         >
           <TurnoutLogo size={22} />
-          {!collapsed ? <span className="truncate text-[13.5px] font-semibold tracking-tight text-fg">Turnout</span> : null}
+          {!collapsed ? <span className="truncate text-sm font-semibold tracking-tight text-fg">Turnout</span> : null}
         </a>
         <SidebarChrome collapsed={collapsed} onToggle={onToggle} onClose={onClose} />
       </div>
 
-      <div className={cx("scrollbar-none flex-1 overflow-y-auto pb-3", collapsed ? "px-2" : "px-2.5")}>
-        <nav className="flex flex-col gap-px pt-1" aria-label="Main">
-          <NavItem to="#/projects" active={active === "projects"} collapsed={collapsed} icon={<IconProjects size={16} />}>
+      <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col">
+        <div className={cx("shrink-0 pt-1", collapsed ? "px-2" : "px-2.5")}>
+          <NavItem to="#/projects" active={route.name === "projects"} collapsed={collapsed} icon={<IconProjects size={16} />} onClick={onClose}>
             Projects
           </NavItem>
-          <NavItem to="#/nodes" active={active === "nodes"} collapsed={collapsed} icon={<IconNodes size={16} />}>
-            Nodes
-          </NavItem>
-          <NavItem to="#/settings" active={active === "settings"} collapsed={collapsed} icon={<IconSettings size={16} />}>
-            Settings
-          </NavItem>
-        </nav>
-
-        {projects?.length ? (
-          <div className="mt-5">
-            {!collapsed ? (
-              <div className="flex h-7 items-center justify-between px-2 text-2xs font-medium text-faint">
-                <span>Projects</span>
-                <span className="tabular-nums text-ghost">{projects.length}</span>
-              </div>
-            ) : (
-              <div className="mx-2 mb-2 h-px bg-line" />
-            )}
-            <ul className="flex flex-col gap-px">
-              {projects.map((p) => (
-                <li key={p.id}>
-                  <a
-                    href={href({ name: "project", projectId: p.id })}
-                    onClick={onClose}
-                    title={collapsed ? p.name : undefined}
-                    className={cx(
-                      "group flex h-8 items-center gap-2.5 rounded-md text-sm text-muted transition-colors hover:bg-white/[0.035] hover:text-fg",
-                      collapsed ? "justify-center" : "px-2",
-                    )}
-                  >
-                    <Monogram name={p.name} size={18} />
-                    {!collapsed ? (
-                      <>
-                        <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                        <span className="hidden truncate font-mono text-[10.5px] text-ghost group-hover:inline">{p.default_branch}</span>
-                      </>
-                    ) : null}
-                  </a>
-                </li>
-              ))}
-            </ul>
+        </div>
+        {projects === null ? (
+          <div className="flex-1 px-4 pt-6" aria-busy="true">
+            <div className="skeleton h-5 rounded-md" />
           </div>
-        ) : projects === null && !collapsed ? (
-          <div className="mt-5 flex flex-col gap-1.5 px-2">
-            <div className="skeleton h-3 w-16 rounded" />
-            <div className="skeleton h-6 rounded-md" />
-            <div className="skeleton h-6 w-4/5 rounded-md" />
-          </div>
-        ) : null}
-      </div>
-
-      <div className={cx("shrink-0 border-t border-line", collapsed ? "p-2" : "p-2.5")}>
-        {!collapsed ? (
-          <div className="mb-1.5 px-2">
-            <HubStatus />
+        ) : project ? (
+          <div role="group" aria-label={project.name} className={cx("mt-2 flex min-h-0 flex-1 flex-col border-t border-line pt-2", collapsed ? "px-2" : "px-2.5")}>
+            <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
+            <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto px-1 pt-1 pb-3">
+              {/* Keyed: an open Settled group belongs to one project. */}
+              <ProjectContents key={project.id} route={route} project={project} collapsed={collapsed} onClose={onClose} />
+            </div>
           </div>
         ) : (
-          <div className="mb-2 flex justify-center">
-            <HubStatus compact />
-          </div>
+          <div className="flex-1" />
         )}
-        <div className={cx("flex items-center gap-1", collapsed && "flex-col")}>
-          {!collapsed ? (
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-muted ring-1 ring-inset ring-line">
-                <IconUser size={13} />
-              </span>
-              <span className="min-w-0 truncate text-sm text-muted">Admin</span>
-            </div>
-          ) : null}
-          <SignOutButton />
+
+        <WaitingElsewhere shownId={project?.id} collapsed={collapsed} onOpen={onClose} />
+        <div className={cx("flex shrink-0 flex-col gap-px border-t border-line", collapsed ? "p-2" : "px-2.5 py-2")}>
+          <HubStatus compact={collapsed} className="max-md:hidden px-2 py-1.5" />
+          <NavItem
+            to="#/nodes"
+            active={route.name === "nodes"}
+            collapsed={collapsed}
+            icon={<IconNodes size={16} />}
+            onClick={onClose}
+            // Nothing online means no chat can run: the only case worth a word here.
+            note={online === 0 ? <span className="text-warn">None online</span> : undefined}
+          >
+            Nodes
+          </NavItem>
+          <NavItem to="#/settings" active={route.name === "settings"} collapsed={collapsed} icon={<IconSettings size={16} />} onClick={onClose}>
+            Settings
+          </NavItem>
         </div>
-      </div>
+      </nav>
     </>
+  );
+}
+
+/** The project's logo and name; opens a menu of all projects. */
+function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Project; projects: Project[]; collapsed: boolean; onPick?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+  }, [open]);
+  const onKey = (e: ReactKeyboardEvent) => {
+    if (e.key === "Tab") setOpen(false);
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const els = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const i = els.indexOf(document.activeElement as HTMLElement);
+    els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Switch project (current: ${project.name})`}
+        title={collapsed ? project.name : undefined}
+        onClick={() => setOpen((o) => !o)}
+        className={cx(
+          "mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10",
+          collapsed ? "justify-center" : "pr-2 pl-1.5",
+          open && "bg-fg/[0.05]",
+        )}
+      >
+        <ProjectLogo name={project.name} size={22} />
+        {collapsed ? null : (
+          <>
+            <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-fg">{project.name}</span>
+            <IconChevronUpDown size={14} className="shrink-0 text-faint" />
+          </>
+        )}
+      </button>
+      {open ? (
+        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-[220px]">
+          <div ref={menu} role="menu" aria-label="Projects" onKeyDown={onKey}>
+            {projects.map((p) => (
+              <a
+                key={p.id}
+                role="menuitem"
+                href={href({ name: "project", projectId: p.id })}
+                aria-current={p.id === project.id || undefined}
+                onClick={() => {
+                  setOpen(false);
+                  onPick?.();
+                }}
+                className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-10"
+              >
+                <ProjectLogo name={p.name} size={20} />
+                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                {p.id === project.id ? <IconCheck size={14} className="shrink-0 text-muted" /> : null}
+              </a>
+            ))}
+          </div>
+        </Popover>
+      ) : null}
+    </>
+  );
+}
+
+/** One line for all other projects with chats that need you; gone when there are none. */
+function WaitingElsewhere({ shownId, collapsed, onOpen }: { shownId?: string; collapsed: boolean; onOpen?: () => void }) {
+  const projects = useApp((s) => s.projects);
+  const graphs = useApp((s) => s.graphs);
+  const waiting = (projects ?? [])
+    .filter((p) => p.id !== shownId)
+    .map((p) => ({ project: p, chats: (graphs[p.id]?.lanes ?? []).flatMap((l) => l.blocks).filter((b) => b.status === "needs_approval") }))
+    .filter((w) => w.chats.length);
+  if (!waiting.length) return null;
+
+  const [{ project, chats }] = waiting;
+  const many = waiting.length > 1;
+  const name = many ? `${waiting.length} projects` : project.name;
+  const need = many ? "need you" : chats.length > 1 ? `${chats.length} need you` : "Needs you";
+  // As close to the question as one link can get.
+  const to = many ? href({ name: "projects" }) : chats.length > 1 ? href({ name: "project", projectId: project.id }) : href({ name: "block", blockId: chats[0].id, tab: "session" });
+  return (
+    <div className={cx("shrink-0 py-2", collapsed ? "px-2" : "px-2.5")}>
+      <a
+        href={to}
+        onClick={onOpen}
+        aria-label={`${name}: ${need}`}
+        title={collapsed ? `${name}: ${need}` : many ? undefined : chats[0].title}
+        className={cx("flex h-8 items-center gap-2.5 rounded-md bg-warn/10 text-sm transition-colors hover:bg-warn/15 pointer-coarse:h-10", collapsed ? "justify-center" : "px-2")}
+      >
+        <StatusMark status="needs_approval" label={false} className="w-4!" />
+        {collapsed ? null : (
+          <>
+            <span className="min-w-0 flex-1 truncate font-medium text-fg">{name}</span>
+            <span className="shrink-0 text-2xs text-warn">{need}</span>
+          </>
+        )}
+      </a>
+    </div>
   );
 }
 
@@ -373,16 +481,15 @@ function useProjectChats(projectId: string): Block[] {
   }, [graph, details, projectId]);
 }
 
-// Inside a project: locked to that project's workspace.
-function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: SidebarProps & { projectId: string }) {
-  const projects = useApp((s) => s.projects);
+/** A project's pages, then its chats. */
+function ProjectContents({ route, project, collapsed, onClose }: { route: Route; project: Project; collapsed: boolean; onClose?: () => void }) {
+  const projectId = project.id;
   const graphLoaded = useApp((s) => !!s.graphs[projectId]);
-  const project = projects?.find((p) => p.id === projectId);
   const chats = useProjectChats(projectId);
   const { settled, settle, unsettle } = useSettled();
   const lanes = useApp((s) => s.graphs[projectId]?.lanes);
   const [showSettled, setShowSettled] = useState(false);
-  const [undo, setUndo] = useState<{ id: string; title: string } | null>(null);
+  const here = "projectId" in route && route.projectId === projectId ? route.name : null;
 
   const activeChats = chats.filter((b) => !settled.has(b.id));
   // Uncommitted work belongs to the branch, so only its newest chat says so.
@@ -393,78 +500,36 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
   }
   const settledChats = chats.filter((b) => settled.has(b.id));
   const currentBlock = route.name === "block" ? route.blockId : null;
-  const onTimeline = route.name === "project";
 
-  useEffect(() => {
-    if (!undo) return;
-    const t = setTimeout(() => setUndo(null), 5000);
-    return () => clearTimeout(t);
-  }, [undo]);
-
-  const doSettle = (b: Block) => {
-    settle(b.id);
-    setUndo({ id: b.id, title: b.title || "Untitled chat" });
-  };
-
+  const page = (name: string) => (collapsed ? `${name}, ${project.name}` : undefined);
   return (
     <>
-      {/* Project switcher */}
-      <TrafficLights collapsed={collapsed} />
-      <div {...dragRegion()} className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-1", collapsed ? "justify-center px-2" : "pr-2 pl-2")}>
-        <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
-        <SidebarChrome collapsed={collapsed} onToggle={onToggle} onClose={onClose} />
+      <div className="flex flex-col gap-px">
+        <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<IconGraph size={16} />} title={page("Timeline")} onClick={onClose}>
+          Timeline
+        </NavItem>
+        <NavItem to={href({ name: "code", projectId })} active={here === "code"} collapsed={collapsed} icon={<IconCode size={16} />} title={page("Code")} onClick={onClose}>
+          Code
+        </NavItem>
+        <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<IconArtifacts size={16} />} title={page("Artifacts")} onClick={onClose}>
+          Artifacts
+        </NavItem>
+        <NavItem
+          to={href({ name: "new-chat", projectId })}
+          active={here === "new-chat"}
+          collapsed={collapsed}
+          icon={<IconPlus size={16} />}
+          title={page("New chat")}
+          onClick={onClose}
+          // The key works on the project you are in.
+          shortcut={here || chats.some((b) => b.id === currentBlock) ? "C" : undefined}
+        >
+          New chat
+        </NavItem>
       </div>
 
-      <div className={cx("scrollbar-none flex min-h-0 flex-1 flex-col overflow-y-auto pb-3", collapsed ? "px-2" : "px-2.5")}>
-        {/* Primary project nav */}
-        <nav className="flex flex-col gap-px pt-1" aria-label="Project">
-          <NavItem to={href({ name: "project", projectId })} active={onTimeline} collapsed={collapsed} icon={<IconGraph size={16} />}>
-            Timeline
-          </NavItem>
-          <NavItem to={href({ name: "code", projectId })} active={route.name === "code"} collapsed={collapsed} icon={<IconCode size={16} />}>
-            Code
-          </NavItem>
-          <NavItem
-            to={href({ name: "new-chat", projectId })}
-            active={route.name === "new-chat"}
-            collapsed={collapsed}
-            icon={<IconPlus size={16} />}
-            shortcut="C"
-          >
-            New chat
-          </NavItem>
-        </nav>
-
-        {/* Active chats */}
-        <section className="mt-5" aria-label="Chats">
-          {!collapsed ? (
-            <div className="flex h-7 items-center justify-between px-2 text-2xs font-medium text-faint">
-              <span>Chats</span>
-              <span className="tabular-nums text-ghost" aria-label={`${activeChats.length} active chats`}>
-                {activeChats.length}
-              </span>
-            </div>
-          ) : (
-            <div className="mx-2 mb-2 h-px bg-line" />
-          )}
-
-          {undo && !collapsed ? (
-            <div role="status" className="mb-1 flex h-8 animate-fade-in items-center gap-2 rounded-md bg-white/[0.035] px-2 text-xs text-muted">
-              <IconCheck size={13} className="shrink-0 text-faint" />
-              <span className="min-w-0 flex-1 truncate">Chat settled</span>
-              <button
-                type="button"
-                onClick={() => {
-                  unsettle(undo.id);
-                  setUndo(null);
-                }}
-                className="shrink-0 rounded px-1.5 py-0.5 font-medium text-fg transition-colors hover:bg-white/[0.06]"
-              >
-                Undo
-              </button>
-            </div>
-          ) : null}
-
+      {chats.length || !graphLoaded ? (
+        <section className="mt-2" aria-label="Chats">
           {!graphLoaded && !chats.length ? (
             !collapsed ? (
               <div className="flex flex-col gap-1.5 px-2 pt-1" aria-busy="true">
@@ -475,15 +540,13 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
           ) : activeChats.length ? (
             <ul className="flex flex-col gap-px">
               {activeChats.map((b) => (
-                <ChatRow key={b.id} block={b} dirty={dirtyOn.get(b.id)} active={b.id === currentBlock} collapsed={collapsed} onOpen={onClose} onSettle={() => doSettle(b)} />
+                <ChatRow key={b.id} block={b} dirty={dirtyOn.get(b.id)} active={b.id === currentBlock} collapsed={collapsed} onOpen={onClose} onSettle={() => settle(b.id)} />
               ))}
             </ul>
-          ) : !collapsed ? (
-            <p className="px-2 py-1.5 text-xs text-faint">No active chats</p>
           ) : null}
 
           {settledChats.length && !collapsed ? (
-            <div className="mt-3">
+            <div className="mt-1">
               <button
                 type="button"
                 aria-expanded={showSettled}
@@ -503,122 +566,8 @@ function ProjectSidebar({ route, projectId, collapsed, onToggle, onClose }: Side
             </div>
           ) : null}
         </section>
-      </div>
-
-      <ProjectFooter collapsed={collapsed} onNavigate={onClose} />
-    </>
-  );
-}
-
-function ProjectSwitcher({
-  project,
-  projects,
-  collapsed,
-  onPick,
-}: {
-  project: Project | undefined;
-  projects: Project[] | null;
-  collapsed: boolean;
-  onPick?: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const name = project?.name ?? "Project";
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!root.current?.contains(e.target as globalThis.Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const els = [...(root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
-        const i = els.indexOf(document.activeElement as HTMLElement);
-        els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    root.current?.querySelector<HTMLElement>('[role="menuitem"][aria-current="page"], [role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  const pick = () => {
-    setOpen(false);
-    onPick?.();
-  };
-
-  const item = "flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-sm outline-none transition-colors hover:bg-white/[0.06] focus:bg-white/[0.06]";
-
-  return (
-    <div ref={root} className={cx("relative", collapsed ? "" : "min-w-0 flex-1")}>
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`Switch project (current: ${name})`}
-        title={collapsed ? name : undefined}
-        onClick={() => setOpen((o) => !o)}
-        className={cx(
-          "flex h-9 items-center gap-2.5 rounded-md transition-colors hover:bg-white/[0.04]",
-          collapsed ? "w-9 justify-center" : "w-full min-w-0 px-1.5",
-          open && "bg-white/[0.05]",
-        )}
-      >
-        {project ? <Monogram name={project.name} size={22} /> : <span className="skeleton size-[22px] rounded-md" />}
-        {!collapsed ? (
-          <>
-            <span className="min-w-0 flex-1 truncate text-left text-[13.5px] font-semibold tracking-tight text-fg">
-              {project ? project.name : <span className="text-muted">Loading…</span>}
-            </span>
-            <IconChevronUpDown size={14} className="shrink-0 text-faint" />
-          </>
-        ) : null}
-      </button>
-
-      {open ? (
-        <div role="menu" aria-label="Projects" className="absolute top-full left-0 z-[65] mt-1 w-60 animate-pop-in rounded-lg bg-overlay p-1 shadow-pop">
-          <div className="px-2 pt-1 pb-1 text-2xs font-medium text-faint">Projects</div>
-          <div className="max-h-72 overflow-y-auto">
-            {(projects ?? []).map((p) => {
-              const on = p.id === project?.id;
-              return (
-                <a
-                  key={p.id}
-                  role="menuitem"
-                  href={href({ name: "project", projectId: p.id })}
-                  aria-current={on ? "page" : undefined}
-                  onClick={pick}
-                  className={cx(item, on ? "text-fg" : "text-muted hover:text-fg")}
-                >
-                  <Monogram name={p.name} size={18} />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {on ? <IconCheck size={14} className="shrink-0 text-muted" /> : null}
-                </a>
-              );
-            })}
-          </div>
-          <div className="my-1 h-px bg-line" />
-          <a role="menuitem" href="#/projects" onClick={pick} className={cx(item, "text-muted hover:text-fg")}>
-            <IconProjects size={15} className="text-faint" />
-            All projects
-          </a>
-          <a role="menuitem" href="#/nodes" onClick={pick} className={cx(item, "text-muted hover:text-fg")}>
-            <IconNodes size={15} className="text-faint" />
-            Nodes
-          </a>
-          <a role="menuitem" href="#/settings" onClick={pick} className={cx(item, "text-muted hover:text-fg")}>
-            <IconSettings size={15} className="text-faint" />
-            Settings
-          </a>
-        </div>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -642,7 +591,8 @@ function ChatRow({
   onRestore?: () => void;
 }) {
   const title = b.title || "Untitled chat";
-  const mark = <StatusMark status={b.status} className={settled ? "opacity-60" : undefined} />;
+  // Collapsed, the link says everything: a tooltip on the mark would hide which chat it is.
+  const mark = <StatusMark status={b.status} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
 
   if (collapsed) {
     return (
@@ -650,11 +600,11 @@ function ChatRow({
         <a
           href={href({ name: "block", blockId: b.id, tab: "session" })}
           aria-current={active ? "page" : undefined}
-          aria-label={title}
-          title={`${title} · ${b.branch}`}
+          aria-label={`${title}, ${STATUS_LABEL[b.status]}`}
+          title={`${title}, on ${b.branch}. ${STATUS_LABEL[b.status]}`}
           className={cx(
             "flex h-8 items-center justify-center rounded-md transition-colors",
-            active ? "bg-white/[0.06]" : "hover:bg-white/[0.035]",
+            active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
           )}
         >
           {mark}
@@ -669,7 +619,7 @@ function ChatRow({
       aria-label="Restore chat"
       title="Restore chat to the sidebar"
       onClick={onRestore}
-      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
+      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-fg/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
     >
       <IconRefresh size={13} />
     </button>
@@ -677,9 +627,9 @@ function ChatRow({
     <button
       type="button"
       aria-label="Settle chat"
-      title="Settle chat — remove from sidebar"
+      title="Done with it: take this chat out of the sidebar"
       onClick={onSettle}
-      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-white/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
+      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-fg/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
     >
       <IconCheck size={13} />
     </button>
@@ -689,7 +639,7 @@ function ChatRow({
     <li
       className={cx(
         "group relative flex items-center rounded-md pr-1 transition-colors",
-        active ? "bg-white/[0.06]" : "hover:bg-white/[0.035]",
+        active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
       )}
     >
       <a
@@ -711,69 +661,21 @@ function ChatRow({
                 <span className="text-warn">Needs you</span>
               ) : b.status === "failed" && !settled ? (
                 <span className="text-err">Failed</span>
-              ) : b.status === "running" ? null : (
-                <span className="text-ghost tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
+              ) : b.status === "running" ? (
+                <span className="inline-block w-4" />
+              ) : (
+                <span className="text-faint tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
               )}
             </span>
           </span>
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cx("truncate font-mono text-[11px] leading-4", settled ? "text-ghost" : "text-faint")}>{b.branch}</span>
+            <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
             <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
           </span>
         </span>
       </a>
       <span className="absolute top-1 right-1">{action}</span>
     </li>
-  );
-}
-
-function ProjectFooter({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
-  const online = useApp((s) => (s.nodes ? s.nodes.filter((n) => n.status === "online").length : null));
-  const linkCls = cx(
-    "flex h-8 shrink-0 items-center gap-1.5 rounded-md text-faint transition-colors hover:bg-white/[0.05] hover:text-fg",
-    collapsed ? "w-8 justify-center" : "px-2 text-xs",
-  );
-  const nodes = (
-    <a
-      href="#/nodes"
-      onClick={onNavigate}
-      aria-label={online === null ? "Nodes" : `Nodes (${online} online)`}
-      title={online === null ? "Nodes" : `Nodes · ${online} online`}
-      className={linkCls}
-    >
-      <IconNodes size={15} />
-      {!collapsed && online !== null ? <span className="tabular-nums">{online}</span> : null}
-    </a>
-  );
-  const settings = (
-    <a href="#/settings" onClick={onNavigate} aria-label="Settings" title="Settings" className={cx(linkCls, !collapsed && "w-8 justify-center px-0")}>
-      <IconSettings size={15} />
-    </a>
-  );
-
-  return (
-    <div className={cx("flex shrink-0 items-center gap-1 border-t border-line", collapsed ? "flex-col p-2" : "px-2.5 py-2")}>
-      <span className={cx("flex items-center", collapsed ? "mb-1 justify-center" : "min-w-0 flex-1 overflow-hidden px-2")}>
-        <HubStatus compact={collapsed} hideVersion />
-      </span>
-      {nodes}
-      {settings}
-      <SignOutButton />
-    </div>
-  );
-}
-
-function SignOutButton() {
-  return (
-    <button
-      type="button"
-      onClick={logout}
-      aria-label="Sign out"
-      title="Sign out"
-      className="flex size-8 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-white/[0.05] hover:text-fg"
-    >
-      <IconLogout size={15} />
-    </button>
   );
 }
 
@@ -784,6 +686,9 @@ function NavItem({
   children,
   collapsed,
   shortcut,
+  note,
+  title,
+  onClick,
 }: {
   to: string;
   active: boolean;
@@ -791,52 +696,49 @@ function NavItem({
   children: string;
   collapsed: boolean;
   shortcut?: string;
+  note?: ReactNode;
+  /** Tooltip of the narrow sidebar, if the name alone doesn't say enough. */
+  title?: string;
+  onClick?: () => void;
 }) {
   return (
     <a
       href={to}
+      onClick={onClick}
       aria-current={active ? "page" : undefined}
       aria-label={collapsed ? children : undefined}
-      title={collapsed ? children : undefined}
+      title={collapsed ? (title ?? children) : undefined}
       className={cx(
-        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium transition-colors",
+        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium transition-colors pointer-coarse:h-10",
         collapsed ? "justify-center" : "px-2",
-        active ? "bg-white/[0.06] text-fg" : "text-muted hover:bg-white/[0.035] hover:text-fg",
+        active ? "bg-fg/[0.09] text-fg" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
       )}
     >
-      <span className={active ? "text-fg" : "text-faint"}>{icon}</span>
-      {!collapsed ? children : null}
-      {!collapsed && shortcut ? <span aria-hidden className="ml-auto inline-flex opacity-70"><Kbd>{shortcut}</Kbd></span> : null}
+      <span aria-hidden className={cx("inline-flex shrink-0", !active && "text-faint")}>
+        {icon}
+      </span>
+      {collapsed ? null : children}
+      {!collapsed && (shortcut || note) ? <span className="ml-auto inline-flex text-2xs font-normal">{shortcut ? <span aria-hidden><Kbd>{shortcut}</Kbd></span> : note}</span> : null}
     </a>
   );
 }
 
-const HUB_STATE = {
-  open: { label: "Connected", tone: "muted" },
-  connecting: { label: "Reconnecting…", tone: "warn" },
-  closed: { label: "Offline", tone: "err" },
-} as const;
-
-/** Hub realtime status. Healthy = a quiet grey dot; only reconnecting/offline get colour. */
-function HubStatus({ compact, hideVersion }: { compact?: boolean; hideVersion?: boolean }) {
+/** Says so while the Hub can't be reached; a working connection is not news. */
+function HubStatus({ compact, className }: { compact?: boolean; className?: string }) {
   const c = useApp((s) => s.connection);
-  const v = useApp((s) => s.hubVersion);
-  const st = HUB_STATE[c];
-  const title = `Hub ${st.label.toLowerCase().replace("…", "")}${v ? ` · v${v}` : ""}`;
+  if (c === "open") return null;
+  const label = c === "connecting" ? "Reconnecting" : "Hub offline";
   return (
-    <span className="flex items-center gap-2" title={title}>
-      <span className={cx("inline-flex items-center gap-1.5 text-2xs", c === "open" ? "text-faint" : st.tone === "err" ? "text-err" : "text-warn")}>
-        <Dot tone={st.tone} pulse={c === "connecting"} className={cx("size-1.5", c === "open" && "opacity-50")} label={compact ? title : undefined} />
-        {!compact ? st.label : null}
-      </span>
-      {!compact && !hideVersion && v ? <span className="font-mono text-[10.5px] text-ghost">v{v}</span> : null}
-    </span>
+    <p role="status" title={compact ? label : undefined} className={cx("flex items-center gap-2 text-2xs", c === "closed" ? "text-err" : "text-warn", className)}>
+      {c === "connecting" ? <Spinner /> : <IconAlert size={13} />}
+      <span className={compact ? "sr-only" : undefined}>{label}</span>
+    </p>
   );
 }
 
 // --- header -----------------------------------------------------------------------------
 
-function Breadcrumbs({ trail }: { trail: Crumb[] }) {
+function Breadcrumbs({ trail, chat }: { trail: Crumb[]; chat: boolean }) {
   if (!trail.length) return null;
   const last = trail.length - 1;
   return (
@@ -847,19 +749,18 @@ function Breadcrumbs({ trail }: { trail: Crumb[] }) {
             key={i}
             className={cx(
               "flex min-w-0 items-center gap-1",
-              // On mobile only the current page is shown.
-              i < last && "hidden md:flex",
+              // A chat's title needs the whole phone.
+              i < last && chat && "max-md:hidden",
               i === last ? "shrink" : "shrink-0",
             )}
           >
             {c.href && i < last ? (
               <a href={c.href} className="flex items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg">
                 {c.icon}
-                <span className="max-w-[16rem] truncate">{c.label}</span>
+                <span className="max-w-[16rem] truncate max-md:max-w-[8rem]">{c.label}</span>
               </a>
             ) : (
               <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
-                {c.icon}
                 <span className="truncate">{c.label}</span>
               </span>
             )}
@@ -873,49 +774,61 @@ function Breadcrumbs({ trail }: { trail: Crumb[] }) {
 
 // --- mobile bottom nav --------------------------------------------------------------------
 
-function BottomNav({ route, projectId, onOpenChats }: { route: Route; projectId?: string; onOpenChats: () => void }) {
-  if (projectId) {
-    // Locked into the project: Timeline / Code / Chats (drawer) / New chat; leave via the drawer's switcher.
-    return (
-      <nav aria-label="Tabs" className="glass pb-safe z-30 grid shrink-0 grid-cols-4 border-t border-line md:hidden">
-        <TabLink to={href({ name: "project", projectId })} active={route.name === "project"} icon={<IconGraph size={19} />} label="Timeline" />
-        <TabLink to={href({ name: "code", projectId })} active={route.name === "code"} icon={<IconCode size={19} />} label="Code" />
-        <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" />
-        <TabLink to={href({ name: "new-chat", projectId })} active={route.name === "new-chat"} icon={<IconPlus size={19} />} label="New chat" />
-      </nav>
-    );
-  }
-  const active = section(route);
+/** Chats waiting for the user, in one project or in all that are loaded. */
+function useWaiting(projectId?: string): number {
+  return useApp((s) =>
+    Object.entries(s.graphs).reduce(
+      (n, [id, g]) => (projectId && id !== projectId ? n : n + g.lanes.reduce((m, l) => m + l.blocks.filter((b) => b.status === "needs_approval").length, 0)),
+      0,
+    ),
+  );
+}
+
+/** The same four everywhere, like the sidebar. `Chats` opens it, on the project you are in. */
+function BottomNav({ route, onOpenChats }: { route: Route; onOpenChats: () => void }) {
+  const waiting = useWaiting();
   return (
-    <nav aria-label="Tabs" className="glass pb-safe z-30 grid shrink-0 grid-cols-3 border-t border-line md:hidden">
-      <TabLink to="#/projects" active={active === "projects"} icon={<IconProjects size={19} />} label="Projects" />
-      <TabLink to="#/nodes" active={active === "nodes"} icon={<IconNodes size={19} />} label="Nodes" />
-      <TabLink to="#/settings" active={active === "settings"} icon={<IconSettings size={19} />} label="Settings" />
+    <nav aria-label="Tabs" className="pb-safe bg-surface z-30 grid shrink-0 grid-cols-4 border-t border-line md:hidden">
+      <TabLink to="#/projects" active={!["block", "nodes", "settings"].includes(route.name)} icon={<IconProjects size={19} />} label="Projects" />
+      <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" waiting={waiting} />
+      <TabLink to="#/nodes" active={route.name === "nodes"} icon={<IconNodes size={19} />} label="Nodes" />
+      <TabLink to="#/settings" active={route.name === "settings"} icon={<IconSettings size={19} />} label="Settings" />
     </nav>
   );
 }
 
 const tabCls = (active: boolean) =>
   cx(
-    "relative flex h-14 flex-col items-center justify-center gap-1 text-[10.5px] font-medium transition-colors",
-    active ? "text-fg" : "text-faint",
+    "relative flex h-14 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors",
+    active ? "text-fg" : "text-muted",
   );
+
+/** The amber square of a chat that needs you, with how many there are. */
+function WaitingCount({ n }: { n: number }) {
+  if (!n) return null;
+  return (
+    <span role="img" aria-label={`${n} need${n === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg">
+      {n}
+    </span>
+  );
+}
 
 function TabLink({ to, active, icon, label }: { to: string; active: boolean; icon: ReactNode; label: string }) {
   return (
     <a href={to} aria-current={active ? "page" : undefined} className={tabCls(active)}>
-      {active ? <span className="absolute top-0 h-0.5 w-8 rounded-full bg-fg" /> : null}
+      {active ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
       {icon}
       {label}
     </a>
   );
 }
 
-function TabButton({ onClick, active = false, icon, label }: { onClick: () => void; active?: boolean; icon: ReactNode; label: string }) {
+function TabButton({ onClick, active = false, icon, label, waiting = 0 }: { onClick: () => void; active?: boolean; icon: ReactNode; label: string; waiting?: number }) {
   return (
     <button type="button" onClick={onClick} className={tabCls(active)}>
-      {active ? <span className="absolute top-0 h-0.5 w-8 rounded-full bg-fg" /> : null}
+      {active ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
       {icon}
+      <WaitingCount n={waiting} />
       {label}
     </button>
   );

@@ -31,7 +31,7 @@ export const PROVIDER_LABEL: Record<ProviderKind, string> = {
 /** Terminal-style block with a copy button. */
 function CommandBlock({ command, testId }: { command: string; testId?: string }) {
   return (
-    <div className="overflow-hidden rounded-lg bg-bg ring-1 ring-inset ring-line-strong">
+    <div className="overflow-hidden rounded-lg bg-bg outline -outline-offset-1 outline-line-strong">
       <div className="flex h-8 items-center justify-between border-b border-line pr-1 pl-3 text-2xs text-faint">
         <span className="inline-flex items-center gap-1.5">
           <IconTerminal size={12} />
@@ -40,7 +40,7 @@ function CommandBlock({ command, testId }: { command: string; testId?: string })
         <CopyButton text={command} label="Copy command" />
       </div>
       <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-fg" data-testid={testId}>
-        <span aria-hidden className="text-ghost select-none">$ </span>
+        <span aria-hidden className="text-faint select-none">$ </span>
         {command}
       </pre>
     </div>

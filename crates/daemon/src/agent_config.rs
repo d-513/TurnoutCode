@@ -1,5 +1,6 @@
 //! Finds the config files coding agents keep in the home directory, so the user can copy
-//! them into the Hub's encrypted profiles (Settings → Agents) instead of pasting them.
+//! them into the Hub's encrypted profiles (Settings → Agents) instead of pasting them. Their
+//! logins are credentials (`crate::logins`).
 //!
 //! Only files from [`KNOWN`] can ever be listed or read. Contents leave the node solely via
 //! `HubRequest::ReadAgentConfig`, which the Hub sends when the user imports them.
@@ -25,7 +26,6 @@ struct Known {
     /// Relative to `$HOME`. A trailing `/` means every `*.md` directly inside.
     path: &'static str,
     label: &'static str,
-    secret: bool,
 }
 
 const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
@@ -43,70 +43,36 @@ const fn known(
     harnesses: &'static [HarnessKind],
     path: &'static str,
     label: &'static str,
-    secret: bool,
 ) -> Known {
     Known {
         harnesses,
         path,
         label,
-        secret,
     }
 }
 
 const KNOWN: &[Known] = &[
-    known(CLAUDE, ".claude/CLAUDE.md", "Instructions", false),
-    known(CLAUDE, ".claude/settings.json", "Settings", false),
-    known(CLAUDE, ".claude/.credentials.json", "Login", true),
-    known(CLAUDE, ".claude/agents/", "Subagent", false),
-    known(CLAUDE, ".claude/commands/", "Command", false),
-    known(CODEX, ".codex/AGENTS.md", "Instructions", false),
-    known(CODEX, ".codex/config.toml", "Settings", false),
-    known(CODEX, ".codex/auth.json", "Login", true),
+    known(CLAUDE, ".claude/CLAUDE.md", "Instructions"),
+    known(CLAUDE, ".claude/settings.json", "Settings"),
+    known(CLAUDE, ".claude/agents/", "Subagent"),
+    known(CLAUDE, ".claude/commands/", "Command"),
+    known(CODEX, ".codex/AGENTS.md", "Instructions"),
+    known(CODEX, ".codex/config.toml", "Settings"),
     known(
         &[HarnessKind::Gemini, HarnessKind::Antigravity],
         ".gemini/GEMINI.md",
         "Instructions",
-        false,
     ),
-    known(GEMINI, ".gemini/settings.json", "Settings", false),
-    known(GEMINI, ".gemini/oauth_creds.json", "Login", true),
+    known(GEMINI, ".gemini/settings.json", "Settings"),
     known(
         ANTIGRAVITY,
         ".gemini/antigravity-cli/settings.json",
         "Settings",
-        false,
     ),
-    known(
-        ANTIGRAVITY,
-        ".gemini/config/mcp_config.json",
-        "MCP servers",
-        false,
-    ),
-    known(
-        ANTIGRAVITY,
-        ".gemini/antigravity-cli/antigravity-oauth-token",
-        "Login",
-        true,
-    ),
-    known(
-        OPENCODE,
-        ".config/opencode/AGENTS.md",
-        "Instructions",
-        false,
-    ),
-    known(
-        OPENCODE,
-        ".config/opencode/opencode.json",
-        "Settings",
-        false,
-    ),
-    known(
-        OPENCODE,
-        ".config/opencode/opencode.jsonc",
-        "Settings",
-        false,
-    ),
-    known(OPENCODE, ".local/share/opencode/auth.json", "Login", true),
+    known(ANTIGRAVITY, ".gemini/config/mcp_config.json", "MCP servers"),
+    known(OPENCODE, ".config/opencode/AGENTS.md", "Instructions"),
+    known(OPENCODE, ".config/opencode/opencode.json", "Settings"),
+    known(OPENCODE, ".config/opencode/opencode.jsonc", "Settings"),
 ];
 
 /// `~/.claude.json` also holds Claude's whole history, so it can be big.
@@ -182,7 +148,7 @@ fn scan_files(home: &Path) -> Vec<AgentConfigItem> {
                 path: path.clone(),
                 label: k.label.to_owned(),
                 size: m.len(),
-                secret: k.secret,
+                secret: false,
             }));
         }
     }
@@ -218,7 +184,7 @@ pub fn read(
 }
 
 /// Login variables agents inherit from the daemon.
-fn inherited_login_vars(harness: HarnessKind) -> Vec<(String, String)> {
+pub(crate) fn inherited_login_vars(harness: HarnessKind) -> Vec<(String, String)> {
     let private = crate::child_env::private_names();
     agent_setup::login_vars(harness)
         .iter()
@@ -259,13 +225,8 @@ fn inspect_in(
         .filter(|i| i.harness == harness)
         .filter_map(|i| {
             let text = std::fs::read(home.join(&i.path)).ok()?;
-            let kind = if i.secret {
-                AgentEntryKind::Login
-            } else {
-                AgentEntryKind::File
-            };
             let hash = content_hash(nonce, &String::from_utf8_lossy(&text));
-            Some(entry(kind, &i.path, hash))
+            Some(entry(AgentEntryKind::File, &i.path, hash))
         })
         .collect();
     for (name, value) in &vars {
@@ -286,7 +247,10 @@ fn inspect_in(
         installed: capabilities::harness_binaries(harness)
             .iter()
             .any(|b| capabilities::which(b).is_some()),
-        signed_in: !vars.is_empty() || entries.iter().any(|e| e.kind == AgentEntryKind::Login),
+        signed_in: !vars.is_empty()
+            || agent_setup::login_files(harness)
+                .iter()
+                .any(|f| home.join(f).is_file()),
         entries,
     }
 }
@@ -343,7 +307,7 @@ pub fn read_entry(
 ) -> anyhow::Result<AgentEntryContent> {
     let missing = || anyhow::anyhow!("{name:?} does not exist on this node");
     let (content, masked) = match kind {
-        AgentEntryKind::Login | AgentEntryKind::Variable => (None, true),
+        AgentEntryKind::Variable => (None, true),
         AgentEntryKind::McpServer => {
             let servers = mcp_servers(home, harness);
             let (text, masked) = agent_setup::mask_json(servers.get(name).ok_or_else(missing)?);
@@ -354,13 +318,9 @@ pub fn read_entry(
                 .into_iter()
                 .find(|i| i.harness == harness && i.path == name)
                 .ok_or_else(missing)?;
-            if item.secret {
-                (None, true)
-            } else {
-                let text = std::fs::read(home.join(name))?;
-                let (text, masked) = agent_setup::mask_file(name, &String::from_utf8_lossy(&text));
-                (Some(text), masked)
-            }
+            let text = std::fs::read(home.join(item.path))?;
+            let (text, masked) = agent_setup::mask_file(name, &String::from_utf8_lossy(&text));
+            (Some(text), masked)
         }
         AgentEntryKind::Instructions => {
             anyhow::bail!("a node keeps its instructions in files: ask for the file instead")
@@ -395,15 +355,9 @@ mod tests {
             std::fs::write(h.join(p), c).unwrap();
         }
         let items = scan(h);
-        let got: Vec<(&str, bool)> = items.iter().map(|i| (i.path.as_str(), i.secret)).collect();
-        assert_eq!(
-            got,
-            [
-                (".claude/settings.json", false),
-                (".claude/.credentials.json", true),
-                (".claude/commands/fix.md", false),
-            ]
-        );
+        let got: Vec<&str> = items.iter().map(|i| i.path.as_str()).collect();
+        // Logins are credentials, not agent config.
+        assert_eq!(got, [".claude/settings.json", ".claude/commands/fix.md"]);
         let ok = read(
             h,
             HarnessKind::ClaudeCode,
@@ -413,6 +367,7 @@ mod tests {
         assert_eq!(ok[0].1, "fix it");
         for bad in [
             ".ssh/id_ed25519",
+            ".claude/.credentials.json",
             ".claude/history.jsonl",
             "../x",
             ".claude/commands/../history.jsonl",
@@ -501,13 +456,14 @@ mod tests {
         assert!(got.signed_in);
         assert!(!inspect_in(h, HarnessKind::Antigravity, &nonce, vec![]).signed_in);
         assert!(inspect_in(h, HarnessKind::Gemini, &nonce, vec![]).signed_in);
+        // Logins are credentials: never read as agent config.
         let login = read_entry(
             h,
             HarnessKind::Gemini,
             AgentEntryKind::File,
             ".gemini/oauth_creds.json",
         );
-        assert_eq!(login.unwrap().content, None);
+        assert!(login.is_err());
     }
 
     #[test]

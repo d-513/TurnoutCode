@@ -3,9 +3,9 @@
 // Conventions for feature code:
 //  * Compose these instead of re-styling raw elements; reach for tokens (`bg-surface`,
 //    `border-line`, `text-muted`, …) from index.css when you do need custom markup.
-//  * Status color comes from a `Tone` (lib/format.ts) via `toneText` / `toneBg` / `toneSoft`.
-//  * `Button variant="primary"` is the single white CTA per view; `accent` (cobalt) is for
-//    in-context confirmations (Send, Run); everything else is `secondary` / `ghost`.
+//  * Colour comes from a `Tone` (lib/format.ts) via `toneText`, and only where it tells something.
+//  * `Button variant="primary"` is the single ink CTA per view; everything else is `secondary` / `ghost`.
+//  * Text buttons, tabs and headings carry no icon. Icons are for icon-only controls, menus and file rows.
 //  * Never put the word "Block" in user-facing copy — say chat / session / branch / node.
 import {
   Children,
@@ -19,14 +19,14 @@ import {
   type AnchorHTMLAttributes,
   type ButtonHTMLAttributes,
   type CSSProperties,
-  type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
 import type { Tone } from "../lib/format";
-import { IconAlert, IconCheck, IconCopy, IconX } from "./icons";
+import { IconAlert, IconX } from "./icons";
 import { Popover } from "./Popover";
+import { copyText } from "../lib/clipboard";
 import { cx } from "../lib/cx";
 
 export { cx };
@@ -42,35 +42,12 @@ const TONE_TEXT: Record<Tone, string> = {
   merge: "text-merge",
   accent: "text-accent-soft",
 };
-const TONE_BG: Record<Tone, string> = {
-  muted: "bg-faint",
-  info: "bg-info",
-  ok: "bg-ok",
-  warn: "bg-warn",
-  err: "bg-err",
-  merge: "bg-merge",
-  accent: "bg-accent",
-};
-/** Low-intensity tinted chip: 10% fill + 20% inset ring + tone text. */
-const TONE_SOFT: Record<Tone, string> = {
-  muted: "bg-white/[0.04] text-muted ring-white/[0.08]",
-  info: "bg-info/10 text-info ring-info/20",
-  ok: "bg-ok/10 text-ok ring-ok/20",
-  warn: "bg-warn/10 text-warn ring-warn/20",
-  err: "bg-err/10 text-err ring-err/20",
-  merge: "bg-merge/10 text-merge ring-merge/20",
-  accent: "bg-accent/12 text-accent-soft ring-accent/25",
-};
 export const toneText = (t: Tone) => TONE_TEXT[t];
-export const toneBg = (t: Tone) => TONE_BG[t];
-/** Tinted background + ring + text classes (use with `ring-1 ring-inset`). */
-export const toneSoft = (t: Tone) => TONE_SOFT[t];
-
 /** CSS color for branch rail `i` (wraps over the 6-color `--rail-N` palette). */
 export const railVar = (i: number) => `var(--rail-${((i % 6) + 6) % 6})`;
 
-/** Stable rail index for an arbitrary string (branch / project name). */
-export function railIndex(key: string): number {
+/** Stable rail index for a project's name. */
+function railIndex(key: string): number {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
   return Math.abs(h) % 6;
@@ -78,29 +55,29 @@ export function railIndex(key: string): number {
 
 // --- buttons ----------------------------------------------------------------------------
 
-export type ButtonVariant = "primary" | "accent" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md" | "lg";
 
 const VARIANT: Record<ButtonVariant, string> = {
   primary:
-    "bg-primary text-primary-ink font-medium hover:bg-primary-hover active:bg-[#d4d4d8] disabled:bg-white/[0.07] disabled:text-faint disabled:opacity-100",
-  accent:
-    "bg-accent text-accent-ink font-medium hover:bg-accent-hover",
+    "bg-primary text-primary-ink font-medium hover:bg-primary-hover disabled:bg-fg/[0.08] disabled:text-faint disabled:opacity-100",
   secondary:
-    "bg-raised text-fg ring-1 ring-inset ring-line-strong hover:bg-hover hover:ring-white/20",
-  ghost: "text-muted hover:text-fg hover:bg-white/[0.05] active:bg-white/[0.08]",
-  danger: "text-err ring-1 ring-inset ring-err/30 hover:bg-err/10 hover:ring-err/45",
+    "text-fg outline -outline-offset-1 outline-line-strong hover:bg-fg/[0.05] hover:outline-fg/30",
+  ghost: "text-muted hover:text-fg hover:bg-fg/[0.05] active:bg-fg/[0.08]",
+  danger: "text-err outline -outline-offset-1 outline-err/30 hover:bg-err/10 hover:outline-err/45",
 };
+// On touch screens everything can be hit at 40px: sm and md grow, xs only grows its target (it sits in dense rows).
+const XS_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:-inset-2";
 const SIZE: Record<ButtonSize, string> = {
-  xs: "h-6 px-2 text-2xs gap-1 rounded-sm",
-  sm: "h-7 px-2.5 text-xs gap-1.5 rounded-md",
-  md: "h-8 px-3 text-sm gap-1.5 rounded-md",
+  xs: `h-6 px-2 text-2xs gap-1 rounded-sm ${XS_TARGET}`,
+  sm: "h-7 px-2.5 text-xs gap-1.5 rounded-md pointer-coarse:h-10 pointer-coarse:px-3.5",
+  md: "h-8 px-3 text-sm gap-1.5 rounded-md pointer-coarse:h-10",
   lg: "h-10 px-4 text-base gap-2 rounded-lg",
 };
 const ICON_SIZE: Record<ButtonSize, string> = {
-  xs: "size-6 rounded-sm",
-  sm: "size-7 rounded-md",
-  md: "size-8 rounded-md",
+  xs: `size-6 rounded-sm ${XS_TARGET}`,
+  sm: "size-7 rounded-md pointer-coarse:size-10",
+  md: "size-8 rounded-md pointer-coarse:size-10",
   lg: "size-10 rounded-lg",
 };
 const buttonBase =
@@ -141,8 +118,8 @@ export function Button({
         <kbd
           aria-hidden
           className={cx(
-            "ml-0.5 font-sans text-2xs",
-            variant === "primary" ? "text-primary-ink/50" : variant === "accent" ? "text-white/60" : "text-faint",
+            "ml-0.5 font-sans text-2xs pointer-coarse:hidden",
+            variant === "primary" && !disabled ? "text-primary-ink/70" : "text-faint",
           )}
         >
           {shortcut}
@@ -197,51 +174,14 @@ export function ButtonLink({
   );
 }
 
-// --- badges, dots, spinners --------------------------------------------------------------
+// --- badges, spinners --------------------------------------------------------------
 
-export function Badge({
-  tone = "muted",
-  children,
-  className,
-  title,
-  size = "sm",
-}: {
-  tone?: Tone;
-  children: ReactNode;
-  className?: string;
-  title?: string;
-  size?: "xs" | "sm";
-}) {
+/** A word about state, set next to what it describes. No box: the colour appears only when it means something. */
+export function Badge({ tone = "muted", children, className, title }: { tone?: Tone; children: ReactNode; className?: string; title?: string }) {
   return (
-    <span
-      title={title}
-      className={cx(
-        "inline-flex shrink-0 items-center gap-1 rounded-sm font-medium leading-none whitespace-nowrap ring-1 ring-inset tabular-nums",
-        size === "xs" ? "h-4 px-1 text-[10px]" : "h-5 px-1.5 text-2xs",
-        TONE_SOFT[tone],
-        className,
-      )}
-    >
+    <span title={title} className={cx("inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap tabular-nums", TONE_TEXT[tone], className)}>
       {children}
     </span>
-  );
-}
-
-/** Status dot. `pulse` = something is going on (running, connecting): it slowly dims and returns. */
-export function Dot({ tone, pulse, className, label }: { tone: Tone; pulse?: boolean; className?: string; label?: string }) {
-  return (
-    <span
-      role={label ? "img" : undefined}
-      aria-label={label}
-      title={label}
-      className={cx(
-        "relative inline-block size-2 shrink-0 rounded-full",
-        TONE_BG[tone],
-        TONE_TEXT[tone],
-        pulse && "animate-live",
-        className,
-      )}
-    />
   );
 }
 
@@ -266,7 +206,7 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   return (
     <kbd
       className={cx(
-        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm bg-white/[0.06] px-1 font-sans text-[10.5px] font-medium text-muted ring-1 ring-inset ring-white/[0.08]",
+        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm bg-fg/[0.08] px-1 font-sans text-2xs font-medium text-muted",
         className,
       )}
     >
@@ -277,89 +217,6 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
 
 export function Skeleton({ className, style }: { className?: string; style?: CSSProperties }) {
   return <div aria-hidden className={cx("skeleton rounded-md", className)} style={style} />;
-}
-
-export function Divider({ className, vertical }: { className?: string; vertical?: boolean }) {
-  return (
-    <span
-      role="separator"
-      aria-orientation={vertical ? "vertical" : "horizontal"}
-      className={cx(vertical ? "mx-1 h-4 w-px self-center" : "my-2 block h-px w-full", "bg-line", className)}
-    />
-  );
-}
-
-/** Letter tile for projects / nodes, tinted from the rail palette. */
-export function Monogram({ name, size = 20, className }: { name: string; size?: number; className?: string }) {
-  const color = railVar(railIndex(name) || 1);
-  return (
-    <span
-      aria-hidden
-      className={cx("inline-flex shrink-0 items-center justify-center font-semibold uppercase", className)}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: "var(--radius-md)",
-        fontSize: Math.round(size * 0.5),
-        color,
-        background: `color-mix(in oklab, ${color} 14%, transparent)`,
-        boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 24%, transparent)`,
-      }}
-    >
-      {name.trim().charAt(0) || "?"}
-    </span>
-  );
-}
-
-// --- surfaces ---------------------------------------------------------------------------
-
-const cardBase = "block rounded-xl border border-line bg-surface shadow-card";
-const cardInteractive =
-  "transition-[border-color,background-color] duration-150 hover:border-line-strong hover:bg-raised";
-
-export function Card({
-  interactive,
-  padded = true,
-  className,
-  children,
-  ...rest
-}: HTMLAttributes<HTMLDivElement> & { interactive?: boolean; padded?: boolean }) {
-  return (
-    <div {...rest} className={cx(cardBase, padded && "p-4", interactive && cardInteractive, className)}>
-      {children}
-    </div>
-  );
-}
-
-/** Whole-card navigation link (project tiles, node rows). */
-export function CardLink({ padded = true, className, children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { padded?: boolean }) {
-  return (
-    <a {...rest} className={cx(cardBase, cardInteractive, padded && "p-4", className)}>
-      {children}
-    </a>
-  );
-}
-
-export function CardHeader({ title, description, actions, className }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; className?: string }) {
-  return (
-    <div className={cx("flex items-start justify-between gap-3", className)}>
-      <div className="min-w-0">
-        <h3 className="truncate text-sm font-medium text-fg">{title}</h3>
-        {description ? <p className="mt-0.5 text-xs text-muted">{description}</p> : null}
-      </div>
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
-    </div>
-  );
-}
-
-/** Small section heading for lists and sidebars (sentence case, not shouty caps). */
-export function SectionLabel({ children, actions, className }: { children: ReactNode; actions?: ReactNode; className?: string }) {
-  return (
-    <div className={cx("flex h-7 items-center justify-between gap-2 px-2 text-2xs font-medium text-faint", className)}>
-      <span className="truncate">{children}</span>
-      {actions}
-    </div>
-  );
 }
 
 // --- overlays ---------------------------------------------------------------------------
@@ -433,7 +290,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex animate-fade-in items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-6"
+      className="fixed inset-0 z-50 flex animate-fade-in items-end justify-center bg-scrim sm:items-center sm:p-6"
       onMouseDown={onClose}
     >
       <div
@@ -444,7 +301,7 @@ export function Modal({
         tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
         className={cx(
-          "pb-safe flex max-h-[92dvh] w-full animate-slide-up flex-col rounded-t-2xl bg-surface shadow-modal sm:animate-pop-in sm:rounded-xl",
+          "pb-safe flex max-h-[92dvh] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:animate-pop-in sm:rounded-xl",
           MODAL_W[size ?? (wide ? "lg" : "md")],
         )}
       >
@@ -461,7 +318,7 @@ export function Modal({
         </header>
         <div className="overflow-y-auto px-5 pb-4">{children}</div>
         {footer ? (
-          <footer className="form-actions rounded-b-xl border-t border-line bg-bg/40 px-5 py-3">
+          <footer className="form-actions rounded-b-xl border-t border-line px-5 py-3">
             {footer}
           </footer>
         ) : null}
@@ -471,11 +328,12 @@ export function Modal({
 }
 
 type Side = "top" | "bottom" | "left" | "right";
+/** Centred on the trigger by layout, not by a transform, so that the tip lands on whole screen pixels. */
 const TIP_POS: Record<Side, string> = {
-  top: "bottom-full left-1/2 mb-1.5 -translate-x-1/2",
-  bottom: "top-full left-1/2 mt-1.5 -translate-x-1/2",
-  left: "right-full top-1/2 mr-1.5 -translate-y-1/2",
-  right: "left-full top-1/2 ml-1.5 -translate-y-1/2",
+  top: "bottom-full inset-x-0 mb-1.5 justify-center",
+  bottom: "top-full inset-x-0 mt-1.5 justify-center",
+  left: "right-full inset-y-0 mr-1.5 items-center",
+  right: "left-full inset-y-0 ml-1.5 items-center",
 };
 
 /**
@@ -503,18 +361,42 @@ export function Tooltip({
   return (
     <span className={cx("group/tip relative inline-flex", className)}>
       {trigger}
-      <span
-        role="tooltip"
-        id={id}
-        className={cx(
-          "pointer-events-none absolute z-[70] flex items-center gap-1.5 rounded-md bg-overlay px-2 py-1 text-2xs font-medium whitespace-nowrap text-fg opacity-0 shadow-pop transition-opacity duration-100",
-          "group-hover/tip:opacity-100 group-hover/tip:delay-[350ms] group-has-[:focus-visible]/tip:opacity-100",
-          TIP_POS[side],
-        )}
-      >
-        {content}
-        {shortcut ? <Kbd className="h-4 min-w-4 text-[10px]">{shortcut}</Kbd> : null}
+      <span className={cx("pointer-events-none absolute z-[70] flex", TIP_POS[side])}>
+        <span
+          role="tooltip"
+          id={id}
+          className={cx(
+            "flex h-max items-center gap-1.5 rounded-md bg-overlay px-2 py-1 text-2xs font-medium whitespace-nowrap text-fg opacity-0 shadow-pop transition-opacity duration-100",
+            "group-hover/tip:opacity-100 group-hover/tip:delay-[350ms] group-has-[:focus-visible]/tip:opacity-100",
+          )}
+        >
+          {content}
+          {shortcut ? <Kbd className="h-4 min-w-4 text-2xs">{shortcut}</Kbd> : null}
+        </span>
       </span>
+    </span>
+  );
+}
+
+/** A project's logo, made from its name: the first letter, in a colour the name picks. */
+export function ProjectLogo({ name, size = 20, className }: { name: string; size?: number; className?: string }) {
+  const color = railVar(railIndex(name) || 1);
+  return (
+    <span
+      aria-hidden
+      className={cx("inline-flex shrink-0 items-center justify-center font-semibold uppercase", className)}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: "var(--radius-md)",
+        fontSize: Math.round(size * 0.5),
+        color,
+        background: `color-mix(in oklab, ${color} 14%, transparent)`,
+        outline: `1px solid color-mix(in oklab, ${color} 24%, transparent)`,
+        outlineOffset: -1,
+      }}
+    >
+      {name.trim().charAt(0) || "?"}
     </span>
   );
 }
@@ -561,7 +443,7 @@ export function Menu({
         aria-expanded={open}
         aria-label={label}
         onClick={() => setOpen((o) => !o)}
-        className={cx(buttonBase, trigger ? "" : ICON_SIZE[size], VARIANT.ghost, open && "bg-white/[0.06] text-fg")}
+        className={cx(buttonBase, trigger ? "" : ICON_SIZE[size], VARIANT.ghost, open && "bg-fg/[0.06] text-fg")}
       >
         {trigger ?? <MoreGlyph />}
       </button>
@@ -570,7 +452,7 @@ export function Menu({
           <div ref={menu} role="menu" aria-label={label} onKeyDown={onKey}>
             {items.map((it, i) =>
               it === "separator" ? (
-                <div key={i} className="my-1 h-px bg-line" />
+                <div key={i} className="my-1 border-t border-line" />
               ) : (
                 <button
                   key={i}
@@ -583,7 +465,7 @@ export function Menu({
                   }}
                   className={cx(
                     "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40",
-                    it.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-white/[0.06] focus:bg-white/[0.06]",
+                    it.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-fg/[0.06] focus:bg-fg/[0.06]",
                   )}
                 >
                   {it.icon ? <span className={it.danger ? "" : "text-muted"}>{it.icon}</span> : null}
@@ -613,7 +495,7 @@ function MoreGlyph() {
 
 export type SegmentOption<T extends string> = { value: T; label: ReactNode; icon?: ReactNode; title?: string; disabled?: boolean };
 
-/** Pill-style segmented control (role=tablist). Use for view modes and small tab sets. */
+/** Segmented control (role=tablist). Use for view modes and small tab sets. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -633,7 +515,7 @@ export function Segmented<T extends string>({
     <div
       role="tablist"
       aria-label={label}
-      className={cx("inline-flex items-center gap-0.5 rounded-lg bg-white/[0.035] p-0.5 ring-1 ring-inset ring-line", className)}
+      className={cx("inline-flex items-center gap-0.5 rounded-lg bg-fg/[0.06] p-0.5", className)}
     >
       {options.map((o) => {
         const on = o.value === value;
@@ -648,8 +530,8 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             className={cx(
               "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
-              size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-9" : "h-7 px-3 text-sm pointer-coarse:h-9",
-              on ? "bg-active text-fg" : o.disabled ? "cursor-not-allowed text-ghost" : "text-muted hover:text-fg",
+              size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-10" : "h-7 px-3 text-sm pointer-coarse:h-10",
+              on ? "bg-bg text-fg" : o.disabled ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
             )}
           >
             {o.icon}
@@ -677,14 +559,14 @@ export function TabBar({
           href={t.href}
           aria-current={t.active ? "page" : undefined}
           className={cx(
-            "relative inline-flex h-9 shrink-0 items-center gap-1.5 px-2.5 text-sm font-medium transition-colors",
+            "relative inline-flex h-9 pointer-coarse:h-11 shrink-0 items-center gap-1.5 px-2.5 text-sm font-medium transition-colors",
             t.active ? "text-fg" : "text-muted hover:text-fg",
           )}
         >
           {t.icon}
           {t.label}
           {t.badge}
-          {t.active ? <span className="absolute inset-x-2 bottom-0 h-px bg-fg" /> : null}
+          {t.active ? <span className="absolute inset-x-2 bottom-0 h-0.5 bg-fg" /> : null}
         </a>
       ))}
     </nav>
@@ -698,47 +580,16 @@ export { Field, Select, Switch, TextArea as Textarea, TextField as Input } from 
 
 // --- feedback ---------------------------------------------------------------------------
 
-export function EmptyState({
-  title,
-  description,
-  icon,
-  action,
-  children,
-  compact,
-  className,
-}: {
-  title: string;
-  description?: ReactNode;
-  icon?: ReactNode;
-  action?: ReactNode;
-  children?: ReactNode;
-  compact?: boolean;
-  className?: string;
-}) {
+/** Nothing here yet: says so where the content would be, and what to do about it. */
+export function EmptyState({ title, description, action, children, className }: { title: string; description?: ReactNode; action?: ReactNode; children?: ReactNode; className?: string }) {
   const body = description ?? children;
   return (
-    <div
-      className={cx(
-        "flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong/70 text-center",
-        compact ? "px-4 py-8" : "px-6 py-14",
-        className,
-      )}
-    >
-      {icon ? (
-        <div className="mb-4 flex size-10 items-center justify-center rounded-xl bg-raised text-muted shadow-card ring-1 ring-line">
-          {icon}
-        </div>
-      ) : null}
+    <div className={cx("max-w-prose py-2 text-left", className)}>
       <p className="text-sm font-medium text-fg">{title}</p>
-      {body ? <div className="mt-1 max-w-sm text-xs leading-relaxed text-muted">{body}</div> : null}
-      {action ? <div className="mt-5 flex items-center gap-2">{action}</div> : null}
+      {body ? <div className="mt-1 text-sm text-pretty text-muted">{body}</div> : null}
+      {action ? <div className="mt-4 flex items-center gap-2">{action}</div> : null}
     </div>
   );
-}
-
-/** Legacy name kept for existing views — prefer `EmptyState`. */
-export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
-  return <EmptyState title={title} action={action}>{children}</EmptyState>;
 }
 
 export function ErrorLine({ error, className }: { error: string | null; className?: string }) {
@@ -747,36 +598,32 @@ export function ErrorLine({ error, className }: { error: string | null; classNam
     <p
       role="alert"
       className={cx(
-        "mb-3 flex items-start gap-2 rounded-md bg-err/[0.08] px-2.5 py-2 text-xs text-err ring-1 ring-inset ring-err/20",
+        "mb-3 flex items-start gap-2 rounded-md bg-err/10 px-2.5 py-2 text-sm text-err",
         className,
       )}
     >
-      <IconAlert size={14} className="mt-px shrink-0" />
+      <IconAlert size={15} className="mt-0.5 shrink-0" />
       <span className="min-w-0 break-words">{error}</span>
     </p>
   );
 }
 
-export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+/** True for a moment after `copy()` worked. */
+export function useCopied(): [boolean, (text: string) => void] {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1400);
     return () => clearTimeout(t);
   }, [copied]);
+  return [copied, (text) => void copyText(text).then(setCopied)];
+}
+
+export function CopyButton({ text, label = "Copy", className, children = label }: { text: string; label?: string; className?: string; children?: ReactNode }) {
+  const [copied, copy] = useCopied();
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text);
-        setCopied(true);
-      }}
-      aria-label={label}
-      title={label}
-      icon={copied ? <IconCheck size={13} className="text-ok" /> : <IconCopy size={13} />}
-    >
-      {copied ? "Copied" : label}
+    <Button size="sm" variant="ghost" onClick={() => copy(text)} aria-label={label} title={label} className={className}>
+      {copied ? "Copied" : children}
     </Button>
   );
 }

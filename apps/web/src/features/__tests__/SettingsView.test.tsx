@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { HubSettings } from "../../bindings";
+import type { GitHost, HubSettings } from "../../bindings";
 import { SettingsView } from "../settings/SettingsView";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import type { LocalSettings, LocalSettingsPatch } from "../../lib/tauri";
-import { callBody, mockFetch } from "../../test/fixtures";
+import { callBody, mockFetch, pick } from "../../test/fixtures";
 
 type Win = { __TAURI_INTERNALS__?: unknown };
 
@@ -103,8 +103,7 @@ describe("SettingsView — Hub", () => {
   const hub: HubSettings = {
     hub_data_dir: "/var/lib/turnout",
     preview_domain: "preview.localhost",
-    github_poll_secs: 60,
-    github_configured: false,
+    origin_poll_secs: 60,
     default_branch: "main",
     endpoint_id: "hubep123",
   };
@@ -112,11 +111,11 @@ describe("SettingsView — Hub", () => {
   it("updates global Hub settings with only the changed fields", async () => {
     const fetch = mockFetch({
       "GET /settings": () => hub,
-      "PATCH /settings": (b) => ({ ...hub, github_poll_secs: (b as { github_poll_secs: number }).github_poll_secs }),
+      "GET /git-hosts": () => [],
+      "PATCH /settings": (b) => ({ ...hub, origin_poll_secs: (b as { origin_poll_secs: number }).origin_poll_secs }),
     });
     render(<SettingsView tab="hub" />);
-    const poll = (await screen.findByLabelText("GitHub poll interval")) as HTMLInputElement;
-    expect(screen.getByText("Not configured")).toBeTruthy();
+    const poll = (await screen.findByLabelText("Origin poll interval")) as HTMLInputElement;
     const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
 
@@ -126,7 +125,54 @@ describe("SettingsView — Hub", () => {
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, github_poll_secs: 50 });
+    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50 });
     expect(save.disabled).toBe(true);
+  });
+
+  it("adds, checks and removes Git hosts; tokens are never shown", async () => {
+    let hosts: GitHost[] = [
+      { id: "env:github.com", kind: "github", base_url: "https://github.com", host: "github.com", token_set: true, from_env: true },
+    ];
+    const fetch = mockFetch({
+      "GET /settings": () => hub,
+      "GET /git-hosts": () => hosts,
+      "POST /git-hosts": (b) => {
+        const req = b as { kind: GitHost["kind"]; base_url: string };
+        const h = { id: "h1", kind: req.kind, base_url: req.base_url, host: "git.example.com", token_set: true, from_env: false };
+        hosts = [...hosts, h];
+        return h;
+      },
+      "POST /git-hosts/h1/check": () => ({ ok: false, login: null, error: "GitLab API 401 Unauthorized" }),
+      "POST /git-hosts/env%3Agithub.com/check": () => ({ ok: true, login: "octo", error: null }),
+      "DELETE /git-hosts/h1": () => {
+        const h = hosts[1];
+        hosts = hosts.slice(0, 1);
+        return h;
+      },
+    });
+    render(<SettingsView tab="hub" />);
+    const list = await screen.findByRole("region", { name: "Git hosts" });
+    expect(await within(list).findByText("From GITHUB_TOKEN")).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: "Remove" })).toBeNull();
+    await userEvent.click(within(list).getByRole("button", { name: "Check" }));
+    expect(await within(list).findByText("Works, signed in as octo.")).toBeTruthy();
+
+    const add = screen.getByRole("button", { name: "Add Git host" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    await pick("Kind", "GitLab");
+    const address = screen.getByLabelText("Address") as HTMLInputElement;
+    expect(address.value).toBe("https://gitlab.com");
+    await userEvent.clear(address);
+    await userEvent.type(address, "https://git.example.com:8443/");
+    await userEvent.type(screen.getByLabelText("Token"), "glpat-secret");
+    await userEvent.click(add);
+    await waitFor(() => expect(callBody(fetch, "POST /git-hosts")).toEqual({ kind: "gitlab", base_url: "https://git.example.com:8443/", token: "glpat-secret" }));
+    // Saving checks the new account at once.
+    expect(await within(list).findByText("Doesn't work: GitLab API 401 Unauthorized")).toBeTruthy();
+    expect(screen.queryByDisplayValue("glpat-secret")).toBeNull();
+
+    await userEvent.click(within(list).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(within(list).queryByText("https://git.example.com:8443/")).toBeNull());
   });
 });

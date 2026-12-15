@@ -32,7 +32,7 @@ export type AgentConfigItem = {
 /**
  *  `GET /agent-access/{harness}/entry?kind=&name=[&node_id=]`: one entry, readable. From
  *  Turnout, or from a node. Secret values (logins, tokens, keys, env and header values) are
- *  replaced by `•••`; `Login` and `Variable` entries have no content at all.
+ *  replaced by `•••`; `Variable` entries have no content at all.
  */
 export type AgentEntryContent = {
 	kind: AgentEntryKind,
@@ -42,7 +42,7 @@ export type AgentEntryContent = {
 	masked: boolean,
 };
 
-export type AgentEntryKind = "login" | "variable" | "file" | "mcp_server" | "instructions";
+export type AgentEntryKind = "variable" | "file" | "mcp_server" | "instructions";
 
 /**  One agent on one node. */
 export type AgentNodeSync = {
@@ -84,9 +84,97 @@ export type AgentSyncState =
 /**  Handed to the agent when a chat starts; nothing to compare on the node. */
 "per_chat";
 
+export type Answer = {
+	action: AnswerAction,
+	/**  By [`QuestionField::id`]; fields left empty are missing. */
+	values?: { [key in string]: AnswerValue },
+};
+
+export type AnswerAction = 
+/**  With `values`. */
+"accept" | 
+/**  The user would rather not say. */
+"decline" | 
+/**  Nobody answered: the question was withdrawn or can't be answered any more. */
+"cancel";
+
+/**  `POST /blocks/{block_id}/credential-requests/{request_id}`. */
+export type AnswerCredentialRequest = {
+	allow: boolean,
+};
+
+export type AnswerQuestion = {
+	request_id: string,
+	answer: Answer,
+};
+
+export type AnswerValue = boolean | number | null | string | 
+/**  A choice with `multiple`. */
+string[];
+
 export type ApiError = {
 	code: string,
 	message: string,
+};
+
+/**  What an answer to an agent's request means, whatever the agent calls it (ACP `PermissionOptionKind`). */
+export type ApprovalKind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
+
+/**  One answer an agent offers with a request. */
+export type ApprovalOption = {
+	id: string,
+	/**  The agent's own wording. */
+	name: string,
+	kind: ApprovalKind,
+};
+
+/**  One file of the folder, as the Hub knows it. */
+export type Artifact = {
+	path: string,
+	hash: BlobHash,
+	size: number,
+	kind: ArtifactKind,
+	/**  First heading of Markdown, `<title>` of HTML, `title:` of front matter. */
+	title?: string | null,
+	created_at: number,
+	updated_at: number,
+	/**  Who changed it last: a chat (and the branch it was on), or the user (`None`). */
+	block_id?: BlockId | null,
+	branch?: string | null,
+	node_id?: NodeId | null,
+};
+
+/**  What the Turnout UI shows a file as. */
+export type ArtifactKind = 
+/**  Markdown in `plans/`, or with front matter `kind: plan`. */
+"plan" | "markdown" | 
+/**  Shown in a sandboxed frame. */
+"html" | 
+/**  `.excalidraw`, also skeleton elements written by agents. */
+"whiteboard" | 
+/**  `.mmd`, `.mermaid` */
+"mermaid" | "image" | "pdf" | "video" | "audio" | 
+/**  `.csv`, `.tsv` */
+"table" | 
+/**  Any other text file, shown in the code editor. */
+"text" | "other";
+
+/**  `GET /projects/{id}/artifacts` */
+export type ArtifactList = {
+	/**  Goes up with every accepted change. */
+	version: number,
+	/**  Sorted by path. */
+	files: Artifact[],
+	bytes: number,
+};
+
+/**
+ *  `POST /projects/{id}/artifacts/view` → where the UI opens files whose content runs (HTML):
+ *  `{url}/{path}`. Works without a login for a while, from a sandboxed origin.
+ */
+export type ArtifactViewUrl = {
+	url: string,
+	expires_at: number,
 };
 
 /**  Content address of a blob: `"blake3:<64 lowercase hex chars>"`. */
@@ -111,23 +199,27 @@ export type Block = {
 	lines_deleted: number,
 	created_at: number,
 	updated_at: number,
+	/**  `None`: no agent is at work. */
+	work?: Work | null,
 };
 
 export type BlockAction = 
 /**  Move `planned` -> scheduling (DAG + lease). */
-({ action: "run" }) & { choice?: never; request_id?: never; to?: never } | ({ action: "cancel" }) & { choice?: never; request_id?: never; to?: never } | 
+({ action: "run" }) & { choice?: never; request_id?: never } | ({ action: "cancel" }) & { choice?: never; request_id?: never } | 
 /**  Resolve a `needs_approval` gate / pending ACP permission request. */
-({ action: "approve"; request_id?: string | null; choice?: string | null }) & { to?: never } | ({ action: "reject"; request_id?: string | null }) & { choice?: never; to?: never } | 
+{ action: "approve"; request_id?: string | null; choice?: string | null } | ({ action: "reject"; request_id?: string | null }) & { choice?: never } | 
+/**  Answer a question of the agent ([`crate::model::SessionPayload::Question`]). */
+{
+	action: "answer",
+} & AnswerQuestion | 
 /**  Plan Mode: execute the checklist in this block. */
-({ action: "run_here" }) & { choice?: never; request_id?: never; to?: never } | 
+({ action: "run_here" }) & { choice?: never; request_id?: never } | 
 /**  Plan Mode: create linked `planned`/`blocked` blocks from the checklist. */
-({ action: "explode_to_graph" }) & { choice?: never; request_id?: never; to?: never } | 
-/**  Switch harness mid-block (cross-harness ACP handoff). */
-({ action: "handoff"; to: HarnessKind }) & { choice?: never; request_id?: never } | 
+({ action: "explode_to_graph" }) & { choice?: never; request_id?: never } | 
 /**  Force a Git + CAS snapshot on the running node. */
-({ action: "snapshot" }) & { choice?: never; request_id?: never; to?: never } | 
+({ action: "snapshot" }) & { choice?: never; request_id?: never } | 
 /**  Create an Agent-Managed Rebase block onto `origin/<default>`. */
-({ action: "rebase" }) & { choice?: never; request_id?: never; to?: never } | 
+({ action: "rebase" }) & { choice?: never; request_id?: never } | 
 /**
  *  Go on with the chat on another branch and/or node. A working agent is stopped and
  *  continues there.
@@ -149,9 +241,11 @@ export type BlockDetail = {
 	dependencies: BlockDependency[],
 	lease?: BranchLease | null,
 	workspace?: Workspace | null,
-	pr?: GithubPr | null,
+	pr?: PullRequest | null,
 	/**  What the agent is in the middle of, oldest first. */
 	live: LiveItem[],
+	/**  Pinned messages, in the order of the conversation. */
+	pins: SessionEventId[],
 };
 
 /**  `blocks.id` */
@@ -160,8 +254,16 @@ export type BlockId = string;
 /**  `blocks.kind` */
 export type BlockKind = "chat" | "task" | "plan" | "merge";
 
-/**  `blocks.status` */
-export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "merged";
+/**  `blocks.status`. `stopped` = by the user. */
+export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "stopped" | "merged";
+
+/**  The repo's check on a branch (`branch_checks`). */
+export type BranchCheck = {
+	/**  The last run that finished: passed, failed or timed out. */
+	last?: CheckResult | null,
+	/**  A run is going on now, since then. */
+	running_since?: number | null,
+};
 
 /**  `GET /projects/{project_id}/branches/compare?head=&base=`. */
 export type BranchCompare = {
@@ -180,6 +282,18 @@ export type BranchCompare = {
 	blocked?: string | null,
 };
 
+/**  A folder a branch is checked out in. */
+export type BranchFolder = {
+	node_id: NodeId,
+	node_name: string,
+	node_online: boolean,
+	path: string,
+	/**  Including build output and packages. `None`: the node is offline or didn't answer in time. */
+	bytes?: number | null,
+	/**  Stashes made on the branch there (`git stash list`), newest first. */
+	stashes: string[],
+};
+
 /**  Everything the Branch Graph DAG view needs in one call. */
 export type BranchGraph = {
 	project_id: ProjectId,
@@ -187,6 +301,8 @@ export type BranchGraph = {
 	dependencies: BlockDependency[],
 	/**  Every branch in the project's repository, including ones without a lane. */
 	branches?: string[],
+	/**  Tags made in folders, newest first. */
+	tags?: GraphTag[],
 };
 
 export type BranchLane = {
@@ -194,7 +310,11 @@ export type BranchLane = {
 	parent_branch?: string | null,
 	blocks: Block[],
 	lease?: BranchLease | null,
-	pr?: GithubPr | null,
+	pr?: PullRequest | null,
+	/**  What came in on `origin/<branch>` that the branch doesn't have. */
+	incoming?: Incoming | null,
+	/**  Its parent was squashed into another branch: its own commits can move there. */
+	restack?: Restack | null,
 	/**  Commits behind `origin/<branch>` (drives the "behind origin" badge). */
 	behind_origin: number,
 	ahead_origin: number,
@@ -211,10 +331,14 @@ export type BranchLane = {
 	tip?: CommitInfo | null,
 	/**  Work on a node that is not committed yet. `None` = clean or never checked out. */
 	dirty?: UncommittedInfo | null,
+	/**  A commit that waits for the agent working here to end its turn. */
+	pending_commit?: PendingCommit | null,
 	/**  When the branch was created in Turnout (`None`: it came from origin). */
 	created_at?: number | null,
 	/**  Newest of: tip commit, chat activity, synced uncommitted work, creation. */
 	last_activity_at?: number,
+	/**  How the repo's check went the last time it ran on this branch. */
+	check?: BranchCheck | null,
 };
 
 export type BranchLease = {
@@ -239,6 +363,27 @@ export type BranchMerge = {
 	merged_at: number,
 };
 
+export type BranchUsage = {
+	branch: string,
+	folders: BranchFolder[],
+	/**  Commits that are in no other branch, here or on origin. Deleting loses them. */
+	own_commits: number,
+	uncommitted_files: number,
+	chats: number,
+	merged_into?: string | null,
+	on_origin: boolean,
+	last_activity_at: number,
+	/**  Why nothing can be deleted now: default branch, a chat works on it, … */
+	blocked?: string | null,
+};
+
+/**  How new commits from origin get into a branch. */
+export type BringIn = 
+/**  The branch's own commits go on top of origin's. */
+"rebase" | 
+/**  A merge commit joins both. */
+"merge";
+
 /**
  *  Monotonic dirty-tree snapshot for `(project, branch)`. Stored as
  *  `cas_snapshots.manifest_json`. Paths are repo-relative, `/`-separated.
@@ -255,6 +400,10 @@ export type CasManifest = {
 	deleted: string[],
 	/**  `.turnout.toml` `include_ignored` files (e.g. `.env.local`). */
 	env_files: { [key in string]: BlobHash },
+	/**  Those of `files` that aren't plain ones. */
+	modes: { [key in string]: FileMode },
+	/**  The merge, rebase, … that stopped half-way in this worktree. */
+	unfinished?: Unfinished | null,
 };
 
 /**  `cas_snapshots` row without the manifest body. */
@@ -268,7 +417,38 @@ export type CasSnapshotMeta = {
 	created_at: number,
 };
 
-/**  `github_prs.ci_status` */
+/**  `POST /credentials/{id}/check`. */
+export type CheckCredentialRequest = {
+	/**  Default: a computer that is online. */
+	node_id?: NodeId | null,
+};
+
+export type CheckResult = {
+	state: CheckState,
+	command: string,
+	exit_code?: number | null,
+	duration_ms: number,
+	/**  The commit it ran on, and whether uncommitted work was on top. */
+	commit: string,
+	dirty: boolean,
+	/**  The chat whose turn it followed. */
+	block_id: BlockId,
+	finished_at: number,
+};
+
+/**
+ *  How a run of the repo's `check_cmd` went. `stopped`: work began again on the branch, it
+ *  left the node, or the node restarted.
+ */
+export type CheckState = "running" | "passed" | "failed" | "timed_out" | "stopped";
+
+export type ChoiceOption = {
+	value: string,
+	label: string,
+	description?: string | null,
+};
+
+/**  `pull_requests.ci_status` */
 export type CiStatus = "pending" | "success" | "failure";
 
 export type CodeDiff = {
@@ -296,6 +476,8 @@ export type CodeFile = {
 	binary: boolean,
 	too_large: boolean,
 	change?: FileStatus | null,
+	/**  Identifies this content; goes back as `base` of [`FileEdit::Write`]. Set when `text` is. */
+	hash?: BlobHash | null,
 };
 
 export type CodeTree = {
@@ -312,6 +494,10 @@ export type CodeTree = {
 	/**  Commits here that `origin` lacks, and the other way round. */
 	ahead: number,
 	behind: number,
+	/**  Somebody edits the branch by hand right now (any window or device). */
+	editing?: EditSession | null,
+	/**  Why it can't be edited now, e.g. a chat is working there. Only for `local`. */
+	locked?: string | null,
 };
 
 /**  Which version of a branch to show. */
@@ -335,6 +521,41 @@ export type CommitInfo = {
 	on_origin: boolean,
 };
 
+export type CommitOutcome = { outcome: "committed"; commit: CommitInfo; 
+/**  Asked to push, and pushing failed: why. The commit stays. */
+push_error?: string | null } | 
+/**  An agent works on the branch: the Hub commits when its turn ends. */
+{ outcome: "queued"; pending: PendingCommit };
+
+/**
+ *  Commit everything uncommitted on the branch. Works without an edit session. While an agent
+ *  works on the branch, the commit waits for the end of its turn.
+ */
+export type CommitRequest = {
+	branch: string,
+	message: string,
+	/**  Then push the branch to origin. */
+	push?: boolean,
+};
+
+/**  A commit message for what is uncommitted on a branch. */
+export type CommitSuggestion = {
+	message: string,
+	/**  The agent that wrote it; `None`: made from the names of the changed files. */
+	agent?: HarnessKind | null,
+};
+
+/**  A path that conflicted, with its versions as Git's index has them. */
+export type Conflict = {
+	path: string,
+	/**  Common ancestor. */
+	base?: Version | null,
+	ours?: Version | null,
+	theirs?: Version | null,
+	/**  Marked as resolved (`git add`). Whether that is true is for the file's contents to say. */
+	added: boolean,
+};
+
 export type CreateBlockRequest = {
 	title: string,
 	kind: BlockKind,
@@ -351,6 +572,8 @@ export type CreateBlockRequest = {
 	plan_mode: boolean,
 	/**  Initial user prompt (becomes `session_events` seq 1). */
 	prompt?: string | null,
+	/**  Paths in the project's artifacts that go with `prompt`. */
+	attachments?: string[],
 	/**  DAG parents (`block_dependencies`). */
 	depends_on: DependsOn[],
 };
@@ -375,9 +598,129 @@ export type CreateProjectRequest = {
 	default_branch?: string | null,
 };
 
+/**  `GET /credentials`: one credential, names only. */
+export type Credential = {
+	id: CredentialId,
+	name: string,
+	/**  [`CredentialPreset::id`]. */
+	tool: string,
+	policy: CredentialPolicy,
+	computers: boolean,
+	sandboxes: boolean,
+	/**  `None`: every project. */
+	projects?: ProjectId[] | null,
+	check?: string | null,
+	env: string[],
+	files: string[],
+	/**  *Use my login*: from which node, when. */
+	read_from?: string | null,
+	read_at?: number | null,
+	updated_at: number,
+	/**  Which chats asked for it or have it, newest first. */
+	uses: CredentialUse[],
+};
+
+export type CredentialCheck = {
+	node_name: string,
+	ok: boolean,
+	/**  Masked. */
+	output: string,
+};
+
+/**  `credentials.id` */
+export type CredentialId = string;
+
+/**
+ *  `credentials.policy`: *auto* credentials are handed out without asking, and are there from
+ *  the start of a chat.
+ */
+export type CredentialPolicy = "ask" | "auto";
+
+/**  `GET /credentials/presets`: one of [`PRESETS`]. */
+export type CredentialPreset = {
+	id: string,
+	label: string,
+	name: string,
+	/**  An agent login: given to every chat of these agents, never asked for. */
+	agents: HarnessKind[],
+	vars: string[],
+	/**  What *Use my login* reads, in words (`gh auth token`, `~/.aws/credentials`). `None`: it can't. */
+	reads?: string | null,
+	/**  It reads a file the user names. */
+	named_file: boolean,
+	check?: string | null,
+	careful?: string | null,
+	revoke_url?: string | null,
+};
+
+export type CredentialUse = {
+	request_id: GrantId,
+	block_id: BlockId,
+	project_id: ProjectId,
+	chat: string,
+	node?: string | null,
+	state: GrantState,
+	reason?: string | null,
+	at: number,
+};
+
+export type DeleteBranchesRequest = {
+	branches: string[],
+	what: DeleteWhat,
+	/**  Also on `origin`. */
+	origin: boolean,
+	/**  Also its chats. Otherwise they stay readable and can go on on another branch. */
+	chats: boolean,
+	/**  Although commits or uncommitted work would be lost. */
+	force: boolean,
+};
+
+export type DeleteBranchesResponse = {
+	deleted: DeletedBranch[],
+	refused: RefusedBranch[],
+};
+
+export type DeleteWhat = 
+/**
+ *  Only its folders on the nodes. The branch, its commits and uncommitted work stay (in the
+ *  Hub), and the next chat gets a new folder.
+ */
+"folders" | 
+/**  The branch everywhere in Turnout, folders included. */
+"branch";
+
+export type DeletedBranch = {
+	branch: string,
+	/**  Disk space freed on nodes. */
+	freed_bytes: number,
+	/**
+	 *  Anything that could not be done yet, e.g. a folder on an offline node (removed when it is
+	 *  back).
+	 */
+	note?: string | null,
+};
+
 export type DependsOn = {
 	block_id: BlockId,
 	require_approval: boolean,
+};
+
+/**
+ *  The user edits a branch by hand. While it is open the branch is held as if a chat worked
+ *  there: chats on it wait, merges into it are refused. Ends by itself when the editor has not
+ *  been heard of for [`EDIT_SESSION_TTL_SECS`].
+ */
+export type EditSession = {
+	id: string,
+	project_id: ProjectId,
+	branch: string,
+	/**
+	 *  Where saved files go: the node that has the branch checked out, or `None` = only the Hub
+	 *  (no node has it; the next one that does gets the changes).
+	 */
+	node_id?: NodeId | null,
+	node_name?: string | null,
+	opened_at: number,
 };
 
 /**
@@ -385,6 +728,14 @@ export type DependsOn = {
  *  effort or thinking level; not all of them know every step.
  */
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+
+export type FieldInput = 
+/**  One of `options`, or with `multiple` any number of them. */
+{ type: "choice"; options: ChoiceOption[]; multiple: boolean; default: string[]; 
+/**  Key of the user's own words, instead of a pick or along with it ("Other"). */
+other?: string | null } | { type: "text"; 
+/**  `email`, `uri`, `date` or `date-time`. */
+format?: string | null; default?: string | null } | { type: "number"; integer: boolean; minimum?: number | null; maximum?: number | null; default?: number | null } | { type: "boolean"; default?: boolean | null };
 
 export type FileChange = {
 	path: string,
@@ -405,6 +756,19 @@ export type FileDiff = {
 	patch?: string | null,
 };
 
+/**  One change to a file or folder of a branch. Paths are repo-relative with `/`. */
+export type FileEdit = { op: "write"; path: string; text: string; 
+/**  Content the edit started from; `None` = the file must not exist yet. */
+base?: BlobHash | null } | 
+/**  A file, or a folder with everything in it. */
+{ op: "delete"; path: string } | 
+/**  Also between folders. */
+{ op: "rename"; from: string; to: string };
+
+export type FileMode = "executable" | 
+/**  The blob is the target, as in Git. */
+"symlink";
+
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | 
 /**  Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents. */
 "env";
@@ -415,15 +779,54 @@ export type ForceUnlockRequest = {
 	grant_to?: NodeId | null,
 };
 
-export type GithubPr = {
-	project_id: ProjectId,
-	pr_number: number,
-	branch: string,
-	title: string,
-	state: PrState,
-	ci_status?: CiStatus | null,
-	unresolved_cnt: number,
-	updated_at: number,
+/**
+ *  Which kind of Git host a project's origin is on (`git_hosts.kind`). GitLab says "merge
+ *  request" where the others say "pull request". `gitea` covers Forgejo and Codeberg too.
+ */
+export type ForgeKind = "github" | "gitlab" | "gitea";
+
+/**  An account on a Git host. The token is never sent back, only whether there is one. */
+export type GitHost = {
+	/**  `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub. */
+	id: string,
+	kind: ForgeKind,
+	/**  Web address, e.g. `https://gitlab.example.com` (may have a port or a path). */
+	base_url: string,
+	/**  Host name that origins are matched against. */
+	host: string,
+	token_set: boolean,
+	/**  Comes from the Hub's environment (`GITHUB_TOKEN`); can't be changed here. */
+	from_env: boolean,
+};
+
+/**  `POST /git-hosts/{host_id}/check`: does the token work, and whose is it. */
+export type GitHostCheck = {
+	ok: boolean,
+	/**  The account's user name. */
+	login?: string | null,
+	error?: string | null,
+};
+
+/**
+ *  `credential_grants.id`: a credential handed to (or asked for by) one chat. Also the id of
+ *  the request in the chat.
+ */
+export type GrantId = string;
+
+/**
+ *  `credential_grants.state`: a credential and one chat. `asked`: the user hasn't answered
+ *  yet; `removed`: taken back with *Remove everywhere*, asking again starts over.
+ */
+export type GrantState = "asked" | "given" | "denied" | "removed";
+
+/**  A tag made in a folder, with the branch it is on. */
+export type GraphTag = {
+	name: string,
+	commit: string,
+	/**  The first lane whose branch has the commit. */
+	branch?: string | null,
+	/**  When the commit was made (Unix ms). */
+	at: number,
 };
 
 /**  `blocks.harness` — external ACP CLI coding agent. */
@@ -462,17 +865,15 @@ export type HealthResponse = {
 
 /**
  *  `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
- *  `github_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
+ *  `origin_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
  *  the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
  */
 export type HubSettings = {
 	hub_data_dir: string,
 	/**  Web preview host suffix: `<branch>.<project>.<preview_domain>`. */
 	preview_domain: string,
-	/**  GitHub/origin sync period (seconds, min 10). */
-	github_poll_secs: number,
-	/**  Whether a `GITHUB_TOKEN` is configured (the token itself is never exposed). */
-	github_configured: boolean,
+	/**  How often origins, pull requests and CI are checked (seconds, min 10). */
+	origin_poll_secs: number,
 	/**  Default branch for new projects without an explicit / detectable one. */
 	default_branch: string,
 	/**  Hub iroh `EndpointId`. */
@@ -485,6 +886,17 @@ export type ImportAgentConfigRequest = {
 	paths: string[],
 };
 
+/**  Commits on `origin/<branch>` that the branch doesn't have yet. */
+export type Incoming = {
+	commits: number,
+	/**  Who made them, most commits first. */
+	authors: string[],
+	/**  What bringing them in does. `None`: the branch has nothing of its own, it just moves on. */
+	way?: BringIn | null,
+	/**  The branch's own commits can go on top: they were never published and contain no merge. */
+	can_rebase: boolean,
+};
+
 /**  `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`. */
 export type IsolationTier = "host" | "sandboxed";
 
@@ -494,6 +906,18 @@ export type JoinTokenResponse = {
 	token: string,
 	hub_endpoint_id: string,
 	expires_at: number,
+};
+
+/**  The state of an operation, outside of the files it changed. */
+export type Kept = {
+	/**
+	 *  A commit that only exists to keep the objects alive and to carry them: its tree has the
+	 *  index under `index/`, its parents are the commits involved. On the Hub under
+	 *  [`UNFINISHED_REFS`] by its own name.
+	 */
+	commit: string,
+	/**  `MERGE_HEAD`, `MERGE_MSG`, … by their names in the Git directory. */
+	files: { [key in string]: string },
 };
 
 /**  The next piece of a live text. */
@@ -525,7 +949,20 @@ export type LivePart =
 /**  Command or file of a tool call being written; `id` is the `tool_call_id`, as below. */
 "tool_input" | 
 /**  What a tool prints while it runs, or the file content the agent is writing. */
-"tool_output";
+"tool_output" | 
+/**
+ *  What the repo's check prints while it runs; `id` is the `check_id`. It runs after the
+ *  turn, so it outlives the agent's work, until its `check` event ends it.
+ */
+"check";
+
+/**  `GET /credentials/presets/{tool}/login?node_id=&path=`: what *Use my login* would copy, masked. */
+export type LoginPreview = {
+	node_name: string,
+	env: { [key in string]: string },
+	files: { [key in string]: string },
+	note?: string | null,
+};
 
 export type LoginRequest = {
 	username: string,
@@ -569,6 +1006,12 @@ export type MergeStatus =
 "fast_forward" | 
 /**  Needs a merge commit; no conflicts. */
 "clean" | "conflicts";
+
+/**  `POST /projects/{id}/artifacts/move`: a file, or a folder with everything in it. */
+export type MoveArtifactRequest = {
+	from: string,
+	to: string,
+};
 
 /**  Where a chat goes on. Both parts are optional, but one has to change something. */
 export type MoveChat = {
@@ -614,10 +1057,21 @@ export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | 
 
 export type NoticeLevel = "info" | "warn" | "error";
 
+export type OpenEditRequest = {
+	branch: string,
+};
+
 /**  Cursor pagination. `next_cursor` is opaque; `None` = end. */
 export type Page<T> = {
 	items: T[],
 	next_cursor?: string | null,
+};
+
+/**  A commit that waits for the end of an agent's turn. */
+export type PendingCommit = {
+	message: string,
+	push: boolean,
+	queued_at: number,
 };
 
 /**  `blocks.permission_mode`. Defaults: `sandboxed` -> `bypass`, `host` -> `auto`. */
@@ -631,15 +1085,15 @@ export type PrAction =
 } }) & { address_reviews?: never; checkout?: never; fix_ci?: never } | 
 /**  New block pre-loaded with unresolved inline review comments. */
 ({ address_reviews: {
-	pr_number: number,
+	number: number,
 } }) & { checkout?: never; fix_ci?: never; push_and_open?: never } | 
-/**  New block pre-loaded with failing GitHub Actions logs. */
+/**  New block pre-loaded with the failing checks and their logs. */
 ({ fix_ci: {
-	pr_number: number,
+	number: number,
 } }) & { address_reviews?: never; checkout?: never; push_and_open?: never } | 
 /**  Pull a teammate's PR into a workspace on `target_node_id`. */
 ({ checkout: {
-	pr_number: number,
+	number: number,
 	target_node_id?: NodeId | null,
 } }) & { address_reviews?: never; fix_ci?: never; push_and_open?: never };
 
@@ -647,7 +1101,7 @@ export type PrActionRequest = {
 	action: PrAction,
 };
 
-/**  `github_prs.state` */
+/**  `pull_requests.state` */
 export type PrState = "draft" | "open" | "merged" | "closed";
 
 export type Project = {
@@ -655,8 +1109,13 @@ export type Project = {
 	name: string,
 	bare_repo_path: string,
 	origin_url?: string | null,
-	github_owner?: string | null,
-	github_repo?: string | null,
+	/**
+	 *  The Git host of a remote origin, if Turnout knows how to talk to it (pull requests, CI).
+	 *  Not stored: follows from `origin_url` and the configured Git hosts.
+	 */
+	forge?: ForgeKind | null,
+	/**  Path of the repository on its host (`group/sub/repo`); `None` for a folder origin. */
+	repo?: string | null,
 	default_branch: string,
 	created_at: number,
 };
@@ -666,16 +1125,18 @@ export type ProjectId = string;
 
 /**  `POST /projects/{project_id}/sync` result. */
 export type ProjectSyncResponse = {
-	/**  `false` when no `GITHUB_TOKEN` / GitHub origin (only `git fetch origin` ran). */
-	github_synced: boolean,
+	/**  `false` when the origin's host isn't known or has no token (only `git fetch origin` ran). */
+	prs_synced: boolean,
 	/**  PR rows that changed during this sync. */
-	updated_prs: GithubPr[],
+	updated_prs: PullRequest[],
 	/**  Branches whose `origin/<branch>` moved (`git fetch origin`). */
 	updated_branches: string[],
 };
 
 export type PromptRequest = {
 	text: string,
+	/**  Paths in the project's artifacts, sent along with the message. */
+	attachments?: string[],
 };
 
 export type ProviderCapability = {
@@ -712,9 +1173,29 @@ export type ProvisionRequest = {
  */
 export type PullBranchRequest = {
 	branch: string,
+	/**
+	 *  `None`: the branch's default ([`crate::collab::Incoming::way`]). Another way than that
+	 *  is remembered for the project.
+	 */
+	way?: BringIn | null,
 	resolve_with_agent?: boolean,
 	harness?: HarnessKind | null,
 	auto_finish?: boolean,
+};
+
+/**  A pull request (merge request on GitLab) on the project's origin. */
+export type PullRequest = {
+	project_id: ProjectId,
+	forge: ForgeKind,
+	number: number,
+	branch: string,
+	title: string,
+	/**  Its page on the Git host. */
+	url: string,
+	state: PrState,
+	ci_status?: CiStatus | null,
+	unresolved_cnt: number,
+	updated_at: number,
 };
 
 export type PushBranchRequest = {
@@ -726,8 +1207,25 @@ export type PushBranchResponse = {
 	commit: string,
 };
 
+/**  One thing to fill in. */
+export type QuestionField = {
+	/**  Its key in [`Answer::values`]. */
+	id: string,
+	title?: string | null,
+	description?: string | null,
+	required: boolean,
+	input: FieldInput,
+};
+
 export type RefreshCodeRequest = {
 	branch: string,
+};
+
+export type RefusedBranch = {
+	branch: string,
+	reason: string,
+	/**  `force` would do it anyway. */
+	can_force: boolean,
 };
 
 export type RepoConfig = {
@@ -737,6 +1235,40 @@ export type RepoConfig = {
 	check_cmd?: string | null,
 	/**  Gitignored files included in BLAKE3 CAS snapshots, e.g. `[".env.local"]`. */
 	include_ignored?: string[],
+};
+
+/**
+ *  The branch was started from `parent`, whose commits went into `onto` as other commits
+ *  (squashed or rebased). Its own commits can be moved onto `onto`.
+ */
+export type Restack = {
+	parent: string,
+	onto: string,
+	/**  The branch's own commits, the ones that move. */
+	commits: number,
+};
+
+/**
+ *  `POST /projects/{project_id}/branches/restack`: `git rebase --onto <onto> <old parent> <branch>`.
+ *  Conflicts go to an agent, in a chat on the branch.
+ */
+export type RestackRequest = {
+	branch: string,
+	harness?: HarnessKind | null,
+};
+
+/**
+ *  Go back to an earlier message of the user: it, later ones and all that belongs to them leave
+ *  the conversation, for the agent too. Files stay as they are. An agent that is at work on one of
+ *  them is stopped first; one that is at work on an earlier message goes on.
+ */
+export type RewindRequest = {
+	/**  A `user_prompt` event of this chat. */
+	event_id: SessionEventId,
+	/**  What to say instead, sent right away. `None` = only delete. */
+	text?: string | null,
+	/**  With `text`: what goes along with it (paths in the project's artifacts). */
+	attachments?: string[],
 };
 
 export type RunnerCapabilities = {
@@ -749,23 +1281,73 @@ export type RunnerCapabilities = {
 	gui: boolean,
 };
 
+/**
+ *  `POST /credentials`, `PUT /credentials/{id}`. Variables and files: a value sets one, `null`
+ *  removes it, a missing name keeps it. With `from_node` they are read from there first
+ *  (*Use my login*), and replace all others.
+ */
+export type SaveCredentialRequest = {
+	name: string,
+	tool: string,
+	policy: CredentialPolicy,
+	computers: boolean,
+	sandboxes: boolean,
+	projects?: ProjectId[] | null,
+	check?: string | null,
+	env?: { [key in string]: string | null },
+	files?: { [key in string]: string | null },
+	from_node?: NodeId | null,
+	/**  With `from_node` and a preset that reads a file the user names. */
+	path?: string | null,
+};
+
+/**  All or nothing. */
+export type SaveFilesRequest = {
+	edits: FileEdit[],
+};
+
+export type SaveFilesResponse = {
+	/**  Files written. Empty when `stale` isn't. */
+	saved: SavedFile[],
+	/**  Files that changed since the editor read them; nothing was saved. */
+	stale: string[],
+};
+
+export type SavedFile = {
+	path: string,
+	/**  New [`CodeFile::hash`]. */
+	hash: BlobHash,
+};
+
 export type ServerEvent = 
 /**  First frame after connect. */
-{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: GithubPr } | 
+{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | 
+/**  The user went back: these are no longer part of the chat. */
+{ type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: PullRequest } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
 /**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */
 { type: "branches_changed"; project_id: ProjectId } | 
+/**  Files of a project's artifacts were written, moved or deleted. */
+{ type: "artifacts_changed"; project_id: ProjectId; version: number; paths: string[] } | 
 /**  Generic toast-level notice. */
 { type: "notice"; level: NoticeLevel; message: string };
 
 export type SessionEvent = {
 	id: SessionEventId,
 	block_id: BlockId,
-	/**  Monotonic per block, starting at 1. */
+	/**
+	 *  In the order of arrival, which is not that of the conversation ([`in_order`]). Monotonic per
+	 *  block, starting at 1. Never used again for another event, also not after the user went back.
+	 */
 	seq: number,
 	event_type: SessionEventType,
 	payload: SessionPayload,
+	/**
+	 *  The message of the user that it belongs to; its own id for such a message. `None`: from
+	 *  before any was given to an agent.
+	 */
+	turn?: SessionEventId | null,
 	created_at: number,
 };
 
@@ -773,27 +1355,76 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "check" | "credential_req" | "credential_res";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
  *  whose value always equals `event_type`).
  */
-export type SessionPayload = { type: "user_prompt"; text: string } | { type: "agent_msg"; text: string; harness: HarnessKind } | { type: "tool_call"; tool_call_id: string; title: string; 
+export type SessionPayload = { type: "user_prompt"; text: string; 
+/**  Paths in the project's artifacts ([`crate::artifacts`]). */
+attachments: string[] } | { type: "agent_msg"; text: string; harness: HarnessKind } | { type: "tool_call"; tool_call_id: string; title: string; 
 /**  ACP tool-call status: `pending` | `in_progress` | `completed` | `failed`. */
 status: string; raw: unknown } | { type: "diff"; files_changed: number; lines_added: number; lines_deleted: number; 
 /**  `git diff --stat` output. */
 stat: string; 
 /**  Optional unified diff (may be truncated). */
-patch?: string | null } | { type: "handoff"; from: HarnessKind; to: HarnessKind; 
-/**  Synthesized Handoff Context Block (goal, decisions, diff stat, recent turns). */
-context: string } | 
+patch?: string | null } | { type: "handoff"; from: HarnessKind; to: HarnessKind } | 
 /**  The chat went on to another branch and/or node. Nodes by name: they may be gone later. */
 { type: "moved"; from_branch: string; to_branch: string; from_node?: string | null; to_node?: string | null; 
 /**  What the user should know, e.g. that the old node was offline. */
 note?: string | null; 
-/**  The conversation so far, for the new agent session. Empty if there was none. */
-context: string } | { type: "approval_req"; request_id: string; title: string; options: string[] } | { type: "approval_res"; request_id: string; choice: string };
+/**
+ *  What the agent is told about it: which files came along. Empty if there was nothing to
+ *  tell, e.g. because it moved itself.
+ */
+context: string } | { type: "approval_req"; request_id: string; title: string; options: ApprovalOption[] } | { type: "approval_res"; request_id: string; 
+/**  `ApprovalOption::id`, or `allow` / `reject` when the agent offered nothing of that kind. */
+choice: string } | 
+/**
+ *  The agent asks the user something ([`crate::questions`]). Open until there is an
+ *  `Answer` with its `request_id`; meanwhile the chat needs the user.
+ */
+{ type: "question"; request_id: string; 
+/**  The agent's own words. */
+message: string; fields: QuestionField[]; 
+/**  Instead of fields: a page for the user to open, e.g. an MCP server's login. */
+url?: string | null; 
+/**
+ *  Asked with Turnout's `ask`: still answered after the agent stopped waiting, and then
+ *  the answer goes to it as the next message.
+ */
+answer_later: boolean } | { type: "answer"; request_id: string; answer: Answer; 
+/**  Closed without the user, or what became of the answer. */
+note?: string | null } | 
+/**
+ *  The agent wrote or deleted a file of the project's artifacts during this turn (once per
+ *  turn and path, recorded by the Hub).
+ */
+{ type: "artifact"; path: string; deleted: boolean } | 
+/**
+ *  The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
+ *  Reported when it starts (`running`) and again, with the same `check_id`, when it ends.
+ *  While it runs, its output comes as live text (`LivePart::Check`, id = `check_id`).
+ */
+{ type: "check"; check_id: string; command: string; state: CheckState; exit_code?: number | null; duration_ms: number; 
+/**  The end of what it printed (stdout and stderr in one), without terminal colours. */
+output: string; 
+/**  The commit it ran on, and the snapshot of the uncommitted work on top (`None`: none). */
+commit: string; snapshot?: number | null } | 
+/**
+ *  The agent asks for a credential whose policy is *ask* (recorded by the Hub). Answered with
+ *  `POST /blocks/{id}/credential-requests/{request_id}`.
+ */
+{ type: "credential_req"; request_id: GrantId; credential_id: CredentialId; 
+/**  The credential's name and tool when it was asked for. */
+name: string; tool: string; 
+/**  What the agent said it needs it for. */
+reason: string } | { type: "credential_res"; request_id: GrantId; allowed: boolean };
+
+export type SuggestCommitRequest = {
+	branch: string,
+};
 
 /**  Uncommitted work included in a `local` version. */
 export type UncommittedInfo = {
@@ -803,6 +1434,8 @@ export type UncommittedInfo = {
 	node_name?: string | null,
 	node_online: boolean,
 	synced_at: number,
+	/**  Git is in the middle of something in that folder. */
+	unfinished?: UnfinishedOp | null,
 };
 
 /**  Work in a branch's worktree that is not committed yet. */
@@ -812,6 +1445,31 @@ export type UncommittedWork = {
 	node_id?: NodeId | null,
 	node_name?: string | null,
 	node_online: boolean,
+};
+
+/**  A Git operation that stopped in the worktree, usually at conflicts. */
+export type Unfinished = {
+	kind: UnfinishedKind,
+	/**
+	 *  Commits being brought in (a rebase: the one it goes onto). Empty for conflicts that record
+	 *  no second parent: `merge --squash`, `stash pop`.
+	 */
+	theirs: string[],
+	/**  Every path that conflicted, resolved ones too. */
+	conflicts: Conflict[],
+	/**  What another node needs to go on with it. `None`: it can only be finished where it is. */
+	kept?: Kept | null,
+};
+
+export type UnfinishedKind = "merge" | "rebase" | "cherry_pick" | "revert";
+
+/**  A merge, rebase, … that stopped, usually at conflicts. */
+export type UnfinishedOp = {
+	kind: UnfinishedKind,
+	/**  What is being brought in: a branch name if known, else a short SHA. */
+	theirs?: string | null,
+	/**  Files with unresolved conflicts. */
+	conflicts: string[],
 };
 
 /**  `PATCH /agent-access/{harness}`: `null` removes an entry, a value sets it, absent = keep. */
@@ -826,26 +1484,32 @@ export type UpdateAgentAccessRequest = {
 
 export type UpdateBlockRequest = {
 	title?: string | null,
+	/**  This and the two below also while the agent works: they apply from the next message on. */
 	harness?: HarnessKind | null,
 	permission_mode?: PermissionMode | null,
 	target_node_id?: NodeId | null,
-	/**
-	 *  Outer `None` (absent) = unchanged, `null` = back to the agent's default. Also while the
-	 *  agent works: it applies from its next turn.
-	 */
+	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
 	effort?: Effort | null,
 };
 
 /**  `PATCH /settings`: `None` fields are left unchanged. */
 export type UpdateHubSettingsRequest = {
 	preview_domain?: string | null,
-	github_poll_secs?: number | null,
+	origin_poll_secs?: number | null,
 	default_branch?: string | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */
 export type UpdateProjectRequest = {
 	name?: string | null,
+};
+
+/**  `POST /git-hosts`: add an account, or replace the one of the same host. */
+export type UpsertGitHostRequest = {
+	kind: ForgeKind,
+	base_url: string,
+	/**  `None` keeps the token of the account it replaces. */
+	token?: string | null,
 };
 
 /**
@@ -857,6 +1521,23 @@ export type UpsertHarnessProfileRequest = {
 	name: string,
 	secret: HarnessProfileSecretInput,
 	bind_harnesses?: HarnessKind[],
+};
+
+export type Version = {
+	mode: string,
+	oid: string,
+};
+
+/**
+ *  What an agent is doing in a chat right now. Messages of the user after `turn` wait until it is
+ *  done.
+ */
+export type Work = {
+	/**  The last message it has been given. */
+	turn: SessionEventId,
+	/**  Not necessarily `Block::harness`, which is the one for the next message. */
+	harness: HarnessKind,
+	since: number,
 };
 
 /**  `workspaces` row (see `migrations/hub/0002_foundation_aux.sql`). */

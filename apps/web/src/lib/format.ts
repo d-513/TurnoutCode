@@ -1,5 +1,5 @@
 // Presentation helpers shared across features. OWNER: W5.
-import type { Block, BlockDependency, BlockKind, BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
+import type { BlockKind, BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
 
 export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] = [
   { kind: "claude_code", label: "Claude Code", local: false },
@@ -42,9 +42,10 @@ export const STATUS_LABEL: Record<BlockStatus, string> = {
   blocked: "Blocked",
   queued_for_lease: "Queued",
   running: "Running",
-  needs_approval: "Needs approval",
+  needs_approval: "Needs you",
   completed: "Completed",
   failed: "Failed",
+  stopped: "Stopped",
   merged: "Merged",
 };
 
@@ -55,8 +56,9 @@ export const STATUS_TONE: Record<BlockStatus, Tone> = {
   queued_for_lease: "info",
   running: "info",
   needs_approval: "warn",
-  completed: "ok",
+  completed: "muted",
   failed: "err",
+  stopped: "muted",
   merged: "merge",
 };
 
@@ -69,22 +71,6 @@ export const NODE_TONE: Record<NodeStatus, Tone> = {
 };
 
 export type Tone = "muted" | "info" | "ok" | "warn" | "err" | "merge" | "accent";
-
-export type VisualWeight = "micro_dot" | "pill" | "card";
-
-/** Mirror of `Block::visual_weight` in crates/protocol/src/model.rs. */
-export function baseWeight(b: Pick<Block, "files_changed" | "kind" | "lines_added" | "lines_deleted">): VisualWeight {
-  if (b.files_changed === 0 && b.kind !== "plan") return "micro_dot";
-  if (b.files_changed >= 5 || b.lines_added + b.lines_deleted >= 200) return "card";
-  return "pill";
-}
-
-/** Blueprint §6: dependency parents and approval gates are promoted to full cards. */
-export function visualWeight(b: Block, deps: BlockDependency[]): VisualWeight {
-  if (b.status === "needs_approval") return "card";
-  if (deps.some((d) => d.parent_block_id === b.id || (d.child_block_id === b.id && d.require_approval))) return "card";
-  return baseWeight(b);
-}
 
 export function relativeTime(ms: number, now = Date.now()): string {
   if (!ms) return "never";
@@ -105,12 +91,4 @@ export function shortId(id: string | null | undefined, n = 8): string {
 /** Quarantine lanes created by offline reconciliation: `<branch>-offline-<node>`. */
 export function isQuarantineBranch(branch: string): boolean {
   return /-offline-[^/]+$/.test(branch);
-}
-
-/** `feat/auth-api` → `feat-auth-api` (preview host label). */
-export function slug(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }

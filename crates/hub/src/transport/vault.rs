@@ -67,7 +67,7 @@ pub async fn put_stream<R: AsyncRead + Unpin>(
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    if tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+    if store.contains(expected).await {
         let _ = tokio::fs::remove_file(&tmp).await;
     } else {
         tokio::fs::rename(&tmp, &dest).await?;

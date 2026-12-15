@@ -8,39 +8,65 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { wsUrl } from "../../api/client";
-import { Button, cx, Dot } from "../../components/ui";
-import { IconRefresh, IconTerminal } from "../../components/icons";
+import { Button, cx } from "../../components/ui";
 
 type State = "connecting" | "open" | "closed";
 
-/** Obsidian terminal palette: zinc neutrals, cobalt cursor, desaturated ANSI hues (no neon). */
-export const TERMINAL_THEME: ITheme = {
-  background: "#111114",
-  foreground: "#e4e4e7",
-  cursor: "#60a5fa",
-  cursorAccent: "#111114",
-  selectionBackground: "#3b82f64d",
-  selectionInactiveBackground: "#3b82f626",
-  scrollbarSliderBackground: "#ffffff14",
-  scrollbarSliderHoverBackground: "#ffffff2e",
-  scrollbarSliderActiveBackground: "#ffffff3d",
-  black: "#27272a",
-  red: "#e8868a",
-  green: "#8fbfa4",
-  yellow: "#d9bf7f",
-  blue: "#7fa6e0",
-  magenta: "#b4a2dc",
-  cyan: "#86b8c8",
-  white: "#d4d4d8",
-  brightBlack: "#52525b",
-  brightRed: "#f0a3a6",
-  brightGreen: "#a9d0b9",
-  brightYellow: "#e6d29c",
-  brightBlue: "#9dbcea",
-  brightMagenta: "#c8bae6",
-  brightCyan: "#a3ccd8",
-  brightWhite: "#f4f4f5",
-};
+const DARK = "(prefers-color-scheme: dark)";
+
+/** The page's own ink and paper, with ANSI colours that stay readable on it. */
+export function terminalTheme(dark: boolean): ITheme {
+  const [bg, fg] = dark ? ["#121513", "#edf0ed"] : ["#fafbfa", "#151816"];
+  return {
+    background: bg,
+    foreground: fg,
+    cursor: fg,
+    cursorAccent: bg,
+    selectionBackground: `${fg}33`,
+    selectionInactiveBackground: `${fg}1f`,
+    scrollbarSliderBackground: `${fg}14`,
+    scrollbarSliderHoverBackground: `${fg}2e`,
+    scrollbarSliderActiveBackground: `${fg}3d`,
+    ...(dark
+      ? {
+          black: "#2b2f2c",
+          red: "#e8868a",
+          green: "#8fbfa4",
+          yellow: "#d9bf7f",
+          blue: "#7fa6e0",
+          magenta: "#b4a2dc",
+          cyan: "#86b8c8",
+          white: "#d0d4d1",
+          brightBlack: "#7d837f",
+          brightRed: "#f0a3a6",
+          brightGreen: "#a9d0b9",
+          brightYellow: "#e6d29c",
+          brightBlue: "#9dbcea",
+          brightMagenta: "#c8bae6",
+          brightCyan: "#a3ccd8",
+          brightWhite: "#f4f6f4",
+        }
+      : {
+          black: "#151816",
+          red: "#a8262c",
+          green: "#1d6b42",
+          yellow: "#7d5600",
+          blue: "#1f56a3",
+          magenta: "#6a3fa8",
+          cyan: "#0f6478",
+          // Programs print "white" expecting it to show.
+          white: "#5a605c",
+          brightBlack: "#666c68",
+          brightRed: "#bd3238",
+          brightGreen: "#26794c",
+          brightYellow: "#8a6100",
+          brightBlue: "#2a65b8",
+          brightMagenta: "#7a4dba",
+          brightCyan: "#177187",
+          brightWhite: "#3c413e",
+        }),
+  };
+}
 
 /**
  * Nerd Font patched families first so prompt glyphs (powerline, devicons, git symbols) render;
@@ -62,7 +88,7 @@ export const TERMINAL_FONT_FAMILY = [
 ].join(", ");
 
 const STATE_LABEL: Record<State, string> = {
-  open: "Attached",
+  open: "Connected",
   connecting: "Connecting…",
   closed: "Disconnected",
 };
@@ -74,6 +100,7 @@ export function TerminalPane({ blockId }: { blockId: string }) {
 
   useEffect(() => {
     if (!host.current) return;
+    const scheme = window.matchMedia(DARK);
     const term = new Terminal({
       cursorBlink: true,
       cursorStyle: "bar",
@@ -91,7 +118,7 @@ export function TerminalPane({ blockId }: { blockId: string }) {
       scrollback: 5000,
       allowTransparency: true,
       drawBoldTextInBrightColors: false,
-      theme: TERMINAL_THEME,
+      theme: terminalTheme(scheme.matches),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -118,12 +145,11 @@ export function TerminalPane({ blockId }: { blockId: string }) {
       if (m.data instanceof ArrayBuffer) term.write(new Uint8Array(m.data));
       else if (typeof m.data === "string") term.write(m.data);
     };
-    ws.onclose = () => {
-      setState("closed");
-      term.write("\r\n\x1b[2m— session detached —\x1b[0m\r\n");
-    };
+    ws.onclose = () => setState("closed");
     const onData = term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(enc.encode(d)));
     const onResize = term.onResize(sendResize);
+    const recolour = () => (term.options.theme = terminalTheme(scheme.matches));
+    scheme.addEventListener("change", recolour);
     const ro = new ResizeObserver(() => {
       try {
         fit.fit();
@@ -135,6 +161,7 @@ export function TerminalPane({ blockId }: { blockId: string }) {
 
     return () => {
       ro.disconnect();
+      scheme.removeEventListener("change", recolour);
       onData.dispose();
       onResize.dispose();
       ws.close();
@@ -142,27 +169,20 @@ export function TerminalPane({ blockId }: { blockId: string }) {
     };
   }, [blockId, attempt]);
 
-
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-bg p-2 md:p-3">
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-card">
-        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3 text-2xs text-faint">
-          <IconTerminal size={13} className="text-muted" />
-          <span className="font-medium text-muted">Workspace shell</span>
-          <span className="text-ghost">·</span>
-          {/* Attached is the normal state: plain text. Only connecting / disconnected get a dot. */}
-          <span className={cx("inline-flex items-center gap-1.5", state === "connecting" && "text-warn", state === "closed" && "text-err")} aria-live="polite">
-            {state !== "open" ? <Dot tone={state === "connecting" ? "warn" : "err"} pulse={state === "connecting"} className="size-1.5" /> : null}
-            {STATE_LABEL[state]}
-          </span>
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-bg">
+      {/* Attached is the normal state and needs no words. */}
+      {state !== "open" ? (
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-4 text-xs text-muted pointer-coarse:h-11" aria-live="polite">
+          <span className={cx(state === "closed" && "text-err")}>{STATE_LABEL[state]}</span>
           {state === "closed" ? (
-            <Button size="xs" variant="ghost" className="ml-auto" icon={<IconRefresh size={12} />} onClick={() => setAttempt((a) => a + 1)}>
+            <Button size="xs" className="ml-auto" onClick={() => setAttempt((a) => a + 1)}>
               Reconnect
             </Button>
           ) : null}
         </div>
-        <div ref={host} className="min-h-0 flex-1 bg-surface" data-testid="terminal" />
-      </div>
+      ) : null}
+      <div ref={host} className="min-h-0 flex-1 py-2 pl-4 max-md:pl-2" data-testid="terminal" />
     </div>
   );
 }

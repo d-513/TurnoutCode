@@ -10,7 +10,11 @@
 //! 4. Bring the worktree of the branch that moved forward; mark `head`'s finished chats as
 //!    merged (not for a pull).
 //!
-//! The conflict chat ends in one of two ways. Approving it
+//! The conflict chat finds its folder in the middle of the merge ([`Scheduler::merge_to_start`]):
+//! both parents are recorded and the conflicts are in the files, so whichever agent continues on
+//! whichever node, "finish it" says it all.
+//!
+//! It ends in one of two ways. Approving it
 //! ([`Scheduler::finish_merge_request`]) runs the same merge again. With `auto_finish` the
 //! Hub does that by itself when the agent's turn ends, if the agent really merged the other
 //! side and left no conflict markers. If the other side moved meanwhile and conflicts again,
@@ -19,23 +23,22 @@
 
 use super::{NewBlock, Scheduler, ops::validate_branch};
 use crate::{
-    branches, db,
+    branches, code, db,
     db::merges::MergeRequest,
     error::{ApiErr, ApiResult},
     git::Merged,
-    github,
 };
 use std::time::Duration;
 use turnout_protocol::{
     api::{
         BranchCompare, BranchMerge, MergeBranchesRequest, MergeBranchesResponse, MergeOutcome,
-        MergeStatus, PullBranchRequest, UncommittedWork,
+        MergeStatus, PullBranchRequest, UncommittedWork, UnfinishedKind, UnfinishedOp,
     },
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
     model::{Block, BlockKind, BlockStatus, HarnessKind, NodeStatus, Project, SessionPayload},
     now_ms,
-    rpc::{DaemonResponse, HubRequest, rpc_error_codes},
+    rpc::{DaemonResponse, HubRequest, RpcError, StartMerge, rpc_error_codes},
 };
 
 /// How often an agent is asked again because the other side moved while it worked.
@@ -116,9 +119,58 @@ enum Finish {
 }
 
 /// Where a branch's worktree is, and what is uncommitted in it.
-struct Worktree {
-    node: Option<(NodeId, String, bool)>,
+pub(super) struct Worktree {
+    pub(super) node: Option<(NodeId, String, bool)>,
     uncommitted: Vec<String>,
+    unfinished: Option<UnfinishedOp>,
+}
+
+impl Worktree {
+    /// Why what is in the middle of something there can't be committed.
+    fn unfinished(&self, branch: &str) -> Option<String> {
+        let u = self.unfinished.as_ref()?;
+        // Only the commit is missing, which its node makes, or the Hub if no node has it.
+        let up = self.node.as_ref().is_none_or(|n| n.2);
+        if u.kind == UnfinishedKind::Merge && u.conflicts.is_empty() && up {
+            return None;
+        }
+        Some(refusal(u, branch))
+    }
+}
+
+/// Why nothing can be committed on `branch`.
+pub(crate) fn refusal(u: &UnfinishedOp, branch: &str) -> String {
+    let theirs = match (&u.theirs, u.kind) {
+        (Some(t), UnfinishedKind::Merge | UnfinishedKind::CherryPick) => format!(" of {t}"),
+        _ => String::new(),
+    };
+    let files = match u.conflicts.len() {
+        0 => String::new(),
+        n if n > 5 => format!(" ({n} files with conflicts)"),
+        _ => format!(" (conflicts in {})", u.conflicts.join(", ")),
+    };
+    format!(
+        "A {}{theirs} is not finished on {branch}{files}. Finish or abort it first.",
+        op_name(u.kind)
+    )
+}
+
+/// A node's message that says the same.
+pub(super) fn refused(e: RpcError) -> ApiErr {
+    let mut why = e.message;
+    if let Some(first) = why.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    ApiErr::Conflict(format!("{why}."))
+}
+
+pub(super) fn op_name(k: UnfinishedKind) -> &'static str {
+    match k {
+        UnfinishedKind::Merge => "merge",
+        UnfinishedKind::Rebase => "rebase",
+        UnfinishedKind::CherryPick => "cherry-pick",
+        UnfinishedKind::Revert => "revert",
+    }
 }
 
 fn conflict(e: anyhow::Error) -> ApiErr {
@@ -126,7 +178,7 @@ fn conflict(e: anyhow::Error) -> ApiErr {
 }
 
 impl Scheduler {
-    async fn project(&self, id: ProjectId) -> ApiResult<Project> {
+    pub(super) async fn project(&self, id: ProjectId) -> ApiResult<Project> {
         db::projects::get(&self.state.db, id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {id}")))
@@ -149,7 +201,7 @@ impl Scheduler {
         Ok((tip(head).await?, tip(base).await?))
     }
 
-    async fn worktree(&self, p: ProjectId, branch: &str) -> ApiResult<Worktree> {
+    pub(super) async fn worktree(&self, p: ProjectId, branch: &str) -> ApiResult<Worktree> {
         let db = &self.state.db;
         let holder = db::leases::get(db, p, branch)
             .await?
@@ -165,11 +217,16 @@ impl Scheduler {
             .await?
             .map(|(_, m)| m.files.into_keys().chain(m.deleted).collect())
             .unwrap_or_default();
-        Ok(Worktree { node, uncommitted })
+        let unfinished = code::unfinished(&self.state, p, branch).await?;
+        Ok(Worktree {
+            node,
+            uncommitted,
+            unfinished,
+        })
     }
 
     /// A chat that is using `branch` right now (other than `except`).
-    async fn active_chat(
+    pub(super) async fn active_chat(
         &self,
         p: ProjectId,
         branch: &str,
@@ -192,11 +249,15 @@ impl Scheduler {
                 return Ok(Some(b));
             }
         }
-        Ok(None)
+        // One on another branch that is doing something in this one's folder.
+        match db::leases::lock_on(&self.state.db, p, branch).await? {
+            Some(l) if Some(l.block_id) != except => Ok(Some(self.block(l.block_id).await?)),
+            _ => Ok(None),
+        }
     }
 
     /// Why these branches can't be merged right now.
-    async fn merge_blocker(
+    pub(super) async fn merge_blocker(
         &self,
         p: ProjectId,
         branches: impl Iterator<Item = &str>,
@@ -209,7 +270,22 @@ impl Scheduler {
                     b.title
                 )));
             }
+            let key = (p, branch.to_owned());
+            if self.deleting.lock().unwrap().contains(&key) {
+                return Ok(Some(format!("{branch} is being deleted.")));
+            }
+            if db::edits::on(&self.state.db, p, branch).await?.is_some() {
+                return Ok(Some(format!(
+                    "You are editing {branch} by hand. Finish that first."
+                )));
+            }
             let wt = self.worktree(p, branch).await?;
+            // A node that is there knows better than its last snapshot: it is asked to commit.
+            if wt.node.as_ref().is_none_or(|n| !n.2)
+                && let Some(why) = wt.unfinished(branch)
+            {
+                return Ok(Some(why));
+            }
             if let Some((_, name, false)) = &wt.node
                 && !wt.uncommitted.is_empty()
             {
@@ -249,9 +325,13 @@ impl Scheduler {
                 }
             }
         };
+        let mut blocked = self
+            .merge_blocker(p.id, [head, base].into_iter(), None)
+            .await?;
         let mut uncommitted = Vec::new();
         for branch in [head, base] {
             let wt = self.worktree(p.id, branch).await?;
+            blocked = blocked.or_else(|| wt.unfinished(branch));
             if wt.uncommitted.is_empty() {
                 continue;
             }
@@ -267,9 +347,7 @@ impl Scheduler {
             commits: repos.log_oneline(p.id, &base_tip, &head_tip).await?,
             behind: repos.log_oneline(p.id, &head_tip, &base_tip).await?.len() as i64,
             files: repos.changed_files(p.id, &base_tip, &head_tip).await?,
-            blocked: self
-                .merge_blocker(p.id, [head, base].into_iter(), None)
-                .await?,
+            blocked,
             head: head.to_owned(),
             base: base.to_owned(),
             status,
@@ -279,10 +357,15 @@ impl Scheduler {
     }
 
     /// Commit + push what is left in `branch`'s worktree.
-    async fn commit_leftovers(&self, p: ProjectId, branch: &str, message: &str) -> ApiResult<()> {
+    pub(super) async fn commit_leftovers(
+        &self,
+        p: ProjectId,
+        branch: &str,
+        message: &str,
+    ) -> ApiResult<()> {
         let wt = self.worktree(p, branch).await?;
         let Some((node, name, online)) = wt.node else {
-            return Ok(()); // never checked out, or its node is gone: the mirror has it all
+            return self.commit_unheld(p, branch, message).await;
         };
         if !online {
             return Ok(()); // `merge_blocker` made sure nothing is uncommitted there
@@ -302,6 +385,7 @@ impl Scheduler {
             Ok(DaemonResponse::Committed { .. } | DaemonResponse::Ack) => Ok(()),
             // Worktree was deleted on the node: nothing left to commit.
             Err(e) if e.code == rpc_error_codes::NOT_FOUND => Ok(()),
+            Err(e) if e.code == rpc_error_codes::UNFINISHED => Err(refused(e)),
             Ok(_) => Err(ApiErr::Conflict(format!("unexpected answer from {name}"))),
             Err(e) => Err(ApiErr::Conflict(format!(
                 "committing the changes on {branch} ({name}) failed: {}",
@@ -319,7 +403,7 @@ impl Scheduler {
         let p = self.project(project_id).await?;
         self.tips(&p, &req.head, &req.base).await?;
         for b in [&req.head, &req.base] {
-            self.state.repos.ensure_local(p.id, b).await?;
+            self.bring_here(p.id, b).await?;
         }
         let job = Job::new(p, &req.head, &req.base, false, req.message.as_deref());
         self.merge_or_resolve(&job, req.resolve_with_agent, req.harness, req.auto_finish)
@@ -343,15 +427,23 @@ impl Scheduler {
         let repos = &self.state.repos;
         let head = format!("refs/heads/{branch}");
         let before = repos.rev_parse(p.id, &head).await?;
-        let sync = github::load_project(&self.state.db, p.id).await?;
-        branches::refresh(&self.state, &sync)
+        branches::refresh(&self.state, &p)
             .await
             .map_err(|e| ApiErr::Conflict(format!("fetching origin failed: {e:#}")))?;
         let origin = format!("refs/remotes/origin/{branch}");
         if repos.rev_parse(p.id, &origin).await?.is_none() {
             return Err(ApiErr::NotFound(format!("origin has no branch {branch}")));
         }
-        repos.ensure_local(p.id, branch).await?;
+        self.bring_here(p.id, branch).await?;
+        if self.bring_in_by_rebase(&p, branch, req.way).await? {
+            let commit = repos.rev_parse(p.id, &head).await?;
+            return Ok(MergeBranchesResponse {
+                outcome: MergeOutcome::Merged,
+                commit,
+                conflicts: vec![],
+                chat: None,
+            });
+        }
         let id = p.id;
         let job = Job::new(p, branch, branch, true, None);
         let mut res = self
@@ -609,6 +701,7 @@ impl Scheduler {
                 target_node_id: None,
                 plan_mode: false,
                 prompt: Some(resolve_prompt(job, &what, paths)),
+                attachments: vec![],
                 depends_on: vec![],
                 submit: false,
             })
@@ -626,6 +719,23 @@ impl Scheduler {
         };
         db::merges::save_request(db, &request).await?;
         self.run(block.id).await
+    }
+
+    /// The merge whose conflicts `b` is there to resolve, for its node to begin.
+    pub(super) async fn merge_to_start(&self, b: &Block) -> ApiResult<Option<StartMerge>> {
+        if b.kind != BlockKind::Merge {
+            return Ok(None);
+        }
+        let Some(r) = db::merges::request_for(&self.state.db, b.id).await? else {
+            return Ok(None);
+        };
+        let job = self.job_of(b.project_id, &r).await?;
+        Ok(r.theirs.map(|commit| StartMerge {
+            commit,
+            git_ref: job.theirs_ref(),
+            name: job.theirs(),
+            message: format!("Merge {} into {}", job.theirs(), job.head),
+        }))
     }
 
     async fn job_of(&self, project_id: ProjectId, r: &MergeRequest) -> ApiResult<Job> {
@@ -733,8 +843,12 @@ impl Scheduler {
                 return Ok(false);
             }
             Ok(Finish::Again(prompt)) => {
-                self.append_event(id, SessionPayload::UserPrompt { text: prompt })
-                    .await?;
+                let _g = self.lock.lock().await;
+                let said = SessionPayload::UserPrompt {
+                    text: prompt,
+                    attachments: vec![],
+                };
+                self.append_event(id, said).await?;
                 db::blocks::set_status(db, id, BlockStatus::NeedsApproval, now_ms()).await?;
                 return Ok(true);
             }
@@ -794,25 +908,16 @@ impl Scheduler {
 
 fn resolve_prompt(job: &Job, what: &str, paths: &[String]) -> String {
     let list: String = paths.iter().map(|f| format!("- {f}\n")).collect();
-    let (head, base) = (&job.head, &job.base);
-    let (how, also) = if job.pull {
-        (
-            format!(
-                "Run `git fetch turnout {}`, then `git merge FETCH_HEAD`.",
-                job.theirs_ref()
-            ),
-            String::new(),
-        )
-    } else {
-        (
-            format!("Run `git fetch turnout`, then `git merge turnout/{base}`."),
-            format!(" and don't touch `{base}`"),
-        )
+    let also = match job.pull {
+        true => String::new(),
+        false => format!(" and don't touch `{}`", job.base),
     };
     format!(
-        "{what}, and these files conflict:\n{list}\n\
-         You are on `{head}`. {how} Resolve every conflict so that the intent of both sides is \
-         kept, run the project's checks, and commit the merge. Don't push{also}. Finish with a \
-         short summary of how you resolved each file."
+        "{what}. These files conflict:\n{list}\n\
+         The merge of `{}` into `{}` is already started in your folder. Finish it: resolve every \
+         conflict so that the intent of both sides is kept, run the project's checks, and commit \
+         the merge. Don't push{also}. End with a short summary of how you resolved each file.",
+        job.theirs(),
+        job.head
     )
 }

@@ -138,7 +138,7 @@ export function CodeInput({
   return (
     <div className={className}>
       <div className="field-box items-stretch overflow-hidden font-mono text-xs leading-5">
-        <div aria-hidden className="w-9 shrink-0 overflow-hidden border-r border-line bg-white/[0.02] py-2 pr-2 text-right text-ghost select-none">
+        <div aria-hidden className="w-9 shrink-0 overflow-hidden border-r border-line bg-fg/[0.02] py-2 pr-2 text-right text-faint select-none">
           <div ref={gutter}>
             {Array.from({ length: count }, (_, i) => (
               <div key={i} className={cx("field-line", problem?.line === i + 1 && "text-err")}>

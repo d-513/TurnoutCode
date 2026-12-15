@@ -1,14 +1,14 @@
 {
   "name": "Turnout Code",
   "short_name": "Turnout",
-  "description": "Self-hosted control plane for coding agents across your machines",
+  "description": "Run coding agents on your own computers",
   "id": "/",
   "start_url": "/#/projects",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#09090b",
-  "theme_color": "#09090b",
+  "background_color": "#fafbfa",
+  "theme_color": "#fafbfa",
   "icons": [
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "/icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }

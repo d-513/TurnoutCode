@@ -4,12 +4,12 @@ import type { AgentAccess, AgentSyncReport, HarnessKind, UpdateAgentAccessReques
 import { api, errorMessage } from "../../../api/client";
 import { AgentLogo } from "../../../components/AgentLogo";
 import { CodeInput, Field, parseProblem, SecretInput, TextArea, TextField } from "../../../components/form";
-import { Button, cx, Dot, ErrorLine, Menu, Modal, Skeleton } from "../../../components/ui";
-import { IconCheck, IconChevron, IconFile, IconFolder, IconKey, IconGlobe, IconPlus, IconTerminal } from "../../../components/icons";
+import { Button, ButtonLink, cx, ErrorLine, Menu, Modal, Skeleton } from "../../../components/ui";
+import { IconChevron, IconFile, IconPlus } from "../../../components/icons";
 import { harnessLabel } from "../../../lib/format";
 import { notify } from "../../../store/app";
 import { useLoad } from "../../code/parts";
-import { Cmd, fileLabel, fileLanguage, isLoginFile, LOGINS, type Login } from "./catalog";
+import { Cmd, fileLabel, fileLanguage } from "./catalog";
 import { isLocalAgent, listed } from "./compare";
 import { ImportDialog } from "./ImportDialog";
 import { addressOf, isMasked, MASK, parseMcp, type McpConfig } from "./mcp";
@@ -17,9 +17,8 @@ import { McpDialog, Transport, type McpStart } from "./McpDialog";
 import { CodeText, RemoveButton, Section } from "./parts";
 
 type Dialog =
-  | { kind: "login"; login: Login }
   | { kind: "variable"; name?: string }
-  | { kind: "import"; loginOnly?: boolean }
+  | { kind: "import" }
   | { kind: "file" }
   | { kind: "mcp"; start?: McpStart; edit?: boolean; to?: HarnessKind[] };
 
@@ -36,10 +35,8 @@ export function SetupTab({
 }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const logins = LOGINS[a.harness] ?? [];
-  const vars = a.env.filter((e) => !logins.some((l) => l.env === e));
-  // Local models have no sign-in part to show a login file in.
-  const files = a.files.filter((f) => isLocalAgent(a.harness) || !isLoginFile(f));
+  const vars = a.env;
+  const files = a.files;
   const name = harnessLabel(a.harness);
 
   const save = async (patch: UpdateAgentAccessRequest) => {
@@ -56,12 +53,12 @@ export function SetupTab({
 
   return (
     <>
-      <SignIn access={a} report={report} busy={busy} onAdd={(login) => setDialog({ kind: "login", login })} onCopy={() => setDialog({ kind: "import", loginOnly: true })} onRemove={remove} />
+      <SignIn access={a} report={report} />
 
       <Section
         title="MCP servers"
         actions={
-          <Button size="sm" icon={<IconPlus size={13} />} onClick={() => setDialog({ kind: "mcp" })}>
+          <Button size="sm" onClick={() => setDialog({ kind: "mcp" })}>
             Add server
           </Button>
         }
@@ -94,10 +91,10 @@ export function SetupTab({
         hint="Go into sandboxes. On your own computers, agents use the files already there."
         actions={
           <>
-            <Button size="sm" icon={<IconFolder size={13} />} onClick={() => setDialog({ kind: "import" })}>
+            <Button size="sm" onClick={() => setDialog({ kind: "import" })}>
               Copy from a computer
             </Button>
-            <Button size="sm" variant="ghost" icon={<IconPlus size={13} />} onClick={() => setDialog({ kind: "file" })}>
+            <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "file" })}>
               Write one
             </Button>
           </>
@@ -112,14 +109,14 @@ export function SetupTab({
       <Section
         title="Variables"
         actions={
-          <Button size="sm" variant="ghost" icon={<IconPlus size={13} />} onClick={() => setDialog({ kind: "variable" })}>
+          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "variable" })}>
             Add variable
           </Button>
         }
         empty={vars.length ? undefined : "Environment variables for the agent and the commands it runs, on every node."}
       >
         {vars.map((v) => (
-          <li key={v} className="flex min-h-11 items-center gap-3 py-1 pr-2 pl-4">
+          <li key={v} className="flex min-h-11 items-center gap-3 py-1 pr-2 ">
             <span className="min-w-0 truncate font-mono text-xs text-fg">{v}</span>
             <span className="font-mono text-xs text-faint" title="Stored encrypted and never shown">
               {MASK}
@@ -134,18 +131,16 @@ export function SetupTab({
         ))}
       </Section>
 
-      <p className="text-xs leading-relaxed text-faint">Stored encrypted on the Hub. Secret values are never shown again. Changes apply to chats started from now on.</p>
+      <p className="max-w-prose text-sm text-pretty text-muted">Stored encrypted on the Hub. Secret values are never shown again. Changes apply to chats started from now on.</p>
 
-      {dialog?.kind === "login" ? (
-        <ValueDialog title={dialog.login.label} description={dialog.login.help} label="Token or key" onSave={(_, v) => save({ env: { [dialog.login.env]: v.trim() } })} onClose={close} />
-      ) : dialog?.kind === "variable" ? (
+      {dialog?.kind === "variable" ? (
         <ValueDialog title={dialog.name ? `Replace ${dialog.name}` : "Add variable"} askName={!dialog.name} label="Value" onSave={(k, v) => save({ env: { [dialog.name ?? k]: v } })} onClose={close} />
       ) : dialog?.kind === "file" ? (
         <NewFileDialog taken={a.files} onSave={(path, text) => save({ files: { [path]: text } })} onClose={close} />
       ) : dialog?.kind === "mcp" ? (
         <McpDialog agents={agents} harness={a.harness} start={dialog.start} edit={dialog.edit} preselect={dialog.to} onSaved={onChanged} onClose={close} />
       ) : dialog?.kind === "import" ? (
-        <ImportDialog access={a} loginOnly={dialog.loginOnly} onDone={() => onChanged([a.harness])} onClose={close} />
+        <ImportDialog access={a} onDone={() => onChanged([a.harness])} onClose={close} />
       ) : null}
     </>
   );
@@ -153,24 +148,10 @@ export function SetupTab({
 
 // --- sign-in --------------------------------------------------------------------------------
 
-function SignIn({
-  access: a,
-  report,
-  busy,
-  onAdd,
-  onCopy,
-  onRemove,
-}: {
-  access: AgentAccess;
-  report: AgentSyncReport | null | undefined;
-  busy: string | null;
-  onAdd: (l: Login) => void;
-  onCopy: () => void;
-  onRemove: (key: string, patch: UpdateAgentAccessRequest) => void;
-}) {
-  const logins = LOGINS[a.harness] ?? [];
-  const copied = a.files.filter(isLoginFile);
+/** The agent's logins are credentials (Settings → Credentials); this says which there are. */
+function SignIn({ access: a, report }: { access: AgentAccess; report: AgentSyncReport | null | undefined }) {
   const name = harnessLabel(a.harness);
+  const creds = useLoad("credentials", 0, () => api.listCredentials());
   if (isLocalAgent(a.harness))
     return (
       <Section
@@ -182,60 +163,37 @@ function SignIn({
         }
       />
     );
+  const mine = (creds.data ?? []).filter((c) => c.tool === a.harness);
   const nodes = (report?.nodes ?? []).filter((n) => n.reachable && n.installed);
   return (
     <Section
       title="Sign-in"
-      hint="One sign-in here covers every node. A computer can also use its own."
+      hint="Logins are credentials: one covers every node it is allowed on. A computer can also use its own."
       actions={
-        <Button size="sm" variant="ghost" icon={<IconFolder size={13} />} onClick={onCopy}>
-          Copy a login
-        </Button>
+        <ButtonLink size="sm" variant="ghost" href="#/settings/credentials">
+          Credentials
+        </ButtonLink>
       }
-      empty={logins.length + copied.length + nodes.length ? undefined : `Sign in to ${name} on one of your computers, then copy its login here for the sandboxes.`}
+      empty={mine.length + nodes.length ? undefined : `Sign in to ${name} on one of your computers, then add its login under Credentials ("Use my login") for the sandboxes, or paste a key there.`}
     >
-      {logins.map((l) => {
-        const on = a.env.includes(l.env);
-        return (
-          <li key={l.env} className="flex items-center gap-3 py-2.5 pr-2 pl-4">
-            <span className={cx("grid size-5 shrink-0 place-items-center", on ? "text-ok" : "text-ghost")}>{on ? <IconCheck size={15} /> : <IconKey size={15} />}</span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm text-fg">{l.label}</span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-pretty text-faint">{on ? "Stored. Used in every chat." : l.help}</span>
-            </span>
-            <span className="flex shrink-0 items-center gap-1">
-              <Button size="sm" variant={on ? "ghost" : "secondary"} aria-label={`${on ? "Replace" : "Add"} ${l.label}`} onClick={() => onAdd(l)}>
-                {on ? "Replace" : "Add"}
-              </Button>
-              {on ? <RemoveButton what={l.label} busy={busy === l.env} onClick={() => onRemove(l.env, { env: { [l.env]: null } })} /> : null}
-            </span>
-          </li>
-        );
-      })}
-      {copied.map((f) => (
-        <li key={f} className="flex items-center gap-3 py-2.5 pr-2 pl-4">
-          <span className="grid size-5 shrink-0 place-items-center text-ok">
-            <IconCheck size={15} />
-          </span>
+      {mine.map((c) => (
+        <li key={c.id} className="flex items-center gap-3 py-2.5 pr-2 ">
           <span className="min-w-0 flex-1">
-            <span className="block text-sm text-fg">Copied login</span>
-            <span className="mt-0.5 block text-xs text-faint">
-              <span className="font-mono">~/{f}</span>, for sandboxes
-            </span>
+            <span className="block text-sm text-fg">{c.name}</span>
+            <span className="mt-0.5 block truncate font-mono text-xs text-faint">{[...c.env, ...c.files.map((f) => `~/${f}`)].join(", ")}</span>
           </span>
-          <RemoveButton what={`~/${f}`} busy={busy === f} onClick={() => onRemove(f, { files: { [f]: null } })} />
+          <span className="shrink-0 text-xs text-muted">{c.computers && c.sandboxes ? "Everywhere" : c.computers ? "Computers" : "Sandboxes"}</span>
         </li>
       ))}
       {nodes.length ? (
-        <li className="space-y-1 px-4 py-2.5 text-xs text-faint">
+        <li className="space-y-1 py-2.5 text-sm text-muted">
           {[
             { on: true, names: nodes.filter((n) => n.signed_in).map((n) => n.node_name) },
             { on: false, names: nodes.filter((n) => !n.signed_in).map((n) => n.node_name) },
           ]
             .filter((g) => g.names.length)
             .map((g) => (
-              <p key={String(g.on)} className="flex items-baseline gap-3.5">
-                <Dot tone={g.on ? "ok" : "warn"} className="mx-1.5 size-1.5 -translate-y-px" />
+              <p key={String(g.on)} className="">
                 <span>
                   {g.on ? "Signed in on " : "Not signed in on "}
                   <span className="text-muted">{listed(g.names)}</span>
@@ -276,8 +234,7 @@ function McpRow({
   const config = readServer(data?.content);
   const values = config ? Object.keys("url" in config ? config.headers : config.env) : [];
   return (
-    <li className="flex items-start gap-3 py-2.5 pr-2 pl-4">
-      <span className="mx-0.5 mt-1 shrink-0 text-faint">{config && "url" in config ? <IconGlobe size={15} /> : <IconTerminal size={15} />}</span>
+    <li className="flex items-start gap-3 py-2.5 pr-2 ">
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="min-w-0 truncate text-sm font-medium text-fg">{name}</span>
@@ -344,9 +301,9 @@ function Instructions({ value, name, onSave }: { value: string; name: string; on
     }
   };
   return (
-    <section aria-label="Instructions" className="mb-8">
-      <h3 className="text-sm font-medium text-fg">Instructions</h3>
-      <p className="mt-0.5 mb-2.5 text-xs text-faint">Told to {name} in every chat, on every project.</p>
+    <section aria-label="Instructions" className="mb-10">
+      <h3 className="text-base font-semibold text-fg">Instructions</h3>
+      <p className="mt-0.5 mb-2.5 text-sm text-muted">Told to {name} in every chat, on every project.</p>
       <ErrorLine error={error} />
       <TextArea aria-label="Instructions" autoGrow maxHeight={420} rows={4} placeholder="Use pnpm, never npm. Ask before adding a dependency." value={text} onValue={setText} />
       {text !== value ? (
@@ -398,7 +355,7 @@ function FileRow({ path, access: a, busy, onSave, onRemove }: { path: string; ac
           aria-expanded={open}
           aria-label={`${open ? "Close" : "Open"} ~/${path}`}
           onClick={() => setOpen((o) => !o)}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 pl-4 text-left transition-colors hover:bg-white/[0.02]"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 pl-4 text-left transition-colors hover:bg-fg/[0.02]"
         >
           <IconFile size={15} className="mx-0.5 shrink-0 text-ghost" />
           <span className="min-w-0 truncate font-mono text-xs text-fg">~/{path}</span>

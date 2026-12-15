@@ -138,7 +138,7 @@ pub async fn open_request(
     sqlx::query(
         "SELECT r.* FROM merge_requests r JOIN blocks b ON b.id = r.block_id \
          WHERE b.project_id = ? AND r.head = ? AND r.base = ? AND r.kind = ? \
-           AND b.status NOT IN ('completed', 'failed', 'merged') \
+           AND b.status NOT IN ('completed', 'failed', 'stopped', 'merged') \
          ORDER BY b.created_at DESC LIMIT 1",
     )
     .bind(project_id.to_string())

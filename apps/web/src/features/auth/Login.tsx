@@ -4,7 +4,7 @@ import { errorMessage } from "../../api/client";
 import { login, loginWithToken } from "../../store/app";
 import { Button, ErrorLine, Segmented } from "../../components/ui";
 import { Field, SecretInput, TextField } from "../../components/form";
-import { IconKey, IconLock, TurnoutLogo } from "../../components/icons";
+import { TurnoutLogo } from "../../components/icons";
 
 type Mode = "password" | "token";
 
@@ -44,25 +44,18 @@ export function Login() {
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState?.("CapsLock") ?? false);
 
   return (
-    <div className="ambient relative flex min-h-dvh flex-col items-center justify-center overflow-hidden px-4 py-10">
-      {/* Faint dotted field that fades toward the edges. */}
-      <div
-        aria-hidden
-        className="dot-grid pointer-events-none absolute inset-0 opacity-60 [mask-image:radial-gradient(ellipse_55%_45%_at_50%_40%,black,transparent)]"
-      />
-
-      <main className="relative w-full max-w-[380px] animate-pop-in">
-        <div className="mb-7 flex flex-col items-center text-center">
+    <div className="flex min-h-dvh flex-col justify-center px-6 py-10 sm:pl-[16vw]">
+      <main className="w-full max-w-[22rem]">
+        <div className="mb-7">
           <TurnoutLogo size={40} />
-          <h1 className="mt-5 text-xl font-semibold tracking-[-0.02em] text-fg">Sign in to Turnout</h1>
-          <p className="mt-1.5 text-sm text-muted">Connect to your Hub to pick up where your agents left off.</p>
+          <h1 className="mt-6 text-2xl font-semibold tracking-[-0.02em] text-fg">Sign in to Turnout</h1>
+          <p className="mt-1 text-sm text-muted">
+            Your Hub at <span className="font-mono text-xs text-fg">{location.host || "localhost"}</span>
+          </p>
         </div>
 
         <form
-          onSubmit={submit}
-          noValidate
-          className="rounded-2xl border border-line bg-surface/85 p-5 shadow-modal backdrop-blur-xl sm:p-6"
-        >
+          onSubmit={submit} noValidate>
           <Segmented<Mode>
             label="Sign-in method"
             className="mb-5 flex w-full"
@@ -72,8 +65,8 @@ export function Login() {
               setError(null);
             }}
             options={[
-              { value: "password", label: "Password", icon: <IconLock size={13} /> },
-              { value: "token", label: "API token", icon: <IconKey size={13} /> },
+              { value: "password", label: "Password" },
+              { value: "token", label: "API token" },
             ]}
           />
 
@@ -101,8 +94,8 @@ export function Login() {
               label="Bearer token"
               hint={
                 <>
-                  The Hub&rsquo;s <code className="font-mono text-muted">TURNOUT_API_TOKEN</code> from{" "}
-                  <code className="font-mono text-muted">.env</code>
+                  The Hub&rsquo;s <code className="font-mono text-fg">TURNOUT_API_TOKEN</code> from{" "}
+                  <code className="font-mono text-fg">.env</code>
                 </>
               }
             >
@@ -115,9 +108,6 @@ export function Login() {
           </Button>
         </form>
 
-        <p className="mt-6 text-center text-2xs text-faint">
-          Self-hosted Hub at <span className="font-mono text-muted">{location.host || "localhost"}</span>
-        </p>
       </main>
     </div>
   );

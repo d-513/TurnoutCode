@@ -32,7 +32,7 @@
 //! this module, and they don't count as uncommitted work.
 
 use crate::{
-    db,
+    db, edit,
     error::{ApiErr, ApiResult},
     git::browse::{MAX_DIFF_BLOB, MAX_DIFF_FILES, MODE_SUBMODULE, Tree, TreeEdit, TreeEntry},
     scheduler::ops::validate_branch,
@@ -43,12 +43,13 @@ use std::{
     path::PathBuf,
 };
 use tokio::io::AsyncReadExt;
+use turnout_cas::unfinished::has_markers;
 use turnout_protocol::{
     api::{
         CodeDiff, CodeEntry, CodeFile, CodeQuery, CodeTree, CodeVersion, CommitInfo, FileDiff,
-        FileStatus, UncommittedInfo,
+        FileStatus, UncommittedInfo, UnfinishedKind, UnfinishedOp,
     },
-    cas::{BlobHash, CasManifest},
+    cas::{BlobHash, CasManifest, FileMode, Unfinished},
     ids::ProjectId,
     model::{CasSnapshotMeta, NodeStatus},
 };
@@ -59,30 +60,30 @@ const DEFAULT_COMMITS: u32 = 50;
 const MAX_COMMITS: u32 = 200;
 
 /// What a [`CodeQuery`] points at.
-struct Target {
-    commit: Option<String>,
+pub(crate) struct Target {
+    pub commit: Option<String>,
     branch: Option<String>,
     version: CodeVersion,
     /// Newest snapshot; only for the `local` version of a branch.
-    snapshot: Option<(CasSnapshotMeta, CasManifest)>,
+    pub snapshot: Option<(CasSnapshotMeta, CasManifest)>,
 }
 
-enum Content {
+pub(crate) enum Content {
     Vault(BlobHash),
     /// Result of a three-way merge (rule 5).
     Merged(Vec<u8>),
     Gone,
 }
 
-struct Change {
+pub(crate) struct Change {
     status: FileStatus,
     /// `None`: the vault lost the blob.
-    size: Option<i64>,
-    content: Content,
+    pub size: Option<i64>,
+    pub content: Content,
 }
 
 /// Uncommitted changes relative to the tip.
-type Overlay = BTreeMap<String, Change>;
+pub(crate) type Overlay = BTreeMap<String, Change>;
 
 fn check_path(p: &str) -> ApiResult<()> {
     let bad = p.contains('\0')
@@ -92,6 +93,23 @@ fn check_path(p: &str) -> ApiResult<()> {
         return Err(ApiErr::BadRequest(format!("invalid path {p:?}")));
     }
     Ok(())
+}
+
+/// The Hub's copy of `branch` with the uncommitted work on it: the commit, its files, and what is
+/// different from them.
+pub(crate) async fn working_tree(
+    state: &AppState,
+    p: ProjectId,
+    branch: &str,
+) -> ApiResult<(Target, Tree, Overlay)> {
+    let q = CodeQuery {
+        branch: Some(branch.to_owned()),
+        ..Default::default()
+    };
+    let t = resolve(state, p, &q).await?;
+    let tree = tip_tree(state, p, &t, None).await?;
+    let changes = overlay(state, p, &t, &tree, None).await?;
+    Ok((t, tree, changes))
 }
 
 async fn resolve(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Target> {
@@ -121,7 +139,19 @@ async fn resolve(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Tar
     // Snapshot before tip: nodes push first, so the tip read here is never older than the
     // commit the snapshot is based on.
     let snapshot = match q.version {
-        CodeVersion::Local => db::leases::latest_snapshot(&state.db, p, &b).await?,
+        CodeVersion::Local => {
+            let s = db::leases::latest_snapshot(&state.db, p, &b).await?;
+            let stuck = |m: &CasManifest| m.unfinished.as_ref().is_some_and(|u| u.kept.is_none());
+            match s {
+                // Taken off its node in the middle of a rebase: that stays behind in the folder.
+                Some((_, m))
+                    if stuck(&m) && db::leases::holder(&state.db, p, &b).await?.is_none() =>
+                {
+                    None
+                }
+                s => s,
+            }
+        }
         CodeVersion::Origin => None,
     };
     let commit = match q.version {
@@ -206,9 +236,11 @@ async fn overlay(
         .chain(deleted.into_iter().map(|f| (f, None, None)));
     let mut left = Vec::new();
     for (path, blob, oid) in all {
-        let at_tip = tree.get(path).map(|e| &e.oid);
+        let at_tip = tree.get(path);
         // Unknown ids are of files that are certainly different.
-        let same = oid == at_tip && (oid.is_some() || blob.is_none());
+        let same = oid == at_tip.map(|e| &e.oid)
+            && (blob.is_none() || oid.is_some())
+            && at_tip.is_none_or(|e| blob.is_none() || e.mode == mode_in(m, path));
         if !same {
             left.push((path, blob, oid)); // rule 1
         }
@@ -307,7 +339,7 @@ async fn merge_file(
     Ok(merged.map(|m| (m != ours).then_some(m)))
 }
 
-fn internal(e: turnout_cas::CasError) -> ApiErr {
+pub(crate) fn internal(e: turnout_cas::CasError) -> ApiErr {
     ApiErr::Internal(e.into())
 }
 
@@ -357,14 +389,111 @@ pub async fn uncommitted_files(state: &AppState, p: ProjectId, branch: &str) -> 
     Ok(overlay(state, p, &t, &tree, None).await?.len() as u32)
 }
 
+/// What Git is in the middle of on `branch`, as of its newest snapshot.
+pub async fn unfinished(
+    state: &AppState,
+    p: ProjectId,
+    branch: &str,
+) -> ApiResult<Option<UnfinishedOp>> {
+    let q = CodeQuery {
+        branch: Some(branch.to_owned()),
+        ..Default::default()
+    };
+    let t = resolve(state, p, &q).await?;
+    unfinished_in(state, p, &t).await
+}
+
+pub(crate) fn going_on(t: &Target) -> Option<&Unfinished> {
+    let m = &t.snapshot.as_ref()?.1;
+    let u = m.unfinished.as_ref()?;
+    // Nodes push before they upload the snapshot that goes with it: it has been committed.
+    let moved = u.kind != UnfinishedKind::Rebase && t.commit.as_ref() != Some(&m.base_commit);
+    (!moved).then_some(u)
+}
+
+/// Git's mode of a file in a snapshot.
+pub(crate) fn mode_in(m: &CasManifest, path: &str) -> &'static str {
+    match m.modes.get(path) {
+        Some(FileMode::Executable) => "100755",
+        Some(FileMode::Symlink) => "120000",
+        None => "100644",
+    }
+}
+
+pub(crate) async fn unfinished_in(
+    state: &AppState,
+    p: ProjectId,
+    t: &Target,
+) -> ApiResult<Option<UnfinishedOp>> {
+    let (Some(u), Some((_, m))) = (going_on(t), &t.snapshot) else {
+        return Ok(None);
+    };
+    let mut conflicts = Vec::new();
+    for c in &u.conflicts {
+        let marked = match m.files.get(&c.path) {
+            Some(h) if c.added => {
+                let small = vault_size(state, h)
+                    .await
+                    .is_some_and(|s| s as u64 <= MAX_TEXT);
+                small && has_markers(&state.vault.read_bytes(h).await.map_err(internal)?)
+            }
+            _ => false,
+        };
+        if !c.added || marked {
+            conflicts.push(c.path.clone());
+        }
+    }
+    let theirs = match u.theirs.first() {
+        Some(c) => Some(name_of(state, p, c, u).await?),
+        None => None,
+    };
+    Ok(Some(UnfinishedOp {
+        kind: u.kind,
+        theirs,
+        conflicts,
+    }))
+}
+
+/// What to call the commit that is being brought in. Branches move on, but the message says what
+/// was asked for.
+async fn name_of(
+    state: &AppState,
+    p: ProjectId,
+    commit: &str,
+    u: &Unfinished,
+) -> ApiResult<String> {
+    if let Some(b) = state.repos.branch_at(p, commit).await? {
+        return Ok(b);
+    }
+    let message = u.kept.as_ref().and_then(|k| k.files.get("MERGE_MSG"));
+    let title = message.and_then(|m| m.lines().next()).unwrap_or_default();
+    let named = title
+        .strip_prefix("Merge ")
+        .and_then(|t| t.split(" into ").next())
+        .map(|t| t.rsplit_once(" '").map_or(t, |(_, t)| t))
+        .map(|t| t.trim_end_matches('\'').trim_start_matches("turnout/"));
+    if let Some(b) = named.filter(|b| validate_branch(b).is_ok()) {
+        for dir in ["refs/heads", "refs/remotes"] {
+            let r = format!("{dir}/{b}");
+            if let Some(tip) = state.repos.rev_parse(p, &r).await?
+                && state.repos.is_ancestor(p, commit, &tip).await?
+            {
+                return Ok(b.to_owned());
+            }
+        }
+    }
+    Ok(commit.chars().take(7).collect())
+}
+
 /// `GET code/files`.
 pub async fn tree(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<CodeTree> {
     let t = resolve(state, p, q).await?;
     let files = tip_tree(state, p, &t, None).await?;
     let changes = overlay(state, p, &t, &files, None).await?;
 
+    let unfinished = unfinished_in(state, p, &t).await?;
     let uncommitted = match &t.snapshot {
-        Some((meta, _)) if !changes.is_empty() => {
+        Some((meta, _)) if !changes.is_empty() || unfinished.is_some() => {
             let node = match meta.created_by_node {
                 Some(id) => db::nodes::get(&state.db, id).await?,
                 None => None,
@@ -376,6 +505,7 @@ pub async fn tree(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
                     .is_some_and(|n| matches!(n.status, NodeStatus::Online | NodeStatus::Draining)),
                 node_name: node.map(|n| n.name),
                 synced_at: meta.created_at,
+                unfinished,
             })
         }
         _ => None,
@@ -435,6 +565,14 @@ pub async fn tree(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
         let (be, ah) = state.repos.behind_ahead(p, b).await?;
         (ahead, behind) = (ah as u32, be as u32);
     }
+    let (mut editing, mut locked) = (None, None);
+    if let Some(b) = &t.branch
+        && t.version == CodeVersion::Local
+        && q.commit.as_deref().is_none_or(str::is_empty)
+    {
+        editing = edit::session(state, p, b).await?;
+        locked = edit::locked(state, p, b).await?;
+    }
     Ok(CodeTree {
         commit: commit_info(state, p, &t).await?,
         entries: entries.into_values().collect(),
@@ -443,6 +581,8 @@ pub async fn tree(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
         has_origin,
         ahead,
         behind,
+        editing,
+        locked,
     })
 }
 
@@ -462,6 +602,7 @@ pub async fn file(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
         binary: false,
         too_large: false,
         change: None,
+        hash: None,
     };
     if let Some((_, m)) = &t.snapshot
         && let Some(h) = m.env_files.get(&path)
@@ -510,8 +651,10 @@ pub async fn file(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
     if bytes.contains(&0) {
         out.binary = true;
     } else {
+        let hash = turnout_cas::hash_bytes(&bytes);
         out.text = String::from_utf8(bytes).ok();
         out.binary = out.text.is_none();
+        out.hash = out.text.is_some().then_some(hash);
     }
     Ok(out)
 }
@@ -562,7 +705,7 @@ pub async fn diff(state: &AppState, p: ProjectId, q: &CodeQuery) -> ApiResult<Co
     }
     let tree = tip_tree(state, p, &t, None).await?;
     let changes = overlay(state, p, &t, &tree, None).await?;
-    let (files, truncated) = uncommitted_diff(state, p, &t, &tree, changes).await?;
+    let (files, truncated) = uncommitted_diff(state, p, &t, changes).await?;
     Ok(CodeDiff {
         commit: None,
         files,
@@ -574,7 +717,6 @@ async fn uncommitted_diff(
     state: &AppState,
     p: ProjectId,
     t: &Target,
-    tree: &Tree,
     changes: Overlay,
 ) -> ApiResult<(Vec<FileDiff>, bool)> {
     if changes.is_empty() {
@@ -618,15 +760,11 @@ async fn uncommitted_diff(
     let (paths, sources): (Vec<String>, Vec<PathBuf>) = sources.into_iter().unzip();
     let oids = repos.hash_files(p, Some(&scratch), &sources).await?;
     for (path, oid) in paths.into_iter().zip(oids) {
-        // Snapshots have no modes: keep the committed one.
-        let mode = tree
-            .get(&path)
-            .map(|e| e.mode.clone())
-            .filter(|m| m != MODE_SUBMODULE)
-            .unwrap_or_else(|| "100644".into());
+        let mode = t.snapshot.as_ref().map(|(_, m)| mode_in(m, &path));
+        let mode = mode.unwrap_or("100644");
         edits.push(TreeEdit {
             path,
-            blob: Some((mode, oid)),
+            blob: Some((mode.to_owned(), oid)),
         });
     }
     let old = t.commit.as_deref();

@@ -1,0 +1,245 @@
+// The lines of the timeline: branches, where they leave and come back, loops for chats side by side, and
+// chats that are too small to be sheets. One SVG that ignores the pointer (lib/graph `hitTest` does that).
+import { memo, useId, useMemo } from "react";
+import type { BlockDependency } from "../../bindings";
+import { MARK_BAND, railCurve, SETTLED_W, TOP_PAD, type ChatLayout, type LaneLayout, type TickLayout, type TimelineLayout } from "../../lib/graph";
+import { isQuarantineBranch } from "../../lib/format";
+import { railVar } from "../../components/ui";
+import { lineAt, snap, strokeWidth, usePixelRatio } from "../../lib/pixels";
+import { inView, type TimelineView } from "./useTimeline";
+
+/** From Now to the button that goes on with the branch. Loops end in between. */
+export const TIP_X = 24;
+/** Longest dashed stretch: it says "after the last commit", days of it would shout. */
+const LOOSE = 120;
+
+export const laneColor = (l: Pick<LaneLayout, "lane" | "rail">) => (isQuarantineBranch(l.lane.branch) ? "var(--color-err)" : railVar(l.rail));
+export function Rails({
+  layout,
+  drawn,
+  ticks,
+  view,
+  lit,
+  family,
+  height,
+  composer,
+}: {
+  layout: TimelineLayout;
+  drawn: LaneLayout[];
+  ticks: TickLayout[];
+  view: TimelineView;
+  lit: number | null;
+  /** Branches that belong to the selected one; the others step back. */
+  family: ReadonlySet<number> | null;
+  height: number;
+  composer: { lane: LaneLayout; x: number; fork: boolean } | null;
+}) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const r = usePixelRatio();
+  const { lanes, nowX } = layout;
+  const spine = lanes[0];
+  const byId = layout.model.deps.length ? new Map(layout.chats.map((c) => [c.block.id, c])) : null;
+  const hair = { strokeWidth: strokeWidth(1, r) };
+  const railY = (l: LaneLayout) => lineAt(l.railY, railWidth(layout), r);
+
+  const rails = useMemo(() => [...drawn].reverse().map((l) => ({ l, shape: railShape(layout, l, r) })), [layout, drawn, r]);
+
+  return (
+    <svg className="pointer-events-none absolute top-0 left-0 overflow-visible" width={layout.width} style={{ height: "100%", minHeight: height }} aria-hidden>
+      <defs>
+        {["muted", "warn"].map((c) => (
+          <marker key={c} id={`${uid}-${c}`} viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+            <path d="M0,0.5 L7,4 L0,7.5 z" fill={`var(--color-${c})`} />
+          </marker>
+        ))}
+      </defs>
+
+      {ticks.map((t) => {
+        const x = lineAt(t.x, 1, r);
+        return t.x ? <line key={t.from} x1={x} x2={x} y1={0} y2="100%" stroke="var(--color-line-soft)" {...hair} /> : null;
+      })}
+      <line x1={lineAt(nowX, 1, r)} x2={lineAt(nowX, 1, r)} y1={0} y2="100%" stroke="var(--color-fg)" strokeOpacity={0.16} {...hair} />
+
+      {/* Twigs: branches without a line of their own, at the time of their last commit */}
+      {layout.marks.map((m) =>
+        inView({ left: m.x, right: m.x }, view) ? (
+          <path key={m.x} data-testid="twig" d={railCurve(m.x - 22, railY(spine), m.x, TOP_PAD + MARK_BAND - 14)} fill="none" stroke="var(--color-ghost)" strokeOpacity={0.6} />
+        ) : null,
+      )}
+
+      {/* The spine is drawn last, on top of what leaves it */}
+      {rails.map(({ l, shape }) => (
+        <Rail key={l.lane.branch} {...shape} lit={lit === l.index} dim={!!family && !family.has(l.index)} />
+      ))}
+
+      {byId
+        ? layout.model.deps.map((d) => {
+            const a = byId.get(d.parent_block_id)!;
+            const b = byId.get(d.child_block_id)!;
+            return a.sheet && b.sheet && inView({ left: a.x, right: b.x + b.w }, view) ? <Waits key={`${a.block.id}-${b.block.id}`} dep={d} a={a} b={b} half={layout.chatH / 2} marker={uid} /> : null;
+          })
+        : null}
+
+      {composer ? (
+        <path
+          data-testid={composer.fork ? "fork-preview" : undefined}
+          className="animate-fade-in"
+          d={composer.fork ? railCurve(nowX + TIP_X - 8, railY(composer.lane), composer.x, composer.lane.top + 96) : `M${nowX + TIP_X},${railY(composer.lane)} L${composer.x},${railY(composer.lane)}`}
+          stroke={laneColor(composer.lane)}
+          strokeDasharray="4 4"
+          strokeWidth={strokeWidth(2, r)}
+          fill="none"
+        />
+      ) : null}
+    </svg>
+  );
+}
+
+type MarkKind = "plain" | "warn" | "err" | "settled";
+
+const railWidth = (layout: TimelineLayout) => (layout.chatH < 14 ? 1.5 : 2);
+
+/** A branch as plain values, so that its line is drawn again only when it looks different. Straight lines and
+ *  the edges of marks are on screen pixels (`r` per CSS pixel); curves end where the lines are. */
+function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
+  const { lanes, forkW, loopW, nowX, chatH } = layout;
+  const width = railWidth(layout);
+  const Y = (v: number) => lineAt(v, width, r);
+  const y = Y(l.railY);
+  const open = l.state === "spine" || l.state === "current";
+  const dirty = !!l.lane.dirty?.files;
+  const tip = nowX + TIP_X;
+  const intoY = l.mergeTo === null ? null : Y(lanes[l.mergeTo].railY);
+  const stop = snap(chatH < 14 ? 4 : 6, r);
+  const marks: Record<MarkKind, string> = { plain: "", warn: "", err: "", settled: "" };
+  const h = Math.min(10, chatH);
+  const settledStroke = strokeWidth(chatH >= 20 ? 1.5 : 1, r);
+  /** A rectangle with its edges between screen pixels, at least one pixel wide and high. `inset`: half of its
+   *  outline, which is then drawn on whole pixels too. */
+  const box = (x: number, cy: number, w: number, bh: number, inset = 0) => {
+    const left = snap(x, r);
+    const top = snap(Y(cy) - bh / 2, r);
+    const wide = Math.max(1 / r, snap(x + w, r) - left) - 2 * inset;
+    const high = Math.max(1 / r, snap(bh, r)) - 2 * inset;
+    return `M${left + inset},${top + inset}h${wide}v${high}h${-wide}z`;
+  };
+  for (const i of l.chats) {
+    const c = layout.chats[i];
+    if (c.sheet && !(c.settled && !c.live)) continue;
+    const kind: MarkKind = c.block.status === "needs_approval" ? "warn" : c.settled && !c.live ? "settled" : c.block.status === "failed" ? "err" : "plain";
+    if (kind === "settled") {
+      const s = Math.max(3, Math.min(h, c.w));
+      marks.settled += box(c.x + (c.w - s) / 2, c.y, s, s, settledStroke / 2);
+    } else marks[kind] += box(c.x, c.y, c.w, h);
+  }
+  return {
+    branch: l.lane.branch,
+    state: l.state,
+    y,
+    from: l.spanStart,
+    workEnd: l.workEnd,
+    nowX,
+    color: laneColor(l),
+    dirty,
+    /** Where uncommitted work starts, as far as it is shown. */
+    loose: dirty && open ? Math.min(nowX, Math.max(l.workEnd, nowX - LOOSE)) : l.spanEnd,
+    looseTo: open ? nowX : l.spanEnd + forkW / 2,
+    fork: l.parent === null ? "" : railCurve(l.spanStart - forkW, Y(lanes[l.parent].railY), l.spanStart, y),
+    merge: intoY === null ? "" : railCurve(l.spanEnd, y, l.spanEnd + forkW, intoY),
+    /** Corner of the stop where it comes back. */
+    mergeX: snap(l.spanEnd + forkW - stop / 2, r),
+    mergeY: snap((intoY ?? 0) - stop / 2, r),
+    loops: l.tracks
+      .map((t) => {
+        const end = t.open ? nowX : t.to;
+        const [from, at, to] = [Y(t.fromY), Y(t.y), Y(t.toY)];
+        return `${railCurve(t.from - loopW, from, t.from, at)} L${end},${at} ${railCurve(end, at, t.open ? tip : t.to + loopW, to).replace("M", "L")}`;
+      })
+      .join(" "),
+    ...marks,
+    width: strokeWidth(width, r),
+    stop,
+    /** The stop at the end of an idle branch. */
+    toX: lineAt(l.spanEnd, width, r),
+    settledStroke,
+    /** The outline in the page's colour keeps neighbouring chats apart, however many there are. Twice a screen
+     *  pixel and under the fill, so one pixel of it shows. */
+    edge: layout.zoom > 6 ? 2 / r : 0,
+  };
+}
+
+const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean; dim: boolean }) {
+  const { y, nowX, color: own, dirty, stop } = p;
+  const spine = p.state === "spine";
+  const open = spine || p.state === "current";
+  // Branches that are over keep a hint of their colour.
+  const color = open ? own : `color-mix(in oklab, ${own} 55%, var(--color-ghost))`;
+  const line = {
+    fill: "none",
+    stroke: p.lit ? own : color,
+    strokeWidth: p.width,
+    strokeDasharray: isQuarantineBranch(p.branch) ? "3 4" : undefined,
+  };
+  const loose = { stroke: "var(--color-warn)", strokeDasharray: "5 4" };
+  const edge = p.edge ? { stroke: "var(--color-bg)", strokeWidth: p.edge, paintOrder: "stroke" } : {};
+  return (
+    <g data-testid="rail" data-branch={p.branch} opacity={p.dim ? 0.25 : p.lit ? 1 : spine ? 0.6 : 0.85}>
+      {p.fork ? <path data-testid="fork" d={p.fork} {...line} /> : null}
+      <line x1={p.from} x2={p.workEnd} y1={y} y2={y} {...line} />
+      {open && p.workEnd < p.loose ? <line x1={p.workEnd} x2={p.loose} y1={y} y2={y} {...line} strokeOpacity={spine ? 1 : 0.4} /> : null}
+      {p.loops ? <path data-testid="loops" d={p.loops} {...line} /> : null}
+      {p.merge ? (
+        <>
+          <path data-testid="merge-edge" d={p.merge} {...line} />
+          <rect x={p.mergeX} y={p.mergeY} width={stop} height={stop} fill={color} />
+        </>
+      ) : null}
+      {open ? <line x1={nowX} x2={nowX + TIP_X} y1={y} y2={y} {...line} {...(dirty ? loose : {})} /> : null}
+      {dirty ? <line data-testid="uncommitted-tip" x1={p.loose} x2={p.looseTo} y1={y} y2={y} {...line} {...loose} /> : null}
+      {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} strokeDasharray={undefined} /> : null}
+      {/* Chats too small for a sheet, and settled ones. Solid: worth opening. Hollow: settled. */}
+      {p.settled ? <path d={p.settled} fill="var(--color-bg)" stroke={color} strokeWidth={p.settledStroke} /> : null}
+      {p.plain ? <path data-testid="chat-marks" d={p.plain} fill={color} {...edge} /> : null}
+      {p.err ? <path d={p.err} fill="var(--color-err)" {...edge} /> : null}
+      {p.warn ? <path d={p.warn} fill="var(--color-warn)" {...edge} /> : null}
+    </g>
+  );
+});
+
+/** From one chat to the one that waits for it. */
+function Waits({ dep, a, b, half, marker }: { dep: BlockDependency; a: ChatLayout; b: ChatLayout; half: number; marker: string }) {
+  const gate = dep.require_approval;
+  return (
+    <path
+      data-testid="dep-edge"
+      d={waitPath(a, b, half)}
+      fill="none"
+      stroke={gate ? "var(--color-warn)" : "var(--color-muted)"}
+      strokeOpacity={gate ? 0.75 : 0.5}
+      strokeDasharray={gate ? "4 3" : "2 3"}
+      strokeWidth={1.25}
+      markerEnd={`url(#${marker}-${gate ? "warn" : "muted"})`}
+    />
+  );
+}
+
+function waitPath(a: ChatLayout, b: ChatLayout, h: number): string {
+  const half = (c: ChatLayout) => (c.settled ? SETTLED_W / 2 : h);
+  const right = a.x + a.w;
+  if (a.y === b.y) {
+    if (b.x - right < 80) return `M${right + 1},${a.y} L${b.x - 1},${b.y}`;
+    const x1 = right - 14;
+    const x2 = b.x + 14;
+    return `M${x1},${a.y + half(a)} C${x1 + 14},${a.y + half(a) + 10} ${x2 - 14},${b.y + half(b) + 10} ${x2},${b.y + half(b)}`;
+  }
+  if (b.x >= right + 12) return railCurve(right, a.y, b.x, b.y);
+  // Overlapping in time: leave and arrive vertically.
+  const down = b.y > a.y;
+  const y1 = a.y + (down ? half(a) : -half(a));
+  const y2 = b.y + (down ? -half(b) : half(b));
+  const x1 = Math.max(a.x + 10, Math.min(right - 10, b.x - 10));
+  const x2 = b.x + 14;
+  const k = (y2 - y1) * 0.55;
+  return `M${x1},${y1} C${x1},${y1 + k} ${x2},${y2 - k} ${x2},${y2}`;
+}
+

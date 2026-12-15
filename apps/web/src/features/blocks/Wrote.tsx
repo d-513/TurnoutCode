@@ -1,0 +1,98 @@
+// A stop on the track: the agent wrote or deleted files of the artifacts. One file shows its title and first lines (or
+// the picture); several are a list. Pressing one opens it beside the chat.
+import { useEffect, useState } from "react";
+import type { ProjectId, SessionPayload } from "../../bindings";
+import { findArtifact, look, useArtifacts, type Look } from "./artifactFiles";
+
+type Change = Extract<SessionPayload, { type: "artifact" }>;
+
+export function Wrote({ projectId, files, onOpen }: { projectId: ProjectId; files: Change[]; onOpen: (path: string) => void }) {
+  const verb = files.every((f) => f.deleted) ? "Deleted" : files.some((f) => f.deleted) ? "Changed" : "Wrote";
+  if (files.length === 1) {
+    const [f] = files;
+    return (
+      <>
+        {verb} <Name path={f.path} deleted={f.deleted} onOpen={onOpen} />
+        {f.deleted ? null : <Preview projectId={projectId} path={f.path} onOpen={onOpen} />}
+      </>
+    );
+  }
+  return (
+    <>
+      {verb} {files.length} files of the artifacts
+      <ul className="mb-0.5">
+        {files.map((f) => (
+          <li key={f.path} className="flex min-w-0 items-baseline gap-2">
+            <Name path={f.path} deleted={f.deleted} onOpen={onOpen} />
+            {f.deleted && verb !== "Deleted" ? <span className="shrink-0 text-xs text-faint">Deleted</span> : <Title projectId={projectId} path={f.path} />}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function Name({ path, deleted, onOpen }: { path: string; deleted: boolean; onOpen: (path: string) => void }) {
+  if (deleted) return <span className="min-w-0 truncate font-mono text-[13px] text-muted">{path}</span>;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(path)}
+      className="min-w-0 truncate text-left font-mono text-[13px] text-fg underline-offset-2 hover:underline pointer-coarse:min-h-10"
+    >
+      {path}
+    </button>
+  );
+}
+
+function Title({ projectId, path }: { projectId: ProjectId; path: string }) {
+  const { list } = useArtifacts(projectId);
+  const title = findArtifact(list, path)?.title;
+  return title ? <span className="min-w-0 truncate text-[13px] text-muted">{title}</span> : null;
+}
+
+function useLook(projectId: ProjectId, path: string): Look | null {
+  const { list } = useArtifacts(projectId);
+  const file = findArtifact(list, path);
+  const [seen, setSeen] = useState<{ hash: string; look: Look | null } | null>(null);
+  useEffect(() => {
+    if (!file) return;
+    let live = true;
+    void look(projectId, file).then((l) => live && setSeen({ hash: file.hash, look: l }));
+    return () => {
+      live = false;
+    };
+  }, [projectId, file]);
+  return file && seen?.hash === file.hash ? seen.look : null;
+}
+
+function Preview({ projectId, path, onOpen }: { projectId: ProjectId; path: string; onOpen: (path: string) => void }) {
+  const { list } = useArtifacts(projectId);
+  const shown = useLook(projectId, path);
+  const title = findArtifact(list, path)?.title ?? (shown && "title" in shown ? shown.title : null);
+  if (!shown && !title) return null;
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-hidden
+      onClick={() => onOpen(path)}
+      className="mt-1 mb-0.5 block w-full border-l border-ghost pl-3 text-left transition-colors hover:border-fg"
+    >
+      {shown && "image" in shown ? (
+        <img src={shown.image} alt="" className="max-h-40 max-w-full rounded-md border border-line" />
+      ) : (
+        <>
+          {title ? <span className="block truncate text-sm leading-6 text-fg">{title}</span> : null}
+          {shown && "lines" in shown
+            ? shown.lines.map((l, i) => (
+                <span key={i} className="block truncate text-[13px] leading-5 text-faint">
+                  {l}
+                </span>
+              ))
+            : null}
+        </>
+      )}
+    </button>
+  );
+}

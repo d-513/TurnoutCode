@@ -1,0 +1,96 @@
+/* The Code page. Characters of the editor are exactly 8px wide (10px on phones), so indentation
+   guides and columns sit on whole pixels: JetBrains Mono is 0.6em wide, 7.8px at 13px. */
+.code-page {
+  --code-size: 13px;
+  --code-line: 20px;
+  --code-cell: 8px;
+  --code-spacing: 0.2px;
+  --code-number: color-mix(in oklab, var(--color-faint) 65%, var(--color-ghost));
+}
+
+.code-text,
+.code-editor {
+  font-family: var(--font-code);
+  font-size: var(--code-size, 13px);
+  line-height: var(--code-line, 20px);
+  letter-spacing: var(--code-spacing, 0.2px);
+  font-variant-ligatures: none;
+  /* macOS: as VS Code draws it. The app's `antialiased` makes thin strokes thinner still. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+.code-text {
+  tab-size: 4;
+}
+
+/* iOS zooms the page when text under 16px gets the keyboard. Reading keeps the small size. */
+@media (width < 48rem) and (pointer: coarse) {
+  .code-page:has(.cm-content[contenteditable="true"]) {
+    --code-size: 16px;
+    --code-line: 24px;
+    --code-cell: 10px;
+    --code-spacing: 0.4px;
+  }
+}
+
+/* Tabs stand on the line below them; the active one is part of the page under it. */
+.code-strip {
+  box-shadow: inset 0 -1px 0 var(--color-line);
+}
+.code-tab {
+  box-shadow:
+    inset -1px 0 0 var(--color-line),
+    inset 0 -1px 0 transparent;
+}
+.code-tab.is-on {
+  box-shadow:
+    inset -1px 0 0 var(--color-line),
+    inset 0 1px 0 var(--color-fg);
+}
+
+.code-editor {
+  display: flex;
+  min-height: 0;
+}
+.code-editor > .cm-editor {
+  flex: 1;
+  min-width: 0;
+}
+.code-editor > .cm-mergeView {
+  flex: 1;
+  min-width: 0;
+  min-height: 100%;
+}
+.code-editor .cm-mergeViewEditors {
+  min-height: 100%;
+}
+.code-editor .cm-merge-revert {
+  width: 24px;
+  background: var(--color-surface);
+  box-shadow:
+    inset 1px 0 0 var(--color-line),
+    inset -1px 0 0 var(--color-line);
+}
+.code-revert {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 2px;
+  border-radius: var(--radius-sm);
+  color: var(--color-muted);
+}
+.code-revert:hover {
+  background: color-mix(in oklab, var(--color-fg) 10%, transparent);
+  color: var(--color-fg);
+}
+.code-undo {
+  height: 18px;
+  padding: 0 6px !important;
+  background: var(--color-overlay) !important;
+  box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  color: var(--color-fg) !important;
+  font: 12px var(--font-sans);
+  letter-spacing: 0;
+}

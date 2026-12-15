@@ -1,16 +1,16 @@
 // Projects command center: repositories, sync state, active sessions, PRs + CI, and branch
 // quick actions. OWNER: W5 (Team C).
 import { useEffect, useState, type FormEvent } from "react";
-import type { BranchLane, Project } from "../../bindings";
+import type { BranchLane, ForgeKind, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { deleteProject, loadGraph, loadProjects, notify, renameProject, useApp } from "../../store/app";
 import { href, navigate } from "../../lib/router";
-import { isQuarantineBranch, relativeTime } from "../../lib/format";
+import { isQuarantineBranch } from "../../lib/format";
 import { PageHeader } from "../../components/Layout";
-import { Button, cx, Dot, EmptyState, ErrorLine, IconButton, Menu, Modal, Monogram, Skeleton } from "../../components/ui";
+import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
 import { Field, TextField } from "../../components/form";
-import { BehindBadge, CiDot, PrBadge, QuarantineBadge, StatusDot } from "../../components/status";
-import { IconBranch, IconCheck, IconChevron, IconPlus, IconPR, IconProjects, IconRefresh, IconTool, IconTrash } from "../../components/icons";
+import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
+import { IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
 
@@ -32,7 +32,7 @@ export function ProjectsView() {
   useEffect(refresh, []);
 
   const newProject = (
-    <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={() => setCreating(true)}>
+    <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
       New project
     </Button>
   );
@@ -41,33 +41,31 @@ export function ProjectsView() {
     <>
       <PageHeader
         title="Projects"
-        subtitle={projects ? `${projects.length} ${projects.length === 1 ? "repository" : "repositories"}` : undefined}
         actions={
           <>
             <IconButton label="Refresh" tooltip={false} title="Refresh" onClick={refresh} disabled={refreshing}>
-              <IconRefresh size={15} className={refreshing ? "animate-spin" : undefined} />
+              {refreshing ? <Spinner /> : <IconRefresh size={15} />}
             </IconButton>
             {newProject}
           </>
         }
       />
-      <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-7">
+      <div className="mx-auto w-full max-w-4xl px-4 py-5 md:px-8 md:py-7">
         <ErrorLine error={error} />
         {projects === null && !error ? (
-          <div className="grid gap-3 xl:grid-cols-2" aria-busy="true" aria-label="Loading projects">
+          <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading projects">
             {[0, 1].map((i) => (
               <Skeleton key={i} className="h-36 rounded-xl" />
             ))}
           </div>
         ) : projects?.length === 0 ? (
           <EmptyState
-            icon={<IconProjects size={18} />}
             title="No projects yet"
             description="Add a Git repository, from a URL or a folder on this computer, then start chats on its branches."
             action={newProject}
           />
         ) : (
-          <div className="grid gap-3 xl:grid-cols-2">
+          <div className="divide-y divide-line-strong">
             {projects?.map((p) => <ProjectCard key={p.id} project={p} />)}
           </div>
         )}
@@ -104,28 +102,27 @@ function ProjectCard({ project }: { project: Project }) {
   const main = lanes.find((l) => l.branch === project.default_branch);
   const branches = lanes.filter((l) => l.branch !== project.default_branch).sort((a, b) => lastTouched(b) - lastTouched(a));
   const sessions = lanes.flatMap((l) => l.blocks);
+  const waiting = sessions.filter((b) => b.status === "needs_approval");
   const running = sessions.filter((b) => b.status === "running").length;
-  const waiting = sessions.filter((b) => b.status === "needs_approval").length;
-  const prs = lanes.flatMap((l) => (l.pr && (l.pr.state === "open" || l.pr.state === "draft") ? [l.pr] : []));
-  const repo = project.github_owner && project.github_repo ? `${project.github_owner}/${project.github_repo}` : project.origin_url;
+  const repo = project.forge && project.repo ? project.repo : project.origin_url;
   const projectHref = href({ name: "project", projectId: project.id });
 
   return (
-    <section className="group/card flex flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-card transition-colors duration-150 hover:border-line-strong">
-      {/* Identity */}
-      <div className="flex items-center gap-3 px-4 pt-3.5 pb-3">
-        <Monogram name={project.name} size={32} />
-        <a href={projectHref} className="group/title min-w-0 flex-1">
-          <h2 className="flex items-center gap-1 truncate text-sm font-semibold text-fg">
-            <span className="truncate">{project.name}</span>
-            <IconChevron size={13} className="shrink-0 text-ghost transition-transform duration-150 group-hover/title:translate-x-0.5 group-hover/title:text-muted" />
+    <section className="py-6 first:pt-0">
+      <div className="flex items-start gap-3">
+        <ProjectLogo name={project.name} size={36} className="mt-1" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-lg font-semibold text-fg">
+            <a href={projectHref} className="underline-offset-4 hover:underline">
+              {project.name}
+            </a>
           </h2>
-          <p className="truncate font-mono text-2xs text-faint">{repo ?? "local repository"}</p>
-        </a>
+          <p className="truncate font-mono text-2xs text-faint">{repo ?? "Only on the Hub, no origin"}</p>
+        </div>
         {project.origin_url ? (
-          <IconButton label="Sync with origin" onClick={sync} disabled={syncing}>
-            <IconRefresh size={14} className={syncing ? "animate-spin" : undefined} />
-          </IconButton>
+          <Button size="sm" variant="ghost" aria-label="Sync with origin" title="Get the latest branches from origin" busy={syncing} onClick={sync}>
+            Sync
+          </Button>
         ) : null}
         <Menu
           label={`Actions for ${project.name}`}
@@ -138,59 +135,51 @@ function ProjectCard({ project }: { project: Project }) {
         />
       </div>
 
-      {/* Vital signs */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-3 text-2xs text-muted">
-        <span className="inline-flex items-center gap-1 font-mono text-fg/80" title="Default branch">
-          <IconBranch size={11} className="text-faint" />
-          {project.default_branch}
-        </span>
-        <OriginState project={project} main={main} loaded={!!graph} />
-        <Sep />
-        <span className={cx("inline-flex items-center gap-1.5", running ? "text-fg" : "text-faint")} title={`${running} running, ${waiting} awaiting approval`}>
-          <Dot tone={running ? "info" : "muted"} pulse={running > 0} className={cx("size-1.5", !running && "opacity-50")} />
-          <span className="tabular-nums">{running}</span> running
-        </span>
-        {waiting ? (
-          <span className="inline-flex items-center gap-1.5 text-warn">
-            <Dot tone="warn" className="size-1.5" />
-            <span className="tabular-nums">{waiting}</span> awaiting approval
-          </span>
-        ) : null}
-        <Sep />
-        <span className={cx("inline-flex items-center gap-1.5", prs.length ? "text-muted" : "text-faint")}>
-          <IconPR size={11} />
-          <span className="tabular-nums">{prs.length}</span> open PR{prs.length === 1 ? "" : "s"}
-          {prs.length ? (
-            <span className="inline-flex items-center gap-0.5">
-              {prs.slice(0, 6).map((pr) => (
-                <CiDot key={pr.pr_number} pr={pr} />
-              ))}
+      {/* What needs you, then what is going on */}
+      {waiting.length ? (
+        <ul className="mt-3" aria-label="Needs you">
+          {waiting.map((b) => (
+            <li key={b.id}>
+              <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="flex min-h-10 items-center gap-2.5 rounded-md bg-warn/10 px-3 text-sm transition-colors hover:bg-warn/15">
+                <StatusMark status={b.status} />
+                <span className="min-w-0 flex-1 truncate font-medium text-fg">{b.title}</span>
+                <span className="shrink-0 text-xs text-warn">Needs you</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {running || (main && main.behind_origin > 0) ? (
+        <p className="mt-2 flex flex-wrap items-center gap-x-4 text-sm text-muted">
+          {running ? <span>{running === 1 ? "1 chat running" : `${running} chats running`}</span> : null}
+          {main && main.behind_origin > 0 ? (
+            <span>
+              {project.default_branch} is {main.behind_origin} behind origin
             </span>
           ) : null}
-        </span>
-        <span className="ml-auto text-faint">Created {relativeTime(project.created_at)}</span>
-      </div>
+        </p>
+      ) : null}
 
       {/* Branches */}
       {error ? (
-        <p className="border-t border-line px-4 py-2.5 text-xs text-err">{error}</p>
+        <ErrorLine error={error} className="mt-3 mb-0" />
       ) : branches.length ? (
-        <ul className="border-t border-line py-1">
+        <ul className="mt-3 divide-y divide-line-soft border-y border-line">
           {branches.slice(0, MAX_BRANCHES).map((lane) => (
-            <BranchRow key={lane.branch} projectId={project.id} projectHref={projectHref} lane={lane} />
+            <BranchRow key={lane.branch} projectId={project.id} forge={project.forge ?? null} lane={lane} />
           ))}
           {branches.length > MAX_BRANCHES ? (
             <li>
-              <a href={projectHref} className="block px-4 py-1.5 text-2xs text-faint transition-colors hover:text-fg">
+              <a href={projectHref} className="block px-1 py-2.5 text-sm text-muted transition-colors hover:text-fg">
                 +{branches.length - MAX_BRANCHES} more branches
               </a>
             </li>
           ) : null}
         </ul>
       ) : graph ? (
-        <p className="border-t border-line px-4 py-2.5 text-2xs text-faint">No branches besides {project.default_branch} yet.</p>
+        <p className="mt-3 text-sm text-muted">No branches besides {project.default_branch} yet.</p>
       ) : (
-        <div className="border-t border-line px-4 py-3">
+        <div className="mt-4">
           <Skeleton className="h-3 w-2/3" />
         </div>
       )}
@@ -256,7 +245,6 @@ function DeleteModal({ project, chats, onClose }: { project: Project; chats: num
           <Button
             variant="danger"
             busy={busy}
-            icon={<IconTrash size={13} />}
             onClick={async () => {
               setBusy(true);
               try {
@@ -289,36 +277,21 @@ function DeleteModal({ project, chats, onClose }: { project: Project; chats: num
   );
 }
 
-function BranchRow({ projectId, projectHref, lane }: { projectId: string; projectHref: string; lane: BranchLane }) {
+function BranchRow({ projectId, forge, lane }: { projectId: string; forge: ForgeKind | null; lane: BranchLane }) {
   const last = [...lane.blocks].sort((a, b) => b.updated_at - a.updated_at)[0];
   return (
-    <li className="group/row flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-1 transition-colors hover:bg-white/[0.025]">
-      {last ? <StatusDot status={last.status} /> : <Dot tone="muted" className="size-1.5 opacity-50" />}
-      <a href={projectHref} className="min-w-0 flex-1 truncate font-mono text-xs text-muted transition-colors hover:text-fg">
-        {lane.branch}
+    <li className="flex min-h-10 flex-wrap items-center gap-x-4 px-1 max-sm:pb-1 transition-colors hover:bg-fg/[0.04]">
+      <a href={href({ name: "project", projectId, branch: lane.branch })} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 text-sm text-fg max-sm:min-w-[60%]">
+        {last ? <StatusMark status={last.status} /> : <span className="size-3 shrink-0" />}
+        <span className="truncate font-mono text-xs">{lane.branch}</span>
+        {last ? <span className="hidden min-w-0 truncate text-muted sm:inline">{last.title}</span> : null}
       </a>
       {isQuarantineBranch(lane.branch) ? <QuarantineBadge /> : null}
       <BehindBadge lane={lane} />
       {lane.pr ? <PrBadge pr={lane.pr} /> : null}
-      <PrActions projectId={projectId} lane={lane} compact />
+      <PrActions projectId={projectId} forge={forge} lane={lane} compact />
     </li>
   );
-}
-
-function OriginState({ project, main, loaded }: { project: Project; main?: BranchLane; loaded: boolean }) {
-  if (!project.origin_url) return <span className="text-faint">No origin</span>;
-  if (main && main.behind_origin > 0) return <BehindBadge lane={main} />;
-  if (!loaded) return null;
-  return (
-    <span className="inline-flex items-center gap-1 text-faint" title="Default branch matches origin">
-      <IconCheck size={10} className="text-ok/60" />
-      In sync
-    </span>
-  );
-}
-
-function Sep() {
-  return <span aria-hidden className="h-3 w-px bg-line-strong" />;
 }
 
 function lastTouched(lane: BranchLane): number {

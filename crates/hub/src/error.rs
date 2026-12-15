@@ -17,6 +17,9 @@ pub enum ApiErr {
     BadRequest(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Written from an older version than the current one.
+    #[error("stale: {0}")]
+    Stale(String),
     #[error("node offline: {0}")]
     NodeOffline(String),
     /// Preview only: the workspace is there but nothing listens on its port.
@@ -42,6 +45,7 @@ impl IntoResponse for ApiErr {
             ApiErr::NotFound(_) => (StatusCode::NOT_FOUND, error_codes::NOT_FOUND),
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
+            ApiErr::Stale(_) => (StatusCode::CONFLICT, error_codes::STALE),
             ApiErr::NodeOffline(_) => (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE),
             ApiErr::PortClosed { .. } => {
                 (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE)
@@ -53,7 +57,10 @@ impl IntoResponse for ApiErr {
         };
         // `code` already says which kind it is; people read `message`.
         let message = match self {
-            ApiErr::Conflict(m) | ApiErr::BadRequest(m) => m,
+            ApiErr::Conflict(m)
+            | ApiErr::Stale(m)
+            | ApiErr::BadRequest(m)
+            | ApiErr::NodeOffline(m) => m,
             e => e.to_string(),
         };
         (

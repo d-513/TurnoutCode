@@ -1,4 +1,5 @@
-//! `branch_leases`, `lease_queue`, `lease_holds` (0003) and `cas_snapshots`.
+//! `branch_leases`, `lease_queue`, `lease_holds` (0003), `branch_locks` (0009) and `cas_snapshots`.
+//! `active_count` also counts [`super::edits`].
 
 use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
@@ -70,6 +71,30 @@ pub async fn list_held_by(
     .collect()
 }
 
+/// Projects of which the node has a branch.
+pub async fn projects_on(
+    e: impl SqliteExecutor<'_>,
+    node_id: NodeId,
+) -> Result<Vec<ProjectId>, sqlx::Error> {
+    sqlx::query("SELECT DISTINCT project_id FROM branch_leases WHERE holder_node_id = ?")
+        .bind(node_id.to_string())
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(|r| parse_col("project_id", &r.try_get::<String, _>("project_id")?))
+        .collect()
+}
+
+/// The node that has the branch.
+pub async fn holder(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    branch: &str,
+) -> Result<Option<NodeId>, sqlx::Error> {
+    let l = get(e, project_id, branch).await?;
+    Ok(l.and_then(|l| l.holder_node_id))
+}
+
 /// Create the lease row (epoch 1, no holder) if missing.
 pub async fn ensure(
     e: impl SqliteExecutor<'_>,
@@ -111,7 +136,7 @@ pub async fn save(e: impl SqliteExecutor<'_>, l: &BranchLease) -> Result<(), sql
     Ok(())
 }
 
-/// Recompute `active_count` from `lease_holds`.
+/// Recompute `active_count` from `lease_holds`, `branch_locks` and `edit_sessions`.
 pub async fn refresh_active_count(
     e: impl SqliteExecutor<'_>,
     project_id: ProjectId,
@@ -120,7 +145,31 @@ pub async fn refresh_active_count(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE branch_leases SET active_count = (SELECT COUNT(*) FROM lease_holds h \
-         WHERE h.project_id = branch_leases.project_id AND h.branch = branch_leases.branch), \
+         WHERE h.project_id = branch_leases.project_id AND h.branch = branch_leases.branch) \
+         + (SELECT COUNT(*) FROM branch_locks l \
+         WHERE l.project_id = branch_leases.project_id AND l.branch = branch_leases.branch) \
+         + (SELECT COUNT(*) FROM edit_sessions s \
+         WHERE s.project_id = branch_leases.project_id AND s.branch = branch_leases.branch), \
+         updated_at = ? WHERE project_id = ? AND branch = ?",
+    )
+    .bind(now)
+    .bind(project_id.to_string())
+    .bind(branch)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+/// Take the branch off its node. Whatever nodes still have of it counts no more: work from there
+/// arrives as a branch of its own.
+pub async fn fence(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    branch: &str,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE branch_leases SET holder_node_id = NULL, lease_epoch = lease_epoch + 1, \
          updated_at = ? WHERE project_id = ? AND branch = ?",
     )
     .bind(now)
@@ -213,13 +262,17 @@ pub async fn delete_hold(
         .transpose()
 }
 
-pub async fn holds_for_branch(
+/// Every chat using the branch: those on it, and the one that has it open.
+pub async fn users_of_branch(
     e: impl SqliteExecutor<'_>,
     project_id: ProjectId,
     branch: &str,
 ) -> Result<Vec<LeaseHold>, sqlx::Error> {
     sqlx::query(
-        "SELECT * FROM lease_holds WHERE project_id = ? AND branch = ? ORDER BY acquired_at",
+        "SELECT block_id, project_id, branch, node_id, lease_epoch, acquired_at FROM lease_holds \
+         WHERE project_id = ?1 AND branch = ?2 UNION ALL \
+         SELECT block_id, project_id, branch, node_id, lease_epoch, acquired_at FROM branch_locks \
+         WHERE project_id = ?1 AND branch = ?2 ORDER BY acquired_at",
     )
     .bind(project_id.to_string())
     .bind(branch)
@@ -238,6 +291,82 @@ pub async fn delete_holds_for_branch(
     sqlx::query("DELETE FROM lease_holds WHERE project_id = ? AND branch = ? RETURNING *")
         .bind(project_id.to_string())
         .bind(branch)
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(hold_from_row)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// branch_locks (a branch opened by a chat that is on another one)
+// ---------------------------------------------------------------------------
+
+/// Fails if another chat has it.
+pub async fn insert_lock(e: impl SqliteExecutor<'_>, l: &LeaseHold) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO branch_locks (block_id, project_id, branch, node_id, lease_epoch, acquired_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(l.block_id.to_string())
+    .bind(l.project_id.to_string())
+    .bind(&l.branch)
+    .bind(l.node_id.to_string())
+    .bind(l.lease_epoch)
+    .bind(l.acquired_at)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+pub async fn lock_on(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    branch: &str,
+) -> Result<Option<LeaseHold>, sqlx::Error> {
+    sqlx::query("SELECT * FROM branch_locks WHERE project_id = ? AND branch = ?")
+        .bind(project_id.to_string())
+        .bind(branch)
+        .fetch_optional(e)
+        .await?
+        .as_ref()
+        .map(hold_from_row)
+        .transpose()
+}
+
+pub async fn locks_of(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+) -> Result<Vec<LeaseHold>, sqlx::Error> {
+    sqlx::query("SELECT * FROM branch_locks WHERE block_id = ? ORDER BY acquired_at")
+        .bind(block_id.to_string())
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(hold_from_row)
+        .collect()
+}
+
+pub async fn delete_lock(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    branch: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM branch_locks WHERE project_id = ? AND branch = ?")
+        .bind(project_id.to_string())
+        .bind(branch)
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Returns the removed ones.
+pub async fn delete_locks_on_node(
+    e: impl SqliteExecutor<'_>,
+    node_id: NodeId,
+) -> Result<Vec<LeaseHold>, sqlx::Error> {
+    sqlx::query("DELETE FROM branch_locks WHERE node_id = ? RETURNING *")
+        .bind(node_id.to_string())
         .fetch_all(e)
         .await?
         .iter()
@@ -425,6 +554,32 @@ pub async fn latest_snapshots(
         })
     })
     .collect()
+}
+
+/// Branches whose uncommitted work is only on the Hub, in no folder. It belongs to the commit it
+/// was made on, so they must stay there.
+pub async fn parked_branches(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT s.branch FROM cas_snapshots s \
+         LEFT JOIN branch_leases l ON l.project_id = s.project_id AND l.branch = s.branch \
+         WHERE s.project_id = ? AND l.holder_node_id IS NULL \
+         AND (json_extract(s.manifest_json, '$.files') <> '{}' \
+              OR json_array_length(s.manifest_json, '$.deleted') > 0 \
+              OR json_extract(s.manifest_json, '$.unfinished') IS NOT NULL)",
+    )
+    .bind(project_id.to_string())
+    .fetch_all(e)
+    .await
+}
+
+/// The manifests of all snapshots, as JSON.
+pub async fn manifests(e: impl SqliteExecutor<'_>) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT manifest_json FROM cas_snapshots")
+        .fetch_all(e)
+        .await
 }
 
 /// Null `created_by_node` references to a removed node.

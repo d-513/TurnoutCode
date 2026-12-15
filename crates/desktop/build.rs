@@ -11,6 +11,7 @@ fn main() {
         "update_local_settings",
         "inspect_local_dir",
         "pick_folder",
+        "window_buttons",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

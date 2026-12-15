@@ -1,5 +1,6 @@
-// Drop zone over a native file input: click, keyboard, drag and drop all end in `onFiles`.
-import { useState, type ReactNode } from "react";
+// Drop zone over a native file input: click, keyboard, drag and drop all end in `onFiles`. `useFileDialog` is the
+// system's file dialog alone, for a button or menu item of the caller's.
+import { useRef, useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import { IconArrowUp, IconFile, IconX } from "../icons";
 import { IconButton, Spinner } from "../ui";
@@ -83,7 +84,7 @@ export function FileInput({
             e.target.value = "";
           }}
         />
-        <span className="flex size-8 items-center justify-center rounded-lg bg-white/[0.04] text-muted ring-1 ring-inset ring-line">
+        <span className="flex size-8 items-center justify-center rounded-lg bg-fg/[0.04] text-muted outline -outline-offset-1 outline-line">
           {busy ? <Spinner size={13} /> : <IconArrowUp size={14} />}
         </span>
         <span className="text-sm text-fg">
@@ -94,7 +95,7 @@ export function FileInput({
       {files.length ? (
         <ul className="mt-2 grid gap-1">
           {files.map((f, i) => (
-            <li key={`${f.name}-${i}`} className="flex min-h-9 items-center pointer-coarse:min-h-10 gap-2 rounded-md bg-white/[0.025] pr-1 pl-2.5 text-xs ring-1 ring-inset ring-line">
+            <li key={`${f.name}-${i}`} className="flex min-h-9 items-center pointer-coarse:min-h-10 gap-2 rounded-md bg-fg/[0.025] pr-1 pl-2.5 text-xs outline -outline-offset-1 outline-line">
               <IconFile size={13} className="shrink-0 text-faint" />
               <span className="min-w-0 flex-1 truncate font-mono">{f.name}</span>
               <span className="shrink-0 text-2xs text-faint">{size(f.size)}</span>
@@ -108,4 +109,26 @@ export function FileInput({
       <Message error={error} />
     </div>
   );
+}
+
+/** `open()` shows the system's file dialog; put `input` anywhere in the tree. */
+export function useFileDialog({ onFiles, label, multiple, accept }: { onFiles: (files: File[]) => void; label: string; multiple?: boolean; accept?: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const input = (
+    <input
+      ref={ref}
+      type="file"
+      hidden
+      aria-label={label}
+      accept={accept}
+      multiple={multiple}
+      onChange={(e) => {
+        const files = [...(e.target.files ?? [])];
+        // Lets the same file be picked again.
+        e.target.value = "";
+        if (files.length) onFiles(files);
+      }}
+    />
+  );
+  return { open: () => ref.current?.click(), input };
 }

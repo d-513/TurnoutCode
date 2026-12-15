@@ -68,9 +68,26 @@ function mount({
     "GET /agent-access/codex/entry": read,
     "PATCH /agent-access/claude_code": patch,
     "PATCH /agent-access/codex": () => access("codex", codex),
+    "GET /credentials": () => [
+      {
+        id: "c1",
+        name: "Claude",
+        tool: "claude_code",
+        policy: "auto",
+        computers: true,
+        sandboxes: true,
+        projects: null,
+        check: null,
+        env: ["ANTHROPIC_API_KEY"],
+        files: [],
+        read_from: null,
+        read_at: null,
+        updated_at: 1,
+        uses: [],
+      },
+    ],
     "GET /nodes/n1/agent-config": () => [
       { harness: "claude_code", path: ".claude/settings.json", label: "Settings", size: 120, secret: false },
-      { harness: "claude_code", path: ".claude/.credentials.json", label: "Login", size: 300, secret: true },
       { harness: "claude_code", path: "mcp:db", label: "MCP server", size: 40, secret: true },
     ],
     "POST /nodes/n1/agent-config/import": () => (current = { ...current, files: [".claude/settings.json"] }),
@@ -96,22 +113,19 @@ describe("SettingsView — Agents", () => {
     expect(await screen.findByRole("article", { name: "Codex" })).toBeTruthy();
   });
 
-  it("adds a login without ever showing it again", async () => {
-    const fetch = mount();
-    await userEvent.click(await screen.findByRole("button", { name: "Add Anthropic API key" }));
-    const dialog = screen.getByRole("dialog");
-    await userEvent.type(within(dialog).getByLabelText("Token or key"), "sk-secret");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(callBody(fetch, "PATCH /agent-access/claude_code")).toMatchObject({ env: { ANTHROPIC_API_KEY: "sk-secret" } }));
-    expect(await screen.findByRole("button", { name: "Replace Anthropic API key" })).toBeTruthy();
-    expect(document.body.textContent).not.toContain("sk-secret");
+  it("shows the agent's logins from Credentials and links there", async () => {
+    mount();
+    const link = await screen.findByRole("link", { name: "Credentials" });
+    expect(link.getAttribute("href")).toBe("#/settings/credentials");
+    expect(await screen.findByText("Claude")).toBeTruthy();
+    expect(screen.getByText("ANTHROPIC_API_KEY")).toBeTruthy();
   });
 
-  it("copies config files from a computer, leaving the login unticked", async () => {
+  it("copies config files from a computer", async () => {
     const fetch = mount();
     await userEvent.click(await screen.findByRole("button", { name: "Copy from a computer" }));
     const boxes = (await within(screen.getByRole("dialog")).findAllByRole("checkbox")) as HTMLInputElement[];
-    expect(boxes.map((b) => b.checked)).toEqual([true, false, true]);
+    expect(boxes.map((b) => b.checked)).toEqual([true, true]);
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Copy 2" }));
     await waitFor(() => expect(callBody(fetch, "POST /nodes/n1/agent-config/import")).toEqual({ harness: "claude_code", paths: [".claude/settings.json", "mcp:db"] }));
   });
@@ -193,14 +207,13 @@ describe("SettingsView — Agents", () => {
     const fetch = mount({
       hash: "#/settings/agents/claude_code/compare",
       nodes: [
-        on("laptop", { entries: [entry("file", settings, "differs"), entry("file", ".claude/commands/x.md", "only_node"), entry("login", ".claude/.credentials.json", "only_node")] }),
+        on("laptop", { entries: [entry("file", settings, "differs"), entry("file", ".claude/commands/x.md", "only_node")] }),
         on("box", { sandbox: true, entries: [entry("file", settings, "in_sync")] }),
         on("tower", { reachable: false, installed: false }),
         on("old", { installed: false }),
       ],
       contents: { [`file:${settings}`]: { content: "a\nb\n" }, [`file:${settings}@laptop`]: { content: "a\nc\n" } },
     });
-    // The computer's own login is fine where it is, so it isn't one of the two.
     expect(await screen.findByText("2 things on your nodes aren't what Turnout has")).toBeTruthy();
     expect(within(screen.getByRole("row", { name: /settings\.json/ })).getByText("Differs")).toBeTruthy();
     expect(screen.getByText(/is offline/).textContent).toContain("tower");

@@ -73,7 +73,10 @@ pub fn detect_harnesses() -> Vec<HarnessKind> {
     HarnessKind::ALL
         .iter()
         .copied()
-        .filter(|k| harness_binaries(*k).iter().any(|b| which(b).is_some()))
+        .filter(|k| {
+            crate::runner::acp::configured_command(*k).is_some()
+                || harness_binaries(*k).iter().any(|b| which(b).is_some())
+        })
         .collect()
 }
 

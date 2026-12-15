@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { initialState, mergeEvents, reduceServerEvent, type AppState } from "./reducer";
-import { block, event, graph, lane, node, pr } from "../test/fixtures";
+import { block, event, graph, lane, node, pr, work } from "../test/fixtures";
 
 const withGraph = (g = graph([lane({ branch: "main" })])): AppState => ({ ...initialState("t"), graphs: { p1: g } });
 
@@ -25,7 +25,7 @@ describe("reduceServerEvent", () => {
 
   it("block_upserted updates a loaded detail but ignores unknown projects", () => {
     const b = block({ project_id: "other" });
-    const s0: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [], live: [] } } };
+    const s0: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [], live: [], pins: [] } } };
     const s = reduceServerEvent(s0, { type: "block_upserted", block: { ...b, status: "running" } });
     expect(s.details[b.id].block.status).toBe("running");
     expect(s.graphs).toBe(s0.graphs);
@@ -35,25 +35,49 @@ describe("reduceServerEvent", () => {
     const a = block();
     const c = block();
     const s0 = withGraph(graph([lane({ blocks: [a, c] })], [{ parent_block_id: a.id, child_block_id: c.id, require_approval: false }]));
-    s0.events[a.id] = [event(a.id, 1, { type: "user_prompt", text: "hi" })];
+    s0.events[a.id] = [event(a.id, 1, { type: "user_prompt", text: "hi", attachments: [] })];
     const s = reduceServerEvent(s0, { type: "block_deleted", block_id: a.id });
     expect(s.graphs.p1.lanes[0].blocks).toEqual([c]);
     expect(s.graphs.p1.dependencies).toEqual([]);
     expect(s.events[a.id]).toBeUndefined();
   });
 
-  it("session_event_appended merges by seq", () => {
+  it("session_event_appended merges by seq, and leaves chats that are not open alone", () => {
     let s = initialState();
-    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 2, { type: "user_prompt", text: "2" }) });
-    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 1, { type: "user_prompt", text: "1" }) });
-    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 2, { type: "user_prompt", text: "2" }) });
+    expect(reduceServerEvent(s, { type: "session_event_appended", event: event("b", 2, { type: "user_prompt", text: "2", attachments: [] }) })).toBe(s);
+    s = { ...s, events: { b: [] } };
+    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 2, { type: "user_prompt", text: "2", attachments: [] }) });
+    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 1, { type: "user_prompt", text: "1", attachments: [] }) });
+    s = reduceServerEvent(s, { type: "session_event_appended", event: event("b", 2, { type: "user_prompt", text: "2", attachments: [] }) });
     expect(s.events.b.map((e) => e.seq)).toEqual([1, 2]);
+  });
+
+  it("session_rewound drops what is gone, pins_changed replaces the pins", () => {
+    const b = block();
+    const at = (seq: number) => event(b.id, seq, { type: "user_prompt", text: String(seq), attachments: [] });
+    let s: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [], live: [], pins: [] } }, events: { [b.id]: [at(1), at(2), at(3)] } };
+    s = reduceServerEvent(s, { type: "session_rewound", block_id: b.id, removed: [at(2).id, at(3).id] });
+    expect(s.events[b.id].map((e) => e.seq)).toEqual([1]);
+    s = reduceServerEvent(s, { type: "pins_changed", block_id: b.id, pins: ["e1"] });
+    expect(s.details[b.id].pins).toEqual(["e1"]);
+  });
+
+  it("session_rewound leaves the text of an agent alone that works on an earlier message", () => {
+    const id = "b";
+    const b = block({ id, status: "running", work: work(id) });
+    const at = (seq: number) => event(id, seq, { type: "user_prompt", text: String(seq), attachments: [] });
+    const live = [{ id: "m", part: "text" as const, text: "typing" }];
+    let s: AppState = { ...initialState(), details: { [id]: { block: b, dependencies: [], live: [], pins: [] } }, events: { [id]: [at(1), at(2)] }, live: { [id]: live } };
+    s = reduceServerEvent(s, { type: "session_rewound", block_id: id, removed: [at(2).id] });
+    expect(s.live[id]).toBe(live);
+    s = reduceServerEvent(s, { type: "session_rewound", block_id: id, removed: [at(1).id] });
+    expect(s.live[id]).toEqual([]);
   });
 
   it("lease_changed updates the lane and matching block details", () => {
     const b = block({ branch: "main" });
     const s0 = withGraph(graph([lane({ blocks: [b] })]));
-    s0.details[b.id] = { block: b, dependencies: [], lease: null, live: [] };
+    s0.details[b.id] = { block: b, dependencies: [], lease: null, live: [], pins: [] };
     const lease = { project_id: "p1", branch: "main", holder_node_id: "n1", lease_epoch: 3, active_count: 1, latest_seq: 9, base_commit: null, updated_at: 1 };
     const s = reduceServerEvent(s0, { type: "lease_changed", lease });
     expect(s.graphs.p1.lanes[0].lease).toEqual(lease);
@@ -86,7 +110,7 @@ describe("reduceServerEvent", () => {
 
 describe("mergeEvents", () => {
   it("returns existing when nothing new", () => {
-    const ex = [event("b", 1, { type: "user_prompt", text: "x" })];
+    const ex = [event("b", 1, { type: "user_prompt", text: "x", attachments: [] })];
     expect(mergeEvents(ex, [])).toBe(ex);
   });
 });

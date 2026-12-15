@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage } from "../../api/client";
 import { createProject } from "../../store/app";
-import { Button, cx, ErrorLine, Modal, Monogram, Segmented, Spinner } from "../../components/ui";
+import { Button, cx, ErrorLine, Modal, Segmented, Spinner } from "../../components/ui";
 import { Field, PathInput, TextField } from "../../components/form";
-import { IconAlert, IconBranch, IconCheckCircle, IconFolder, IconGlobe } from "../../components/icons";
+import { IconAlert, IconBranch, IconCheckCircle } from "../../components/icons";
 import { navigate } from "../../lib/router";
 import { inspectLocalDir, isTauri, pickFolder, type LocalDirInfo } from "../../lib/tauri";
 
@@ -84,7 +84,6 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
   const effectiveName = nameTouched ? name : detectedName;
   const effectiveBranch = branchTouched ? branch : detectedBranch;
 
-  const slug = githubSlug(origin);
   // On desktop we can verify the folder; elsewhere the Hub validates the path on submit.
   const localReady = !!path && (!desktop || (info !== null && isImportable(info)));
   const originBad = !local && !!origin.trim() && (/\s/.test(origin.trim()) || !/[:/]/.test(origin));
@@ -123,7 +122,7 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title="New project"
-      description="The Hub keeps a bare mirror of the repository and runs sessions on any connected node."
+      description="Turnout keeps its own copy of the repository, so chats can run on any of your nodes."
       onClose={onClose}
       footer={
         <>
@@ -145,8 +144,8 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
             setError(null);
           }}
           options={[
-            { value: "remote", label: "New / Remote", icon: <IconGlobe size={12} /> },
-            { value: "local", label: "Local folder", icon: <IconFolder size={12} /> },
+            { value: "remote", label: "New / Remote" },
+            { value: "local", label: "Local folder" },
           ]}
           className="mb-4 flex w-full"
         />
@@ -208,24 +207,6 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
             />
           </Field>
         </div>
-
-        {/* Live preview of the project row this creates. */}
-        <div className="mt-1 flex items-center gap-3 rounded-lg bg-bg/60 px-3 py-2.5 ring-1 ring-inset ring-line" aria-hidden>
-          <Monogram name={effectiveName.trim() || "?"} size={28} />
-          <div className="min-w-0 flex-1">
-            <p className={effectiveName.trim() ? "truncate text-sm font-medium text-fg" : "truncate text-sm text-ghost"}>
-              {effectiveName.trim() || "project-name"}
-            </p>
-            <p className="flex items-center gap-1 truncate font-mono text-2xs text-faint">
-              {local ? <IconFolder size={10} className="shrink-0" /> : <IconGlobe size={10} className="shrink-0" />}
-              {local ? path || "local folder" : (slug ?? (origin.trim() || "new repository"))}
-            </p>
-          </div>
-          <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted">
-            <IconBranch size={11} />
-            {effectiveBranch.trim() || "main"}
-          </span>
-        </div>
       </form>
     </Modal>
   );
@@ -265,7 +246,7 @@ function LocalStatus({ inspect, info, onUseRoot }: { inspect: Inspect; info: Loc
   if (!info.is_git_repo) {
     return (
       <StatusPill tone="err">
-        <IconAlert size={12} className="shrink-0" /> Not a Git repository — pick the folder that contains <code className="font-mono">.git</code>
+        <IconAlert size={12} className="shrink-0" /> Not a Git repository. Pick the folder that contains <code className="font-mono">.git</code>
       </StatusPill>
     );
   }
@@ -310,11 +291,11 @@ function StatusPill({ tone, children }: { tone: "ok" | "warn" | "err" | "muted";
       data-testid="local-status"
       data-tone={tone}
       className={cx(
-        "mt-2 flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-2xs ring-1 ring-inset",
-        tone === "ok" && "bg-white/[0.025] text-fg/90 ring-line [&>svg]:text-ok/80",
-        tone === "warn" && "bg-warn/[0.06] text-warn ring-warn/25",
-        tone === "err" && "bg-err/[0.06] text-err ring-err/25",
-        tone === "muted" && "text-faint ring-line",
+        "mt-2 flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-2xs outline -outline-offset-1",
+        tone === "ok" && "bg-fg/[0.025] text-fg/90 outline-line [&>svg]:text-ok/80",
+        tone === "warn" && "bg-warn/[0.06] text-warn outline-warn/25",
+        tone === "err" && "bg-err/[0.06] text-err outline-err/25",
+        tone === "muted" && "text-faint outline-line",
       )}
     >
       {children}

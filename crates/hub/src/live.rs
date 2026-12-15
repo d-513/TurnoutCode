@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use turnout_protocol::{
     events::{LiveChunk, LiveItem, LivePart, utf16_len},
     ids::BlockId,
-    model::{SessionEvent, SessionPayload},
+    model::{CheckState, SessionEvent, SessionPayload},
 };
 
 #[derive(Clone, Default)]
@@ -44,6 +44,9 @@ impl Live {
                 status,
                 ..
             } if status == "completed" || status == "failed" => tool_call_id.clone(),
+            SessionPayload::Check {
+                check_id, state, ..
+            } if *state != CheckState::Running => check_id.clone(),
             _ => e.id.to_string(),
         };
         if let Some(items) = self.0.lock().unwrap().get_mut(&e.block_id) {
@@ -51,12 +54,70 @@ impl Live {
         }
     }
 
-    /// The agent has stopped working.
+    /// The agent has stopped working. A check that runs after its turn goes on.
     pub fn clear(&self, id: BlockId) {
+        let mut all = self.0.lock().unwrap();
+        if let Some(items) = all.get_mut(&id) {
+            items.retain(|i| i.part == LivePart::Check);
+            if items.is_empty() {
+                all.remove(&id);
+            }
+        }
+    }
+
+    /// The chat is gone, or went back to before this.
+    pub fn forget(&self, id: BlockId) {
         self.0.lock().unwrap().remove(&id);
     }
 
     pub fn of(&self, id: BlockId) -> Vec<LiveItem> {
         self.0.lock().unwrap().get(&id).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turnout_protocol::{ids::SessionEventId, model::CheckState};
+
+    #[test]
+    fn a_check_outlives_the_turn_until_its_result() {
+        let live = Live::default();
+        let block_id = BlockId::new();
+        let chunk = |id: &str, part, at, text: &str| LiveChunk {
+            block_id,
+            id: id.into(),
+            part,
+            at,
+            text: text.into(),
+        };
+        assert!(live.append(&chunk("m", LivePart::Text, 0, "hi")));
+        assert!(live.append(&chunk("c", LivePart::Check, 0, "running ")));
+        assert!(live.append(&chunk("c", LivePart::Check, 8, "tests")));
+        live.clear(block_id);
+        assert_eq!(live.of(block_id).len(), 1);
+        assert_eq!(live.of(block_id)[0].text, "running tests");
+        let event = |state| SessionEvent {
+            id: SessionEventId::new(),
+            block_id,
+            seq: 1,
+            event_type: turnout_protocol::model::SessionEventType::Check,
+            payload: SessionPayload::Check {
+                check_id: "c".into(),
+                command: "make test".into(),
+                state,
+                exit_code: None,
+                duration_ms: 0,
+                output: String::new(),
+                commit: String::new(),
+                snapshot: None,
+            },
+            turn: None,
+            created_at: 0,
+        };
+        live.settle(&event(CheckState::Running));
+        assert_eq!(live.of(block_id).len(), 1);
+        live.settle(&event(CheckState::Passed));
+        assert!(live.of(block_id).is_empty());
     }
 }

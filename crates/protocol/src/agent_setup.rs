@@ -696,7 +696,7 @@ fn mask_tail(tail: &str, masked: &mut bool) -> String {
 }
 
 /// Well-known key prefixes, and long runs of letters mixed with digits.
-fn looks_secret(word: &str) -> bool {
+pub fn looks_secret(word: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "sk-",
         "sk_",

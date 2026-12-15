@@ -1,11 +1,15 @@
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { clearSettled } from "../store/settled";
+import { drafts } from "../features/blocks/drafts";
+import { resetArtifactFiles } from "../features/blocks/artifactFiles";
 
 afterEach(() => {
   cleanup();
   // Settled flags live in a module-level snapshot too, not just localStorage.
   clearSettled();
+  drafts.set({});
+  resetArtifactFiles();
   localStorage.clear();
   location.hash = "";
 });
@@ -23,3 +27,6 @@ if (!window.matchMedia) {
   }));
 }
 Element.prototype.scrollIntoView ??= function () {};
+// CodeMirror measures text, which jsdom can't.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();

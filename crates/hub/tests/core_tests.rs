@@ -22,19 +22,21 @@ use turnout_hub::{
 use turnout_protocol::{
     PROTOCOL_VERSION,
     api::{DependsOn, MoveChat},
+    artifacts::{ArtifactChange, ArtifactFiles},
     cas::{BlobHash, CasManifest},
+    credentials::{OfferState, RequestOutcome},
     events::{LiveChunk, LivePart, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockKind, BlockStatus, Effort, GithubPr, HarnessKind, HarnessProfileSecret,
-        IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState, ProviderCapability,
-        ProviderKind, RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload,
-        Workspace, WorkspaceKind,
+        ApprovalKind, ApprovalOption, Block, BlockKind, BlockStatus, Effort, HarnessKind,
+        HarnessProfileSecret, IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState,
+        ProviderCapability, ProviderKind, PullRequest, RunnerCapabilities, SessionEvent,
+        SessionEventType, SessionPayload, Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{
-        DaemonEvent, DaemonRequest, DaemonResponse, Hello, HubRequest, HubResponse, Json,
-        ReconcileOutcome, RpcError, RpcResult, rpc_error_codes,
+        DaemonEvent, DaemonRequest, DaemonResponse, FolderInfo, Hello, HubRequest, HubResponse,
+        Json, ReconcileOutcome, RpcError, RpcResult, StartBlockSpec, Turn, rpc_error_codes,
     },
 };
 
@@ -49,8 +51,16 @@ const ADMIN_PW: &str = "hunter2";
 struct MockDispatch {
     sent: Mutex<Vec<(NodeId, HubRequest)>>,
     fail: Mutex<HashSet<NodeId>>,
+    /// Nodes on which Git is in the middle of a rebase.
+    rebasing: Mutex<HashSet<NodeId>>,
     /// Runs when the next `HubRequest::Snapshot` arrives, like the node's sync would.
     on_snapshot: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    /// What nodes say to `HubRequest::DeleteFolder`, if not that it is done.
+    on_delete: Mutex<std::collections::HashMap<NodeId, RpcResult<DaemonResponse>>>,
+    /// Answers the next `HubRequest::EditBranch`: stale files, or an error code.
+    on_edit: Mutex<Option<Result<Vec<String>, &'static str>>>,
+    /// Nobody on the node waits for answers (`HubRequest::AnswerQuestion` -> `NOT_FOUND`).
+    nobody_asks: Mutex<bool>,
 }
 
 impl MockDispatch {
@@ -76,15 +86,66 @@ impl Dispatch for MockDispatch {
                 provider_instance: "inst-1".into(),
             },
             HubRequest::Snapshot { .. } => DaemonResponse::Snapshotted { seq: 1 },
+            HubRequest::MeasureFolders { branches, .. } => DaemonResponse::Folders(
+                branches
+                    .iter()
+                    .map(|b| FolderInfo {
+                        branch: b.clone(),
+                        bytes: Some(4096),
+                        stashes: vec![],
+                    })
+                    .collect(),
+            ),
+            HubRequest::DeleteFolder(_) => DaemonResponse::FolderDeleted {
+                freed_bytes: 4096,
+                note: None,
+            },
+            HubRequest::SuggestCommitMessage { harness, .. } => DaemonResponse::CommitMessage {
+                message: "Written by an agent".into(),
+                agent: *harness,
+            },
+            HubRequest::EditBranch { .. } => match self.on_edit.lock().unwrap().take() {
+                Some(Err(code)) => {
+                    return Err(RpcError {
+                        code: code.into(),
+                        message: "mock".into(),
+                    });
+                }
+                stale => DaemonResponse::Edited {
+                    stale: stale.and_then(Result::ok).unwrap_or_default(),
+                },
+            },
             _ => DaemonResponse::Ack,
         };
         let sync = match &req {
             HubRequest::Snapshot { .. } => self.on_snapshot.lock().unwrap().take(),
             _ => None,
         };
+        if self.rebasing.lock().unwrap().contains(&node_id)
+            && matches!(
+                req,
+                HubRequest::FlushAndRelease { .. } | HubRequest::CommitBranch { .. }
+            )
+        {
+            return Err(RpcError {
+                code: rpc_error_codes::UNFINISHED.into(),
+                message: "a rebase is not finished on it".into(),
+            });
+        }
+        let deletes = matches!(req, HubRequest::DeleteFolder(_));
+        let answers = matches!(req, HubRequest::AnswerQuestion { .. });
         self.sent.lock().unwrap().push((node_id, req));
+        if answers && *self.nobody_asks.lock().unwrap() {
+            return Err(RpcError {
+                code: rpc_error_codes::NOT_FOUND.into(),
+                message: "nobody waits".into(),
+            });
+        }
         if let Some(sync) = sync {
             sync.await;
+        }
+        if deletes && let Some(r) = self.on_delete.lock().unwrap().get(&node_id) {
+            return r.clone();
         }
         if self.fail.lock().unwrap().contains(&node_id) {
             return Err(RpcError {
@@ -114,7 +175,7 @@ async fn harness() -> H {
         api_token: Some(STATIC_TOKEN.into()),
         secret_key: "ab".repeat(32),
         github_token: None,
-        github_poll_secs: 45,
+        origin_poll_secs: 45,
         web_dist: None,
         preview_domain: "turnout.local".into(),
         cors_origins: vec!["http://localhost:5173".into()],
@@ -161,8 +222,8 @@ impl H {
             name: "demo".into(),
             bare_repo_path: "/tmp/x.git".into(),
             origin_url: None,
-            github_owner: None,
-            github_repo: None,
+            forge: None,
+            repo: None,
             default_branch: "main".into(),
             created_at: now_ms(),
         };
@@ -199,17 +260,89 @@ impl H {
             .unwrap()
     }
 
+    /// As the node reports it, about the last message that it was given.
     async fn status(&self, node: NodeId, block: BlockId, status: BlockStatus) {
-        self.sched
-            .on_event(
-                node,
-                DaemonEvent::BlockStatus {
-                    block_id: block,
-                    status,
-                    detail: None,
-                },
-            )
-            .await;
+        let turn = self.turn(block).await;
+        self.status_of(node, block, status, turn).await;
+    }
+
+    async fn status_of(&self, node: NodeId, block_id: BlockId, status: BlockStatus, turn: Turn) {
+        let detail = None;
+        let ev = DaemonEvent::BlockStatus {
+            block_id,
+            status,
+            detail,
+            turn,
+        };
+        self.sched.on_event(node, ev).await;
+    }
+
+    async fn turn(&self, block: BlockId) -> Turn {
+        let db = &self.state.db;
+        let last = db::blocks::delivered(db, block).await.unwrap();
+        let prompts = db::events::prompts_after(db, block, 0).await.unwrap();
+        prompts.iter().rfind(|e| e.seq <= last).map(|e| e.id)
+    }
+
+    /// The agent reports something about `turn`.
+    async fn reports(&self, node: NodeId, block_id: BlockId, payload: SessionPayload, turn: Turn) {
+        let event = Json(SessionEvent {
+            id: SessionEventId::new(),
+            block_id,
+            seq: 0,
+            event_type: payload.event_type(),
+            payload,
+            turn,
+            created_at: now_ms(),
+        });
+        let ev = DaemonEvent::SessionEvent(event);
+        self.sched.on_event(node, ev).await;
+    }
+
+    async fn answers(&self, node: NodeId, block: BlockId, harness: HarnessKind, text: &str) {
+        let text = text.into();
+        let turn = self.turn(block).await;
+        let says = SessionPayload::AgentMsg { text, harness };
+        self.reports(node, block, says, turn).await;
+    }
+
+    async fn events(&self, block: BlockId) -> Vec<SessionEvent> {
+        db::events::list(&self.state.db, block, 0, 1000)
+            .await
+            .unwrap()
+    }
+
+    /// The conversation in short: what the user said, `agent: text`, `from>to`, `moved`.
+    async fn story(&self, block: BlockId) -> Vec<String> {
+        let short = |e: SessionEvent| match e.payload {
+            SessionPayload::UserPrompt { text, .. } => text,
+            SessionPayload::AgentMsg { text, harness } => format!("{harness}: {text}"),
+            SessionPayload::Handoff { from, to } => format!("{from}>{to}"),
+            p => p.event_type().to_string(),
+        };
+        let events = db::events::conversation(&self.state.db, block).await;
+        events.unwrap().into_iter().map(short).collect()
+    }
+
+    /// What a node asks before it lets an agent go on.
+    async fn catch_up(
+        &self,
+        node: NodeId,
+        block_id: BlockId,
+        harness: HarnessKind,
+        known: &[SessionEventId],
+        next: &[SessionEventId],
+    ) -> (u32, Option<String>) {
+        let req = DaemonRequest::CatchUp {
+            block_id,
+            harness,
+            known: known.to_vec(),
+            next: next.to_vec(),
+        };
+        match self.sched.on_request(node, req).await.unwrap() {
+            HubResponse::CatchUp { kept, missed } => (kept, missed),
+            r => panic!("{r:?}"),
+        }
     }
 
     async fn lease(&self, p: ProjectId, branch: &str) -> turnout_protocol::model::BranchLease {
@@ -237,8 +370,21 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         target_node_id: target,
         plan_mode: false,
         prompt: Some("do it".into()),
+        attachments: vec![],
         depends_on: deps,
         submit: true,
+    }
+}
+
+fn texts(s: &StartBlockSpec) -> Vec<&str> {
+    s.prompts.iter().map(|m| m.text.as_str()).collect()
+}
+
+fn approval(id: &str, kind: ApprovalKind) -> ApprovalOption {
+    ApprovalOption {
+        id: id.into(),
+        name: id.into(),
+        kind,
     }
 }
 
@@ -291,8 +437,7 @@ fn manifest(branch: &str, files: &[(&str, &BlobHash)]) -> CasManifest {
             .iter()
             .map(|(p, h)| (p.to_string(), (*h).clone()))
             .collect(),
-        deleted: vec![],
-        env_files: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -326,6 +471,16 @@ impl Srv {
             .unwrap();
         (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
     }
+    async fn put(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .http
+            .put(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
     async fn delete(&self, path: &str) -> (u16, Value) {
         let r = self
             .http
@@ -335,6 +490,27 @@ impl Srv {
             .await
             .unwrap();
         (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn send_bytes(&self, path: &str, bytes: &[u8]) -> (u16, Value) {
+        let r = self
+            .http
+            .put(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    /// Status, headers and body; `auth`: logged in.
+    async fn raw(&self, path: &str, auth: bool) -> (u16, reqwest::header::HeaderMap, Vec<u8>) {
+        let mut r = self.http.get(self.url(path));
+        if auth {
+            r = r.bearer_auth(STATIC_TOKEN);
+        }
+        let r = r.send().await.unwrap();
+        let (st, headers) = (r.status().as_u16(), r.headers().clone());
+        (st, headers, r.bytes().await.unwrap().to_vec())
     }
     async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
         let r = self
@@ -568,24 +744,21 @@ async fn harness_profiles_encrypted_at_rest_and_fetchable_by_daemon() {
         .unwrap();
     assert!(!blob.windows(13).any(|w| w == b"sk-ant-SECRET"));
 
-    let id = meta["id"].as_str().unwrap().parse().unwrap();
-    let resp = h
-        .sched
-        .on_request(node, DaemonRequest::FetchHarnessProfile { profile_id: id })
-        .await
-        .unwrap();
-    let HubResponse::HarnessProfile(Json(secret)) = resp else {
-        panic!("unexpected {resp:?}")
-    };
-    assert_eq!(secret.env["ANTHROPIC_API_KEY"], "sk-ant-SECRET");
-
-    // Binding flows into StartBlockSpec.
+    // The bound profile comes with the chat's setup.
     let p = h.project().await;
     let b = h.new_block(p, "feat/x", Some(node)).await;
-    let starts = h.mock.starts();
-    assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].1.block.id, b.id);
-    assert_eq!(starts[0].1.harness_profile_id, Some(id));
+    let req = DaemonRequest::ChatSetup {
+        block_id: b.id,
+        harness: HarnessKind::ClaudeCode,
+    };
+    let resp = h.sched.on_request(node, req).await.unwrap();
+    let HubResponse::ChatSetup(Json(setup)) = resp else {
+        panic!("unexpected {resp:?}")
+    };
+    assert_eq!(
+        setup.profile.unwrap().env["ANTHROPIC_API_KEY"],
+        "sk-ant-SECRET"
+    );
 
     // Upsert by name keeps the id.
     let (_, meta2) = srv
@@ -660,8 +833,7 @@ async fn settings_get_and_patch() {
         json!({
             "hub_data_dir": h.state.config.data_dir.display().to_string(),
             "preview_domain": "turnout.local",
-            "github_poll_secs": 45,
-            "github_configured": false,
+            "origin_poll_secs": 45,
             "default_branch": "main",
             "endpoint_id": "hub-test-endpoint",
         })
@@ -680,20 +852,20 @@ async fn settings_get_and_patch() {
     let (st, s) = srv
         .patch(
             "/settings",
-            json!({"preview_domain": " Preview.Example.COM. ", "github_poll_secs": 120,
+            json!({"preview_domain": " Preview.Example.COM. ", "origin_poll_secs": 120,
                    "default_branch": "trunk"}),
         )
         .await;
     assert_eq!(st, 200, "{s}");
     assert_eq!(s["preview_domain"], "preview.example.com");
-    assert_eq!(s["github_poll_secs"], 120);
+    assert_eq!(s["origin_poll_secs"], 120);
     assert_eq!(s["default_branch"], "trunk");
     // Partial update keeps the other overrides; persisted across reads.
     let (_, s) = srv
-        .patch("/settings", json!({"github_poll_secs": 30}))
+        .patch("/settings", json!({"origin_poll_secs": 30}))
         .await;
     assert_eq!(
-        (s["github_poll_secs"].as_u64(), s["default_branch"].as_str()),
+        (s["origin_poll_secs"].as_u64(), s["default_branch"].as_str()),
         (Some(30), Some("trunk"))
     );
     let (_, s2) = srv.get("/settings").await;
@@ -702,15 +874,15 @@ async fn settings_get_and_patch() {
         turnout_hub::settings::preview_domain(&h.state).await,
         "preview.example.com"
     );
-    assert_eq!(turnout_hub::settings::github_poll_secs(&h.state).await, 30);
+    assert_eq!(turnout_hub::settings::origin_poll_secs(&h.state).await, 30);
 
     for bad in [
-        json!({"github_poll_secs": 1}),
-        json!({"github_poll_secs": 10_000_000}),
+        json!({"origin_poll_secs": 1}),
+        json!({"origin_poll_secs": 10_000_000}),
         json!({"preview_domain": "bad domain"}),
         json!({"preview_domain": ""}),
         json!({"default_branch": "a..b"}),
-        json!({"github_poll_secs": "x"}),
+        json!({"origin_poll_secs": "x"}),
     ] {
         let (st, e) = srv.patch("/settings", bad.clone()).await;
         assert_eq!(
@@ -785,7 +957,7 @@ async fn projects_import_existing_local_repo() {
     assert_eq!(st, 200, "{p}");
     assert_eq!(p["default_branch"], "trunk");
     assert_eq!(p["origin_url"], repo_str.as_str());
-    assert!(p["github_owner"].is_null());
+    assert!(p["forge"].is_null() && p["repo"].is_null());
     let pid: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
     let branches = h.state.repos.list_branches(pid).await.unwrap();
     assert_eq!(branches.get("trunk"), Some(&trunk_sha));
@@ -910,8 +1082,8 @@ async fn projects_crud_and_validation() {
         )
         .await;
     assert_eq!(st, 200, "{p}");
-    assert_eq!(p["github_owner"], "acme");
-    assert_eq!(p["github_repo"], "turnout");
+    assert_eq!(p["forge"], "github");
+    assert_eq!(p["repo"], "acme/turnout");
     assert_eq!(p["default_branch"], "main");
     let id = p["id"].as_str().unwrap();
     assert!(
@@ -1046,7 +1218,7 @@ async fn blocks_api_lifecycle() {
         )
         .await;
     assert_eq!(st, 200);
-    assert_eq!(c["status"], "failed");
+    assert_eq!(c["status"], "stopped");
     let (st, e) = srv
         .post(
             &format!("/blocks/{bid}/actions"),
@@ -1198,11 +1370,13 @@ async fn prs_and_pr_actions() {
     let p = h.project().await;
     db::prs::upsert(
         &h.state.db,
-        &GithubPr {
+        &PullRequest {
             project_id: p,
-            pr_number: 7,
+            number: 7,
+            forge: turnout_protocol::model::ForgeKind::Gitlab,
             branch: "feat/pr".into(),
             title: "Add thing".into(),
+            url: "https://gitlab.com/o/r/-/merge_requests/7".into(),
             state: PrState::Open,
             ci_status: Some(turnout_protocol::model::CiStatus::Failure),
             unresolved_cnt: 3,
@@ -1212,21 +1386,24 @@ async fn prs_and_pr_actions() {
     .await
     .unwrap();
     let (_, prs) = srv.get(&format!("/projects/{p}/prs")).await;
-    assert_eq!(prs[0]["pr_number"], 7);
+    assert_eq!(
+        (&prs[0]["number"], &prs[0]["forge"]),
+        (&json!(7), &json!("gitlab"))
+    );
 
     let (st, b) = srv
         .post(
             &format!("/projects/{p}/prs/action"),
-            json!({"action": {"address_reviews": {"pr_number": 7}}}),
+            json!({"action": {"address_reviews": {"number": 7}}}),
         )
         .await;
     assert_eq!(st, 200, "{b}");
     assert_eq!(b["branch"], "feat/pr");
-    assert!(b["title"].as_str().unwrap().contains("#7"));
+    assert_eq!(b["title"], "Address reviews on MR !7");
     let (st, b) = srv
         .post(
             &format!("/projects/{p}/prs/action"),
-            json!({"action": {"fix_ci": {"pr_number": 7}}}),
+            json!({"action": {"fix_ci": {"number": 7}}}),
         )
         .await;
     assert_eq!(st, 200);
@@ -1234,7 +1411,7 @@ async fn prs_and_pr_actions() {
     let (st, _) = srv
         .post(
             &format!("/projects/{p}/prs/action"),
-            json!({"action": {"fix_ci": {"pr_number": 99}}}),
+            json!({"action": {"fix_ci": {"number": 99}}}),
         )
         .await;
     assert_eq!(st, 404);
@@ -1247,7 +1424,7 @@ async fn prs_and_pr_actions() {
         .iter()
         .find(|l| l["branch"] == "feat/pr")
         .unwrap();
-    assert_eq!(lane["pr"]["pr_number"], 7);
+    assert_eq!(lane["pr"]["number"], 7);
 }
 
 // ---------------------------------------------------------------------------
@@ -1419,6 +1596,7 @@ async fn daemon_events_session_dedupe_diff_workspace_heartbeat() {
             text: "on it".into(),
             harness: HarnessKind::ClaudeCode,
         },
+        turn: h.turn(b.id).await,
         created_at: now_ms(),
     };
     h.sched
@@ -1593,7 +1771,7 @@ async fn dispatch_builds_start_spec() {
     assert_eq!(*n, node);
     assert_eq!(spec.lease_epoch, 1);
     assert_eq!(spec.slot_id, 1);
-    assert_eq!(spec.prompt.as_deref(), Some("do it"));
+    assert_eq!(texts(spec), ["do it"]);
     assert_eq!(spec.project.id, p);
     assert!(spec.restore_snapshot.is_none());
     let l = h.lease(p, "feat/s").await;
@@ -1762,8 +1940,14 @@ async fn acp_permission_requests_round_trip() {
         payload: SessionPayload::ApprovalReq {
             request_id: "perm-1".into(),
             title: "Run `rm -rf target`?".into(),
-            options: vec!["allow_once".into(), "reject_once".into()],
+            // An agent may list them in any order and call them anything.
+            options: vec![
+                approval("no", ApprovalKind::RejectOnce),
+                approval("always", ApprovalKind::AllowAlways),
+                approval("allow_once", ApprovalKind::AllowOnce),
+            ],
         },
+        turn: h.turn(b.id).await,
         created_at: now_ms(),
     };
     h.sched
@@ -1887,7 +2071,7 @@ async fn cross_node_fifo_lease_queue_with_flush_and_restore() {
 
     // b finishes -> c (n1) gets it back.
     h.status(n2, b.id, BlockStatus::Completed).await;
-    assert_eq!(h.block(c.id).await.status, BlockStatus::Running);
+    h.until_status(c.id, BlockStatus::Running).await;
     assert_eq!(h.lease(p, "feat/q").await.holder_node_id, Some(n1));
     assert!(
         db::leases::queue_for_branch(&h.state.db, p, "feat/q")
@@ -2004,20 +2188,6 @@ async fn force_unlock_bumps_epoch_revokes_and_regrants() {
     assert_eq!(e.code, rpc_error_codes::STALE_EPOCH);
     h.status(n1, a.id, BlockStatus::Failed).await;
     assert_eq!(h.block(a.id).await.status, BlockStatus::Running);
-    let e = h
-        .sched
-        .on_request(
-            n1,
-            DaemonRequest::ReleaseLease {
-                project_id: p,
-                branch: "feat/f".into(),
-                block_id: a.id,
-                lease_epoch: 1,
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, rpc_error_codes::STALE_EPOCH);
 
     // Unknown branch -> 404.
     let (st, _) = srv
@@ -2117,7 +2287,7 @@ async fn offline_reconciliation_outcomes() {
         .unwrap();
     let ReconcileOutcome::Quarantined {
         branch,
-        merge_block_id,
+        merge_block_id: Some(merge_block_id),
     } = r
     else {
         panic!("{r:?}")
@@ -2126,7 +2296,8 @@ async fn offline_reconciliation_outcomes() {
     let q = h.lease(p, &branch).await;
     assert_eq!(
         (q.latest_seq, q.base_commit.as_deref(), q.holder_node_id),
-        (1, Some("deadbeef"), Some(n1))
+        // Its folder on the node is still the one of `feat/new`.
+        (1, Some("deadbeef"), None)
     );
     let (_, snap) = db::leases::latest_snapshot(&h.state.db, p, &branch)
         .await
@@ -2166,78 +2337,6 @@ async fn offline_reconciliation_outcomes() {
 }
 
 #[tokio::test]
-async fn acquire_and_release_lease_rpcs() {
-    let h = harness().await;
-    let n1 = h.runner("n1").await;
-    let n2 = h.runner("n2").await;
-    let p = h.project().await;
-    let mut req = nb(p, "feat/l", None, vec![]);
-    req.submit = false;
-    let local = h.sched.create_block(req.clone()).await.unwrap();
-    let other = h.sched.create_block(req).await.unwrap();
-
-    let r = h
-        .sched
-        .on_request(
-            n1,
-            DaemonRequest::AcquireLease {
-                project_id: p,
-                branch: "feat/l".into(),
-                block_id: local.id,
-            },
-        )
-        .await
-        .unwrap();
-    let HubResponse::Lease(l) = r else { panic!() };
-    assert_eq!((l.holder_node_id, l.active_count), (Some(n1), 1));
-    assert_eq!(h.block(local.id).await.status, BlockStatus::Running);
-
-    let e = h
-        .sched
-        .on_request(
-            n2,
-            DaemonRequest::AcquireLease {
-                project_id: p,
-                branch: "feat/l".into(),
-                block_id: other.id,
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, rpc_error_codes::NOT_LEASE_HOLDER);
-
-    let r = h
-        .sched
-        .on_request(
-            n1,
-            DaemonRequest::ReleaseLease {
-                project_id: p,
-                branch: "feat/l".into(),
-                block_id: local.id,
-                lease_epoch: 1,
-            },
-        )
-        .await
-        .unwrap();
-    let HubResponse::Lease(l) = r else { panic!() };
-    assert_eq!(l.active_count, 0);
-    // Now n2 may take it.
-    assert!(
-        h.sched
-            .on_request(
-                n2,
-                DaemonRequest::AcquireLease {
-                    project_id: p,
-                    branch: "feat/l".into(),
-                    block_id: other.id
-                }
-            )
-            .await
-            .is_ok()
-    );
-}
-
-#[tokio::test]
 async fn dispatch_failure_rolls_back_and_backs_off() {
     let h = harness().await;
     let node = h.runner("flaky").await;
@@ -2265,14 +2364,20 @@ async fn cancel_releases_lease_and_notifies_node() {
     let b = h.new_block(p, "feat/z", Some(node)).await;
     h.mock.take();
     let c = h.sched.cancel(b.id).await.unwrap();
-    assert_eq!(c.status, BlockStatus::Failed);
+    assert_eq!(c.status, BlockStatus::Stopped);
     assert_eq!(h.lease(p, "feat/z").await.active_count, 0);
     assert!(h.mock.take().iter().any(|(n, r)| *n == node
         && matches!(r, HubRequest::CancelBlock { block_id } if *block_id == b.id)));
+
+    // A stopped chat goes on with the next message.
+    h.mock.take();
+    h.sched.prompt(b.id, "go on".into(), vec![]).await.unwrap();
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    assert_eq!(h.mock.starts().len(), 1);
 }
 
 #[tokio::test]
-async fn handoff_prompt_snapshot_rebase() {
+async fn prompt_snapshot_rebase() {
     let h = harness().await;
     let srv = h.serve().await;
     let node = h.runner("n").await;
@@ -2280,43 +2385,19 @@ async fn handoff_prompt_snapshot_rebase() {
     let b = h.new_block(p, "feat/h", Some(node)).await;
     h.mock.take();
 
-    let (st, out) = srv
-        .post(
-            &format!("/blocks/{}/actions", b.id),
-            json!({"action": "handoff", "to": "codex"}),
-        )
-        .await;
-    assert_eq!(st, 200, "{out}");
-    assert_eq!(out["harness"], "codex");
-    let sent = h.mock.take();
-    let HubRequest::SwitchHarness { to, context, .. } = &sent[0].1 else {
-        panic!("{sent:?}")
-    };
-    assert_eq!(*to, HarnessKind::Codex);
-    assert!(
-        context.contains("Goal: work on feat/h") && context.contains("do it"),
-        "{context}"
-    );
-    let ev = db::events::latest_of_type(&h.state.db, b.id, SessionEventType::Handoff)
+    // Prompts on a running block wait for the end of its turn.
+    h.sched
+        .prompt(b.id, "next step".into(), vec![])
         .await
         .unwrap();
-    assert!(ev.is_some());
-    let (st, _) = srv
-        .post(
-            &format!("/blocks/{}/actions", b.id),
-            json!({"action": "handoff", "to": "codex"}),
-        )
-        .await;
-    assert_eq!(st, 400);
-
-    // Prompt on a running block is forwarded.
-    h.sched.prompt(b.id, "next step".into()).await.unwrap();
-    assert!(
-        h.mock
-            .take()
-            .iter()
-            .any(|(_, r)| matches!(r, HubRequest::Prompt { text, .. } if text == "next step"))
-    );
+    h.sched
+        .prompt(b.id, "and this".into(), vec![])
+        .await
+        .unwrap();
+    assert!(h.mock.take().is_empty());
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    assert_eq!(texts(&h.mock.starts()[0].1), ["next step", "and this"]);
 
     let (st, _) = srv
         .post(
@@ -2335,11 +2416,13 @@ async fn handoff_prompt_snapshot_rebase() {
     // Prompt on a completed block resumes it.
     h.status(node, b.id, BlockStatus::Completed).await;
     h.mock.take();
-    h.sched.prompt(b.id, "one more thing".into()).await.unwrap();
+    h.sched
+        .prompt(b.id, "one more thing".into(), vec![])
+        .await
+        .unwrap();
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
     let starts = h.mock.starts();
-    // Only the undelivered prompt is replayed ("next step" was forwarded live).
-    assert_eq!(starts[0].1.prompt.as_deref(), Some("one more thing"));
+    assert_eq!(texts(&starts[0].1), ["one more thing"]);
 
     // Snapshot of a non-running block conflicts.
     h.status(node, b.id, BlockStatus::Completed).await;
@@ -2381,6 +2464,7 @@ async fn plan_mode_explode_and_run_here() {
             text: "Plan:\n- [ ] Add schema\n- [ ] Write API\n- [x] Tests\nDone.".into(),
             harness: HarnessKind::ClaudeCode,
         },
+        turn: h.turn(plan.id).await,
         created_at: now_ms(),
     };
     h.sched
@@ -2536,25 +2620,26 @@ async fn sandboxes_only_get_the_logins_their_chats_use() {
     let srv = h.serve().await;
     let pve = h.join("pve", None, provider_caps()).await;
     let vm = h.join("vm", Some(pve), runner_caps()).await;
-    let mut ids = vec![];
+    let host = h.runner("laptop").await;
     for agent in ["claude_code", "codex"] {
-        let (_, m) = srv
-            .post(
-                "/harness-profiles",
-                json!({"name": agent, "secret": HarnessProfileSecret::default(),
-                       "bind_harnesses": [agent]}),
-            )
-            .await;
-        ids.push(m["id"].as_str().unwrap().parse().unwrap());
+        srv.post(
+            "/harness-profiles",
+            json!({"name": agent, "secret": HarnessProfileSecret::default(),
+                   "bind_harnesses": [agent]}),
+        )
+        .await;
     }
     let p = h.project().await;
-    h.new_block(p, "feat/vm", Some(vm)).await; // Claude Code
-    let fetch = |profile_id| {
+    let b = h.new_block(p, "feat/vm", Some(vm)).await; // Claude Code
+    let other = h.new_block(p, "feat/host", Some(host)).await;
+    let fetch = |node, block_id, harness| {
         h.sched
-            .on_request(vm, DaemonRequest::FetchHarnessProfile { profile_id })
+            .on_request(node, DaemonRequest::ChatSetup { block_id, harness })
     };
-    assert!(fetch(ids[0]).await.is_ok());
-    assert!(fetch(ids[1]).await.is_err());
+    assert!(fetch(vm, b.id, HarnessKind::ClaudeCode).await.is_ok());
+    assert!(fetch(vm, b.id, HarnessKind::Codex).await.is_err());
+    // Not for chats elsewhere.
+    assert!(fetch(vm, other.id, HarnessKind::ClaudeCode).await.is_err());
 }
 
 #[tokio::test]
@@ -2595,10 +2680,10 @@ async fn project_delete_and_sync_api() {
     let id = p["id"].as_str().unwrap().to_owned();
     let pid: ProjectId = id.parse().unwrap();
 
-    // No origin / GitHub: sync is a successful no-op.
+    // No origin: sync is a successful no-op.
     let (st, s) = srv.post(&format!("/projects/{id}/sync"), json!({})).await;
     assert_eq!(st, 200, "{s}");
-    assert_eq!(s["github_synced"], false);
+    assert_eq!(s["prs_synced"], false);
     assert_eq!(s["updated_branches"], json!([]));
 
     // A running block blocks deletion.
@@ -2886,13 +2971,15 @@ async fn merge_conflicts_are_resolved_by_a_chat_and_approval_merges() {
     let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
     assert_eq!(r["chat"]["branch"], "feat");
     let starts = h.mock.starts();
+    // The node begins the merge, the agent ends it.
+    let begin = starts[0].1.merge.clone().unwrap();
+    assert_eq!(begin.commit, before["main"]);
+    assert_eq!(begin.git_ref, "refs/heads/main");
+    assert_eq!(begin.message, "Merge main into feat");
+    let prompt = texts(&starts[0].1)[0];
     assert!(
-        starts[0]
-            .1
-            .prompt
-            .as_deref()
-            .unwrap()
-            .contains("git merge turnout/main")
+        prompt.contains("- a.txt\n") && prompt.contains("already started in your folder"),
+        "{prompt}"
     );
     h.status(node, chat, BlockStatus::Completed).await;
     assert_eq!(h.block(chat).await.status, BlockStatus::NeedsApproval);
@@ -2911,7 +2998,7 @@ async fn merge_conflicts_are_resolved_by_a_chat_and_approval_merges() {
         .post(&format!("/blocks/{chat}/prompt"), json!({"text": "do it"}))
         .await;
     assert_eq!(st, 200);
-    assert_eq!(h.mock.starts()[0].1.prompt.as_deref(), Some("do it"));
+    assert_eq!(texts(&h.mock.starts()[0].1), ["do it"]);
 
     // Now the branch contains main, with the conflict resolved.
     let dir = tempfile::tempdir().unwrap();
@@ -3092,6 +3179,17 @@ impl H {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("timed out: {what}");
+    }
+
+    /// What a node is sent next to start, also a moment later.
+    async fn next_start(&self) -> StartBlockSpec {
+        for _ in 0..500 {
+            if let Some((_, spec)) = self.mock.starts().pop() {
+                return spec;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("nothing was started");
     }
 
     async fn until_status(&self, id: BlockId, status: BlockStatus) {
@@ -3494,12 +3592,8 @@ async fn auto_finish_asks_again_when_the_base_moved_but_not_forever() {
         if round < 2 {
             h.until("the agent is asked again", async || {
                 let sent = h.mock.starts();
-                sent.iter().any(|(_, s)| {
-                    s.prompt
-                        .as_deref()
-                        .unwrap_or_default()
-                        .contains("`main` got new commits")
-                })
+                sent.iter()
+                    .any(|(_, s)| texts(s).concat().contains("`main` got new commits"))
             })
             .await;
             assert_eq!(h.block(chat).await.status, BlockStatus::Running);
@@ -3591,10 +3685,10 @@ async fn pull_fast_forwards_merges_or_asks_an_agent() {
     let (_, r) = pull(json!({"resolve_with_agent": true, "auto_finish": true})).await;
     let id: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
     let starts = h.mock.starts();
-    let prompt = starts[0].1.prompt.as_deref().unwrap();
-    assert!(
-        prompt.contains("git fetch turnout refs/remotes/origin/main"),
-        "{prompt}"
+    let begin = starts[0].1.merge.clone().unwrap();
+    assert_eq!(
+        (begin.git_ref.as_str(), begin.name.as_str()),
+        ("refs/remotes/origin/main", "origin/main")
     );
     let (_, again) = pull(json!({"resolve_with_agent": true})).await;
     assert_eq!(again["chat"]["id"], r["chat"]["id"]);
@@ -4289,13 +4383,30 @@ async fn retry_sends_the_last_prompt_again() {
     let p = h.project().await;
     let node = h.runner("laptop").await;
     let b = h.new_block(p, "feat/retry", Some(node)).await;
-    h.sched.prompt(b.id, "do it".into()).await.unwrap();
+    h.status(node, b.id, BlockStatus::Failed).await;
+    h.sched
+        .prompt(b.id, "and that".into(), vec![])
+        .await
+        .unwrap();
     h.status(node, b.id, BlockStatus::Failed).await;
     h.mock.take();
     h.sched.run(b.id).await.unwrap();
     let starts = h.mock.starts();
     assert_eq!(starts.len(), 1);
-    assert!(starts[0].1.prompt.as_deref().unwrap().contains("do it"));
+    // Nobody has answered either.
+    let spec = &starts[0].1;
+    assert_eq!(
+        (texts(spec), spec.again),
+        (vec!["do it", "and that"], false)
+    );
+
+    h.answers(node, b.id, HarnessKind::ClaudeCode, "half of it")
+        .await;
+    h.status(node, b.id, BlockStatus::Failed).await;
+    h.sched.run(b.id).await.unwrap();
+    let spec = h.mock.starts().pop().unwrap().1;
+    assert_eq!((texts(&spec), spec.again), (vec!["and that"], true));
+    assert_eq!(spec.turn, h.turn(b.id).await);
 }
 
 // ---------------------------------------------------------------------------
@@ -4360,22 +4471,30 @@ async fn idle_chat_moves_to_another_node_and_keeps_its_story() {
     assert_eq!(sent.len(), 2, "nothing starts before the user writes");
     assert_eq!(h.lease(p, "feat/x").await.holder_node_id, None);
 
-    h.sched.prompt(b.id, "Fix it".into()).await.unwrap();
+    h.sched.prompt(b.id, "Fix it".into(), vec![]).await.unwrap();
     let (node, spec) = h.mock.starts().pop().unwrap();
-    assert_eq!((node, spec.prompt.as_deref()), (n2, Some("Fix it")));
-    let ctx = spec.handoff_context.unwrap();
+    assert_eq!((node, texts(&spec)), (n2, vec!["Fix it"]));
+    let claude = HarnessKind::ClaudeCode;
+    let fix_it = spec.prompts[0].event_id;
+    let (_, missed) = h.catch_up(n2, b.id, claude, &[], &[fix_it]).await;
+    let ctx = missed.unwrap();
     assert!(
-        ctx.contains("The bug is in parser.rs") && ctx.contains("server (before: laptop)"),
+        ctx.contains("The bug is in parser.rs") && ctx.contains("to the machine server"),
         "{ctx}"
     );
-
-    // Until a turn has finished the new agent may know nothing: a retry tells it again.
-    h.status(n2, b.id, BlockStatus::Failed).await;
-    h.sched.run(b.id).await.unwrap();
-    assert!(h.mock.starts()[0].1.handoff_context.is_some());
+    assert!(!ctx.contains("Fix it"), "{ctx}");
+    // An agent that has been given the message knows it all.
+    let told = h.catch_up(n2, b.id, claude, &[fix_it], &[]).await;
+    assert_eq!(told, (1, None));
+    // Only the node that has the chat may ask.
+    let req = DaemonRequest::CatchUp {
+        block_id: b.id,
+        harness: claude,
+        known: vec![],
+        next: vec![],
+    };
+    assert!(h.sched.on_request(n1, req).await.is_err());
     h.status(n2, b.id, BlockStatus::Completed).await;
-    h.sched.prompt(b.id, "Thanks".into()).await.unwrap();
-    assert!(h.mock.starts()[0].1.handoff_context.is_none());
 
     for (to, why) in [
         (to_node(n2), "already there"),
@@ -4395,7 +4514,7 @@ async fn working_chat_is_stopped_and_continues_on_the_other_node() {
     let ask = SessionPayload::ApprovalReq {
         request_id: "r1".into(),
         title: "rm -rf".into(),
-        options: vec!["allow".into()],
+        options: vec![approval("allow", ApprovalKind::AllowOnce)],
     };
     h.sched.append_event(b.id, ask).await.unwrap();
     h.mock.take();
@@ -4406,8 +4525,8 @@ async fn working_chat_is_stopped_and_continues_on_the_other_node() {
         (BlockStatus::Running, Some(n2))
     );
     let (node, spec) = h.mock.starts().pop().unwrap();
-    assert_eq!((node, spec.prompt), (n2, None));
-    assert!(spec.handoff_context.unwrap().contains("interrupted"));
+    assert_eq!((node, spec.prompts.len()), (n2, 0));
+    assert!(spec.turn.is_some(), "it goes on with that");
     // Nobody is left to take the answer.
     let res = db::events::latest_of_type(&h.state.db, b.id, SessionEventType::ApprovalRes);
     assert!(res.await.unwrap().is_some());
@@ -4467,7 +4586,7 @@ async fn new_branch_can_take_the_uncommitted_changes_along() {
     assert_eq!(h.lease(p, "feat/x").await.holder_node_id, Some(n1));
 
     h.mock.take();
-    h.sched.prompt(b.id, "go".into()).await.unwrap();
+    h.sched.prompt(b.id, "go".into(), vec![]).await.unwrap();
     let (_, spec) = h.mock.starts().pop().unwrap();
     let snap = spec.restore_snapshot.expect("the changes");
     assert_eq!(
@@ -4581,14 +4700,15 @@ async fn live_text_is_there_until_its_event_is() {
     let b = h.new_block(p, "main", Some(n1)).await;
     let id = SessionEventId::new();
     let mut rx = h.state.events.subscribe();
-    let chunk = |id: &str, part, at, text: &str| {
-        DaemonEvent::Live(LiveChunk {
+    let chunk = |id: &str, part, at, text: &str| DaemonEvent::Live {
+        chunk: LiveChunk {
             block_id: b.id,
             id: id.into(),
             part,
             at,
             text: text.into(),
-        })
+        },
+        turn: None,
     };
     let msg = id.to_string();
     h.sched
@@ -4623,6 +4743,7 @@ async fn live_text_is_there_until_its_event_is() {
         json!([{"id": msg, "part": "text", "text": "Zażółć 👍!"},
                {"id": "t1", "part": "tool_output", "text": "ok"}])
     );
+    let turn = h.turn(b.id).await;
 
     let event = |id, payload: SessionPayload| {
         DaemonEvent::SessionEvent(Json(SessionEvent {
@@ -4631,6 +4752,7 @@ async fn live_text_is_there_until_its_event_is() {
             seq: 1,
             event_type: payload.event_type(),
             payload,
+            turn,
             created_at: now_ms(),
         }))
     };
@@ -4741,6 +4863,135 @@ async fn agent_switches_branch_and_keeps_working() {
     assert_eq!(h.lease(p, "feat/new").await.active_count, 0);
 }
 
+async fn ask_open(
+    h: &H,
+    node: NodeId,
+    id: BlockId,
+    branch: &str,
+    new_from: Option<&str>,
+) -> RpcResult<turnout_protocol::rpc::StartBlockSpec> {
+    let req = DaemonRequest::OpenBranch {
+        block_id: id,
+        branch: branch.into(),
+        new_from: new_from.map(str::to_owned),
+    };
+    match h.sched.on_request(node, req).await? {
+        HubResponse::Switched(s) => Ok(s),
+        r => panic!("{r:?}"),
+    }
+}
+
+async fn closed(h: &H, node: NodeId, id: BlockId, branch: &str) {
+    let closed = DaemonEvent::BranchClosed {
+        block_id: id,
+        branch: branch.into(),
+    };
+    h.sched.on_event(node, closed).await;
+}
+
+#[tokio::test]
+async fn agent_opens_another_branch_and_stays_on_its_own() {
+    let h = harness().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, tip) = repo_project(&h).await;
+    let b = h.new_block(p, "feat/x", Some(n1)).await;
+    h.mock.take();
+
+    let spec = ask_open(&h, n1, b.id, "main", None).await.unwrap();
+    assert_eq!(spec.block.branch, "main", "which folder to set up");
+    assert_eq!(h.block(b.id).await.branch, "feat/x");
+    let main = h.lease(p, "main").await;
+    assert_eq!((main.holder_node_id, main.active_count), (Some(n1), 1));
+    assert_eq!(h.lease(p, "feat/x").await.active_count, 1);
+    // Asking twice is harmless.
+    ask_open(&h, n1, b.id, "main", None).await.unwrap();
+    assert_eq!(h.lease(p, "main").await.active_count, 1);
+    assert!(ask_open(&h, n1, b.id, "feat/x", None).await.is_err());
+    assert!(ask_open(&h, n2, b.id, "other", None).await.is_err());
+
+    // Nobody else gets in, also not on the same node, and the Hub doesn't merge there.
+    let here = h.new_block(p, "main", Some(n1)).await;
+    let there = h.new_block(p, "main", Some(n2)).await;
+    for id in [here.id, there.id] {
+        assert_eq!(h.block(id).await.status, BlockStatus::QueuedForLease);
+    }
+    let y = h.new_block(p, "feat/y", Some(n1)).await;
+    let e = ask_switch(&h, n1, y.id, "main", None).await.unwrap_err();
+    assert!(e.message.contains(&b.title), "{}", e.message);
+
+    // Only its own node can close it, and then the first in the queue starts.
+    closed(&h, n2, b.id, "main").await;
+    assert_eq!(h.block(here.id).await.status, BlockStatus::QueuedForLease);
+    closed(&h, n1, b.id, "main").await;
+    assert_eq!(h.block(here.id).await.status, BlockStatus::Running);
+    assert_eq!(h.block(there.id).await.status, BlockStatus::QueuedForLease);
+
+    // Somebody works there: it waits until they are done.
+    let (sched, first, turn) = (h.sched.clone(), here.id, h.turn(here.id).await);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let done = DaemonEvent::BlockStatus {
+            block_id: first,
+            status: BlockStatus::Completed,
+            detail: None,
+            turn,
+        };
+        sched.on_event(n1, done).await;
+    });
+    h.sched.cancel(there.id).await.unwrap();
+    ask_open(&h, n1, b.id, "main", None).await.unwrap();
+    assert_eq!(h.block(here.id).await.status, BlockStatus::Completed);
+
+    // A new branch, next to the first one.
+    ask_open(&h, n1, b.id, "feat/new", Some("main"))
+        .await
+        .unwrap();
+    assert_eq!(h.state.repos.tip(p, "feat/new").await.unwrap(), Some(tip));
+
+    // Going there for good: the lock becomes the chat's own place.
+    let spec = ask_switch(&h, n1, b.id, "main", None).await.unwrap();
+    assert_eq!(spec.open_branches, ["feat/new"]);
+    assert_eq!(h.lease(p, "main").await.active_count, 1);
+    // Its turn may end with a merge unfinished, so only a chat that stops lets go of it.
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.lease(p, "main").await.active_count, 0);
+    assert_eq!(h.lease(p, "feat/new").await.active_count, 1);
+    let c = h.new_block(p, "feat/z", Some(n1)).await;
+    ask_open(&h, n1, c.id, "main", None).await.unwrap();
+    h.status(n1, c.id, BlockStatus::Failed).await;
+    assert_eq!(h.lease(p, "main").await.active_count, 0);
+}
+
+#[tokio::test]
+async fn the_hub_does_not_merge_into_an_open_branch_until_it_is_unlocked() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let n1 = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let b = h.new_block(p, "feat/x", Some(n1)).await;
+    ask_open(&h, n1, b.id, "main", None).await.unwrap();
+    ask_open(&h, n1, b.id, "feat/y", Some("main"))
+        .await
+        .unwrap();
+    closed(&h, n1, b.id, "feat/y").await;
+    let compare = format!("/projects/{p}/branches/compare?base=main&head=feat/y");
+    let (st, r) = srv.get(&compare).await;
+    assert_eq!(st, 200, "{r}");
+    assert!(r.to_string().contains(&b.title), "{r}");
+
+    // The way out for the user if a chat never lets go.
+    let (st, l) = srv
+        .post(
+            &format!("/projects/{p}/leases/force-unlock"),
+            json!({"branch": "main", "grant_to": null}),
+        )
+        .await;
+    assert_eq!((st, &l["active_count"]), (200, &json!(0)), "{l}");
+    let (_, r) = srv.get(&compare).await;
+    assert!(!r.to_string().contains(&b.title), "{r}");
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+}
+
 #[tokio::test]
 async fn agent_moves_to_another_node_but_not_out_of_its_sandbox() {
     let h = harness().await;
@@ -4788,4 +5039,2765 @@ async fn agent_moves_to_another_node_but_not_out_of_its_sandbox() {
         s.contains("You are on feat/x on Server") && s.contains("- main (default)"),
         "{s}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Editing a branch by hand
+// ---------------------------------------------------------------------------
+
+/// The Code page's editor on a branch.
+struct Editor<'a> {
+    s: &'a Srv,
+    p: ProjectId,
+    branch: &'a str,
+}
+
+impl Editor<'_> {
+    async fn try_open(&self) -> (u16, Value) {
+        let url = format!("/projects/{}/code/edit", self.p);
+        self.s.post(&url, json!({"branch": self.branch})).await
+    }
+    async fn open(&self) -> String {
+        let (st, v) = self.try_open().await;
+        assert_eq!(st, 200, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+    async fn save(&self, id: &str, edits: Value) -> (u16, Value) {
+        let url = format!("/projects/{}/code/edit/{id}", self.p);
+        self.s.post(&url, json!({ "edits": edits })).await
+    }
+    async fn saved(&self, id: &str, edits: Value) -> Value {
+        let (st, v) = self.save(id, edits).await;
+        assert_eq!((st, &v["stale"]), (200, &json!([])), "{v}");
+        v
+    }
+    async fn close(&self, id: &str) {
+        let url = format!("/projects/{}/code/edit/{id}", self.p);
+        assert_eq!(self.s.delete(&url).await.0, 204);
+    }
+    async fn commit(&self, message: &str) -> (u16, Value) {
+        let url = format!("/projects/{}/code/commit", self.p);
+        let req = json!({"branch": self.branch, "message": message});
+        self.s.post(&url, req).await
+    }
+    async fn tree(&self) -> Value {
+        let url = format!("/projects/{}/code/files?branch={}", self.p, self.branch);
+        let (st, v) = self.s.get(&url).await;
+        assert_eq!(st, 200, "{v}");
+        v
+    }
+    async fn file(&self, path: &str) -> Value {
+        let (p, b) = (self.p, self.branch);
+        let url = format!("/projects/{p}/code/file?branch={b}&path={path}");
+        self.s.get(&url).await.1
+    }
+    /// An edit that starts from what the editor sees now.
+    async fn write(&self, path: &str, text: &str) -> Value {
+        let base = self.file(path).await["hash"].clone();
+        json!({"op": "write", "path": path, "text": text, "base": base})
+    }
+}
+
+#[tokio::test]
+async fn editing_holds_the_branch_like_a_chat() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let (p, _) = repo_project(&h).await;
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "feat/x",
+    };
+
+    // Not while a chat works there, or waits for an answer.
+    let chat = h.new_block(p, "feat/x", Some(n1)).await;
+    let (st, e) = ed.try_open().await;
+    assert_eq!(st, 409, "{e}");
+    assert!(e["message"].as_str().unwrap().contains(&chat.title), "{e}");
+    let t = ed.tree().await;
+    assert!(t["locked"].as_str().unwrap().contains(&chat.title));
+    h.status(n1, chat.id, BlockStatus::NeedsApproval).await;
+    let (st, e) = ed.try_open().await;
+    assert_eq!(st, 409);
+    assert!(e["message"].as_str().unwrap().contains("your answer"));
+    h.status(n1, chat.id, BlockStatus::Running).await;
+    h.status(n1, chat.id, BlockStatus::Completed).await;
+    // Nor while one that is elsewhere has it open.
+    let other = h.new_block(p, "main", Some(n1)).await;
+    ask_open(&h, n1, other.id, "feat/x", None).await.unwrap();
+    let (st, e) = ed.try_open().await;
+    assert_eq!(st, 409);
+    assert!(e["message"].as_str().unwrap().contains("is using feat/x"));
+    closed(&h, n1, other.id, "feat/x").await;
+    h.mock.take();
+
+    let id = ed.open().await;
+    assert!(
+        matches!(&h.mock.take()[..], [(n, HubRequest::EditBranch { edits, .. })]
+            if *n == n1 && edits.0.is_empty()),
+        "the node brings its folder up to date"
+    );
+    assert_eq!(h.lease(p, "feat/x").await.active_count, 1);
+    let t = ed.tree().await;
+    assert_eq!(t["editing"]["id"], id.as_str());
+    assert_eq!(t["editing"]["node_name"], "laptop");
+    assert_eq!(t["locked"], Value::Null);
+    let (_, main) = s
+        .get(&format!("/projects/{p}/code/files?branch=main"))
+        .await;
+    assert_eq!(main["editing"], Value::Null);
+    assert_eq!(ed.open().await, id, "another window");
+
+    // Chats wait, wherever they are for, agents are told to, and the Hub doesn't merge.
+    let here = h.new_block(p, "feat/x", Some(n1)).await;
+    let there = h.new_block(p, "feat/x", Some(n2)).await;
+    for b in [&here, &there] {
+        assert_eq!(h.block(b.id).await.status, BlockStatus::QueuedForLease);
+    }
+    let e = ask_switch(&h, n1, other.id, "feat/x", None)
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("editing feat/x"), "{}", e.message);
+    for (head, base) in [("feat/x", "main"), ("main", "feat/x")] {
+        h.status(n1, other.id, BlockStatus::Completed).await;
+        let url = format!("/projects/{p}/branches/compare?head={head}&base={base}");
+        let (_, c) = s.get(&url).await;
+        let why = c["blocked"].as_str().unwrap();
+        assert!(why.contains("You are editing feat/x") || why.contains("working on feat/x"));
+        let req = json!({"head": head, "base": base});
+        let (st, _) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
+        assert_eq!(st, 409);
+    }
+    // A chat may go to another node, but the branch doesn't follow it yet.
+    h.mock.take();
+    h.sched.move_chat(chat.id, to_node(n2)).await.unwrap();
+    assert!(
+        !h.mock
+            .take()
+            .iter()
+            .any(|(_, r)| matches!(r, HubRequest::FlushAndRelease { .. }))
+    );
+    assert_eq!(h.lease(p, "feat/x").await.holder_node_id, Some(n1));
+
+    // The answer of the node is the answer, except for files nobody asked about.
+    let w = json!([{"op": "write", "path": "a", "text": "x", "base": null}]);
+    let v = ed.saved(&id, w.clone()).await;
+    assert_eq!(
+        v["saved"][0]["hash"],
+        turnout_cas::hash_bytes(b"x").as_str()
+    );
+    let stale = Ok(vec!["a".into(), "../b".into()]);
+    *h.mock.on_edit.lock().unwrap() = Some(stale);
+    let (_, v) = ed.save(&id, w.clone()).await;
+    assert_eq!(v, json!({"saved": [], "stale": ["a"]}));
+    let bad = json!([{"op": "delete", "path": "../x"}]);
+    assert_eq!(ed.save(&id, bad).await.0, 400);
+
+    // Done: whoever waited starts.
+    ed.close(&id).await;
+    h.until_status(here.id, BlockStatus::Running).await;
+    assert_eq!(ed.save(&id, w).await.0, 404);
+    ed.close(&id).await;
+}
+
+#[tokio::test]
+async fn editing_ends_when_the_editor_is_gone() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "feat/x",
+    };
+    let long_ago = async |id: &str| {
+        db::edits::touch(&h.state.db, id, now_ms() - 61_000)
+            .await
+            .unwrap();
+    };
+    let id = ed.open().await;
+    let chat = h.new_block(p, "feat/x", Some(n)).await;
+    long_ago(&id).await;
+    ed.saved(&id, json!([])).await; // still there
+    h.sched.tick().await.unwrap();
+    assert_eq!(h.block(chat.id).await.status, BlockStatus::QueuedForLease);
+    long_ago(&id).await;
+    let mut rx = h.state.events.subscribe();
+    h.sched.tick().await.unwrap();
+    events_until_changed(&mut rx).await;
+    h.until_status(chat.id, BlockStatus::Running).await;
+    assert_eq!(ed.save(&id, json!([])).await.0, 404);
+    h.status(n, chat.id, BlockStatus::Completed).await;
+
+    // Its node goes away: nothing can be saved, but the session waits for it.
+    let id = ed.open().await;
+    h.sched.node_disconnected(n).await;
+    let w = json!([{"op": "write", "path": "a", "text": "x", "base": null}]);
+    let (st, e) = ed.save(&id, w).await;
+    assert_eq!(st, 503, "{e}");
+    assert_eq!(e["message"], "feat/x is on laptop, which is offline.");
+    assert_eq!(ed.save(&id, json!([])).await.0, 200);
+    let t = ed.tree().await;
+    assert_eq!(t["editing"]["id"], id.as_str());
+    assert!(t["locked"].as_str().unwrap().contains("offline"));
+    ed.close(&id).await;
+    assert_eq!(ed.try_open().await.0, 409);
+
+    // Taking the branch away by force ends it as well.
+    let url = format!("/projects/{p}/leases/force-unlock");
+    let unlock = json!({"branch": "feat/x"});
+    let (st, r) = s.post(&url, unlock.clone()).await;
+    assert_eq!(st, 200, "{r}");
+    let id = ed.open().await;
+    assert_eq!(ed.tree().await["editing"]["node_id"], Value::Null);
+    s.post(&url, unlock).await;
+    assert_eq!(ed.save(&id, json!([])).await.0, 404);
+    assert_eq!(h.lease(p, "feat/x").await.active_count, 0);
+
+    let id = ed.open().await;
+    assert_eq!(s.delete(&format!("/projects/{p}")).await.0, 200);
+    assert_eq!(ed.save(&id, json!([])).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_branch_without_a_node_is_edited_on_the_hub() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let files = [
+        (".gitignore", ".env\n*.log\n"),
+        ("a.txt", "one\n"),
+        ("b.txt", "b\n"),
+        ("run.sh", "#!/bin/sh\n"),
+    ];
+    push_commit(&h, p, "main", "main", &files).await;
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "main",
+    };
+    let snapshot = async || {
+        db::leases::latest_snapshot(&h.state.db, p, "main")
+            .await
+            .unwrap()
+    };
+    let tip = h.state.repos.tip(p, "main").await.unwrap().unwrap();
+    let id = ed.open().await;
+    assert_eq!(ed.tree().await["editing"]["node_id"], Value::Null);
+
+    let edits = json!([
+        ed.write("a.txt", "two\r\n").await,
+        {"op": "write", "path": "src/new.rs", "text": "fn x() {}\n", "base": null},
+        {"op": "delete", "path": "b.txt"},
+        {"op": "rename", "from": "run.sh", "to": "bin/run.sh"},
+    ]);
+    let v = ed.saved(&id, edits.clone()).await;
+    let a = ed.file("a.txt").await;
+    assert_eq!(a["text"], "two\r\n");
+    assert_eq!(v["saved"][0], json!({"path": "a.txt", "hash": a["hash"]}));
+    let want = [
+        "a.txt:modified",
+        "b.txt:deleted",
+        "bin/run.sh:added",
+        "run.sh:deleted",
+        "src/new.rs:added",
+    ];
+    assert_eq!(changed(&ed.tree().await), want);
+    let (meta, m) = snapshot().await.unwrap();
+    assert_eq!((meta.seq, meta.created_by_node), (1, None));
+    assert_eq!((&m.base_commit, &m.branch), (&tip, &"main".to_string()));
+    assert_eq!(h.lease(p, "main").await.latest_seq, 1);
+
+    // Once more: `b.txt` is gone already, so nothing happens at all.
+    let (_, v) = ed.save(&id, edits).await;
+    assert_eq!(v, json!({"saved": [], "stale": ["b.txt", "run.sh"]}));
+    let stale = json!([
+        {"op": "write", "path": "x", "text": "", "base": null},
+        {"op": "write", "path": "a.txt", "text": "mine", "base": m.files["src/new.rs"]},
+        {"op": "write", "path": ".gitignore", "text": "mine", "base": null},
+        {"op": "write", "path": "b.txt", "text": "mine", "base": m.files["src/new.rs"]},
+    ]);
+    let (_, v) = ed.save(&id, stale).await;
+    assert_eq!(v["stale"], json!(["a.txt", ".gitignore", "b.txt"]));
+    for bad in [
+        json!({"op": "write", "path": "a.txt/x", "text": "", "base": null}),
+        json!({"op": "write", "path": "src", "text": "", "base": null}),
+        json!({"op": "write", "path": ".env", "text": "SECRET", "base": null}),
+        json!({"op": "write", "path": "src/x.log", "text": "", "base": null}),
+        json!({"op": "rename", "from": "a.txt", "to": "src/a.log"}),
+        json!({"op": "rename", "from": "a.txt", "to": "src/new.rs"}),
+        json!({"op": "rename", "from": "a.txt", "to": "src"}),
+    ] {
+        let (st, e) = ed.save(&id, json!([bad])).await;
+        assert_eq!(st, 409, "{bad}: {e}");
+    }
+    assert_eq!(snapshot().await.unwrap().0.seq, 1, "nothing was saved");
+
+    // A folder, and changes that take earlier ones back.
+    let edits = json!([
+        {"op": "rename", "from": "src", "to": "lib/deep"},
+        {"op": "rename", "from": "bin/run.sh", "to": "run.sh"},
+        ed.write("a.txt", "one\n").await,
+        {"op": "write", "path": "b.txt", "text": "b\n", "base": null},
+    ]);
+    ed.saved(&id, edits).await;
+    assert_eq!(changed(&ed.tree().await), ["lib/deep/new.rs:added"]);
+    let m = snapshot().await.unwrap().1;
+    assert_eq!(m.files.len(), 1);
+    assert!(m.deleted.is_empty());
+    ed.saved(&id, json!([{"op": "delete", "path": "lib"}]))
+        .await;
+    let m = snapshot().await.unwrap().1;
+    assert!(m.files.is_empty() && m.deleted.is_empty(), "{m:?}");
+    assert_eq!(ed.tree().await["uncommitted"], Value::Null);
+
+    // The node that gets the branch next is told, also that nothing is left.
+    let n = h.runner("laptop").await;
+    let chat = h.new_block(p, "main", Some(n)).await;
+    h.mock.take();
+    ed.close(&id).await;
+    let spec = h.next_start().await;
+    assert_eq!(spec.block.id, chat.id);
+    assert_eq!(spec.restore_snapshot, Some(m));
+}
+
+#[tokio::test]
+async fn hub_edits_win_over_a_node_that_was_out_of_reach() {
+    let c = Code::new(&[("a.txt", "one\n"), (".gitignore", ".env\n")]).await;
+    let (h, p) = (&c.h, c.p);
+    let ed = Editor {
+        s: &c.s,
+        p,
+        branch: "main",
+    };
+    let tip = c.tip("main").await;
+    let m = c
+        .manifest(
+            &tip,
+            &[("a.txt", b"laptop\n"), ("new.txt", b"new\n")],
+            &[],
+            &[(".env", b"SECRET=1")],
+        )
+        .await;
+    h.sched.commit_cas(c.node, p, c.epoch, m).await.unwrap();
+
+    // Its folder was deleted there: what the Hub knows is all there is.
+    *h.mock.on_edit.lock().unwrap() = Some(Err(rpc_error_codes::NOT_FOUND));
+    let id = ed.open().await;
+    let lease = h.lease(p, "main").await;
+    assert_eq!((lease.holder_node_id, lease.active_count), (None, 1));
+    assert!(lease.lease_epoch > c.epoch);
+    assert_eq!(c.text("a.txt").await, "laptop\n");
+    ed.saved(&id, json!([ed.write("a.txt", "hub\n").await]))
+        .await;
+    let (st, e) = ed
+        .save(&id, json!([{"op": "delete", "path": ".env"}]))
+        .await;
+    assert_eq!(st, 409, "{e}");
+    assert_eq!(
+        c.changes().await.0,
+        [".env:env", "a.txt:modified", "new.txt:added"]
+    );
+
+    // The node still thinks the branch is its own.
+    let late = c.manifest(&tip, &[("a.txt", b"late\n")], &[], &[]).await;
+    let e = h.sched.commit_cas(c.node, p, c.epoch, late.clone()).await;
+    assert_eq!(e.unwrap_err().code, rpc_error_codes::STALE_EPOCH);
+    let req = DaemonRequest::ReconcileOffline {
+        project_id: p,
+        branch: "main".into(),
+        base_epoch: c.epoch,
+        base_seq: 1,
+        head_commit: tip,
+        manifest: Some(late),
+    };
+    let res = h.sched.on_request(c.node, req).await.unwrap();
+    assert!(matches!(
+        res,
+        HubResponse::Reconciled(ReconcileOutcome::Quarantined { .. })
+    ));
+    assert_eq!(c.text("a.txt").await, "hub\n");
+
+    // It gets the branch again, and with it what was written meanwhile.
+    ed.close(&id).await;
+    h.mock.take();
+    h.new_block(p, "main", Some(c.node)).await;
+    let spec = h.mock.starts().remove(0).1;
+    let m = spec.restore_snapshot.unwrap();
+    assert_eq!(m.files.keys().collect::<Vec<_>>(), ["a.txt", "new.txt"]);
+    assert_eq!(m.files["a.txt"], turnout_cas::hash_bytes(b"hub\n"));
+    assert!(m.env_files.contains_key(".env"));
+    assert_eq!(spec.lease_epoch, h.lease(p, "main").await.lease_epoch);
+}
+
+#[tokio::test]
+async fn committing_by_hand() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    push_commit(
+        &h,
+        p,
+        "main",
+        "main",
+        &[("a.txt", "one\n"), ("run.sh", "#!/bin/sh\n")],
+    )
+    .await;
+    push_commit(&h, p, "feat", "main", &[("f.txt", "f\n")]).await;
+    let bare = h.state.repos.bare_path(p);
+    for (k, v) in [("user.name", "Ada"), ("user.email", "ada@example.com")] {
+        git(&bare, &["config", k, v]).await;
+    }
+    // Make it executable, which snapshots can't express.
+    let scratch = tempfile::tempdir().unwrap();
+    git(
+        scratch.path(),
+        &["clone", "-q", bare.to_str().unwrap(), "wt"],
+    )
+    .await;
+    let wt = scratch.path().join("wt");
+    git(&wt, &["checkout", "-q", "feat"]).await;
+    git(&wt, &["update-index", "--chmod=+x", "run.sh"]).await;
+    git(&wt, &["commit", "-qm", "x"]).await;
+    git(&wt, &["push", "-q", "origin", "feat"]).await;
+
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "feat",
+    };
+    assert_eq!(ed.commit("nothing").await.0, 409);
+    assert_eq!(ed.commit("  ").await.0, 400);
+    let id = ed.open().await;
+    let edits = json!([
+        ed.write("a.txt", "two\n").await,
+        {"op": "rename", "from": "run.sh", "to": "bin/run"},
+    ]);
+    ed.saved(&id, edits).await;
+    let (st, c) = ed.commit("Say two\n\nBecause.").await;
+    assert_eq!((st, &c["outcome"]), (200, &json!("committed")), "{c}");
+    let c = &c["commit"];
+    assert_eq!(
+        (&c["subject"], &c["body"]),
+        (&json!("Say two"), &json!("Because."))
+    );
+    assert_eq!(
+        (&c["author"], &c["on_origin"]),
+        (&json!("Ada"), &json!(false))
+    );
+    assert_eq!(git(&bare, &["show", "feat:a.txt"]).await.trim(), "two");
+    let ls = git(&bare, &["ls-tree", "-r", "feat"]).await;
+    assert!(ls.contains("100755") && ls.contains("bin/run"), "{ls}");
+    let t = ed.tree().await;
+    assert_eq!(t["uncommitted"], Value::Null);
+    assert_eq!(t["commit"]["sha"], c["sha"]);
+    assert_eq!(t["editing"]["id"], id.as_str(), "goes on");
+
+    // Merging takes along what is uncommitted on a branch without a node.
+    ed.saved(&id, json!([ed.write("a.txt", "three\n").await]))
+        .await;
+    ed.close(&id).await;
+    let req = json!({"head": "feat", "base": "main"});
+    let (st, r) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
+    assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
+    assert_eq!(git(&bare, &["show", "main:a.txt"]).await.trim(), "three");
+    assert_eq!(h.lease(p, "feat").await.active_count, 0);
+
+    // A chat works there: the commit waits for the end of its turn, unless the user cancels it.
+    let n = h.runner("laptop").await;
+    let chat = h.new_block(p, "feat", Some(n)).await;
+    let pending = async || {
+        let g = h.graph(&s, p).await;
+        let lanes = g["lanes"].as_array().unwrap().clone();
+        let feat = lanes.into_iter().find(|l| l["branch"] == "feat").unwrap();
+        feat["pending_commit"]["message"].clone()
+    };
+    let (st, q) = ed.commit("Not this").await;
+    assert_eq!((st, &q["outcome"]), (200, &json!("queued")), "{q}");
+    assert_eq!(pending().await, json!("Not this"));
+    let (st, _) = s
+        .delete(&format!("/projects/{p}/code/commit?branch=feat"))
+        .await;
+    assert_eq!(st, 204);
+    assert_eq!(pending().await, Value::Null);
+    let (st, q) = ed.commit("After the turn").await;
+    assert_eq!(
+        (st, &q["pending"]["message"]),
+        (200, &json!("After the turn"))
+    );
+    h.sched.schedule().await.unwrap();
+    h.mock.take();
+    assert_eq!(pending().await, json!("After the turn"), "still working");
+    h.status(n, chat.id, BlockStatus::Completed).await;
+    let sent = Mutex::new(vec![]);
+    h.until("the commit after the turn", async || {
+        sent.lock().unwrap().extend(h.mock.take());
+        h.lease(p, "feat").await.active_count == 0
+            && sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, r)| matches!(r, HubRequest::CommitBranch { .. }))
+    })
+    .await;
+    let commits: Vec<String> = (sent.into_inner().unwrap().into_iter())
+        .filter_map(|(_, r)| match r {
+            HubRequest::CommitBranch { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commits, ["After the turn"]);
+    assert_eq!(pending().await, Value::Null);
+
+    // Nobody works there: at once, and what counts is what arrives here.
+    let (st, e) = ed.commit("Mine").await;
+    assert_eq!(st, 409, "{e}");
+    assert!(e["message"].as_str().unwrap().contains("nothing to commit"));
+    assert!(matches!(&h.mock.take()[..],
+        [(_, HubRequest::CommitBranch { branch, message, .. })]
+            if branch == "feat" && message == "Mine"));
+    assert_eq!(h.lease(p, "feat").await.active_count, 0, "let go again");
+}
+
+#[tokio::test]
+async fn suggesting_a_commit_message() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "one\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("f.txt", "f\n")]).await;
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "feat",
+    };
+    let id = ed.open().await;
+    ed.saved(&id, json!([ed.write("a.txt", "two\n").await]))
+        .await;
+    ed.close(&id).await;
+    let url = format!("/projects/{p}/code/commit/suggest");
+    let req = json!({"branch": "feat"});
+
+    // No node has the branch: made from what the Hub has.
+    let (st, m) = s.post(&url, req.clone()).await;
+    assert_eq!(st, 200, "{m}");
+    assert_eq!(m, json!({"message": "Update a.txt", "agent": null}));
+
+    // The node that has it asks the agent of the branch's latest chat.
+    let n = h.runner("laptop").await;
+    let mut chat = nb(p, "feat", Some(n), vec![]);
+    chat.harness = HarnessKind::Codex;
+    let chat = h.sched.create_block(chat).await.unwrap();
+    h.status(n, chat.id, BlockStatus::Completed).await;
+    h.mock.take();
+    let (st, m) = s.post(&url, req.clone()).await;
+    assert_eq!(st, 200, "{m}");
+    assert_eq!(
+        m,
+        json!({"message": "Written by an agent", "agent": "codex"})
+    );
+    assert!(matches!(&h.mock.take()[..],
+        [(to, HubRequest::SuggestCommitMessage { branch, harness: Some(HarnessKind::Codex), .. })]
+            if *to == n && branch == "feat"));
+
+    // An agent that node doesn't have: the first one it has.
+    let mut chat = nb(p, "feat", Some(n), vec![]);
+    chat.harness = HarnessKind::Gemini;
+    h.sched.create_block(chat).await.unwrap();
+    h.mock.take();
+    let (_, m) = s.post(&url, req).await;
+    assert_eq!(m["agent"], "claude_code");
+}
+
+// ---------------------------------------------------------------------------
+// Deleting branches and folders
+// ---------------------------------------------------------------------------
+
+impl MockDispatch {
+    fn deletes(&self) -> Vec<(NodeId, turnout_protocol::rpc::DeleteFolder)> {
+        self.take()
+            .into_iter()
+            .filter_map(|(n, r)| match r {
+                HubRequest::DeleteFolder(d) => Some((n, d)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl H {
+    /// A finished chat on `feat/x`, whose folder is on `node`.
+    async fn settled_chat(&self, p: ProjectId, node: NodeId) -> Block {
+        let b = answered_chat(self, p, node).await;
+        self.folder(node, p, "feat/x", 1).await;
+        self.status(node, b.id, BlockStatus::Completed).await;
+        self.mock.take();
+        b
+    }
+
+    async fn folder(&self, node: NodeId, p: ProjectId, branch: &str, slot_id: i64) {
+        let w = Workspace {
+            node_id: node,
+            project_id: p,
+            branch: branch.into(),
+            path: format!("/code/demo-turnout/{branch}"),
+            slot_id,
+            kind: WorkspaceKind::Worktree,
+            updated_at: 0,
+        };
+        self.sched
+            .on_event(node, DaemonEvent::WorkspaceReady(w))
+            .await;
+    }
+
+    async fn dirty(&self, p: ProjectId, node: NodeId, base: &str, text: &[u8]) -> BlobHash {
+        let blob = self.put_blob(text).await;
+        let mut m = manifest("feat/x", &[("a.txt", &blob)]);
+        m.base_commit = base.into();
+        let epoch = self.lease(p, "feat/x").await.lease_epoch;
+        self.sched.commit_cas(node, p, epoch, m).await.unwrap();
+        blob
+    }
+}
+
+async fn delete(s: &Srv, p: ProjectId, what: &str, extra: Value) -> Value {
+    let mut body = json!({"branches": ["feat/x"], "what": what, "origin": false, "chats": false,
+        "force": false});
+    body.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let (st, r) = s
+        .post(&format!("/projects/{p}/branches/delete"), body)
+        .await;
+    assert_eq!(st, 200, "{r}");
+    r
+}
+
+async fn usage(s: &Srv, p: ProjectId, branch: &str) -> Value {
+    let (st, all) = s.get(&format!("/projects/{p}/branches/usage")).await;
+    assert_eq!(st, 200, "{all}");
+    let mut all = all.as_array().unwrap().iter();
+    all.find(|u| u["branch"] == branch)
+        .unwrap_or(&Value::Null)
+        .clone()
+}
+
+#[tokio::test]
+async fn deleting_a_folder_keeps_the_branch_and_its_work() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let b = h.settled_chat(p, n).await;
+    h.dirty(p, n, &tip, b"wip").await;
+
+    let u = usage(&s, p, "feat/x").await;
+    assert_eq!(u["folders"][0]["bytes"], 4096, "{u}");
+    assert_eq!(u["uncommitted_files"], 1);
+    assert_eq!(u["blocked"], Value::Null);
+    h.mock.take();
+
+    let r = delete(&s, p, "folders", json!({})).await;
+    assert_eq!(r["deleted"][0]["freed_bytes"], 4096, "{r}");
+    let sent = h.mock.deletes();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.save && !sent[0].1.branch_too && !sent[0].1.force);
+    assert_eq!(usage(&s, p, "feat/x").await["folders"], json!([]));
+    assert_eq!(h.lease(p, "feat/x").await.holder_node_id, None);
+
+    // The work belongs to this commit, so origin must not move the branch away.
+    assert_eq!(
+        db::leases::parked_branches(&h.state.db, p).await.unwrap(),
+        ["feat/x"]
+    );
+
+    // The same node starts from what the Hub has.
+    h.mock.take();
+    h.sched.prompt(b.id, "go on".into(), vec![]).await.unwrap();
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1);
+    let restored = starts[0].1.restore_snapshot.as_ref().unwrap();
+    assert!(restored.files.contains_key("a.txt"));
+}
+
+#[tokio::test]
+async fn deletions_are_refused_for_a_reason() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let b = answered_chat(&h, p, n).await;
+    h.folder(n, p, "feat/x", 1).await;
+    let refused = |r: &Value| {
+        assert_eq!(r["deleted"], json!([]), "{r}");
+        let r = &r["refused"][0];
+        (
+            r["reason"].as_str().unwrap().to_owned(),
+            r["can_force"].as_bool().unwrap(),
+        )
+    };
+
+    // Working.
+    for what in ["folders", "branch"] {
+        let (why, can) = refused(&delete(&s, p, what, json!({"force": true})).await);
+        assert!(why.contains("is working on it") && !can, "{why}");
+    }
+    assert!(
+        usage(&s, p, "feat/x").await["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("is working")
+    );
+    h.status(n, b.id, BlockStatus::Completed).await;
+
+    let main = json!({"branches": ["main"], "force": true});
+    let (why, can) = refused(&delete(&s, p, "branch", main).await);
+    assert!(why.contains("default") && !can);
+    let nothing = json!({"branches": ["feat/none"]});
+    let (why, can) = refused(&delete(&s, p, "branch", nothing).await);
+    assert!(why.contains("no such") && !can, "{why}");
+
+    // Commits and files that are nowhere else.
+    push_commit(&h, p, "feat/x", "main", &[("n.txt", "new")]).await;
+    let head = h.state.repos.tip(p, "feat/x").await.unwrap().unwrap();
+    h.dirty(p, n, &head, b"wip").await;
+    let u = usage(&s, p, "feat/x").await;
+    assert_eq!(u["own_commits"], 1, "{u}");
+    assert_eq!(u["chats"], 1);
+    h.mock.take();
+    let (why, can) = refused(&delete(&s, p, "branch", json!({})).await);
+    assert!(why.contains("1 commit is in no other branch"), "{why}");
+    assert!(why.contains("1 file not committed") && can, "{why}");
+    assert!(h.mock.deletes().is_empty());
+
+    // The node has files that would be lost.
+    let why = ".env.secret, which Git ignores".to_owned();
+    let kept = Ok(DaemonResponse::FolderKept { why });
+    h.mock.on_delete.lock().unwrap().insert(n, kept);
+    let (why, can) = refused(&delete(&s, p, "folders", json!({})).await);
+    assert!(why.contains("laptop") && why.contains(".env.secret") && can);
+    let busy = RpcError {
+        code: rpc_error_codes::BUSY.into(),
+        message: "a chat is working there".into(),
+    };
+    h.mock.on_delete.lock().unwrap().insert(n, Err(busy));
+    let (_, can) = refused(&delete(&s, p, "folders", json!({})).await);
+    assert!(!can);
+
+    // Being merged: not before that is decided.
+    h.mock.on_delete.lock().unwrap().clear();
+    db::merges::save_request(
+        &h.state.db,
+        &db::merges::MergeRequest {
+            block_id: b.id,
+            head: "main".into(),
+            base: "feat/x".into(),
+            message: None,
+            pull: false,
+            auto_finish: false,
+            theirs: Some(tip),
+            paths: vec![],
+            retries: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let now = now_ms();
+    db::blocks::set_status(&h.state.db, b.id, BlockStatus::NeedsApproval, now)
+        .await
+        .unwrap();
+    let (why, can) = refused(&delete(&s, p, "branch", json!({"force": true})).await);
+    assert!(why.contains("being merged") && !can, "{why}");
+}
+
+#[tokio::test]
+async fn a_branch_being_edited_by_hand_is_not_deleted() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    h.settled_chat(p, n).await;
+    let edit = format!("/projects/{p}/code/edit");
+    let (st, open) = s.post(&edit, json!({"branch": "feat/x"})).await;
+    assert_eq!(st, 200, "{open}");
+
+    let u = usage(&s, p, "feat/x").await;
+    assert!(u["blocked"].as_str().unwrap().contains("editing"), "{u}");
+    for what in ["folders", "branch"] {
+        let r = delete(&s, p, what, json!({"force": true})).await;
+        let refused = &r["refused"][0];
+        assert!(refused["reason"].as_str().unwrap().contains("editing"));
+        assert_eq!(refused["can_force"], false);
+    }
+
+    let url = format!("{edit}/{}", open["id"].as_str().unwrap());
+    assert_eq!(s.delete(&url).await.0, 204);
+    let r = delete(&s, p, "branch", json!({"force": true})).await;
+    assert_eq!(r["refused"], json!([]), "{r}");
+    // Nor does an editor that is still open somewhere bring it back.
+    assert_eq!(s.post(&edit, json!({"branch": "feat/x"})).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_deleted_branch_is_gone_and_stays_gone() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
+    let b = h.settled_chat(p, n).await;
+    push_commit(&h, p, "feat/x", "main", &[("n.txt", "new")]).await;
+    let head = h.state.repos.tip(p, "feat/x").await.unwrap().unwrap();
+    let blob = h.dirty(p, n, &head, b"wip").await;
+    h.sched
+        .create_branch(&project, "feat/child", "feat/x")
+        .await
+        .unwrap();
+    let epoch = h.lease(p, "feat/x").await.lease_epoch;
+
+    let r = delete(&s, p, "branch", json!({"force": true})).await;
+    assert_eq!(r["refused"], json!([]), "{r}");
+    let (to, sent) = h.mock.deletes().remove(0);
+    assert!(to == n && sent.branch_too && sent.force && !sent.save);
+    assert_eq!(h.state.repos.tip(p, "feat/x").await.unwrap(), None);
+    let db = &h.state.db;
+    assert!(db::leases::get(db, p, "feat/x").await.unwrap().is_none());
+    let child = db::branches::get(db, p, "feat/child").await.unwrap();
+    assert_eq!(child.unwrap().parent_branch.as_deref(), Some("main"));
+
+    // Its blob is free, once it is old enough.
+    let all = std::slice::from_ref(&blob);
+    let hour = std::time::Duration::from_secs(3600);
+    assert_eq!(
+        turnout_hub::gc::sweep_vault(&h.state, hour).await.unwrap(),
+        0
+    );
+    assert_eq!(h.state.vault.missing(all).await.len(), 0);
+    let none = std::time::Duration::ZERO;
+    assert_eq!(
+        turnout_hub::gc::sweep_vault(&h.state, none).await.unwrap(),
+        3
+    );
+
+    // The chat stays readable, and says why it doesn't go on.
+    assert_eq!(h.block(b.id).await.branch, "feat/x");
+    let (st, e) = s
+        .post(&format!("/blocks/{}/prompt", b.id), json!({"text": "hi"}))
+        .await;
+    assert_eq!(st, 409, "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("feat/x was deleted")
+    );
+    let story = h.story(b.id).await;
+    let said = h.turn(b.id).await.unwrap();
+    for err in [
+        h.sched
+            .rewind(b.id, said, Some("no".into()), vec![])
+            .await
+            .err(),
+        h.sched.rebase(b.id).await.err(),
+        h.sched.move_chat(b.id, to_node(n)).await.err(),
+        h.sched
+            .create_block(nb(p, "feat/x", None, vec![]))
+            .await
+            .err(),
+    ] {
+        assert!(err.unwrap().to_string().contains("deleted"));
+    }
+    assert_eq!(h.story(b.id).await, story);
+    // A node that missed it is told to let go.
+    let blob = h.put_blob(b"late").await;
+    let late = manifest("feat/x", &[("a.txt", &blob)]);
+    let err = h.sched.commit_cas(n, p, epoch, late).await.unwrap_err();
+    assert_eq!(err.code, rpc_error_codes::STALE_EPOCH);
+    assert!(db::leases::get(db, p, "feat/x").await.unwrap().is_none());
+
+    // It can go on on another branch.
+    let to = MoveChat {
+        branch: Some("main".into()),
+        ..Default::default()
+    };
+    h.sched.move_chat(b.id, to).await.unwrap();
+    assert_eq!(h.block(b.id).await.branch, "main");
+
+    // A new branch of that name is a new one: the old lease means nothing.
+    h.sched
+        .create_branch(&project, "feat/x", "main")
+        .await
+        .unwrap();
+    assert!(h.lease(p, "feat/x").await.lease_epoch > epoch);
+    h.new_block(p, "feat/x", Some(n)).await;
+    // Deleting it again, with its chats.
+    let chat = db::blocks::list_for_branch(db, p, "feat/x").await.unwrap()[0].id;
+    h.status(n, chat, BlockStatus::Completed).await;
+    let mut after = nb(p, "feat/child", None, vec![]);
+    after.depends_on = vec![DependsOn {
+        block_id: chat,
+        require_approval: false,
+    }];
+    after.submit = false;
+    let waits = h.sched.create_block(after).await.unwrap();
+    db::blocks::set_status(db, waits.id, BlockStatus::Blocked, 0)
+        .await
+        .unwrap();
+    let mut rx = h.state.events.subscribe();
+    let r = delete(&s, p, "branch", json!({"chats": true})).await;
+    assert_eq!(r["refused"], json!([]), "{r}");
+    assert!(db::blocks::get(db, chat).await.unwrap().is_none());
+    // No longer waits for the deleted chat; a scheduler pass may already have started it.
+    assert!(matches!(
+        h.block(waits.id).await.status,
+        BlockStatus::Planned | BlockStatus::Running
+    ));
+    let told = std::iter::from_fn(|| rx.try_recv().ok())
+        .any(|e| matches!(e, ServerEvent::BlockDeleted { block_id } if block_id == chat));
+    assert!(told);
+    assert_eq!(usage(&s, p, "feat/x").await, Value::Null);
+}
+
+#[tokio::test]
+async fn an_offline_node_deletes_its_folder_when_it_is_back() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
+    h.settled_chat(p, n).await;
+    h.sched.node_disconnected(n).await;
+    h.mock.take();
+
+    let u = usage(&s, p, "feat/x").await;
+    assert_eq!(u["folders"][0]["bytes"], Value::Null);
+    let r = delete(&s, p, "branch", json!({})).await;
+    let note = r["deleted"][0]["note"].as_str().unwrap();
+    assert!(note.contains("laptop is offline"), "{note}");
+    assert!(h.mock.deletes().is_empty());
+    h.sched.tick().await.unwrap();
+    assert!(h.mock.deletes().is_empty());
+
+    // The user made a new one meanwhile. Nothing starts in the old folder.
+    h.sched
+        .create_branch(&project, "feat/x", "main")
+        .await
+        .unwrap();
+    let b = h.new_block(p, "feat/x", Some(n)).await;
+
+    // It is back, and had nothing that the Hub hasn't seen.
+    let online = NodeStatus::Online;
+    db::nodes::set_status(&h.state.db, n, online, now_ms())
+        .await
+        .unwrap();
+    let mut m = manifest("feat/x", &[]);
+    m.base_commit = tip.clone();
+    let r = h
+        .sched
+        .reconcile_offline(n, p, "feat/x", 1, 0, tip.clone(), Some(m))
+        .await
+        .unwrap();
+    assert_eq!(r, ReconcileOutcome::Merged);
+
+    // Uncommitted work gets a branch of its own.
+    let blob = h.put_blob(b"offline").await;
+    let m = manifest("feat/x", &[("a.txt", &blob)]);
+    let r = h
+        .sched
+        .reconcile_offline(n, p, "feat/x", 1, 0, tip.clone(), Some(m))
+        .await
+        .unwrap();
+    let ReconcileOutcome::Quarantined {
+        branch,
+        merge_block_id: None,
+    } = r
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(branch, "feat/x-offline-laptop");
+    assert_eq!(h.state.repos.tip(p, &branch).await.unwrap(), Some(tip));
+    let (_, kept) = db::leases::latest_snapshot(&h.state.db, p, &branch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kept.files.contains_key("a.txt"));
+
+    h.mock.take();
+    h.sched.tick().await.unwrap();
+    h.until("the folder is deleted and the chat starts", async || {
+        let sent = h.mock.sent.lock().unwrap();
+        matches!(sent.last(), Some((_, HubRequest::StartBlock(s))) if s.block.id == b.id)
+    })
+    .await;
+    let sent = h.mock.take();
+    let at = |want: fn(&HubRequest) -> bool| sent.iter().position(|(_, r)| want(r)).unwrap();
+    let deleted = at(|r| matches!(r, HubRequest::DeleteFolder(d) if d.save && d.branch_too));
+    assert!(deleted < at(|r| matches!(r, HubRequest::StartBlock(_))));
+    let left = db::deleted::removals(&h.state.db).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn deleting_on_origin_leaves_what_is_checked_out() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("app");
+    std::fs::create_dir(&origin).unwrap();
+    repo(&origin).await;
+    commit(&origin, "a", "1").await;
+    git(&origin, &["branch", "feat/x"]).await;
+    let p = import(&s, &origin).await;
+    git(&origin, &["checkout", "-q", "-b", "wip"]).await;
+    let sp = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
+    turnout_hub::branches::refresh(&h.state, &sp).await.unwrap();
+
+    // Here only.
+    h.state.repos.ensure_local(p, "feat/x").await.unwrap();
+    let r = delete(&s, p, "branch", json!({})).await;
+    assert_eq!(r["refused"], json!([]), "{r}");
+    let note = r["deleted"][0]["note"].as_str().unwrap();
+    assert!(note.contains("still on origin"), "{r}");
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat/x")["on_hub"], false);
+    assert_eq!(lane(&g, "feat/x")["on_origin"], true);
+
+    // There, too.
+    let r = delete(&s, p, "branch", json!({"origin": true})).await;
+    assert_eq!(r["deleted"][0]["note"], Value::Null, "{r}");
+    assert!(
+        git(&origin, &["branch", "--list", "feat/x"])
+            .await
+            .is_empty()
+    );
+    assert!(!names(&h.graph(&s, p).await).contains(&"feat/x"));
+
+    let wip = json!({"branches": ["wip"], "origin": true});
+    let r = delete(&s, p, "branch", wip).await;
+    assert_eq!(r["refused"], json!([]), "{r}");
+    let note = r["deleted"][0]["note"].as_str().unwrap();
+    assert!(note.contains("checked out"), "{r}");
+    assert_eq!(git(&origin, &["branch", "--show-current"]).await, "wip");
+}
+
+// ---------------------------------------------------------------------------
+// Operations that stopped half-way
+// ---------------------------------------------------------------------------
+
+/// `feat`'s folder on a node, where `main` conflicts with it.
+struct Folder {
+    _dir: tempfile::TempDir,
+    wt: std::path::PathBuf,
+}
+
+impl Folder {
+    async fn new(h: &H, p: ProjectId) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = h.state.repos.bare_path(p).display().to_string();
+        git(
+            dir.path(),
+            &["clone", "-q", "-o", "turnout", "-b", "feat", &bare, "wt"],
+        )
+        .await;
+        let wt = dir.path().join("wt");
+        Self { _dir: dir, wt }
+    }
+
+    /// Stops at conflicts.
+    async fn stop(&self, args: &[&str]) {
+        let out = tokio::process::Command::new("git")
+            .current_dir(&self.wt)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+    }
+
+    async fn manifest(&self, h: &H) -> CasManifest {
+        let cfg = Default::default();
+        let vault = &h.state.vault;
+        turnout_cas::snapshot::snapshot_worktree(&self.wt, vault, "feat", 1, &cfg)
+            .await
+            .unwrap()
+            .manifest
+    }
+
+    async fn sync(&self, h: &H, node: NodeId, p: ProjectId) -> CasManifest {
+        let m = self.manifest(h).await;
+        if let Some(k) = m.unfinished.as_ref().and_then(|u| u.kept.as_ref()) {
+            let to = format!("{0}:refs/turnout/unfinished/{0}", k.commit);
+            git(&self.wt, &["push", "-q", "turnout", &to]).await;
+        }
+        let epoch = h.lease(p, "feat").await.lease_epoch;
+        h.sched.commit_cas(node, p, epoch, m.clone()).await.unwrap();
+        m
+    }
+}
+
+async fn kept(h: &H, p: ProjectId) -> Vec<String> {
+    let refs = h.state.repos.list_refs(p, "refs/turnout/unfinished/");
+    refs.await.unwrap().into_keys().collect()
+}
+
+#[tokio::test]
+async fn an_unfinished_merge_is_shown_kept_and_handed_on() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = conflicting(&h, &s).await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let b = h.new_block(p, "feat", Some(n1)).await;
+    let f = Folder::new(&h, p).await;
+    f.stop(&["merge", "turnout/main"]).await;
+
+    // Without the objects it would be worth nothing.
+    let epoch = h.lease(p, "feat").await.lease_epoch;
+    let m = f.manifest(&h).await;
+    let e = h.sched.commit_cas(n1, p, epoch, m).await.unwrap_err();
+    assert_eq!(e.code, rpc_error_codes::NOT_FOUND);
+
+    let m = f.sync(&h, n1, p).await;
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    let commit = m.unfinished.as_ref().unwrap().kept.clone().unwrap().commit;
+    assert_eq!(kept(&h, p).await, std::slice::from_ref(&commit));
+    let want = json!({"kind": "merge", "theirs": "main", "conflicts": ["a.txt"]});
+    let shown = async || {
+        let g = h.graph(&s, p).await;
+        let (_, t) = s
+            .get(&format!("/projects/{p}/code/files?branch=feat"))
+            .await;
+        let lane = lane(&g, "feat")["dirty"]["unfinished"].clone();
+        assert_eq!(lane, t["uncommitted"]["unfinished"]);
+        lane
+    };
+    assert_eq!(shown().await, want);
+
+    // It is not merged anywhere before that is sorted out.
+    let cmp = format!("/projects/{p}/branches/compare?head=feat&base=main");
+    let (_, c) = s.get(&cmp).await;
+    assert_eq!(
+        c["blocked"],
+        "A merge of main is not finished on feat (conflicts in a.txt). Finish or abort it first."
+    );
+
+    // Blindly added, but the markers are still in there.
+    git(&f.wt, &["add", "a.txt"]).await;
+    f.sync(&h, n1, p).await;
+    assert_eq!(shown().await, want);
+
+    // `main` moves on: it is still `main` that is being merged.
+    push_commit(&h, p, "main", "main", &[("other.txt", "x\n")]).await;
+    std::fs::write(f.wt.join("a.txt"), "both\n").unwrap();
+    git(&f.wt, &["add", "a.txt"]).await;
+    let resolved = f.sync(&h, n1, p).await;
+    assert_eq!(
+        shown().await,
+        json!({"kind": "merge", "theirs": "main", "conflicts": []})
+    );
+    let now = kept(&h, p).await;
+    assert!(now.len() == 1 && now[0] != commit, "only the latest one");
+    // All that is missing is the commit, which the node can make.
+    assert_eq!(s.get(&cmp).await.1["blocked"], Value::Null);
+
+    // The next node gets all of it.
+    h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
+    h.mock.take();
+    h.sched
+        .prompt(b.id, "Finish it".into(), vec![])
+        .await
+        .unwrap();
+    let (node, spec) = h.mock.starts().pop().unwrap();
+    let got = spec.restore_snapshot.unwrap();
+    assert_eq!(node, n2);
+    assert_eq!(got.unfinished, resolved.unfinished);
+
+    // Committed: nothing is left to be kept.
+    git(&f.wt, &["commit", "-qm", "merged"]).await;
+    git(&f.wt, &["push", "-q", "turnout", "feat"]).await;
+    assert_eq!(shown().await, Value::Null);
+    f.sync(&h, n2, p).await;
+    assert!(kept(&h, p).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_rebase_stays_where_it_is() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = conflicting(&h, &s).await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
+    let b = h.new_block(p, "feat", Some(n1)).await;
+    let f = Folder::new(&h, p).await;
+    f.stop(&["rebase", "turnout/main"]).await;
+    f.sync(&h, n1, p).await;
+    h.status(n1, b.id, BlockStatus::Completed).await;
+    h.mock.rebasing.lock().unwrap().insert(n1);
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat")["dirty"]["unfinished"]["kind"], "rebase");
+
+    let refused = async |e: turnout_hub::error::ApiErr| {
+        let e = e.to_string();
+        assert!(e.contains("a rebase is not finished on"), "{e}");
+        assert_eq!(h.lease(p, "feat").await.holder_node_id, Some(n1));
+    };
+    refused(h.sched.move_chat(b.id, to_node(n2)).await.unwrap_err()).await;
+    let copy = MoveChat {
+        branch: Some("copy".into()),
+        new_from: Some("feat".into()),
+        with_changes: true,
+        node_id: None,
+    };
+    refused(h.sched.move_chat(b.id, copy).await.unwrap_err()).await;
+
+    let merge = json!({"head": "feat", "base": "main"});
+    let url = format!("/projects/{p}/branches/merge");
+    let (st, e) = s.post(&url, merge.clone()).await;
+    assert_eq!(
+        (st, &e["message"]),
+        (409, &json!("A rebase is not finished on it."))
+    );
+
+    // Somebody else wants the branch on another node, whether this one can be asked or not.
+    for online in [true, false] {
+        if !online {
+            h.sched.node_disconnected(n1).await;
+        }
+        let other = h.new_block(p, "feat", Some(n2)).await;
+        h.until_status(other.id, BlockStatus::Failed).await;
+        assert!(
+            note(&h, other.id)
+                .await
+                .contains("a rebase is not finished")
+        );
+        assert_eq!(h.lease(p, "feat").await.holder_node_id, Some(n1));
+    }
+    assert!(h.mock.starts().iter().all(|(n, _)| *n == n1));
+    let (st, e) = s.post(&url, merge).await;
+    assert!(
+        st == 409 && e["message"].as_str().unwrap().contains("A rebase is not"),
+        "{e}"
+    );
+}
+
+/// No node has the branch: the Hub does all of it.
+#[tokio::test]
+async fn a_merge_can_be_finished_without_a_node() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = conflicting(&h, &s).await;
+    let n = h.runner("laptop").await;
+    let b = h.new_block(p, "feat", Some(n)).await;
+    let f = Folder::new(&h, p).await;
+    f.stop(&["merge", "turnout/main"]).await;
+    std::fs::write(f.wt.join("run.sh"), "#!/bin/sh\n").unwrap();
+    git(&f.wt, &["add", "run.sh"]).await;
+    git(&f.wt, &["update-index", "--chmod=+x", "run.sh"]).await;
+    std::os::unix::fs::symlink("run.sh", f.wt.join("link")).unwrap();
+    set_executable(&f.wt.join("run.sh"));
+    f.sync(&h, n, p).await;
+    h.status(n, b.id, BlockStatus::Completed).await;
+    let url = format!("/projects/{p}/leases/force-unlock");
+    s.post(&url, json!({"branch": "feat", "grant_to": null}))
+        .await;
+
+    let (_, e) = s
+        .post(
+            &format!("/projects/{p}/code/edit"),
+            json!({"branch": "feat"}),
+        )
+        .await;
+    let edit = format!("/projects/{p}/code/edit/{}", e["id"].as_str().unwrap());
+    let file = format!("/projects/{p}/code/file?branch=feat&path=a.txt");
+    let save = async |text: &str| {
+        let base = s.get(&file).await.1["hash"].clone();
+        let w = json!({"op": "write", "path": "a.txt", "text": text, "base": base});
+        let (st, r) = s.post(&edit, json!({"edits": [w]})).await;
+        assert_eq!((st, &r["stale"]), (200, &json!([])), "{r}");
+    };
+    let left = async || {
+        let url = format!("/projects/{p}/code/files?branch=feat");
+        s.get(&url).await.1["uncommitted"]["unfinished"]["conflicts"].clone()
+    };
+    let commit = async || {
+        let body = json!({"branch": "feat", "message": "By hand"});
+        s.post(&format!("/projects/{p}/code/commit"), body).await
+    };
+    // Saved half-way.
+    save("<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n").await;
+    assert_eq!(left().await, json!(["a.txt"]));
+    let (st, e) = commit().await;
+    assert!(
+        st == 409
+            && e["message"]
+                .as_str()
+                .unwrap()
+                .contains("conflicts in a.txt"),
+        "{e}"
+    );
+    save("both\n").await;
+    assert_eq!(left().await, json!([]));
+    let (st, e) = commit().await;
+    assert_eq!(st, 200, "{e}");
+    let bare = h.state.repos.bare_path(p);
+    let heads = h.state.repos.list_branches(p).await.unwrap();
+    let parents = git(&bare, &["log", "-1", "--format=%P", "feat"]).await;
+    assert!(
+        parents.ends_with(&format!(" {}", heads["main"])),
+        "{parents}"
+    );
+    let modes = ["ls-tree", "--format=%(objectmode) %(path)", "feat"];
+    assert_eq!(
+        git(&bare, &modes).await,
+        "100644 a.txt\n120000 link\n100755 run.sh"
+    );
+    assert_eq!(left().await, Value::Null);
+    assert!(kept(&h, p).await.is_empty());
+}
+
+fn set_executable(f: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Another agent, going back, pins
+// ---------------------------------------------------------------------------
+
+const CLAUDE: HarnessKind = HarnessKind::ClaudeCode;
+const CODEX: HarnessKind = HarnessKind::Codex;
+
+async fn pick(s: &Srv, b: BlockId, harness: &str) -> (u16, Value) {
+    s.patch(&format!("/blocks/{b}"), json!({ "harness": harness }))
+        .await
+}
+
+#[tokio::test]
+async fn another_agent_takes_the_next_message() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    h.answers(n, b, CLAUDE, "done").await;
+    h.status(n, b, BlockStatus::Completed).await;
+    h.mock.take();
+
+    // Looking around leaves no trace.
+    assert_eq!(pick(&s, b, "codex").await.1["harness"], "codex");
+    assert_eq!(pick(&s, b, "claude_code").await.0, 200);
+    h.sched.prompt(b, "more".into(), vec![]).await.unwrap();
+    assert_eq!(h.story(b).await, ["do it", "claude_code: done", "more"]);
+    h.answers(n, b, CLAUDE, "more done").await;
+    h.status(n, b, BlockStatus::Completed).await;
+
+    let (st, e) = pick(&s, b, "gemini").await;
+    assert_eq!(st, 409);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("Gemini is not installed on laptop")
+    );
+    pick(&s, b, "codex").await;
+    h.mock.take();
+    h.sched.prompt(b, "check it".into(), vec![]).await.unwrap();
+    assert_eq!(
+        h.story(b).await[3..],
+        ["claude_code: more done", "check it", "claude_code>codex"]
+    );
+    let spec = h.mock.starts().pop().unwrap().1;
+    assert_eq!(
+        (spec.block.harness, texts(&spec)),
+        (CODEX, vec!["check it"])
+    );
+    let check_it = spec.prompts[0].event_id;
+    let (_, told) = h.catch_up(n, b, CODEX, &[], &[check_it]).await;
+    let told = told.unwrap();
+    assert!(
+        told.contains("## Claude Code (another agent)\n\nmore done"),
+        "{told}"
+    );
+    h.answers(n, b, CODEX, "looks good").await;
+    h.status(n, b, BlockStatus::Completed).await;
+
+    // Back to the first one, whose session only misses the last turn.
+    pick(&s, b, "claude_code").await;
+    h.sched.prompt(b, "ship it".into(), vec![]).await.unwrap();
+    let spec = h.mock.starts().pop().unwrap().1;
+    let known: Vec<_> = db::events::prompts_after(&h.state.db, b, 0)
+        .await
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|e| e.id)
+        .collect();
+    let (kept, told) = h
+        .catch_up(n, b, CLAUDE, &known, &[spec.prompts[0].event_id])
+        .await;
+    let told = told.unwrap();
+    assert_eq!(kept, 2);
+    assert!(
+        told.contains("check it") && told.contains("looks good"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("more done") && !told.contains("ship it"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn another_agent_waits_for_the_end_of_the_turn() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    let first = h.turn(b).await;
+    assert_eq!(pick(&s, b, "codex").await.0, 200, "also while it works");
+    h.mock.take();
+    let six = h.sched.prompt(b, "now you".into(), vec![]).await.unwrap();
+    assert_eq!(six.turn, Some(six.id));
+    assert!(h.mock.take().is_empty());
+    let works = h.block(b).await;
+    assert_eq!(works.status, BlockStatus::Running);
+    let work = works.work.unwrap();
+    assert_eq!((Some(work.turn), work.harness), (first, CLAUDE));
+    let says = SessionPayload::AgentMsg {
+        text: "done".into(),
+        harness: CLAUDE,
+    };
+    h.reports(n, b, says, first).await;
+    let late = h.events(b).await.pop().unwrap();
+    assert!(late.seq > six.seq && late.turn == first);
+    assert_eq!(h.story(b).await, ["do it", "claude_code: done", "now you"]);
+
+    h.status_of(n, b, BlockStatus::Completed, first).await;
+    assert_eq!(h.block(b).await.status, BlockStatus::Running);
+    let spec = h.mock.starts().pop().unwrap().1;
+    assert_eq!((spec.block.harness, texts(&spec)), (CODEX, vec!["now you"]));
+    let work = h.block(b).await.work.unwrap();
+    assert_eq!((work.turn, work.harness), (six.id, CODEX));
+    assert_eq!(
+        h.story(b).await,
+        ["do it", "claude_code: done", "now you", "claude_code>codex"]
+    );
+    // Pins are in the same order.
+    for e in [six.id, late.id] {
+        assert_eq!(s.put(&format!("/blocks/{b}/pins/{e}")).await.0, 200);
+    }
+    let (_, d) = s.get(&format!("/blocks/{b}")).await;
+    assert_eq!(d["pins"], json!([late.id, six.id]));
+    let (_, told) = h
+        .catch_up(n, b, CODEX, &[], &[spec.prompts[0].event_id])
+        .await;
+    assert!(told.unwrap().contains("done"));
+    assert_eq!(h.lease(p, "feat/a").await.active_count, 1);
+    h.status(n, b, BlockStatus::Completed).await;
+    assert_eq!(h.block(b).await.work, None);
+}
+
+/// What was written while an agent failed is sent together with what it hasn't answered.
+#[tokio::test]
+async fn messages_wait_also_for_an_agent_that_fails() {
+    let h = harness().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    h.answers(n, b, CLAUDE, "ok").await;
+    h.status(n, b, BlockStatus::Completed).await;
+    h.sched.prompt(b, "two".into(), vec![]).await.unwrap();
+    h.sched.prompt(b, "three".into(), vec![]).await.unwrap();
+    h.mock.take();
+    h.status(n, b, BlockStatus::Failed).await;
+    assert_eq!(texts(&h.mock.starts()[0].1), ["two", "three"]);
+    // Stopped by the user: nothing goes on by itself.
+    h.sched.prompt(b, "four".into(), vec![]).await.unwrap();
+    h.answers(n, b, CLAUDE, "well").await;
+    h.mock.take();
+    assert_eq!(h.sched.cancel(b).await.unwrap().work, None);
+    assert!(h.mock.starts().is_empty());
+    h.sched.run(b).await.unwrap();
+    assert_eq!(texts(&h.mock.starts()[0].1), ["four"]);
+}
+
+#[tokio::test]
+async fn a_retry_after_picking_another_agent_is_recorded() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    h.status(n, b, BlockStatus::Failed).await;
+    pick(&s, b, "codex").await;
+    h.mock.take();
+    h.sched.run(b).await.unwrap();
+    let spec = h.mock.starts().pop().unwrap().1;
+    assert_eq!((spec.block.harness, texts(&spec)), (CODEX, vec!["do it"]));
+    assert_eq!(h.story(b).await, ["do it", "claude_code>codex"]);
+}
+
+#[tokio::test]
+async fn going_back_stops_the_agent_and_removes_the_rest() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    let one = h.turn(b).await;
+    h.answers(n, b, CLAUDE, "first").await;
+    h.status(n, b, BlockStatus::Completed).await;
+    h.sched.prompt(b, "wrong".into(), vec![]).await.unwrap();
+    let two = h.turn(b).await;
+    h.answers(n, b, CLAUDE, "oh no").await;
+    let ask = SessionPayload::ApprovalReq {
+        request_id: "r".into(),
+        title: "rm -rf".into(),
+        options: vec![],
+    };
+    h.reports(n, b, ask, two).await;
+    let last_seq = h.events(b).await.last().unwrap().seq;
+    let chunk = |text: &str| LiveChunk {
+        block_id: b,
+        id: "x".into(),
+        part: LivePart::Text,
+        at: 0,
+        text: text.into(),
+    };
+    let live = |turn| DaemonEvent::Live {
+        chunk: chunk("typing"),
+        turn,
+    };
+    h.sched.on_event(n, live(two)).await;
+    assert_eq!(h.state.live.of(b).len(), 1);
+    for e in h.events(b).await {
+        let (st, _) = s.put(&format!("/blocks/{b}/pins/{}", e.id)).await;
+        let message = !matches!(e.payload, SessionPayload::ApprovalReq { .. });
+        assert_eq!(st, if message { 200 } else { 400 });
+    }
+    h.mock.take();
+    let mut rx = h.state.events.subscribe();
+
+    let url = format!("/blocks/{b}/rewind");
+    let (st, r) = s
+        .post(&url, json!({"event_id": two, "text": " right "}))
+        .await;
+    assert_eq!((st, &r["status"]), (200, &json!("running")), "{r}");
+    assert_eq!(h.story(b).await, ["do it", "claude_code: first", "right"]);
+    assert_eq!(h.events(b).await[2].seq, last_seq + 1, "no seq is reused");
+    let sent = h.mock.take();
+    let [
+        (_, HubRequest::StopBlock { .. }),
+        (_, HubRequest::StartBlock(spec)),
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(texts(spec), ["right"]);
+    assert_eq!(h.lease(p, "feat/a").await.active_count, 1);
+    assert!(h.state.live.of(b).is_empty());
+
+    let mut news = vec![];
+    while let Ok(e) = rx.try_recv() {
+        match e {
+            ServerEvent::SessionRewound { removed, .. } => {
+                news.push(format!("gone {}", removed.len()))
+            }
+            ServerEvent::PinsChanged { pins, .. } => news.push(format!("pins {}", pins.len())),
+            ServerEvent::SessionEventAppended { event } => news.push(format!("new {}", event.seq)),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        news,
+        [
+            "gone 3".to_owned(),
+            "pins 2".into(),
+            format!("new {}", last_seq + 1)
+        ]
+    );
+    let (_, d) = s.get(&format!("/blocks/{b}")).await;
+    let first = &h.events(b).await[..2];
+    assert_eq!(d["pins"], json!([first[0].id, first[1].id]));
+
+    // The stopped agent still had something to say.
+    let late = SessionPayload::AgentMsg {
+        text: "late".into(),
+        harness: CLAUDE,
+    };
+    h.reports(n, b, late.clone(), two).await;
+    h.sched.on_event(n, live(two)).await;
+    h.status_of(n, b, BlockStatus::Completed, two).await;
+    assert_eq!(h.story(b).await.len(), 3);
+    assert!(h.state.live.of(b).is_empty());
+    assert_eq!(h.block(b).await.status, BlockStatus::Running);
+    // An agent that knew both messages has to forget the second.
+    let known = [one.unwrap(), two.unwrap()];
+    let told = h
+        .catch_up(n, b, CLAUDE, &known, &[spec.prompts[0].event_id])
+        .await;
+    assert_eq!(told, (1, None));
+
+    // Only the user's own messages of this chat.
+    let answer = first[1].id;
+    for (event, want) in [
+        (answer.to_string(), 400),
+        (two.unwrap().to_string(), 404),
+        ("x".into(), 400),
+    ] {
+        let (st, e) = s.post(&url, json!({"event_id": event, "text": null})).await;
+        assert_eq!(st, want, "{e}");
+    }
+    let (st, _) = s.post(&url, json!({"event_id": one, "text": " "})).await;
+    assert_eq!(st, 400);
+
+    // Delete everything, then start over.
+    let (st, r) = s.post(&url, json!({"event_id": one, "text": null})).await;
+    assert_eq!((st, &r["status"]), (200, &json!("completed")));
+    assert!(h.events(b).await.is_empty());
+    assert_eq!(h.lease(p, "feat/a").await.active_count, 0);
+    pick(&s, b, "codex").await;
+    h.sched.prompt(b, "fresh".into(), vec![]).await.unwrap();
+    assert_eq!(h.story(b).await, ["fresh"], "nobody to take over from");
+    let e = &h.events(b).await[0];
+    assert!(e.seq > last_seq + 1);
+    let told = h.catch_up(n, b, CODEX, &[], &[e.id]).await;
+    assert_eq!(told, (0, None));
+}
+
+#[tokio::test]
+async fn going_back_over_another_agent_and_a_move() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let b = h.new_block(p, "main", Some(n)).await.id;
+    h.answers(n, b, CLAUDE, "first").await;
+    h.status(n, b, BlockStatus::Completed).await;
+    pick(&s, b, "codex").await;
+    h.sched.prompt(b, "two".into(), vec![]).await.unwrap();
+    let two = h.turn(b).await.unwrap();
+    h.answers(n, b, CODEX, "second").await;
+    h.status(n, b, BlockStatus::Completed).await;
+    let to = MoveChat {
+        branch: Some("feat/x".into()),
+        ..Default::default()
+    };
+    h.sched.move_chat(b, to).await.unwrap();
+    h.mock.take();
+
+    let r = h
+        .sched
+        .rewind(b, two, Some("2".into()), vec![])
+        .await
+        .unwrap();
+    assert_eq!((r.branch.as_str(), r.harness), ("feat/x", CODEX));
+    // It is still somewhere else, with another agent than the one that answered.
+    assert_eq!(
+        h.story(b).await,
+        [
+            "do it",
+            "claude_code: first",
+            "moved",
+            "2",
+            "claude_code>codex"
+        ]
+    );
+    let SessionPayload::Moved {
+        from_branch,
+        to_branch,
+        note,
+        ..
+    } = last_move(&h, b).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (from_branch.as_str(), to_branch.as_str()),
+        ("main", "feat/x")
+    );
+    assert!(note.is_some());
+    let last = h.turn(b).await.unwrap();
+    let (_, told) = h.catch_up(n, b, CODEX, &[], &[last]).await;
+    assert!(told.unwrap().contains("from main to feat/x"));
+
+    // The same message again, for the first agent: no handoff is left.
+    pick(&s, b, "claude_code").await;
+    h.sched
+        .rewind(b, last, Some("II".into()), vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        h.story(b).await,
+        ["do it", "claude_code: first", "moved", "II"]
+    );
+}
+
+/// Also what is said anew waits until the user is done with the files.
+#[tokio::test]
+async fn going_back_waits_for_editing_by_hand() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let b = h.new_block(p, "feat/x", Some(n)).await.id;
+    h.status(n, b, BlockStatus::Completed).await;
+    let ed = Editor {
+        s: &s,
+        p,
+        branch: "feat/x",
+    };
+    let id = ed.open().await;
+    h.mock.take();
+    let said = h.turn(b).await.unwrap();
+    let r = h
+        .sched
+        .rewind(b, said, Some("2".into()), vec![])
+        .await
+        .unwrap();
+    assert_eq!(r.status, BlockStatus::QueuedForLease);
+    assert!(h.mock.starts().is_empty());
+    ed.close(&id).await;
+    assert_eq!(texts(&h.next_start().await), ["2"]);
+    assert_eq!(h.story(b).await, ["2"]);
+}
+
+#[tokio::test]
+async fn taking_back_a_waiting_message_leaves_the_agent_alone() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    let first = h.turn(b).await;
+    pick(&s, b, "codex").await;
+    let waits = h.sched.prompt(b, "wait".into(), vec![]).await.unwrap().id;
+    h.answers(n, b, CLAUDE, "half").await;
+    let chunk = LiveChunk {
+        block_id: b,
+        id: "x".into(),
+        part: LivePart::Text,
+        at: 0,
+        text: "typing".into(),
+    };
+    let live = DaemonEvent::Live { chunk, turn: first };
+    h.sched.on_event(n, live).await;
+    h.mock.take();
+    let r = h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    assert_eq!(r.status, BlockStatus::Running);
+    assert_eq!(h.story(b).await, ["do it", "claude_code: half"]);
+    // Changed instead.
+    let waits = h.sched.prompt(b, "wiat".into(), vec![]).await.unwrap().id;
+    let r = h
+        .sched
+        .rewind(b, waits, Some("wait".into()), vec![])
+        .await
+        .unwrap();
+    assert_eq!(r.work.map(|w| w.turn), first);
+    let story = ["do it", "claude_code: half", "wait"];
+    assert_eq!(h.story(b).await, story);
+    let waits = h.events(b).await.pop().unwrap().id;
+    h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    assert!(h.mock.take().is_empty());
+    assert_eq!(h.state.live.of(b).len(), 1);
+    h.answers(n, b, CLAUDE, "the rest").await;
+    assert_eq!(
+        h.story(b).await[1..],
+        ["claude_code: half", "claude_code: the rest"]
+    );
+    h.status_of(n, b, BlockStatus::Completed, first).await;
+    assert_eq!(h.block(b).await.status, BlockStatus::Completed);
+    assert!(h.mock.starts().is_empty());
+
+    // A queued chat that has nothing left to say doesn't run.
+    h.sched.node_disconnected(n).await;
+    let waits = h.sched.prompt(b, "later".into(), vec![]).await.unwrap().id;
+    assert_eq!(h.block(b).await.status, BlockStatus::QueuedForLease);
+    let r = h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    assert_eq!(r.status, BlockStatus::Completed);
+}
+
+#[tokio::test]
+async fn pins() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/a", Some(n)).await.id;
+    let other = h.new_block(p, "feat/b", Some(n)).await.id;
+    h.answers(n, b, CLAUDE, "first").await;
+    let ids: Vec<_> = h.events(b).await.iter().map(|e| e.id).collect();
+    let url = |b: BlockId, i: usize| format!("/blocks/{b}/pins/{}", ids[i]);
+    let mut rx = h.state.events.subscribe();
+    let mut told = || {
+        let is_pins = |e: &ServerEvent| matches!(e, ServerEvent::PinsChanged { .. });
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(is_pins)
+            .count()
+    };
+    assert_eq!(s.put(&url(b, 1)).await, (200, json!([ids[1]])));
+    assert_eq!(s.put(&url(b, 0)).await, (200, json!([ids[0], ids[1]])));
+    assert_eq!(told(), 2);
+    assert_eq!(s.put(&url(b, 0)).await, (200, json!([ids[0], ids[1]])));
+    assert_eq!(told(), 0, "nothing new");
+    assert_eq!(s.put(&url(other, 0)).await.0, 404);
+    assert_eq!(s.delete(&url(b, 1)).await, (200, json!([ids[0]])));
+    assert_eq!(s.delete(&url(b, 1)).await, (200, json!([ids[0]])));
+    assert_eq!(told(), 1);
+    let (_, d) = s.get(&format!("/blocks/{b}")).await;
+    assert_eq!(d["pins"], json!([ids[0]]));
+}
+
+#[tokio::test]
+async fn chats_share_a_branch_and_its_files() {
+    let h = harness().await;
+    let n = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let blob = h.put_blob(b"draft").await;
+    let a = h.new_block(p, "main", Some(n)).await;
+    let mut m = manifest("main", &[("notes.md", &blob)]);
+    m.base_commit = tip;
+    let epoch = h.lease(p, "main").await.lease_epoch;
+    h.sched.commit_cas(n, p, epoch, m).await.unwrap();
+    // A new branch with those changes starts from a snapshot that no node has made.
+    let to = MoveChat {
+        branch: Some("feat/y".into()),
+        new_from: Some("main".into()),
+        with_changes: true,
+        node_id: None,
+    };
+    h.mock.take();
+    h.sched.move_chat(a.id, to).await.unwrap();
+    let first = h.mock.starts().pop().unwrap().1;
+    assert!(first.restore_snapshot.is_some());
+
+    let b = h.new_block(p, "feat/y", Some(n)).await;
+    assert_eq!(b.status, BlockStatus::Running, "no waiting for each other");
+    let second = h.mock.starts().pop().unwrap().1;
+    assert_eq!(second.slot_id, first.slot_id);
+    // The first chat may have changed the files since.
+    assert!(second.restore_snapshot.is_none());
+    assert_eq!(h.lease(p, "feat/y").await.active_count, 2);
+    h.status(n, a.id, BlockStatus::Completed).await;
+    assert_eq!(h.lease(p, "feat/y").await.active_count, 1);
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+}
+
+// ---------------------------------------------------------------------------
+// Credentials
+// ---------------------------------------------------------------------------
+
+async fn credential(srv: &Srv, body: Value) -> Value {
+    let (st, c) = srv.post("/credentials", body).await;
+    assert_eq!(st, 200, "{c}");
+    c
+}
+
+#[tokio::test]
+async fn credentials_are_sealed_and_never_returned() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let c = credential(
+        &srv,
+        json!({"name": "GitHub", "tool": "gh", "policy": "ask", "computers": true,
+               "sandboxes": false, "projects": null, "check": "gh auth status",
+               "env": {"GH_TOKEN": "ghp_SEALEDVALUE"},
+               "files": {".config/gh/hosts.yml": "github.com:\n  oauth_token: ghp_SEALEDVALUE\n"}}),
+    )
+    .await;
+    assert_eq!(c["env"], json!(["GH_TOKEN"]));
+    assert_eq!(c["files"], json!([".config/gh/hosts.yml"]));
+    assert!(!c.to_string().contains("SEALEDVALUE"));
+    let (_, list) = srv.get("/credentials").await;
+    assert!(!list.to_string().contains("SEALEDVALUE"));
+    let blob: Vec<u8> = sqlx::query_scalar("SELECT encrypted FROM credentials")
+        .fetch_one(&h.state.db)
+        .await
+        .unwrap();
+    assert!(!blob.windows(11).any(|w| w == b"SEALEDVALUE"));
+    // Names must be unique, files must stay in a home directory.
+    let (st, _) = srv
+        .post(
+            "/credentials",
+            json!({"name": "github", "tool": "gh", "policy": "ask", "computers": true,
+                   "sandboxes": true, "projects": null, "check": null}),
+        )
+        .await;
+    assert_eq!(st, 409);
+    let (st, _) = srv
+        .post(
+            "/credentials",
+            json!({"name": "x", "tool": "custom", "policy": "ask", "computers": true,
+                   "sandboxes": true, "projects": null, "check": null,
+                   "files": {"../etc/passwd": "x"}}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    // Agent logins are always handed out.
+    let a = credential(
+        &srv,
+        json!({"name": "Claude", "tool": "claude_code", "policy": "ask", "computers": true,
+               "sandboxes": true, "projects": null, "check": null,
+               "env": {"ANTHROPIC_API_KEY": "sk-ant-x"}}),
+    )
+    .await;
+    assert_eq!(a["policy"], "auto");
+}
+
+#[tokio::test]
+async fn asking_for_a_credential_waits_for_the_user() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let other = h.project().await;
+    credential(
+        &srv,
+        json!({"name": "GitHub", "tool": "gh", "policy": "ask", "computers": true,
+               "sandboxes": true, "projects": null, "check": null,
+               "env": {"GH_TOKEN": "ghp_ask"}}),
+    )
+    .await;
+    credential(
+        &srv,
+        json!({"name": "npm", "tool": "npm", "policy": "auto", "computers": true,
+               "sandboxes": true, "projects": [other], "check": null,
+               "env": {"NPM_TOKEN": "npm_auto"}}),
+    )
+    .await;
+    credential(
+        &srv,
+        json!({"name": "HF", "tool": "hf", "policy": "auto", "computers": true,
+               "sandboxes": true, "projects": [p], "check": null,
+               "env": {"HF_TOKEN": "hf_auto"}}),
+    )
+    .await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    h.mock.take();
+
+    // Auto ones for the project are there from the start, the rest not.
+    let req = DaemonRequest::ChatSetup {
+        block_id: b.id,
+        harness: HarnessKind::ClaudeCode,
+    };
+    let HubResponse::ChatSetup(Json(setup)) = h.sched.on_request(node, req).await.unwrap() else {
+        panic!()
+    };
+    let names: Vec<&str> = setup.credentials.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["HF"]);
+    assert_eq!(setup.credentials[0].env["HF_TOKEN"], "hf_auto");
+
+    let HubResponse::Offers(offers) = h
+        .sched
+        .on_request(node, DaemonRequest::Credentials { block_id: b.id })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let state = |n: &str| offers.iter().find(|o| o.name == n).unwrap().state.clone();
+    assert_eq!(state("GitHub"), OfferState::Ask);
+    assert_eq!(state("HF"), OfferState::Given);
+    assert!(matches!(state("npm"), OfferState::NotHere(_)));
+
+    let ask = |name: &str| DaemonRequest::RequestCredential {
+        block_id: b.id,
+        name: name.into(),
+        reason: "push the fix".into(),
+    };
+    assert!(h.sched.on_request(node, ask("npm")).await.is_err());
+    let HubResponse::Requested(RequestOutcome::Asked(request)) =
+        h.sched.on_request(node, ask("github")).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+    // Asking again doesn't ask the user twice.
+    let HubResponse::Requested(RequestOutcome::Asked(again)) =
+        h.sched.on_request(node, ask("GitHub")).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(again, request);
+
+    let (st, v) = srv
+        .post(
+            &format!("/blocks/{}/credential-requests/{request}", b.id),
+            json!({"allow": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    let sent: Vec<HubRequest> = h.mock.take().into_iter().map(|(_, r)| r).collect();
+    let given = sent
+        .iter()
+        .find_map(|r| match r {
+            HubRequest::Credentials { give, answered, .. } => Some((give.clone(), *answered)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(given.0[0].env["GH_TOKEN"], "ghp_ask");
+    assert_eq!(given.1, Some((request, true)));
+    let events = db::events::conversation(&h.state.db, b.id).await.unwrap();
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        SessionPayload::CredentialRes { allowed: true, .. }
+    )));
+    // Given now: a second request hands it out at once.
+    assert!(matches!(
+        h.sched.on_request(node, ask("GitHub")).await.unwrap(),
+        HubResponse::Requested(RequestOutcome::Given(_))
+    ));
+
+    // Where it is, and taking it back.
+    let (_, list) = srv.get("/credentials").await;
+    let gh = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "GitHub")
+        .unwrap()
+        .clone();
+    assert_eq!(gh["uses"][0]["state"], "given");
+    let (st, _) = srv
+        .post(
+            &format!(
+                "/credentials/{}/remove-everywhere",
+                gh["id"].as_str().unwrap()
+            ),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let took = h.mock.take().into_iter().any(|(n, r)| {
+        n == node && matches!(r, HubRequest::Credentials { take, .. } if !take.is_empty())
+    });
+    assert!(took);
+    let HubResponse::ChatSetup(Json(setup)) = h
+        .sched
+        .on_request(
+            node,
+            DaemonRequest::ChatSetup {
+                block_id: b.id,
+                harness: HarnessKind::ClaudeCode,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!setup.credentials.iter().any(|d| d.name == "GitHub"));
+}
+
+#[tokio::test]
+async fn sandboxes_only_get_credentials_meant_for_them() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let pve = h.join("pve", None, provider_caps()).await;
+    let vm = h.join("vm", Some(pve), runner_caps()).await;
+    let host = h.runner("laptop").await;
+    let p = h.project().await;
+    for (name, sandboxes) in [("Deploy", false), ("Cloudflare", true)] {
+        credential(
+            &srv,
+            json!({"name": name, "tool": "custom", "policy": "auto", "computers": true,
+                   "sandboxes": sandboxes, "projects": null, "check": null,
+                   "env": {"TOKEN": "t-123456"}}),
+        )
+        .await;
+    }
+    let b = h.new_block(p, "feat/vm", Some(vm)).await;
+    let elsewhere = h.new_block(p, "feat/host", Some(host)).await;
+    let ask = |block_id, name: &str| DaemonRequest::RequestCredential {
+        block_id,
+        name: name.into(),
+        reason: "deploy".into(),
+    };
+    assert!(h.sched.on_request(vm, ask(b.id, "Deploy")).await.is_err());
+    assert!(
+        h.sched
+            .on_request(vm, ask(b.id, "Cloudflare"))
+            .await
+            .is_ok()
+    );
+    // Not for a chat that runs somewhere else.
+    assert!(
+        h.sched
+            .on_request(vm, ask(elsewhere.id, "Cloudflare"))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.sched
+            .on_request(host, ask(elsewhere.id, "Deploy"))
+            .await
+            .is_ok()
+    );
+}
+
+// --- questions of agents -----------------------------------------------------------------
+
+fn question(request_id: &str, answer_later: bool) -> SessionPayload {
+    use turnout_protocol::questions::{ChoiceOption, FieldInput, QuestionField};
+    SessionPayload::Question {
+        request_id: request_id.into(),
+        message: "Which database?".into(),
+        fields: vec![QuestionField {
+            id: "db".into(),
+            title: Some("Database".into()),
+            description: None,
+            required: true,
+            input: FieldInput::Choice {
+                options: ["Postgres", "SQLite"]
+                    .map(|v| ChoiceOption {
+                        value: v.into(),
+                        label: v.into(),
+                        description: None,
+                    })
+                    .into(),
+                multiple: false,
+                default: vec![],
+                other: Some("db_custom".into()),
+            },
+        }],
+        url: None,
+        answer_later,
+    }
+}
+
+fn answer_with(request_id: &str, db: &str) -> turnout_protocol::api::AnswerQuestion {
+    use turnout_protocol::questions::{Answer, AnswerAction, AnswerValue};
+    let mut answer = Answer::closed(AnswerAction::Accept);
+    answer
+        .values
+        .insert("db".into(), AnswerValue::Text(db.into()));
+    turnout_protocol::api::AnswerQuestion {
+        request_id: request_id.into(),
+        answer,
+    }
+}
+
+/// `(request_id, action, note)` of every answer.
+async fn answers_of(h: &H, b: BlockId) -> Vec<(String, String, Option<String>)> {
+    db::events::list_of_type(&h.state.db, b, SessionEventType::Answer)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            SessionPayload::Answer {
+                request_id,
+                answer,
+                note,
+            } => Some((request_id, format!("{:?}", answer.action), note)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn questions_wait_for_the_users_answer() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/q", Some(node)).await;
+    h.mock.take();
+    let turn = h.turn(b.id).await;
+    h.reports(node, b.id, question("q1", false), turn).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+
+    // A required field left empty is refused, and nothing is sent.
+    assert!(h.sched.answer(b.id, answer_with("q1", " ")).await.is_err());
+    assert!(h.mock.take().is_empty());
+
+    let out = h
+        .sched
+        .answer(b.id, answer_with("q1", "SQLite"))
+        .await
+        .unwrap();
+    assert_eq!(out.status, BlockStatus::Running);
+    let sent = h.mock.take();
+    assert!(
+        matches!(
+            &sent[..],
+            [(n, HubRequest::AnswerQuestion { request_id, answer, .. })]
+                if *n == node && request_id == "q1" && answer.0.values.len() == 1
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(
+        answers_of(&h, b.id).await,
+        [("q1".into(), "Accept".into(), None)]
+    );
+    // Once only. The agent withdrawing it afterwards changes nothing.
+    assert!(
+        h.sched
+            .answer(b.id, answer_with("q1", "Postgres"))
+            .await
+            .is_err()
+    );
+    let withdrawn = SessionPayload::Answer {
+        request_id: "q1".into(),
+        answer: turnout_protocol::questions::Answer::closed(
+            turnout_protocol::questions::AnswerAction::Cancel,
+        ),
+        note: Some("withdrawn".into()),
+    };
+    h.reports(node, b.id, withdrawn, turn).await;
+    assert_eq!(answers_of(&h, b.id).await.len(), 1);
+
+    // Another agent hears about it.
+    let (_, missed) = h.catch_up(node, b.id, HarnessKind::Codex, &[], &[]).await;
+    let missed = missed.unwrap();
+    assert!(
+        missed.contains("Asked the user: Which database?") && missed.contains("Database: SQLite"),
+        "{missed}"
+    );
+}
+
+#[tokio::test]
+async fn answers_reach_a_node_that_was_away_also_after_a_hub_restart() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/q", Some(node)).await;
+    let turn = h.turn(b.id).await;
+    h.reports(node, b.id, question("q1", false), turn).await;
+    h.mock.fail.lock().unwrap().insert(node);
+    h.sched
+        .answer(b.id, answer_with("q1", "Postgres"))
+        .await
+        .unwrap();
+    assert_eq!(answers_of(&h, b.id).await.len(), 1, "recorded all the same");
+
+    // The Hub restarts; the node comes back and asks what it missed.
+    let again = Scheduler::with_dispatch(h.state.clone(), h.mock.clone());
+    let req = DaemonRequest::Answers {
+        block_id: b.id,
+        request_ids: vec!["q1".into(), "q2".into()],
+    };
+    let HubResponse::Answers(Json(got)) = again.on_request(node, req.clone()).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "q1");
+    // Only the node that has the chat may ask.
+    let other = h.runner("desk").await;
+    assert!(again.on_request(other, req).await.is_err());
+}
+
+#[tokio::test]
+async fn questions_nobody_can_answer_are_closed() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/q", Some(node)).await;
+    let turn = h.turn(b.id).await;
+    h.reports(node, b.id, question("q1", false), turn).await;
+    h.sched.cancel(b.id).await.unwrap();
+    let closed = answers_of(&h, b.id).await;
+    assert!(
+        matches!(&closed[..], [(id, a, Some(_))] if id == "q1" && a == "Cancel"),
+        "{closed:?}"
+    );
+    assert!(
+        h.sched
+            .answer(b.id, answer_with("q1", "SQLite"))
+            .await
+            .is_err()
+    );
+
+    // The turn ends while one is open; the node says nobody waits for another.
+    let c = h.new_block(p, "feat/r", Some(node)).await;
+    let turn = h.turn(c.id).await;
+    h.reports(node, c.id, question("r1", false), turn).await;
+    h.reports(node, c.id, question("r2", false), turn).await;
+    *h.mock.nobody_asks.lock().unwrap() = true;
+    h.sched
+        .answer(c.id, answer_with("r2", "SQLite"))
+        .await
+        .unwrap();
+    h.status(node, c.id, BlockStatus::Completed).await;
+    let closed = answers_of(&h, c.id).await;
+    assert_eq!(closed.len(), 2);
+    assert!(
+        closed
+            .iter()
+            .all(|(_, a, note)| a == "Cancel" && note.is_some())
+    );
+    assert_eq!(h.block(c.id).await.status, BlockStatus::Completed);
+}
+
+#[tokio::test]
+async fn late_answers_to_ask_go_as_the_next_message() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/q", Some(node)).await;
+    let turn = h.turn(b.id).await;
+    h.reports(node, b.id, question("q1", true), turn).await;
+    // `ask` gave up waiting, the agent ended its turn: the chat still needs the user.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+    h.mock.take();
+
+    let out = h
+        .sched
+        .answer(b.id, answer_with("q1", "SQLite"))
+        .await
+        .unwrap();
+    assert_eq!(out.status, BlockStatus::Running);
+    let starts = h.mock.starts();
+    assert_eq!(starts.len(), 1);
+    let said = texts(&starts[0].1);
+    assert!(
+        said[0].contains("Which database?") && said[0].contains("Database: SQLite"),
+        "{said:?}"
+    );
+    let a = answers_of(&h, b.id).await;
+    assert!(
+        matches!(&a[..], [(_, x, Some(_))] if x == "Accept"),
+        "{a:?}"
+    );
+
+    // While it works, a message declines the next question.
+    let turn = h.turn(b.id).await;
+    h.reports(node, b.id, question("q2", true), turn).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+    h.mock.take();
+    h.sched
+        .prompt(b.id, "Never mind, use files".into(), vec![])
+        .await
+        .unwrap();
+    assert!(h.mock.take().iter().any(|(_, r)| matches!(
+        r,
+        HubRequest::AnswerQuestion { request_id, answer, .. }
+            if request_id == "q2" && answer.0.action == turnout_protocol::questions::AnswerAction::Decline
+    )));
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    assert_eq!(answers_of(&h, b.id).await.len(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Artifacts
+// ---------------------------------------------------------------------------
+
+fn artifact_change(path: &str, hash: Option<&BlobHash>, base: Option<&BlobHash>) -> ArtifactChange {
+    ArtifactChange {
+        path: path.into(),
+        hash: hash.cloned(),
+        base: base.cloned(),
+    }
+}
+
+impl H {
+    /// A node's version of some files; their blobs are in the vault.
+    async fn node_writes(
+        &self,
+        node: NodeId,
+        p: ProjectId,
+        block: Option<BlockId>,
+        changes: Vec<ArtifactChange>,
+    ) -> RpcResult<(i64, ArtifactFiles)> {
+        let req = DaemonRequest::ArtifactsChanged {
+            project_id: p,
+            block_id: block,
+            changes,
+        };
+        match self.sched.on_request(node, req).await? {
+            HubResponse::Artifacts { version, files } => Ok((version, files)),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    async fn follows(&self, node: NodeId, p: ProjectId) -> RpcResult<(i64, ArtifactFiles)> {
+        let req = DaemonRequest::FollowArtifacts { project_id: p };
+        match self.sched.on_request(node, req).await? {
+            HubResponse::Artifacts { version, files } => Ok((version, files)),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    async fn blob(&self, bytes: &str) -> BlobHash {
+        self.state.vault.put_bytes(bytes.as_bytes()).await.unwrap()
+    }
+
+    /// The states sent to each node since the last call.
+    async fn spread(&self) -> Vec<(NodeId, i64, ArtifactFiles)> {
+        // They go out in the background.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        self.mock
+            .take()
+            .into_iter()
+            .filter_map(|(n, r)| match r {
+                HubRequest::ArtifactsUpdated { version, files, .. } => Some((n, version, files)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn artifacts_the_user_writes_moves_and_deletes() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let base = format!("/projects/{p}/artifacts");
+    let file = |path: &str| format!("{base}/file?path={path}");
+    let mut rx = h.state.events.subscribe();
+
+    let (st, a) = srv
+        .send_bytes(
+            &file("plans/login.md"),
+            b"---\ntitle: Login\n---\n- [ ] form",
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+    assert_eq!(
+        (a["kind"].as_str(), a["title"].as_str()),
+        (Some("plan"), Some("Login"))
+    );
+    assert!(a["block_id"].is_null());
+    let first = a["hash"].as_str().unwrap().to_owned();
+    match rx.recv().await.unwrap() {
+        ServerEvent::ArtifactsChanged { version, paths, .. } => {
+            assert_eq!((version, paths), (1, vec!["plans/login.md".to_owned()]))
+        }
+        e => panic!("{e:?}"),
+    }
+
+    let (st, headers, body) = srv.raw(&file("plans/login.md"), true).await;
+    assert_eq!(st, 200);
+    assert!(body.ends_with(b"- [ ] form"));
+    assert_eq!(headers["content-type"], "text/markdown; charset=utf-8");
+    assert_eq!(headers["content-security-policy"], "sandbox");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(
+        headers["etag"],
+        format!("\"{}\"", &first["blake3:".len()..])
+    );
+    // Never without a login.
+    assert_eq!(srv.raw(&file("plans/login.md"), false).await.0, 401);
+
+    // From what it was: fine. From something older: refused.
+    let (st, a) = srv
+        .send_bytes(
+            &format!("{}&base={first}", file("plans/login.md")),
+            b"# Login\n- [x] form",
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+    let (st, e) = srv
+        .send_bytes(&format!("{}&base={first}", file("plans/login.md")), b"mine")
+        .await;
+    assert_eq!((st, e["code"].as_str()), (409, Some("stale")), "{e}");
+    for bad in ["../x.md", "/etc/passwd", ".git/config"] {
+        assert_eq!(srv.send_bytes(&file(bad), b"x").await.0, 400, "{bad}");
+    }
+    // A file can't be where a folder is.
+    assert_eq!(srv.send_bytes(&file("plans"), b"x").await.0, 409);
+
+    srv.send_bytes(&file("plans/old/a.md"), b"a").await;
+    let (st, l) = srv
+        .post(
+            &format!("{base}/move"),
+            json!({"from": "plans", "to": "done/plans"}),
+        )
+        .await;
+    assert_eq!(st, 200, "{l}");
+    let paths: Vec<&str> = l["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["done/plans/login.md", "done/plans/old/a.md"]);
+    assert_eq!(
+        l["files"][0]["kind"], "plan",
+        "the name doesn't change what it is"
+    );
+    let (st, _) = srv
+        .post(
+            &format!("{base}/move"),
+            json!({"from": "done", "to": "done/x"}),
+        )
+        .await;
+    assert_eq!(st, 400);
+
+    assert_eq!(srv.delete(&file("done/plans")).await.0, 204);
+    assert_eq!(srv.delete(&file("done")).await.0, 404);
+    let (_, l) = srv.get(&base).await;
+    assert_eq!(
+        (l["files"].as_array().unwrap().len(), l["bytes"].as_i64()),
+        (0, Some(0))
+    );
+    assert_eq!(l["version"], 5);
+}
+
+#[tokio::test]
+async fn artifacts_from_nodes_never_overwrite_each_other() {
+    let h = harness().await;
+    let p = h.project().await;
+    let (a, b) = (h.runner("node-a").await, h.runner("node-b").await);
+    assert_eq!(h.follows(a, p).await.unwrap(), (0, ArtifactFiles::new()));
+    h.follows(b, p).await.unwrap();
+
+    // A chat on node A writes a plan, twice in one turn.
+    let chat = h.new_block(p, "feat/login", Some(a)).await;
+    h.mock.take();
+    let one = h.blob("# Plan\n").await;
+    let new = vec![artifact_change("plans/x.md", Some(&one), None)];
+    let (v, files) = h.node_writes(a, p, Some(chat.id), new).await.unwrap();
+    assert_eq!((v, files.get("plans/x.md")), (1, Some(&one)));
+    let sent = h.spread().await;
+    assert_eq!(sent.len(), 1, "not to the node that wrote it");
+    assert_eq!((sent[0].0, sent[0].1), (b, 1));
+    let two = h.blob("# Plan\n- [ ] one\n").await;
+    let edit = vec![artifact_change("plans/x.md", Some(&two), Some(&one))];
+    h.node_writes(a, p, Some(chat.id), edit).await.unwrap();
+    let told: Vec<SessionPayload> = h
+        .events(chat.id)
+        .await
+        .into_iter()
+        .filter(|e| e.event_type == SessionEventType::Artifact)
+        .map(|e| e.payload)
+        .collect();
+    assert_eq!(
+        told,
+        [SessionPayload::Artifact {
+            path: "plans/x.md".into(),
+            deleted: false
+        }]
+    );
+    let row = db::artifacts::get(&h.state.db, p, "plans/x.md")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.block_id, row.branch.as_deref(), row.node_id),
+        (Some(chat.id), Some("feat/login"), Some(a))
+    );
+
+    // Node B edited the first version meanwhile: its version goes next to it.
+    let mine = h.blob("# Plan by B\n").await;
+    let late = vec![artifact_change("plans/x.md", Some(&mine), Some(&one))];
+    let (_, files) = h.node_writes(b, p, None, late.clone()).await.unwrap();
+    assert_eq!(files.get("plans/x.md"), Some(&two));
+    assert_eq!(files.get("plans/x (from node-b).md"), Some(&mine));
+    // Sent again (it didn't hear the answer): nothing new.
+    let (v, again) = h.node_writes(b, p, None, late).await.unwrap();
+    assert_eq!((v, again), (3, files));
+    // Deleting what was changed meanwhile keeps the newer version.
+    let gone = vec![artifact_change("plans/x.md", None, Some(&one))];
+    let (_, files) = h.node_writes(b, p, None, gone).await.unwrap();
+    assert_eq!(files.get("plans/x.md"), Some(&two));
+    // Never outside the folder, never without the blob.
+    let lost = BlobHash::from_bytes([7; 32]);
+    let bad = vec![
+        artifact_change("../evil", Some(&one), None),
+        artifact_change("missing.md", Some(&lost), None),
+    ];
+    let (v, files) = h.node_writes(b, p, None, bad).await.unwrap();
+    assert_eq!((v, files.len()), (3, 2));
+
+    // Forgotten when it disconnects.
+    h.spread().await;
+    h.sched.node_disconnected(b).await;
+    let three = h.blob("3").await;
+    let edit = vec![artifact_change("plans/x.md", Some(&three), Some(&two))];
+    h.node_writes(a, p, None, edit).await.unwrap();
+    assert!(h.spread().await.is_empty());
+}
+
+#[tokio::test]
+async fn user_changes_reach_every_node_that_follows() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let (a, b) = (h.runner("node-a").await, h.runner("node-b").await);
+    h.follows(a, p).await.unwrap();
+    h.follows(b, p).await.unwrap();
+    h.mock.take();
+    srv.send_bytes(
+        &format!("/projects/{p}/artifacts/file?path=notes.md"),
+        b"hi",
+    )
+    .await;
+    let mut to: Vec<NodeId> = h.spread().await.into_iter().map(|s| s.0).collect();
+    to.sort();
+    let mut both = vec![a, b];
+    both.sort();
+    assert_eq!(to, both);
+}
+
+#[tokio::test]
+async fn sandboxes_see_only_artifacts_of_their_projects() {
+    let h = harness().await;
+    let p = h.project().await;
+    let pve = h.join("pve", None, provider_caps()).await;
+    let vm = h.join("vm", Some(pve), runner_caps()).await;
+    let one = h.blob("x").await;
+    assert!(h.follows(vm, p).await.is_err());
+    let write = vec![artifact_change("x.md", Some(&one), None)];
+    assert!(h.node_writes(vm, p, None, write.clone()).await.is_err());
+    h.new_block(p, "feat/vm", Some(vm)).await;
+    assert!(h.follows(vm, p).await.is_ok());
+    assert!(h.node_writes(vm, p, None, write).await.is_ok());
+}
+
+#[tokio::test]
+async fn view_urls_serve_files_apart_from_the_login() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let put = |path: &str| format!("/projects/{p}/artifacts/file?path={path}");
+    srv.send_bytes(&put("reports/r.html"), b"<title>R</title><img src=a.png>")
+        .await;
+    srv.send_bytes(&put("reports/a.png"), &[0x89, b'P', b'N', b'G'])
+        .await;
+    srv.send_bytes(&put("r.pdf"), b"%PDF-1.4").await;
+    let (st, v) = srv
+        .post(&format!("/projects/{p}/artifacts/view"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    let url = v["url"].as_str().unwrap();
+    assert!(v["expires_at"].as_i64().unwrap() > now_ms());
+    let at = |path: &str| format!("{}/{path}", url.strip_prefix("/api/v1").unwrap());
+
+    let (st, headers, body) = srv.raw(&at("reports/r.html"), false).await;
+    assert_eq!(st, 200);
+    assert!(body.starts_with(b"<title>R"));
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    let csp = headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.starts_with("sandbox allow-scripts"), "{csp}");
+    assert!(!csp.contains("allow-same-origin"), "{csp}");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+    // What it links to, relative to it.
+    let (st, headers, _) = srv.raw(&at("reports/a.png"), false).await;
+    assert_eq!(
+        (st, headers["content-type"].to_str().unwrap()),
+        (200, "image/png")
+    );
+    // Browsers show no PDF in a sandboxed document.
+    let (st, headers, _) = srv.raw(&at("r.pdf"), false).await;
+    assert_eq!(st, 200);
+    assert!(headers.get("content-security-policy").is_none());
+
+    let forged = url.replace(&p.to_string(), &ProjectId::new().to_string());
+    let forged = format!("{}/r.pdf", forged.strip_prefix("/api/v1").unwrap());
+    assert_eq!(srv.raw(&forged, false).await.0, 404);
+    assert_eq!(srv.raw(&at("../r.pdf"), false).await.0, 404);
+}
+
+#[tokio::test]
+async fn attachments_are_files_of_the_artifacts() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let node = h.runner("laptop").await;
+    srv.send_bytes(
+        &format!("/projects/{p}/artifacts/file?path=uploads/a.png"),
+        b"png",
+    )
+    .await;
+    let mut new = nb(p, "feat/x", Some(node), vec![]);
+    new.attachments = vec!["uploads/missing.png".into()];
+    let e = h.sched.create_block(new.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("uploads/missing.png"), "{e}");
+    assert!(
+        db::blocks::list_for_project(&h.state.db, p)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    new.attachments = vec!["./uploads/a.png".into()];
+    let b = h.sched.create_block(new).await.unwrap();
+    let starts = h.mock.starts();
+    assert_eq!(starts[0].1.prompts[0].attachments, ["uploads/a.png"]);
+    h.status(node, b.id, BlockStatus::Completed).await;
+    let e = h
+        .sched
+        .prompt(b.id, "and this".into(), vec!["nope.md".into()])
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("not in the project's artifacts"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
+async fn the_vault_keeps_what_artifacts_need() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let (_, a) = srv
+        .send_bytes(
+            &format!("/projects/{p}/artifacts/file?path=keep.md"),
+            b"keep",
+        )
+        .await;
+    let other = h.blob("nobody needs this").await;
+    turnout_hub::gc::sweep_vault(&h.state, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    let kept: BlobHash = a["hash"].as_str().unwrap().parse().unwrap();
+    assert!(h.state.vault.contains(&kept).await);
+    assert!(!h.state.vault.contains(&other).await);
+    // A deleted project takes its files along.
+    let (st, _) = srv.delete(&format!("/projects/{p}")).await;
+    assert!((200..300).contains(&st));
+    assert!(
+        db::artifacts::list(&h.state.db, p)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn bring_in_rebases_own_work_merges_once_asked_and_remembers() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let origin = tmp.path();
+    repo(origin).await;
+    let p = import(&s, origin).await;
+    let url = format!("/projects/{p}/branches/pull");
+    let bare = h.state.repos.bare_path(p);
+
+    // Ours, never pushed; Anna's on origin.
+    push_commit(&h, p, "main", "main", &[("mine.txt", "mine\n")]).await;
+    commit(origin, "o.txt", "1\n").await;
+    s.post(&format!("/projects/{p}/sync"), json!({})).await;
+    let g = h.graph(&s, p).await;
+    let incoming = &lane(&g, "main")["incoming"];
+    assert_eq!(incoming["commits"], 1, "{g}");
+    assert_eq!(
+        (&incoming["way"], &incoming["can_rebase"]),
+        (&json!("rebase"), &json!(true))
+    );
+    let (st, r) = s.post(&url, json!({"branch": "main"})).await;
+    assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
+    let parents = git(&bare, &["log", "-1", "--format=%P", "main"]).await;
+    let theirs = git(&bare, &["rev-parse", "refs/remotes/origin/main"]).await;
+    assert_eq!(parents.trim(), theirs.trim(), "rebased, no merge commit");
+
+    // The user picks merge: done that way, and from now on.
+    push_commit(&h, p, "main", "main", &[("mine2.txt", "2\n")]).await;
+    commit(origin, "o.txt", "2\n").await;
+    let (_, r) = s
+        .post(&url, json!({"branch": "main", "way": "merge"}))
+        .await;
+    assert_eq!(r["outcome"], "merged", "{r}");
+    let parents = git(&bare, &["log", "-1", "--format=%P", "main"]).await;
+    assert_eq!(parents.split_whitespace().count(), 2, "a merge commit");
+    push_commit(&h, p, "main", "main", &[("mine3.txt", "3\n")]).await;
+    commit(origin, "o.txt", "3\n").await;
+    s.post(&format!("/projects/{p}/sync"), json!({})).await;
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "main")["incoming"]["way"], "merge", "{g}");
 }

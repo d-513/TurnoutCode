@@ -6,7 +6,9 @@
 //! 1. snapshot the worktree into the local blob store with `seq = latest_seq + 1`;
 //! 2. skip if identical to the last synced manifest (ignoring `seq`);
 //! 3. online: push `<branch>` (so `base_commit` exists on the Hub; if the worktree was
-//!    switched away from it, `HEAD` goes to `refs/turnout/worktree/<branch>`), upload missing blobs, `CommitCasSnapshot`. `stale_epoch` -> lease revoked;
+//!    switched away from it, `HEAD` goes to `refs/turnout/worktree/<branch>`) and what an
+//!    unfinished merge needs ([`Kept`]), upload missing blobs, `CommitCasSnapshot`.
+//!    `stale_epoch` -> lease revoked;
 //! 4. offline: record locally (`local_leases.offline = 1`) for reconnect reconciliation.
 
 use super::git::{current_branch, git, git_ok, head_commit};
@@ -22,7 +24,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use turnout_cas::BlobStore;
 use turnout_protocol::{
-    cas::{BlobHash, CasManifest},
+    cas::{BlobHash, CasManifest, Kept, UNFINISHED_REFS},
     framing::read_frame,
     ids::ProjectId,
     rpc::{BlobAck, DaemonRequest, HubResponse, ReconcileOutcome, StreamHeader},
@@ -30,20 +32,39 @@ use turnout_protocol::{
 
 type Key = (ProjectId, String);
 
-fn last_manifest_key(p: ProjectId, branch: &str) -> String {
+pub(super) fn last_manifest_key(p: ProjectId, branch: &str) -> String {
     format!("cas_last:{p}:{branch}")
 }
-fn last_push_key(p: ProjectId, branch: &str) -> String {
+pub(super) fn restored_key(p: ProjectId, branch: &str) -> String {
+    format!("cas_restored:{p}:{branch}")
+}
+pub(super) fn last_push_key(p: ProjectId, branch: &str) -> String {
     format!("git_last_push:{p}:{branch}")
 }
 
-/// Same dirty tree (ignores `seq`).
+pub(super) fn offline_ref(branch: &str) -> String {
+    format!("refs/turnout/offline/{branch}")
+}
+
+/// Same state of the worktree (ignores `seq`).
 pub fn same_tree(a: &CasManifest, b: &CasManifest) -> bool {
-    a.branch == b.branch
-        && a.base_commit == b.base_commit
-        && a.files == b.files
-        && a.deleted == b.deleted
-        && a.env_files == b.env_files
+    let CasManifest {
+        seq: _,
+        branch,
+        base_commit,
+        files,
+        deleted,
+        env_files,
+        modes,
+        unfinished,
+    } = a;
+    *branch == b.branch
+        && *base_commit == b.base_commit
+        && *files == b.files
+        && *deleted == b.deleted
+        && *env_files == b.env_files
+        && *modes == b.modes
+        && *unfinished == b.unfinished
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +99,7 @@ pub(super) struct Watch {
 }
 
 pub struct CasSync {
-    store: BlobStore,
+    pub(super) store: BlobStore,
     pub(super) link: HubLink,
     pub(super) cache: LocalCache,
     pub(super) debounce: Duration,
@@ -164,11 +185,7 @@ impl CasSync {
             turnout_cas::snapshot::snapshot_worktree(worktree, &self.store, branch, seq, &cfg)
                 .await?;
         let mkey = last_manifest_key(project_id, branch);
-        let last: Option<CasManifest> = self
-            .cache
-            .meta_get(&mkey)
-            .await?
-            .and_then(|s| serde_json::from_str(&s).ok());
+        let last = self.last_manifest(project_id, branch).await?;
         let unchanged = last.as_ref().is_some_and(|l| same_tree(l, &snap.manifest));
         if unchanged && !lease.offline {
             return Ok(SyncOutcome::Unchanged(lease.latest_seq));
@@ -227,6 +244,7 @@ impl CasSync {
     ) -> anyhow::Result<i64> {
         self.push_branch(project_id, &lease.branch, worktree)
             .await?;
+        push_unfinished(worktree, manifest).await?;
         let hashes: Vec<BlobHash> = manifest.blob_hashes().into_iter().cloned().collect();
         self.upload_missing(&hashes).await?;
         match self
@@ -241,6 +259,17 @@ impl CasSync {
             HubResponse::CasCommitted { seq } => Ok(seq),
             other => anyhow::bail!("unexpected CommitCasSnapshot response: {other:?}"),
         }
+    }
+
+    /// What was synced last, or recorded while offline.
+    pub(super) async fn last_manifest(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Option<CasManifest>> {
+        let key = last_manifest_key(project_id, branch);
+        let json = self.cache.meta_get(&key).await?;
+        Ok(json.and_then(|s| serde_json::from_str(&s).ok()))
     }
 
     /// Commit this node last pushed to `branch`.
@@ -357,7 +386,55 @@ impl CasSync {
     /// Fencing: the Hub moved the lease elsewhere. Stop syncing this branch.
     pub async fn revoke(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
         self.unwatch(project_id, branch);
+        if let Some(l) = self.cache.lease(project_id, branch).await?
+            && l.offline
+        {
+            // The Hub never got it, so don't take it for synced.
+            let key = last_manifest_key(project_id, branch);
+            self.cache.meta_delete(&key).await?;
+        }
         self.cache.delete_lease(project_id, branch).await
+    }
+
+    /// Make the folder of a branch what the Hub has: `manifest`, made on another node or on the Hub
+    /// itself, and nothing else. What an old folder still had uncommitted is superseded; it stays
+    /// available in Git ([`super::switch::leave_clean`]). Done once for each time the branch comes
+    /// here, since afterwards the work goes on in the folder. `new`: the folder was just made.
+    pub async fn restore(
+        &self,
+        project_id: ProjectId,
+        lease_epoch: i64,
+        worktree: &Path,
+        manifest: &CasManifest,
+        new: bool,
+    ) -> anyhow::Result<()> {
+        let branch = manifest.branch.as_str();
+        let lock = self.lock_for(&(project_id, branch.to_owned()));
+        let _g = lock.lock().await;
+        let key = restored_key(project_id, branch);
+        let this = format!("{lease_epoch}:{}", manifest.seq);
+        let held = self.cache.lease(project_id, branch).await?;
+        if !new
+            && held.is_some_and(|l| l.lease_epoch == lease_epoch)
+            && self.cache.meta_get(&key).await?.as_deref() == Some(this.as_str())
+        {
+            return Ok(());
+        }
+        if let Some(why) = super::switch::cant_leave(worktree, branch).await {
+            anyhow::bail!("{why}");
+        }
+        super::switch::leave_clean(worktree, branch).await?;
+        let mut m = manifest.clone();
+        if m.files.is_empty() && m.deleted.is_empty() && m.unfinished.is_none() {
+            // The branch itself has it all, and may have moved on since (merged on the Hub).
+            m.base_commit.clear();
+        }
+        self.hydrate(worktree, &m).await?;
+        // Whatever is synced next is news to the Hub, even if this folder was like that before.
+        self.cache
+            .meta_delete(&last_manifest_key(project_id, branch))
+            .await?;
+        self.cache.meta_set(&key, &this).await
     }
 
     /// Hydrate `manifest` into `worktree` (moving compute between nodes): fetch, check out
@@ -393,6 +470,10 @@ impl CasSync {
         for h in self.store.missing(&hashes).await {
             download_blob(&self.link, &self.store, &h).await?;
         }
+        if let Some(k) = manifest.unfinished.as_ref().and_then(|u| u.kept.as_ref()) {
+            let name = format!("{UNFINISHED_REFS}{}", k.commit);
+            git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE, &name]).await?;
+        }
         turnout_cas::hydrate::apply_manifest(worktree, &self.store, manifest).await?;
         Ok(())
     }
@@ -411,68 +492,71 @@ impl CasSync {
             let res = async {
                 let wt = worktree_of(lease.project_id, &lease.branch)
                     .ok_or_else(|| anyhow::anyhow!("no workspace for {}", lease.branch))?;
-                // Push offline commits to a side ref; the Hub decides merge vs quarantine.
-                if git(&wt, &["remote", "get-url", TURNOUT_REMOTE])
-                    .await
-                    .is_ok()
-                {
-                    let _ = git(
-                        &wt,
-                        &[
-                            "push",
-                            "--quiet",
-                            "--no-verify",
-                            TURNOUT_REMOTE,
-                            &format!("HEAD:refs/turnout/offline/{}", lease.branch),
-                        ],
-                    )
-                    .await;
+                let lock = self.lock_for(&(lease.project_id, branch.clone()));
+                let _g = lock.lock().await;
+                // Unless the folder was deleted meanwhile, which hands it over too.
+                match self.cache.lease(lease.project_id, &branch).await? {
+                    Some(lease) if lease.offline => self.reconcile(&lease, &wt).await,
+                    _ => Ok(()),
                 }
-                let manifest: Option<CasManifest> = self
-                    .cache
-                    .meta_get(&last_manifest_key(lease.project_id, &lease.branch))
-                    .await?
-                    .and_then(|s| serde_json::from_str(&s).ok());
-                if let Some(m) = &manifest {
-                    let hashes: Vec<BlobHash> = m.blob_hashes().into_iter().cloned().collect();
-                    self.upload_missing(&hashes).await?;
-                }
-                let resp = self
-                    .link
-                    .request(DaemonRequest::ReconcileOffline {
-                        project_id: lease.project_id,
-                        branch: lease.branch.clone(),
-                        base_epoch: lease.base_epoch,
-                        base_seq: lease.base_seq,
-                        head_commit: head_commit(&wt).await?,
-                        manifest,
-                    })
-                    .await?;
-                match resp {
-                    HubResponse::Reconciled(ReconcileOutcome::Quarantined {
-                        branch,
-                        merge_block_id,
-                    }) => {
-                        tracing::warn!(%branch, %merge_block_id, "offline work quarantined");
-                        self.revoke(lease.project_id, &lease.branch).await?;
-                    }
-                    HubResponse::Reconciled(outcome) => {
-                        tracing::info!(?outcome, branch = %lease.branch, "offline work reconciled");
-                        let mut l = lease.clone();
-                        l.offline = false;
-                        l.base_seq = l.latest_seq;
-                        l.base_epoch = l.lease_epoch;
-                        self.cache.upsert_lease(&l).await?;
-                    }
-                    other => anyhow::bail!("unexpected ReconcileOffline response: {other:?}"),
-                }
-                anyhow::Ok(())
             }
             .await;
             if let Err(e) = res {
                 tracing::warn!(%branch, error = %e, "offline reconciliation failed");
             }
         }
+    }
+
+    /// Hand over work done while the Hub could not be asked. It decides whether the branch takes
+    /// it or it gets one of its own; then the branch is no longer this node's. The caller holds
+    /// the branch's lock.
+    pub(super) async fn reconcile(&self, lease: &LocalLease, wt: &Path) -> anyhow::Result<()> {
+        let (p, branch) = (lease.project_id, lease.branch.as_str());
+        let head = head_commit(wt).await?;
+        let side = offline_ref(branch);
+        if !head.is_empty()
+            && git(wt, &["remote", "get-url", TURNOUT_REMOTE])
+                .await
+                .is_ok()
+        {
+            let spec = format!("+HEAD:{side}");
+            let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &spec];
+            git(wt, &push).await?;
+        }
+        let manifest = self.last_manifest(p, branch).await?;
+        if let Some(m) = &manifest {
+            push_unfinished(wt, m).await?;
+            let hashes: Vec<BlobHash> = m.blob_hashes().into_iter().cloned().collect();
+            self.upload_missing(&hashes).await?;
+        }
+        let resp = self
+            .link
+            .request(DaemonRequest::ReconcileOffline {
+                project_id: p,
+                branch: branch.to_owned(),
+                base_epoch: lease.base_epoch,
+                base_seq: lease.base_seq,
+                head_commit: head.clone(),
+                manifest,
+            })
+            .await?;
+        let HubResponse::Reconciled(outcome) = resp else {
+            anyhow::bail!("unexpected ReconcileOffline response: {resp:?}");
+        };
+        self.cache.meta_set(&last_push_key(p, &side), &head).await?;
+        let mut l = lease.clone();
+        l.offline = false;
+        l.base_seq = l.latest_seq;
+        l.base_epoch = l.lease_epoch;
+        self.cache.upsert_lease(&l).await?;
+        match outcome {
+            ReconcileOutcome::Quarantined { branch: q, .. } => {
+                tracing::warn!(%branch, into = %q, "offline work quarantined");
+                self.revoke(p, branch).await?;
+            }
+            outcome => tracing::info!(?outcome, %branch, "offline work reconciled"),
+        }
+        Ok(())
     }
 
     /// Start a debounced filesystem watcher that calls [`Self::sync_now`].
@@ -489,26 +573,29 @@ impl CasSync {
         let (tx, rx) = mpsc::unbounded_channel::<()>();
         let root = worktree.to_path_buf();
         let filter_root = root.clone();
-        // Committing changes no file in the worktree, only Git's own log of HEAD.
-        let head_log = git_dir(&root).join("logs");
-        let log = head_log.clone();
+        // Committing changes no file in the worktree, only Git's own log of HEAD, and marking a
+        // conflict as resolved only its index.
+        let git_dir = turnout_cas::unfinished::git_dir(&root);
+        let dir = git_dir.clone();
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res
                     && ev
                         .paths
                         .iter()
-                        .any(|p| p.starts_with(&log) || is_relevant(&filter_root, p))
+                        .any(|p| of_git(&dir, p).unwrap_or_else(|| is_relevant(&filter_root, p)))
                 {
                     let _ = tx.send(());
                 }
             })?;
         notify::Watcher::watch(&mut watcher, &root, notify::RecursiveMode::Recursive)?;
-        if !head_log.starts_with(&root)
-            && let Err(e) =
-                notify::Watcher::watch(&mut watcher, &head_log, notify::RecursiveMode::NonRecursive)
-        {
-            tracing::warn!(%branch, error = %e, "can't watch for commits");
+        if !git_dir.starts_with(&root) {
+            for d in [git_dir.join("logs"), git_dir] {
+                let mode = notify::RecursiveMode::NonRecursive;
+                if let Err(e) = notify::Watcher::watch(&mut watcher, &d, mode) {
+                    tracing::warn!(%branch, error = %e, "can't watch for commits");
+                }
+            }
         }
         let cancel = CancellationToken::new();
         let this = self.clone();
@@ -546,6 +633,27 @@ impl CasSync {
         }
     }
 
+    /// The daemon stops, but perhaps not the process (the desktop app runs it too).
+    pub async fn unwatch_on(self: Arc<Self>, shutdown: CancellationToken) {
+        shutdown.cancelled().await;
+        for watchers in [
+            self.watchers
+                .lock()
+                .unwrap()
+                .drain()
+                .map(|(_, w)| w)
+                .collect::<Vec<_>>(),
+            self.ref_watchers
+                .lock()
+                .unwrap()
+                .drain()
+                .map(|(_, w)| w)
+                .collect(),
+        ] {
+            watchers.iter().for_each(|w| w.cancel.cancel());
+        }
+    }
+
     pub fn is_watching(&self, project_id: ProjectId, branch: &str) -> bool {
         self.watchers
             .lock()
@@ -554,29 +662,41 @@ impl CasSync {
     }
 }
 
-/// Ignore `.git/` internals (except `HEAD`/`index`, which change on commit/add).
-/// `.git` of a clone, or what the `.git` file of a worktree points at.
-fn git_dir(worktree: &Path) -> PathBuf {
-    let dot = worktree.join(".git");
-    match std::fs::read_to_string(&dot) {
-        Ok(s) => worktree.join(s.trim().trim_start_matches("gitdir:").trim()),
-        Err(_) => dot,
-    }
+/// Whether a change in the Git directory means that there is something to sync: another commit or
+/// branch, the index, an operation that began or ended. `None`: not in there.
+fn of_git(git_dir: &Path, p: &Path) -> Option<bool> {
+    const STATE: &[&str] = &[
+        "HEAD",
+        "index",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ];
+    let mut comps = p.strip_prefix(git_dir).ok()?.components();
+    let Some(Component::Normal(first)) = comps.next() else {
+        return Some(false);
+    };
+    Some(first == "logs" || (comps.next().is_none() && STATE.iter().any(|s| first == *s)))
 }
 
+/// Not inside of a Git directory (a nested repository's, say).
 pub fn is_relevant(root: &Path, p: &Path) -> bool {
     let rel = p.strip_prefix(root).unwrap_or(p);
-    let comps: Vec<_> = rel.components().collect();
-    match comps
-        .iter()
-        .position(|c| matches!(c, Component::Normal(n) if *n == ".git"))
-    {
-        None => true,
-        Some(i) => {
-            comps.len() == i + 2
-                && matches!(comps[i + 1], Component::Normal(n) if n == "HEAD" || n == "index")
-        }
-    }
+    !rel.components()
+        .any(|c| matches!(c, Component::Normal(n) if n == ".git"))
+}
+
+/// Give the Hub the objects that an unfinished operation refers to. They may exist only here.
+pub(super) async fn push_unfinished(worktree: &Path, m: &CasManifest) -> anyhow::Result<()> {
+    let Some(Kept { commit, .. }) = m.unfinished.as_ref().and_then(|u| u.kept.as_ref()) else {
+        return Ok(());
+    };
+    let spec = format!("{commit}:{UNFINISHED_REFS}{commit}");
+    let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &spec];
+    git(worktree, &push).await.map(drop)
 }
 
 /// Wait for a burst of events, then fire `f` once the channel is quiet for `window`.
@@ -661,11 +781,22 @@ mod tests {
     fn relevance_filter() {
         let root = Path::new("/w");
         assert!(is_relevant(root, Path::new("/w/src/main.rs")));
-        assert!(is_relevant(root, Path::new("/w/.git/index")));
-        assert!(is_relevant(root, Path::new("/w/.git/HEAD")));
-        assert!(!is_relevant(root, Path::new("/w/.git/objects/ab/cd")));
-        assert!(!is_relevant(root, Path::new("/w/.git/refs/heads/main")));
+        assert!(!is_relevant(root, Path::new("/w/vendor/x/.git/index")));
         assert!(is_relevant(root, Path::new("/w/.gitignore")));
+        let of_git = |p: &str| of_git(Path::new("/g/worktrees/w"), Path::new(p));
+        for (p, yes) in [
+            ("index", true),
+            ("HEAD", true),
+            ("logs/HEAD", true),
+            ("MERGE_HEAD", true),
+            ("index.lock", false),
+            ("turnout-index-1-0", false),
+            ("objects/ab/cd", false),
+            ("refs/heads/main", false),
+        ] {
+            assert_eq!(of_git(&format!("/g/worktrees/w/{p}")), Some(yes), "{p}");
+        }
+        assert_eq!(of_git("/w/src/main.rs"), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -835,5 +966,50 @@ mod tests {
         cas.hydrate(&there, &m).await.unwrap();
         assert_eq!(run(&there, &["rev-parse", "HEAD"]).await, other);
         assert_eq!(run(&there, &["rev-parse", "main"]).await, next);
+    }
+
+    /// What the Hub has replaces what an old folder still had, but only when the branch comes here.
+    #[tokio::test]
+    async fn a_snapshot_is_restored_once() {
+        use crate::runner::workspace::tests::init_repo;
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        init_repo(&wt).await;
+        let cache = LocalCache::in_memory().await.unwrap();
+        let link = HubLink::new(cache.clone());
+        let store = BlobStore::open(tmp.path().join("blobs")).await.unwrap();
+        let text = store.put_bytes(b"from the hub").await.unwrap();
+        let cas = CasSync::new(store, link, cache, Duration::from_millis(50));
+        let p = ProjectId::new();
+        let mut m = CasManifest {
+            branch: "main".into(),
+            seq: 3,
+            files: [("new.txt".to_owned(), text)].into(),
+            deleted: vec!["README.md".into()],
+            ..Default::default()
+        };
+        let disk = |f: &str| std::fs::read_to_string(wt.join(f)).ok();
+        let start = async |epoch: i64, m: &CasManifest| {
+            cas.restore(p, epoch, &wt, m, false).await.unwrap();
+            cas.hold_lease(p, "main", epoch, m.seq).await.unwrap();
+        };
+        std::fs::write(wt.join("old.txt"), "old").unwrap();
+        start(2, &m).await;
+        assert_eq!(disk("new.txt").unwrap(), "from the hub");
+        assert_eq!((disk("README.md"), disk("old.txt")), (None, None));
+
+        // The next chat goes on with what the last one left.
+        std::fs::write(wt.join("new.txt"), "newer").unwrap();
+        start(2, &m).await;
+        assert_eq!(disk("new.txt").unwrap(), "newer");
+
+        // It was elsewhere in between, where everything was undone.
+        m.files.clear();
+        m.deleted.clear();
+        m.seq = 4;
+        start(3, &m).await;
+        assert_eq!(disk("new.txt"), None);
+        assert!(disk("README.md").is_some());
+        assert_eq!(git(&wt, &["status", "--porcelain"]).await.unwrap(), "");
     }
 }

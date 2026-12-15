@@ -3,7 +3,7 @@
 use super::parse_col;
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
-    ids::{HarnessProfileId, NodeId},
+    ids::HarnessProfileId,
     model::{HarnessKind, HarnessProfileMeta},
 };
 
@@ -102,20 +102,18 @@ pub async fn unbind(e: impl SqliteExecutor<'_>, harness: HarnessKind) -> Result<
     Ok(())
 }
 
-/// Whether a chat on `node` runs an agent the profile is bound to.
-pub async fn used_on_node(
+/// The agents a profile is bound to.
+pub async fn bound_to(
     e: impl SqliteExecutor<'_>,
     profile: HarnessProfileId,
-    node: NodeId,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM blocks b JOIN harness_profile_bindings h \
-         ON h.harness = b.harness WHERE h.profile_id = ? AND b.target_node_id = ?)",
+) -> Result<Vec<HarnessKind>, sqlx::Error> {
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT harness FROM harness_profile_bindings WHERE profile_id = ? ORDER BY harness",
     )
     .bind(profile.to_string())
-    .bind(node.to_string())
-    .fetch_one(e)
-    .await
+    .fetch_all(e)
+    .await?;
+    names.iter().map(|s| parse_col("harness", s)).collect()
 }
 
 pub async fn binding_for(

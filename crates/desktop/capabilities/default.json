@@ -12,6 +12,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "allow-connect-hub",
-    "allow-hub-address"
+    "allow-hub-address",
+    "allow-window-buttons"
   ]
 }

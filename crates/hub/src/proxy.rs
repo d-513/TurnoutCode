@@ -360,10 +360,11 @@ fn no_preview_page(e: &ApiErr) -> Response {
     let html = format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <meta http-equiv=refresh content=3><title>{title}</title>\
-         <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;\
-         color:#a1a1aa;font:13px/20px Inter,ui-sans-serif,system-ui,sans-serif}}\
-         main{{max-width:340px;padding:24px}}h1{{margin:0 0 6px;color:#f4f4f5;font-size:15px;\
-         font-weight:600}}p{{margin:0;text-wrap:pretty}}</style>\
+         <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#fafbfa;\
+         color:#444946;font:14px/22px system-ui,sans-serif}}\
+         main{{max-width:340px;padding:24px}}h1{{margin:0 0 4px;color:#151816;font-size:16px;\
+         font-weight:600}}p{{margin:0;text-wrap:pretty}}@media(prefers-color-scheme:dark){{\
+         body{{background:#121513;color:#b4b9b5}}h1{{color:#edf0ed}}}}</style>\
          <main><h1>{title}</h1><p>{}</p></main>",
         esc(&detail)
     );

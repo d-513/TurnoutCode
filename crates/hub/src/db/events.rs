@@ -1,14 +1,14 @@
 //! `session_events`: canonical per-block conversation log. The Hub is the `seq` authority:
-//! appends assign `MAX(seq)+1` atomically and dedupe by event `id` (daemon retries).
+//! appends assign the next one atomically and dedupe by event `id` (daemon retries).
 
-use super::{json_col, parse_col, to_json};
+use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
     ids::{BlockId, SessionEventId},
-    model::{SessionEvent, SessionEventType, SessionPayload},
+    model::{SessionEvent, SessionEventType, SessionPayload, in_order},
 };
 
-const COLS: &str = "id, block_id, seq, event_type, payload_json, created_at";
+const COLS: &str = "id, block_id, seq, event_type, payload_json, created_at, turn";
 
 fn from_row(r: &SqliteRow) -> Result<SessionEvent, sqlx::Error> {
     Ok(SessionEvent {
@@ -21,20 +21,27 @@ fn from_row(r: &SqliteRow) -> Result<SessionEvent, sqlx::Error> {
             &r.try_get::<String, _>("payload_json")?,
         )?,
         created_at: r.try_get("created_at")?,
+        turn: parse_opt("turn", r.try_get("turn")?)?,
     })
 }
 
-/// Append with the next `seq`. Returns `None` if an event with `id` already exists.
+/// Append with the next `seq`. Returns `None` if an event with `id` already exists, or if the
+/// message of the user it belongs to (`turn`) doesn't any more.
 pub async fn append(
     e: impl SqliteExecutor<'_>,
     id: SessionEventId,
     block_id: BlockId,
     payload: &SessionPayload,
     created_at: i64,
+    turn: Option<SessionEventId>,
 ) -> Result<Option<SessionEvent>, sqlx::Error> {
     sqlx::query(&format!(
         "INSERT INTO session_events ({COLS}) \
-         SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, ?5 FROM session_events WHERE block_id = ?2 \
+         SELECT ?1, ?2, 1 + MAX( \
+             COALESCE((SELECT MAX(seq) FROM session_events WHERE block_id = ?2), 0), \
+             COALESCE((SELECT seq_floor FROM blocks WHERE id = ?2), 0)), ?3, ?4, ?5, ?6 \
+         WHERE ?6 IS NULL OR ?6 = ?1 \
+            OR EXISTS(SELECT 1 FROM session_events WHERE id = ?6 AND block_id = ?2) \
          ON CONFLICT(id) DO NOTHING RETURNING {COLS}"
     ))
     .bind(id.to_string())
@@ -42,6 +49,7 @@ pub async fn append(
     .bind(payload.event_type().as_str())
     .bind(to_json(payload)?)
     .bind(created_at)
+    .bind(turn.map(|t| t.to_string()))
     .fetch_optional(e)
     .await?
     .as_ref()
@@ -49,6 +57,55 @@ pub async fn append(
     .transpose()
 }
 
+pub async fn get(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+    id: SessionEventId,
+) -> Result<Option<SessionEvent>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM session_events WHERE block_id = ? AND id = ?"
+    ))
+    .bind(block_id.to_string())
+    .bind(id.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
+/// Their seqs are not used again.
+pub async fn remove(
+    tx: &mut sqlx::SqliteConnection,
+    block_id: BlockId,
+    events: &[SessionEventId],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE blocks SET seq_floor = MAX(seq_floor, \
+         COALESCE((SELECT MAX(seq) FROM session_events WHERE block_id = ?1), 0)) WHERE id = ?1",
+    )
+    .bind(block_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM session_events WHERE block_id = ? AND id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(block_id.to_string())
+    .bind(to_json(&events)?)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// All of it, in the order of the conversation.
+pub async fn conversation(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+) -> Result<Vec<SessionEvent>, sqlx::Error> {
+    Ok(in_order(list(e, block_id, 0, i64::MAX).await?))
+}
+
+/// By `seq`.
 pub async fn list(
     e: impl SqliteExecutor<'_>,
     block_id: BlockId,
@@ -121,4 +178,50 @@ pub async fn list_of_type(
     .iter()
     .map(from_row)
     .collect()
+}
+
+/// The user's messages after `seq`, oldest first.
+pub async fn prompts_after(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+    seq: i64,
+) -> Result<Vec<SessionEvent>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM session_events \
+         WHERE block_id = ? AND event_type = 'user_prompt' AND seq > ? ORDER BY seq"
+    ))
+    .bind(block_id.to_string())
+    .bind(seq)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+/// The last message that was given to an agent: what happens now belongs to it.
+pub async fn given(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+) -> Result<Option<SessionEventId>, sqlx::Error> {
+    let id = sqlx::query_scalar(
+        "SELECT e.id FROM session_events e JOIN blocks b ON b.id = e.block_id \
+         WHERE b.id = ? AND e.event_type = 'user_prompt' AND e.seq <= b.delivered_seq \
+         ORDER BY e.seq DESC LIMIT 1",
+    )
+    .bind(block_id.to_string())
+    .fetch_optional(e)
+    .await?;
+    parse_opt("id", id)
+}
+
+/// `seq` of the last message that an agent has said anything about (0: none).
+pub async fn answered(e: impl SqliteExecutor<'_>, block_id: BlockId) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(MAX(p.seq), 0) FROM session_events a JOIN session_events p ON p.id = a.turn \
+         WHERE a.block_id = ? AND a.event_type = 'agent_msg'",
+    )
+    .bind(block_id.to_string())
+    .fetch_one(e)
+    .await
 }

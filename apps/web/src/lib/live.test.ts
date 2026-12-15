@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LiveChunk, LivePart } from "../bindings";
 import { applyChunk, settle } from "./live";
 import { buildTimeline, withLive } from "./timeline";
-import { event } from "../test/fixtures";
+import { event, work } from "../test/fixtures";
 
 const chunk = (id: string, part: LivePart, at: number, text: string): LiveChunk => ({ block_id: "b", id, part, at, text });
 
@@ -31,10 +31,23 @@ describe("live text", () => {
       { id: "e-b-1", part: "text" as const, text: "stored already" },
       { id: "m", part: "text" as const, text: "Let me" },
     ];
-    const { items } = withLive(buildTimeline(events), live, events, "codex");
+    const { items } = withLive(buildTimeline(events), live, events, work("b", 1, "codex"));
     expect(items).toMatchObject([
       { kind: "tool", live: { input: "git st" } },
       { kind: "agent", seq: 2, payload: { text: "Let me", harness: "codex" } },
     ]);
+  });
+
+  it("stays above the messages that wait for the agent", () => {
+    const say = (seq: number, text: string) => event("b", seq, { type: "user_prompt", text, attachments: [] });
+    const told = (w: ReturnType<typeof work> | null, events = [say(1, "FIVE"), say(2, "SIX"), say(3, "SEVEN")]) => {
+      const { items, waiting } = withLive(buildTimeline(events), [{ id: "m", part: "text", text: "5" }], events, w);
+      return [items.map((i) => (i.payload as { text: string }).text).join(" "), waiting];
+    };
+    expect(told(work("b"))).toEqual(["FIVE 5 SIX SEVEN", 2]);
+    expect(told(work("b", 3))).toEqual(["FIVE SIX SEVEN 5", 0]);
+    expect(told(null)).toEqual(["FIVE SIX SEVEN", 0]);
+    // It goes on with the text it had already written.
+    expect(told(work("b"), [say(1, "FIVE"), say(2, "SIX"), event("b", 3, { type: "agent_msg", text: "4+1=", harness: "claude_code" })])).toEqual(["FIVE 4+1=5 SIX", 1]);
   });
 });

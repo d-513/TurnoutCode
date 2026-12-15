@@ -1,0 +1,696 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T18:43:25+00:00",
+  "title": "Design System: Turnout Code",
+  "extensions": {
+    "colorMeta": {
+      "bg": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "oklch(0.988 0.002 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.001 155)",
+          "oklch(0.27 0.002 155)",
+          "oklch(0.39 0.002 155)",
+          "oklch(0.5 0.002 155)",
+          "oklch(0.61 0.002 155)",
+          "oklch(0.73 0.002 155)",
+          "oklch(0.84 0.001 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "bg-dark": {
+        "role": "neutral",
+        "displayName": "Paper (dark)",
+        "canonical": "oklch(0.19 0.004 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 155)",
+          "oklch(0.27 0.003 155)",
+          "oklch(0.39 0.004 155)",
+          "oklch(0.5 0.004 155)",
+          "oklch(0.61 0.004 155)",
+          "oklch(0.73 0.004 155)",
+          "oklch(0.84 0.002 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Margin",
+        "canonical": "oklch(0.962 0.004 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 155)",
+          "oklch(0.27 0.003 155)",
+          "oklch(0.39 0.004 155)",
+          "oklch(0.5 0.004 155)",
+          "oklch(0.61 0.004 155)",
+          "oklch(0.73 0.004 155)",
+          "oklch(0.84 0.002 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Margin (dark)",
+        "canonical": "oklch(0.162 0.004 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 155)",
+          "oklch(0.27 0.003 155)",
+          "oklch(0.39 0.004 155)",
+          "oklch(0.5 0.004 155)",
+          "oklch(0.61 0.004 155)",
+          "oklch(0.73 0.004 155)",
+          "oklch(0.84 0.002 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "Raised",
+        "canonical": "oklch(0.948 0.005 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 155)",
+          "oklch(0.27 0.004 155)",
+          "oklch(0.39 0.005 155)",
+          "oklch(0.5 0.005 155)",
+          "oklch(0.61 0.005 155)",
+          "oklch(0.73 0.005 155)",
+          "oklch(0.84 0.003 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "raised-dark": {
+        "role": "neutral",
+        "displayName": "Raised (dark)",
+        "canonical": "oklch(0.235 0.005 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 155)",
+          "oklch(0.27 0.004 155)",
+          "oklch(0.39 0.005 155)",
+          "oklch(0.5 0.005 155)",
+          "oklch(0.61 0.005 155)",
+          "oklch(0.73 0.005 155)",
+          "oklch(0.84 0.003 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "overlay": {
+        "role": "neutral",
+        "displayName": "Overlay",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.5 0.0 0)",
+          "oklch(0.61 0.0 0)",
+          "oklch(0.73 0.0 0)",
+          "oklch(0.84 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "overlay-dark": {
+        "role": "neutral",
+        "displayName": "Overlay (dark)",
+        "canonical": "oklch(0.255 0.005 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 155)",
+          "oklch(0.27 0.004 155)",
+          "oklch(0.39 0.005 155)",
+          "oklch(0.5 0.005 155)",
+          "oklch(0.61 0.005 155)",
+          "oklch(0.73 0.005 155)",
+          "oklch(0.84 0.003 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "fg": {
+        "role": "primary",
+        "displayName": "Ink",
+        "canonical": "oklch(0.205 0.006 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 155)",
+          "oklch(0.27 0.005 155)",
+          "oklch(0.39 0.006 155)",
+          "oklch(0.5 0.006 155)",
+          "oklch(0.61 0.006 155)",
+          "oklch(0.73 0.005 155)",
+          "oklch(0.84 0.004 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "fg-dark": {
+        "role": "primary",
+        "displayName": "Ink (dark)",
+        "canonical": "oklch(0.95 0.004 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 155)",
+          "oklch(0.27 0.003 155)",
+          "oklch(0.39 0.004 155)",
+          "oklch(0.5 0.004 155)",
+          "oklch(0.61 0.004 155)",
+          "oklch(0.73 0.004 155)",
+          "oklch(0.84 0.002 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "oklch(0.4 0.008 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 155)",
+          "oklch(0.27 0.006 155)",
+          "oklch(0.39 0.008 155)",
+          "oklch(0.5 0.008 155)",
+          "oklch(0.61 0.008 155)",
+          "oklch(0.73 0.007 155)",
+          "oklch(0.84 0.005 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted (dark)",
+        "canonical": "oklch(0.78 0.006 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.003 155)",
+          "oklch(0.27 0.005 155)",
+          "oklch(0.39 0.006 155)",
+          "oklch(0.5 0.006 155)",
+          "oklch(0.61 0.006 155)",
+          "oklch(0.73 0.005 155)",
+          "oklch(0.84 0.004 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "Faint",
+        "canonical": "oklch(0.49 0.008 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 155)",
+          "oklch(0.27 0.006 155)",
+          "oklch(0.39 0.008 155)",
+          "oklch(0.5 0.008 155)",
+          "oklch(0.61 0.008 155)",
+          "oklch(0.73 0.007 155)",
+          "oklch(0.84 0.005 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "faint-dark": {
+        "role": "neutral",
+        "displayName": "Faint (dark)",
+        "canonical": "oklch(0.69 0.007 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 155)",
+          "oklch(0.27 0.006 155)",
+          "oklch(0.39 0.007 155)",
+          "oklch(0.5 0.007 155)",
+          "oklch(0.61 0.007 155)",
+          "oklch(0.73 0.006 155)",
+          "oklch(0.84 0.004 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "ghost": {
+        "role": "neutral",
+        "displayName": "Ghost",
+        "canonical": "oklch(0.66 0.008 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 155)",
+          "oklch(0.27 0.006 155)",
+          "oklch(0.39 0.008 155)",
+          "oklch(0.5 0.008 155)",
+          "oklch(0.61 0.008 155)",
+          "oklch(0.73 0.007 155)",
+          "oklch(0.84 0.005 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "ghost-dark": {
+        "role": "neutral",
+        "displayName": "Ghost (dark)",
+        "canonical": "oklch(0.47 0.007 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.004 155)",
+          "oklch(0.27 0.006 155)",
+          "oklch(0.39 0.007 155)",
+          "oklch(0.5 0.007 155)",
+          "oklch(0.61 0.007 155)",
+          "oklch(0.73 0.006 155)",
+          "oklch(0.84 0.004 155)",
+          "oklch(0.95 0.002 155)"
+        ]
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "Field",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.15 0.0 0)",
+          "oklch(0.27 0.0 0)",
+          "oklch(0.39 0.0 0)",
+          "oklch(0.5 0.0 0)",
+          "oklch(0.61 0.0 0)",
+          "oklch(0.73 0.0 0)",
+          "oklch(0.84 0.0 0)",
+          "oklch(0.95 0.0 0)"
+        ]
+      },
+      "field-dark": {
+        "role": "neutral",
+        "displayName": "Field (dark)",
+        "canonical": "oklch(0.155 0.004 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.002 155)",
+          "oklch(0.27 0.003 155)",
+          "oklch(0.39 0.004 155)",
+          "oklch(0.5 0.004 155)",
+          "oklch(0.61 0.004 155)",
+          "oklch(0.73 0.004 155)",
+          "oklch(0.84 0.002 155)",
+          "oklch(0.95 0.001 155)"
+        ]
+      },
+      "ok": {
+        "role": "signal",
+        "displayName": "Green",
+        "canonical": "oklch(0.49 0.115 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.058 155)",
+          "oklch(0.27 0.092 155)",
+          "oklch(0.39 0.115 155)",
+          "oklch(0.5 0.115 155)",
+          "oklch(0.61 0.115 155)",
+          "oklch(0.73 0.104 155)",
+          "oklch(0.84 0.069 155)",
+          "oklch(0.95 0.035 155)"
+        ]
+      },
+      "ok-dark": {
+        "role": "signal",
+        "displayName": "Green (dark)",
+        "canonical": "oklch(0.78 0.11 155)",
+        "tonalRamp": [
+          "oklch(0.15 0.055 155)",
+          "oklch(0.27 0.088 155)",
+          "oklch(0.39 0.11 155)",
+          "oklch(0.5 0.11 155)",
+          "oklch(0.61 0.11 155)",
+          "oklch(0.73 0.099 155)",
+          "oklch(0.84 0.066 155)",
+          "oklch(0.95 0.033 155)"
+        ]
+      },
+      "warn": {
+        "role": "signal",
+        "displayName": "Amber",
+        "canonical": "oklch(0.5 0.12 58)",
+        "tonalRamp": [
+          "oklch(0.15 0.06 58)",
+          "oklch(0.27 0.096 58)",
+          "oklch(0.39 0.12 58)",
+          "oklch(0.5 0.12 58)",
+          "oklch(0.61 0.12 58)",
+          "oklch(0.73 0.108 58)",
+          "oklch(0.84 0.072 58)",
+          "oklch(0.95 0.036 58)"
+        ]
+      },
+      "warn-dark": {
+        "role": "signal",
+        "displayName": "Amber (dark)",
+        "canonical": "oklch(0.82 0.14 75)",
+        "tonalRamp": [
+          "oklch(0.15 0.07 75)",
+          "oklch(0.27 0.112 75)",
+          "oklch(0.39 0.14 75)",
+          "oklch(0.5 0.14 75)",
+          "oklch(0.61 0.14 75)",
+          "oklch(0.73 0.126 75)",
+          "oklch(0.84 0.084 75)",
+          "oklch(0.95 0.042 75)"
+        ]
+      },
+      "err": {
+        "role": "signal",
+        "displayName": "Red",
+        "canonical": "oklch(0.53 0.19 26)",
+        "tonalRamp": [
+          "oklch(0.15 0.095 26)",
+          "oklch(0.27 0.152 26)",
+          "oklch(0.39 0.19 26)",
+          "oklch(0.5 0.19 26)",
+          "oklch(0.61 0.19 26)",
+          "oklch(0.73 0.171 26)",
+          "oklch(0.84 0.114 26)",
+          "oklch(0.95 0.057 26)"
+        ]
+      },
+      "err-dark": {
+        "role": "signal",
+        "displayName": "Red (dark)",
+        "canonical": "oklch(0.72 0.16 26)",
+        "tonalRamp": [
+          "oklch(0.15 0.08 26)",
+          "oklch(0.27 0.128 26)",
+          "oklch(0.39 0.16 26)",
+          "oklch(0.5 0.16 26)",
+          "oklch(0.61 0.16 26)",
+          "oklch(0.73 0.144 26)",
+          "oklch(0.84 0.096 26)",
+          "oklch(0.95 0.048 26)"
+        ]
+      },
+      "rail-1": {
+        "role": "branch",
+        "displayName": "Blue rail",
+        "canonical": "oklch(0.54 0.13 245)",
+        "tonalRamp": [
+          "oklch(0.15 0.065 245)",
+          "oklch(0.27 0.104 245)",
+          "oklch(0.39 0.13 245)",
+          "oklch(0.5 0.13 245)",
+          "oklch(0.61 0.13 245)",
+          "oklch(0.73 0.117 245)",
+          "oklch(0.84 0.078 245)",
+          "oklch(0.95 0.039 245)"
+        ]
+      },
+      "rail-1-dark": {
+        "role": "branch",
+        "displayName": "Blue rail (dark)",
+        "canonical": "oklch(0.76 0.1 245)",
+        "tonalRamp": [
+          "oklch(0.15 0.05 245)",
+          "oklch(0.27 0.08 245)",
+          "oklch(0.39 0.1 245)",
+          "oklch(0.5 0.1 245)",
+          "oklch(0.61 0.1 245)",
+          "oklch(0.73 0.09 245)",
+          "oklch(0.84 0.06 245)",
+          "oklch(0.95 0.03 245)"
+        ]
+      },
+      "rail-2": {
+        "role": "branch",
+        "displayName": "Plum rail",
+        "canonical": "oklch(0.54 0.15 335)",
+        "tonalRamp": [
+          "oklch(0.15 0.075 335)",
+          "oklch(0.27 0.12 335)",
+          "oklch(0.39 0.15 335)",
+          "oklch(0.5 0.15 335)",
+          "oklch(0.61 0.15 335)",
+          "oklch(0.73 0.135 335)",
+          "oklch(0.84 0.09 335)",
+          "oklch(0.95 0.045 335)"
+        ]
+      },
+      "rail-2-dark": {
+        "role": "branch",
+        "displayName": "Plum rail (dark)",
+        "canonical": "oklch(0.76 0.12 335)",
+        "tonalRamp": [
+          "oklch(0.15 0.06 335)",
+          "oklch(0.27 0.096 335)",
+          "oklch(0.39 0.12 335)",
+          "oklch(0.5 0.12 335)",
+          "oklch(0.61 0.12 335)",
+          "oklch(0.73 0.108 335)",
+          "oklch(0.84 0.072 335)",
+          "oklch(0.95 0.036 335)"
+        ]
+      },
+      "rail-3": {
+        "role": "branch",
+        "displayName": "Teal rail",
+        "canonical": "oklch(0.54 0.09 195)",
+        "tonalRamp": [
+          "oklch(0.15 0.045 195)",
+          "oklch(0.27 0.072 195)",
+          "oklch(0.39 0.09 195)",
+          "oklch(0.5 0.09 195)",
+          "oklch(0.61 0.09 195)",
+          "oklch(0.73 0.081 195)",
+          "oklch(0.84 0.054 195)",
+          "oklch(0.95 0.027 195)"
+        ]
+      },
+      "rail-3-dark": {
+        "role": "branch",
+        "displayName": "Teal rail (dark)",
+        "canonical": "oklch(0.76 0.08 195)",
+        "tonalRamp": [
+          "oklch(0.15 0.04 195)",
+          "oklch(0.27 0.064 195)",
+          "oklch(0.39 0.08 195)",
+          "oklch(0.5 0.08 195)",
+          "oklch(0.61 0.08 195)",
+          "oklch(0.73 0.072 195)",
+          "oklch(0.84 0.048 195)",
+          "oklch(0.95 0.024 195)"
+        ]
+      },
+      "rail-4": {
+        "role": "branch",
+        "displayName": "Olive rail",
+        "canonical": "oklch(0.54 0.11 118)",
+        "tonalRamp": [
+          "oklch(0.15 0.055 118)",
+          "oklch(0.27 0.088 118)",
+          "oklch(0.39 0.11 118)",
+          "oklch(0.5 0.11 118)",
+          "oklch(0.61 0.11 118)",
+          "oklch(0.73 0.099 118)",
+          "oklch(0.84 0.066 118)",
+          "oklch(0.95 0.033 118)"
+        ]
+      },
+      "rail-4-dark": {
+        "role": "branch",
+        "displayName": "Olive rail (dark)",
+        "canonical": "oklch(0.76 0.1 118)",
+        "tonalRamp": [
+          "oklch(0.15 0.05 118)",
+          "oklch(0.27 0.08 118)",
+          "oklch(0.39 0.1 118)",
+          "oklch(0.5 0.1 118)",
+          "oklch(0.61 0.1 118)",
+          "oklch(0.73 0.09 118)",
+          "oklch(0.84 0.06 118)",
+          "oklch(0.95 0.03 118)"
+        ]
+      },
+      "rail-5": {
+        "role": "branch",
+        "displayName": "Violet rail",
+        "canonical": "oklch(0.54 0.16 292)",
+        "tonalRamp": [
+          "oklch(0.15 0.08 292)",
+          "oklch(0.27 0.128 292)",
+          "oklch(0.39 0.16 292)",
+          "oklch(0.5 0.16 292)",
+          "oklch(0.61 0.16 292)",
+          "oklch(0.73 0.144 292)",
+          "oklch(0.84 0.096 292)",
+          "oklch(0.95 0.048 292)"
+        ]
+      },
+      "rail-5-dark": {
+        "role": "branch",
+        "displayName": "Violet rail (dark)",
+        "canonical": "oklch(0.76 0.11 292)",
+        "tonalRamp": [
+          "oklch(0.15 0.055 292)",
+          "oklch(0.27 0.088 292)",
+          "oklch(0.39 0.11 292)",
+          "oklch(0.5 0.11 292)",
+          "oklch(0.61 0.11 292)",
+          "oklch(0.73 0.099 292)",
+          "oklch(0.84 0.066 292)",
+          "oklch(0.95 0.033 292)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "the sign-in page."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "rare, one per page."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "sections."
+      },
+      "chat": {
+        "displayName": "Chat",
+        "purpose": "the conversation."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "everything else."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "secondary lines and times."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "branches, paths, commands, hashes."
+      }
+    },
+    "shadows": [
+      {
+        "name": "pop",
+        "value": "0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 8px 24px -6px oklch(0.2 0.006 155 / 0.22)",
+        "purpose": "Menus, tooltips, the message bar on the timeline."
+      },
+      {
+        "name": "modal",
+        "value": "0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 24px 56px -12px oklch(0.2 0.006 155 / 0.35)",
+        "purpose": "Dialogs."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-quint",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Things that appear."
+      },
+      {
+        "name": "ease-snappy",
+        "value": "cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Switches and segments."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one main action of a view.",
+      "html": "<button class=\"ds-primary\">New project</button>",
+      "css": ".ds-primary{font:500 13px/20px var(--font-sans);height:32px;padding:0 12px;border:0;border-radius:3px;cursor:pointer;background:var(--color-fg);color:var(--color-bg)} .ds-primary:hover{background:var(--color-primary-hover)} .ds-primary:active{opacity:.85} .ds-primary:focus-visible{box-shadow:0 0 0 2px var(--color-bg),0 0 0 4px var(--color-fg);outline:none}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Any other action.",
+      "html": "<button class=\"ds-secondary\">Add server</button>",
+      "css": ".ds-secondary{font:500 13px/20px var(--font-sans);height:32px;padding:0 12px;border:0;border-radius:3px;cursor:pointer;background:var(--color-overlay);color:var(--color-fg);box-shadow:inset 0 0 0 1px var(--color-line-strong)} .ds-secondary:hover{background:var(--color-hover)} .ds-secondary:active{opacity:.85} .ds-secondary:focus-visible{box-shadow:0 0 0 2px var(--color-bg),0 0 0 4px var(--color-fg);outline:none}"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Actions that repeat in a list or undo.",
+      "html": "<button class=\"ds-quiet\">Settle</button>",
+      "css": ".ds-quiet{font:500 13px/20px var(--font-sans);height:32px;padding:0 12px;border:0;border-radius:3px;cursor:pointer;background:none;color:var(--color-muted)} .ds-quiet:hover{color:var(--color-fg);background:var(--color-hover)} .ds-quiet:active{opacity:.85} .ds-quiet:focus-visible{box-shadow:0 0 0 2px var(--color-bg),0 0 0 4px var(--color-fg);outline:none}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Text input.",
+      "html": "<label class=\"ds-label\">Default branch<input class=\"ds-field\" value=\"main\"></label>",
+      "css": ".ds-label{display:block;font:500 13px/20px var(--font-sans);color:var(--color-fg)} .ds-field{display:block;margin-top:6px;height:32px;padding:0 10px;border:0;border-radius:3px;background:var(--color-field);color:var(--color-fg);font:13px var(--font-mono);box-shadow:inset 0 0 0 1px var(--color-field-line)} .ds-field:hover{box-shadow:inset 0 0 0 1px var(--color-field-line-hover)} .ds-field:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--color-fg)}"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "description": "Views of one thing.",
+      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Chat</a><a class=\"ds-tab\">Terminal</a></nav>",
+      "css": ".ds-tabs{display:flex;border-bottom:1px solid var(--color-line)} .ds-tab{padding:8px 10px;font:500 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{box-shadow:inset 0 -2px var(--color-fg)}"
+    },
+    {
+      "name": "Waiting Row",
+      "kind": "custom",
+      "description": "A chat that needs you.",
+      "html": "<a class=\"ds-wait\" href=\"#\"><i class=\"ds-mark\"></i><b class=\"ds-name\">Map CSV columns by header</b><span>Needs you</span></a>",
+      "css": ".ds-wait{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:3px;background:color-mix(in oklab,var(--color-warn) 10%,transparent);color:var(--color-warn);font:12px var(--font-sans);text-decoration:none} .ds-wait:hover{background:color-mix(in oklab,var(--color-warn) 15%,transparent)} .ds-mark{width:8px;height:8px;background:var(--color-warn)} .ds-name{flex:1;font-size:13px;font-weight:500;color:var(--color-fg)}"
+    },
+    {
+      "name": "Chat on the Timeline",
+      "kind": "custom",
+      "description": "A chat on its branch.",
+      "html": "<a class=\"ds-chat\" href=\"#\"><i class=\"ds-done\"></i><span><b class=\"ds-t\">Group the report</b><small class=\"ds-s\">3h, 1 file</small></span></a>",
+      "css": ".ds-chat{display:inline-flex;align-items:center;gap:8px;height:42px;padding:0 10px;border-radius:4px;background:var(--color-overlay);box-shadow:inset 0 0 0 1px var(--color-line);text-decoration:none;font-family:var(--font-sans)} .ds-chat:hover{box-shadow:inset 0 0 0 1px var(--color-line-strong)} .ds-done{width:8px;height:1px;background:var(--color-faint)} .ds-t{display:block;font-size:13px;line-height:16px;font-weight:500;color:var(--color-fg)} .ds-s{font-size:12px;line-height:16px;color:var(--color-faint)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Signal Diagram",
+    "overview": "Turnout looks like a signalling diagram printed in ink: lines that mean something, words next to them, and almost nothing else. The interface itself has no colour. Buttons, selection, focus and checked controls are ink on paper in light mode and paper on ink in dark mode.\n\nBecause the interface is quiet, the few things that do have a colour are seen at once: amber waits for you, red failed, and each branch on the timeline has a line of its own.\n\nIt is used all day next to an editor and, for a minute at a time, on a phone. So it is dense, it reads left to right, and the state of a thing comes before its details.",
+    "keyCharacteristics": [
+      "Light and dark follow the system; neither is the afterthought",
+      "Colour is information, never decoration",
+      "A state is a word or a shape, never a coloured dot",
+      "Lists divided by lines instead of boxes",
+      "Nothing spins, glows or blurs"
+    ],
+    "rules": [
+      {
+        "name": "The Ink Rule",
+        "body": "The interface is ink. If a button, link, tab or focus ring has a hue, it is wrong.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Alarms Rule",
+        "body": "Amber means \"needs you\" or \"not committed\". Red means \"failed\" or \"removed\". They are never used for anything else, and never as a branch colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Word or Shape Rule",
+        "body": "Every state can be read without colour: moving bar = working, filled square = needs you, open square = not started, cross = failed, dash = done.",
+        "section": "colors"
+      },
+      {
+        "name": "The Twelve Pixel Rule",
+        "body": "No text is smaller than 12px.",
+        "section": "typography"
+      },
+      {
+        "name": "The Floating Rule",
+        "body": "Only what floats above the page casts a shadow: menus, dialogs and labels on the timeline. Everything on the page is flat.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.",
+      "Do put \"Needs you\" first, in those words, wherever a chat waits.",
+      "Do divide lists with 1px lines (`line`) and group with space.",
+      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation.",
+      "Do give touch screens 40px targets (`pointer-coarse`).",
+      "Do show an action where it applies, and the rest in its menu."
+    ],
+    "donts": [
+      "Don't use coloured or pulsing dots, pills, chips, or icons in tinted tiles. The one tile with a letter is a project's logo.",
+      "Don't put a coloured stripe along one side of a box, or a box inside a box.",
+      "Don't use gradients, glass, glow or blur as decoration.",
+      "Don't use Tailwind's own palette or a hex value in a component.",
+      "Don't write counts and labels that repeat what the list already shows.",
+      "Don't join facts with middle dots or dashes; use a comma or leave one out."
+    ]
+  }
+}

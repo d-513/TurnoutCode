@@ -1,7 +1,10 @@
 //! Human-readable rendering of API types.
 
-use turnout_protocol::api::{BlockDetail, HealthResponse, JoinTokenResponse};
+use turnout_protocol::api::{
+    BlockDetail, BranchUsage, DeleteBranchesResponse, HealthResponse, JoinTokenResponse,
+};
 use turnout_protocol::model::{Block, Node, Project, SessionEvent, SessionPayload};
+use turnout_protocol::questions::{AnswerAction, FieldInput, QuestionField};
 
 /// Left-aligned table with a header row; columns sized to content.
 pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
@@ -86,12 +89,12 @@ pub fn projects(ps: &[Project], now: i64) -> String {
 }
 
 pub fn project(p: &Project, now: i64) -> String {
-    let gh = match (&p.github_owner, &p.github_repo) {
-        (Some(o), Some(r)) => format!("{o}/{r}"),
+    let host = match (&p.forge, &p.repo) {
+        (Some(f), Some(r)) => format!("{f} {r}"),
         _ => "-".into(),
     };
     format!(
-        "id:             {}\nname:           {}\ndefault_branch: {}\norigin:         {}\ngithub:         {gh}\nbare_repo:      {}\ncreated:        {}\n",
+        "id:             {}\nname:           {}\ndefault_branch: {}\norigin:         {}\ngit host:       {host}\nbare_repo:      {}\ncreated:        {}\n",
         p.id,
         p.name,
         p.default_branch,
@@ -99,6 +102,124 @@ pub fn project(p: &Project, now: i64) -> String {
         p.bare_repo_path,
         age(p.created_at, now)
     )
+}
+
+/// `1.5 GB`; one digit is enough to decide what to delete.
+pub fn size(bytes: i64) -> String {
+    let mut n = bytes as f64;
+    let mut unit = "B";
+    for next in ["kB", "MB", "GB", "TB"] {
+        if n < 1000.0 {
+            break;
+        }
+        (n, unit) = (n / 1000.0, next);
+    }
+    match n < 10.0 && unit != "B" {
+        true => format!("{n:.1} {unit}"),
+        false => format!("{n:.0} {unit}"),
+    }
+}
+
+/// The largest first.
+pub fn artifacts(l: &turnout_protocol::artifacts::ArtifactList, now: i64) -> String {
+    if l.files.is_empty() {
+        return "No artifacts.\n".into();
+    }
+    let rows: Vec<_> = l
+        .files
+        .iter()
+        .map(|a| {
+            let kind = serde_json::to_value(a.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            vec![
+                a.path.clone(),
+                kind,
+                size(a.size),
+                opt(&a.title),
+                opt(&a.branch),
+                age(a.updated_at, now),
+            ]
+        })
+        .collect();
+    let mut s = table(
+        &["PATH", "KIND", "SIZE", "TITLE", "BRANCH", "CHANGED"],
+        &rows,
+    );
+    s.push_str(&format!("{} files, {}\n", l.files.len(), size(l.bytes)));
+    s
+}
+
+pub fn branch_usage(us: &[BranchUsage], now: i64) -> String {
+    if us.is_empty() {
+        return "No branches.\n".into();
+    }
+    let total = |u: &BranchUsage| u.folders.iter().filter_map(|f| f.bytes).sum::<i64>();
+    let mut us: Vec<_> = us.iter().collect();
+    us.sort_by_key(|u| std::cmp::Reverse(total(u)));
+    let rows: Vec<_> = us
+        .iter()
+        .map(|u| {
+            let folders: Vec<String> = u
+                .folders
+                .iter()
+                .map(|f| {
+                    let size = f.bytes.map_or_else(|| "?".into(), size);
+                    let off = if f.node_online { "" } else { ", offline" };
+                    format!("{} ({size}{off})", f.node_name)
+                })
+                .collect();
+            let or = |s: String| if s.is_empty() { "-".into() } else { s };
+            vec![
+                u.branch.clone(),
+                or(folders.join(", ")),
+                u.own_commits.to_string(),
+                u.uncommitted_files.to_string(),
+                u.chats.to_string(),
+                opt(&u.merged_into),
+                age(u.last_activity_at, now),
+                opt(&u.blocked),
+            ]
+        })
+        .collect();
+    table(
+        &[
+            "BRANCH",
+            "FOLDERS",
+            "OWN COMMITS",
+            "UNCOMMITTED",
+            "CHATS",
+            "MERGED INTO",
+            "ACTIVE",
+            "IN THE WAY",
+        ],
+        &rows,
+    )
+}
+
+pub fn deleted_branches(r: &DeleteBranchesResponse) -> String {
+    let mut out = String::new();
+    for d in &r.deleted {
+        out.push_str(&format!(
+            "{}: deleted, {} freed",
+            d.branch,
+            size(d.freed_bytes)
+        ));
+        if let Some(n) = &d.note {
+            out.push_str(&format!(". {n}"));
+        }
+        out.push('\n');
+    }
+    for d in &r.refused {
+        let force = if d.can_force {
+            " (--force does it anyway)"
+        } else {
+            ""
+        };
+        out.push_str(&format!("{}: not deleted: {}{force}\n", d.branch, d.reason));
+    }
+    out
 }
 
 pub fn nodes(ns: &[Node], now: i64) -> String {
@@ -282,8 +403,9 @@ pub fn block_detail(d: &BlockDetail, now: i64) -> String {
     }
     if let Some(pr) = &d.pr {
         s.push_str(&format!(
-            "pr:         #{} {} [{}] ci={} unresolved={}\n",
-            pr.pr_number,
+            "pr:         {} #{} {} [{}] ci={} unresolved={}\n",
+            pr.forge,
+            pr.number,
             pr.title,
             pr.state,
             pr.ci_status.map(|c| c.to_string()).unwrap_or("-".into()),
@@ -295,9 +417,26 @@ pub fn block_detail(d: &BlockDetail, now: i64) -> String {
 
 pub fn event(e: &SessionEvent) -> String {
     let body = match &e.payload {
-        SessionPayload::UserPrompt { text } => format!("user> {text}"),
+        SessionPayload::UserPrompt { text, attachments } if attachments.is_empty() => {
+            format!("user> {text}")
+        }
+        SessionPayload::UserPrompt { text, attachments } => {
+            format!("user> {text}\n      + {}", attachments.join(", "))
+        }
         SessionPayload::AgentMsg { text, harness } => format!("{harness}> {text}"),
         SessionPayload::ToolCall { title, status, .. } => format!("tool  {title} [{status}]"),
+        SessionPayload::Check {
+            command,
+            state,
+            exit_code,
+            ..
+        } => match exit_code {
+            Some(code) => format!("check {command} [{state}, exit {code}]"),
+            None => format!("check {command} [{state}]"),
+        },
+        SessionPayload::Artifact { path, deleted } => {
+            format!("file  {path}{}", if *deleted { " (deleted)" } else { "" })
+        }
         SessionPayload::Diff {
             files_changed,
             lines_added,
@@ -325,13 +464,106 @@ pub fn event(e: &SessionEvent) -> String {
             options,
         } => format!(
             "approval? {title} [{}] (request {request_id})",
-            options.join(" | ")
+            options
+                .iter()
+                .map(|o| o.id.as_str())
+                .collect::<Vec<_>>()
+                .join(" | ")
         ),
         SessionPayload::ApprovalRes { request_id, choice } => {
             format!("approval  {request_id} -> {choice}")
         }
+        SessionPayload::CredentialReq {
+            request_id,
+            name,
+            reason,
+            ..
+        } => format!("credential? {name}: {reason} (request {request_id})"),
+        SessionPayload::CredentialRes {
+            request_id,
+            allowed,
+        } => format!(
+            "credential  {request_id} -> {}",
+            if *allowed { "allowed" } else { "denied" }
+        ),
+        SessionPayload::Question {
+            request_id,
+            message,
+            fields,
+            url,
+            ..
+        } => {
+            let mut s = format!("question? {message} (request {request_id})");
+            if let Some(u) = url {
+                s.push_str(&format!("\n      open {u}"));
+            }
+            for f in fields {
+                s.push_str(&format!("\n      {}", question_field(f)));
+            }
+            s
+        }
+        SessionPayload::Answer {
+            request_id,
+            answer,
+            note,
+        } => {
+            let mut s = format!("answer    {request_id} -> {}", answer_action(answer.action));
+            for (k, v) in &answer.values {
+                s.push_str(&format!(
+                    " {k}={}",
+                    serde_json::to_string(v).unwrap_or_default()
+                ));
+            }
+            if let Some(n) = note {
+                s.push_str(&format!(" ({n})"));
+            }
+            s
+        }
     };
     format!("#{:<4} {body}\n", e.seq)
+}
+
+fn answer_action(a: AnswerAction) -> &'static str {
+    match a {
+        AnswerAction::Accept => "answered",
+        AnswerAction::Decline => "declined",
+        AnswerAction::Cancel => "closed",
+    }
+}
+
+/// `id  what to give: ...`, as `turnout block answer` takes it.
+fn question_field(f: &QuestionField) -> String {
+    let what = match &f.input {
+        FieldInput::Choice {
+            options,
+            multiple,
+            other,
+            ..
+        } => {
+            let all: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
+            format!(
+                "{} {}{}",
+                if *multiple { "any of" } else { "one of" },
+                all.join(" | "),
+                if other.is_some() {
+                    ", or own words"
+                } else {
+                    ""
+                }
+            )
+        }
+        FieldInput::Text { format, .. } => format.as_deref().unwrap_or("text").to_owned(),
+        FieldInput::Number { integer: true, .. } => "whole number".into(),
+        FieldInput::Number { .. } => "number".into(),
+        FieldInput::Boolean { .. } => "yes | no".into(),
+    };
+    let about = f.description.as_deref().or(f.title.as_deref());
+    format!(
+        "{}{}: {what}{}",
+        f.id,
+        if f.required { " (required)" } else { "" },
+        about.map(|a| format!("  # {a}")).unwrap_or_default()
+    )
 }
 
 pub fn join_token(t: &JoinTokenResponse) -> String {
@@ -351,6 +583,55 @@ mod tests {
     use super::*;
     use turnout_protocol::ids::{BlockId, NodeId, ProjectId, SessionEventId};
     use turnout_protocol::model::*;
+
+    #[test]
+    fn sizes() {
+        let all = [0, 999, 1000, 9_940_000, 12_300_000, 1_500_000_000];
+        let all = all.map(size);
+        assert_eq!(all, ["0 B", "999 B", "1.0 kB", "9.9 MB", "12 MB", "1.5 GB"]);
+    }
+
+    #[test]
+    fn branches_by_size() {
+        use turnout_protocol::api::{BranchFolder, DeletedBranch, RefusedBranch};
+        let usage = |branch: &str, bytes| BranchUsage {
+            branch: branch.into(),
+            folders: vec![BranchFolder {
+                node_id: NodeId::new(),
+                node_name: "laptop".into(),
+                node_online: true,
+                path: "/code/x".into(),
+                bytes,
+                stashes: vec![],
+            }],
+            own_commits: 2,
+            uncommitted_files: 0,
+            chats: 1,
+            merged_into: None,
+            on_origin: false,
+            last_activity_at: 0,
+            blocked: None,
+        };
+        let out = branch_usage(&[usage("a", None), usage("b", Some(5_000_000))], 0);
+        let lines: Vec<_> = out.lines().skip(1).collect();
+        assert!(lines[0].starts_with("b ") && lines[0].contains("laptop (5.0 MB)"));
+        assert!(lines[1].contains("laptop (?)"), "{out}");
+
+        let out = deleted_branches(&DeleteBranchesResponse {
+            deleted: vec![DeletedBranch {
+                branch: "a".into(),
+                freed_bytes: 2000,
+                note: Some("a is still on origin.".into()),
+            }],
+            refused: vec![RefusedBranch {
+                branch: "b".into(),
+                reason: "1 commit is in no other branch".into(),
+                can_force: true,
+            }],
+        });
+        assert!(out.contains("a: deleted, 2.0 kB freed. a is still on origin.\n"));
+        assert!(out.contains("b: not deleted: 1 commit") && out.contains("--force"));
+    }
 
     #[test]
     fn table_alignment() {
@@ -430,6 +711,7 @@ mod tests {
             lines_deleted: 2,
             created_at: 1,
             updated_at: 1,
+            work: None,
         };
         let t = blocks(std::slice::from_ref(&b), 1);
         assert!(t.contains("running") && t.contains("3f +10 -2") && t.contains("Add login"));
@@ -443,8 +725,18 @@ mod tests {
             payload: SessionPayload::ApprovalReq {
                 request_id: "r1".into(),
                 title: "Run rm?".into(),
-                options: vec!["allow".into(), "deny".into()],
+                options: [
+                    ("allow", ApprovalKind::AllowOnce),
+                    ("deny", ApprovalKind::RejectOnce),
+                ]
+                .map(|(id, kind)| ApprovalOption {
+                    id: id.into(),
+                    name: id.into(),
+                    kind,
+                })
+                .into(),
             },
+            turn: None,
             created_at: 1,
         };
         assert_eq!(

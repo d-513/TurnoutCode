@@ -1,18 +1,21 @@
 //! axum router for `/api/v1` (contract: `turnout_protocol::api`). OWNER: W2.
 //!
 //! * Settings: `GET`/`PATCH /settings` (`crate::settings`, table `hub_settings`).
-//! * Public: `GET /health`, `POST /auth/login`. Everything else (incl. `/ws` and W3's
+//! * Public: `GET /health`, `POST /auth/login`, `GET /artifacts/view/{token}/{*path}`. Everything else (incl. `/ws` and W3's
 //!   `proxy::api_routes()` PTY/VNC sockets) sits behind `auth::require_auth`.
 //! * Handlers reach the shared [`Scheduler`] through an `Extension<Arc<Scheduler>>`.
 //! * Outside `/api/v1`: W3's host-based preview routes, then the PWA from
 //!   `config.web_dist` as the router fallback (SPA: unknown paths serve `index.html`).
 
 mod access;
+mod artifacts;
 mod blocks;
 mod code;
+mod credentials;
+mod git_hosts;
 pub mod harness;
 mod nodes;
-mod projects;
+pub(crate) mod projects;
 mod settings;
 
 use crate::{
@@ -24,10 +27,10 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{HeaderValue, Method, header},
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -52,13 +55,47 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECT_COMPARE, get(projects::compare))
         .route(routes::PROJECT_MERGE, post(projects::merge))
         .route(routes::PROJECT_BRANCHES, post(projects::create_branch))
+        .route(routes::PROJECT_BRANCH_USAGE, get(projects::branch_usage))
+        .route(
+            routes::PROJECT_BRANCH_DELETE,
+            post(projects::delete_branches),
+        )
         .route(routes::PROJECT_PULL, post(projects::pull))
+        .route(routes::PROJECT_RESTACK, post(projects::restack))
         .route(routes::PROJECT_PUSH, post(projects::push))
         .route(routes::PROJECT_CODE_FILES, get(code::files))
         .route(routes::PROJECT_CODE_FILE, get(code::file))
         .route(routes::PROJECT_CODE_COMMITS, get(code::commits))
         .route(routes::PROJECT_CODE_DIFF, get(code::diff))
         .route(routes::PROJECT_CODE_REFRESH, post(code::refresh))
+        .route(routes::PROJECT_CODE_EDIT, post(code::open_edit))
+        .route(
+            routes::PROJECT_CODE_EDIT_SESSION,
+            // Escaped, a text takes up to six times its size.
+            post(code::save)
+                .delete(code::close_edit)
+                .layer(DefaultBodyLimit::max(6 * crate::edit::MAX_SAVE)),
+        )
+        .route(
+            routes::PROJECT_CODE_COMMIT,
+            post(code::commit).delete(code::cancel_commit),
+        )
+        .route(
+            routes::PROJECT_CODE_COMMIT_SUGGEST,
+            post(code::suggest_commit),
+        )
+        .route(routes::PROJECT_ARTIFACTS, get(artifacts::list))
+        .route(
+            routes::PROJECT_ARTIFACT_FILE,
+            get(artifacts::file)
+                .put(artifacts::put)
+                .delete(artifacts::delete)
+                .layer(DefaultBodyLimit::max(
+                    turnout_protocol::artifacts::MAX_FILE_BYTES as usize + 1,
+                )),
+        )
+        .route(routes::PROJECT_ARTIFACT_MOVE, post(artifacts::move_to))
+        .route(routes::PROJECT_ARTIFACT_VIEW, post(artifacts::view_url))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))
         .route(
@@ -71,6 +108,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK, get(blocks::detail).patch(blocks::update))
         .route(routes::BLOCK_ACTIONS, post(blocks::action))
         .route(routes::BLOCK_PROMPT, post(blocks::prompt))
+        .route(routes::BLOCK_REWIND, post(blocks::rewind))
+        .route(routes::BLOCK_PIN, put(blocks::pin).delete(blocks::unpin))
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::NODES, get(nodes::list))
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
@@ -81,6 +120,22 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_AGENT_CONFIG, get(access::scan))
         .route(routes::NODE_AGENT_CONFIG_IMPORT, post(access::import))
         .route(routes::AGENT_ACCESS, get(access::list))
+        .route(
+            routes::CREDENTIALS,
+            get(credentials::list).post(credentials::create),
+        )
+        .route(routes::CREDENTIAL_PRESETS, get(credentials::presets))
+        .route(
+            routes::CREDENTIAL,
+            put(credentials::update).delete(credentials::delete),
+        )
+        .route(routes::CREDENTIAL_LOGIN, get(credentials::login))
+        .route(routes::CREDENTIAL_CHECK, post(credentials::check))
+        .route(
+            routes::CREDENTIAL_REMOVE,
+            post(credentials::remove_everywhere),
+        )
+        .route(routes::BLOCK_CREDENTIAL_REQUEST, post(credentials::answer))
         .route(routes::AGENT_ACCESS_HARNESS, patch(access::update))
         .route(routes::AGENT_ACCESS_SYNC, get(access::sync))
         .route(routes::AGENT_ACCESS_ENTRY, get(access::entry))
@@ -90,6 +145,12 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         )
         .route(routes::HARNESS_PROFILE, delete(harness::delete))
         .route(routes::SETTINGS, get(settings::get).patch(settings::update))
+        .route(
+            routes::GIT_HOSTS,
+            get(git_hosts::list).post(git_hosts::upsert),
+        )
+        .route(routes::GIT_HOST, delete(git_hosts::delete))
+        .route(routes::GIT_HOST_CHECK, post(git_hosts::check))
         .route(routes::WS, get(ws::ws_handler))
         .merge(crate::proxy::api_routes())
         .route_layer(middleware::from_fn_with_state(
@@ -101,6 +162,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
     let api = Router::new()
         .route(routes::HEALTH, get(health))
         .route(routes::LOGIN, post(auth::login))
+        // The token is the permission; what it serves runs sandboxed.
+        .route(routes::ARTIFACT_VIEW, get(artifacts::view))
         .merge(protected);
 
     // W3's `preview_routes()` owns the root fallback (host-based previews + SPA from
@@ -128,6 +191,7 @@ fn cors(state: &AppState) -> CorsLayer {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,

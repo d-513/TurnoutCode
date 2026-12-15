@@ -37,12 +37,13 @@ pub struct HubConfig {
     #[arg(long, env = "TURNOUT_SECRET_KEY", hide_env_values = true)]
     pub secret_key: String,
 
-    /// GitHub token for octocrab (only the Hub holds GitHub credentials).
+    /// The github.com account, unless one is configured in Settings → Hub → Git hosts.
     #[arg(long, env = "GITHUB_TOKEN", hide_env_values = true)]
     pub github_token: Option<String>,
 
-    #[arg(long, env = "TURNOUT_GITHUB_POLL_SECS", default_value_t = 45)]
-    pub github_poll_secs: u64,
+    /// How often origins, pull requests and CI are checked (Settings can override it).
+    #[arg(long, env = "TURNOUT_ORIGIN_POLL_SECS", default_value_t = 45)]
+    pub origin_poll_secs: u64,
 
     /// Built web UI (`apps/web/dist`) served as the PWA at `/`.
     #[arg(long, env = "TURNOUT_WEB_DIST")]

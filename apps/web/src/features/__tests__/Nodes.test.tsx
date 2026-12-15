@@ -81,18 +81,17 @@ describe("NodesView", () => {
 
     const pve = card("Provider pve");
     expect(section("Sandbox providers").getAllByTestId("provider-card")).toEqual([pve]);
-    const head = within(pve.querySelector("header")!);
+    const head = within(pve);
     expect(head.getByText("Proxmox")).toBeTruthy();
     expect(head.getByText(/Runs no chats itself/)).toBeTruthy();
     expect(within(pve).getByRole("button", { name: "New sandbox" })).toBeTruthy();
 
     const sandbox = within(pve).getByRole("article", { name: "Runner sandbox-1" });
-    expect(within(sandbox).getByText("claude")).toBeTruthy();
+    expect(within(sandbox).getByText("Claude Code")).toBeTruthy();
     expect(await within(sandbox).findByText("Implement auth")).toBeTruthy();
-    expect(within(sandbox).getByText("1 running chat")).toBeTruthy();
     // Drain and agents belong to the runner inside, not to the provider.
     expect(within(pve).getAllByRole("button", { name: "Drain" })).toHaveLength(1);
-    expect(within(pve).getAllByText("Agents")).toHaveLength(1);
+    expect(within(pve).getAllByRole("list", { name: "Agents" })).toHaveLength(1);
 
     await userEvent.click(within(sandbox).getByRole("button", { name: "Destroy" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Destroy sandbox/ }));

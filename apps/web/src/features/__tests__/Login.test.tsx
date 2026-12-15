@@ -67,12 +67,13 @@ describe("Login", () => {
     await waitFor(() => expect(getToken()).toBe("good"));
   });
 
-  it("logs out from the sidebar", async () => {
+  it("logs out from Settings", async () => {
     setToken("t");
     mockFetch({ "GET /projects": () => [] });
     render(<App />);
     await screen.findByText("No projects yet");
-    await userEvent.click(screen.getAllByRole("button", { name: /Sign out/ })[0]);
+    location.hash = "#/settings/hub";
+    await userEvent.click(await screen.findByRole("button", { name: /Sign out/ }));
     expect(getToken()).toBeNull();
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
   });

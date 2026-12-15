@@ -1,7 +1,7 @@
 // Editor for environment-like pairs. Rows are plain data; pasting a `.env` fills several at once.
 import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
 import { cx } from "../../lib/cx";
-import { IconPlus, IconTrash } from "../icons";
+import { IconTrash } from "../icons";
 import { Button, IconButton } from "../ui";
 import { FieldBoundary, Message } from "./field";
 import { SecretInput, TextField } from "./text";
@@ -130,7 +130,7 @@ export function KeyValueList({
           </div>
         ))}
         <div className="flex items-center gap-3">
-          <Button size="sm" variant="ghost" className="-ml-1.5 pointer-coarse:h-10" icon={<IconPlus size={13} />} disabled={disabled} onClick={add}>
+          <Button size="sm" variant="ghost" className="-ml-1.5 pointer-coarse:h-10" disabled={disabled} onClick={add}>
             {addLabel}
           </Button>
           {rows.length < 2 ? <span className="text-2xs text-faint">Pasting a .env into a name adds every line</span> : null}

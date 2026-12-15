@@ -2,8 +2,12 @@
 //! names). Enums are stored in SQLite as their `snake_case` string (`as_str()` / `FromStr`).
 //! All `*_at` fields are Unix epoch **milliseconds**.
 
-use crate::ids::{BlockId, HarnessProfileId, NodeId, ProjectId, SessionEventId};
+use crate::ids::{
+    BlockId, CredentialId, GrantId, HarnessProfileId, NodeId, ProjectId, SessionEventId,
+};
+use crate::questions::{Answer, QuestionField};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Error returned when parsing a DB/string value into a model enum fails.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -57,7 +61,7 @@ string_enum!(
     BlockKind { Chat = "chat", Task = "task", Plan = "plan", Merge = "merge" }
 );
 string_enum!(
-    /// `blocks.status`
+    /// `blocks.status`. `stopped` = by the user.
     BlockStatus {
         Planned = "planned",
         Blocked = "blocked",
@@ -66,6 +70,7 @@ string_enum!(
         NeedsApproval = "needs_approval",
         Completed = "completed",
         Failed = "failed",
+        Stopped = "stopped",
         Merged = "merged",
     }
 );
@@ -91,6 +96,15 @@ string_enum!(
     Effort { Low = "low", Medium = "medium", High = "high", Xhigh = "xhigh", Max = "max" }
 );
 string_enum!(
+    /// What an answer to an agent's request means, whatever the agent calls it (ACP `PermissionOptionKind`).
+    ApprovalKind {
+        AllowOnce = "allow_once",
+        AllowAlways = "allow_always",
+        RejectOnce = "reject_once",
+        RejectAlways = "reject_always",
+    }
+);
+string_enum!(
     /// `session_events.event_type`
     SessionEventType {
         UserPrompt = "user_prompt",
@@ -101,15 +115,41 @@ string_enum!(
         Moved = "moved",
         ApprovalReq = "approval_req",
         ApprovalRes = "approval_res",
+        Question = "question",
+        Answer = "answer",
+        Artifact = "artifact",
+        Check = "check",
+        CredentialReq = "credential_req",
+        CredentialRes = "credential_res",
     }
 );
 string_enum!(
-    /// `github_prs.state`
+    /// `credentials.policy`: *auto* credentials are handed out without asking, and are there from
+    /// the start of a chat.
+    CredentialPolicy { Ask = "ask", Auto = "auto" }
+);
+string_enum!(
+    /// `credential_grants.state`: a credential and one chat. `asked`: the user hasn't answered
+    /// yet; `removed`: taken back with *Remove everywhere*, asking again starts over.
+    GrantState { Asked = "asked", Given = "given", Denied = "denied", Removed = "removed" }
+);
+string_enum!(
+    /// How a run of the repo's `check_cmd` went. `stopped`: work began again on the branch, it
+    /// left the node, or the node restarted.
+    CheckState { Running = "running", Passed = "passed", Failed = "failed", TimedOut = "timed_out", Stopped = "stopped" }
+);
+string_enum!(
+    /// `pull_requests.state`
     PrState { Draft = "draft", Open = "open", Merged = "merged", Closed = "closed" }
 );
 string_enum!(
-    /// `github_prs.ci_status`
+    /// `pull_requests.ci_status`
     CiStatus { Pending = "pending", Success = "success", Failure = "failure" }
+);
+string_enum!(
+    /// Which kind of Git host a project's origin is on (`git_hosts.kind`). GitLab says "merge
+    /// request" where the others say "pull request". `gitea` covers Forgejo and Codeberg too.
+    ForgeKind { Github = "github", Gitlab = "gitlab", Gitea = "gitea" }
 );
 string_enum!(
     /// `workspaces.kind`: sibling worktree on persistent hosts, plain clone on ephemeral VMs.
@@ -118,10 +158,6 @@ string_enum!(
 string_enum!(
     /// Compute provider backends implemented by `turnoutd`'s `provider` role.
     ProviderKind { Incus = "incus", Proxmox = "proxmox", Firecracker = "firecracker" }
-);
-string_enum!(
-    /// Branch Graph rendering weight (derived, not stored).
-    VisualWeight { MicroDot = "micro_dot", Pill = "pill", Card = "card" }
 );
 
 impl IsolationTier {
@@ -139,7 +175,10 @@ impl BlockStatus {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            BlockStatus::Completed | BlockStatus::Failed | BlockStatus::Merged
+            BlockStatus::Completed
+                | BlockStatus::Failed
+                | BlockStatus::Stopped
+                | BlockStatus::Merged
         )
     }
 }
@@ -154,8 +193,11 @@ pub struct Project {
     pub name: String,
     pub bare_repo_path: String,
     pub origin_url: Option<String>,
-    pub github_owner: Option<String>,
-    pub github_repo: Option<String>,
+    /// The Git host of a remote origin, if Turnout knows how to talk to it (pull requests, CI).
+    /// Not stored: follows from `origin_url` and the configured Git hosts.
+    pub forge: Option<ForgeKind>,
+    /// Path of the repository on its host (`group/sub/repo`); `None` for a folder origin.
+    pub repo: Option<String>,
     pub default_branch: String,
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
@@ -261,24 +303,20 @@ pub struct Block {
     pub created_at: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+    /// `None`: no agent is at work.
+    pub work: Option<Work>,
 }
 
-impl Block {
-    /// Blueprint §6: 0 files -> micro-dot; small diff / plan -> pill; major diff -> card.
-    /// (Dependency parents / approval gates are promoted to `Card` by the graph builder.)
-    pub fn visual_weight(&self) -> VisualWeight {
-        const MAJOR_FILES: i64 = 5;
-        const MAJOR_LINES: i64 = 200;
-        if self.files_changed == 0 && self.kind != BlockKind::Plan {
-            VisualWeight::MicroDot
-        } else if self.files_changed >= MAJOR_FILES
-            || self.lines_added + self.lines_deleted >= MAJOR_LINES
-        {
-            VisualWeight::Card
-        } else {
-            VisualWeight::Pill
-        }
-    }
+/// What an agent is doing in a chat right now. Messages of the user after `turn` wait until it is
+/// done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Work {
+    /// The last message it has been given.
+    pub turn: SessionEventId,
+    /// Not necessarily `Block::harness`, which is the one for the next message.
+    pub harness: HarnessKind,
+    #[specta(type = specta_typescript::Number)]
+    pub since: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -295,6 +333,8 @@ pub struct BlockDependency {
 pub enum SessionPayload {
     UserPrompt {
         text: String,
+        /// Paths in the project's artifacts ([`crate::artifacts`]).
+        attachments: Vec<String>,
     },
     AgentMsg {
         text: String,
@@ -323,8 +363,6 @@ pub enum SessionPayload {
     Handoff {
         from: HarnessKind,
         to: HarnessKind,
-        /// Synthesized Handoff Context Block (goal, decisions, diff stat, recent turns).
-        context: String,
     },
     /// The chat went on to another branch and/or node. Nodes by name: they may be gone later.
     Moved {
@@ -334,18 +372,86 @@ pub enum SessionPayload {
         to_node: Option<String>,
         /// What the user should know, e.g. that the old node was offline.
         note: Option<String>,
-        /// The conversation so far, for the new agent session. Empty if there was none.
+        /// What the agent is told about it: which files came along. Empty if there was nothing to
+        /// tell, e.g. because it moved itself.
         context: String,
     },
     ApprovalReq {
         request_id: String,
         title: String,
-        options: Vec<String>,
+        options: Vec<ApprovalOption>,
     },
     ApprovalRes {
         request_id: String,
+        /// `ApprovalOption::id`, or `allow` / `reject` when the agent offered nothing of that kind.
         choice: String,
     },
+    /// The agent asks the user something ([`crate::questions`]). Open until there is an
+    /// `Answer` with its `request_id`; meanwhile the chat needs the user.
+    Question {
+        request_id: String,
+        /// The agent's own words.
+        message: String,
+        fields: Vec<QuestionField>,
+        /// Instead of fields: a page for the user to open, e.g. an MCP server's login.
+        url: Option<String>,
+        /// Asked with Turnout's `ask`: still answered after the agent stopped waiting, and then
+        /// the answer goes to it as the next message.
+        answer_later: bool,
+    },
+    Answer {
+        request_id: String,
+        answer: Answer,
+        /// Closed without the user, or what became of the answer.
+        note: Option<String>,
+    },
+    /// The agent wrote or deleted a file of the project's artifacts during this turn (once per
+    /// turn and path, recorded by the Hub).
+    Artifact {
+        path: String,
+        deleted: bool,
+    },
+    /// The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
+    /// Reported when it starts (`running`) and again, with the same `check_id`, when it ends.
+    /// While it runs, its output comes as live text (`LivePart::Check`, id = `check_id`).
+    Check {
+        check_id: String,
+        command: String,
+        state: CheckState,
+        exit_code: Option<i32>,
+        #[specta(type = specta_typescript::Number)]
+        duration_ms: i64,
+        /// The end of what it printed (stdout and stderr in one), without terminal colours.
+        output: String,
+        /// The commit it ran on, and the snapshot of the uncommitted work on top (`None`: none).
+        commit: String,
+        #[specta(type = Option<specta_typescript::Number>)]
+        snapshot: Option<i64>,
+    },
+    /// The agent asks for a credential whose policy is *ask* (recorded by the Hub). Answered with
+    /// `POST /blocks/{id}/credential-requests/{request_id}`.
+    CredentialReq {
+        request_id: GrantId,
+        credential_id: CredentialId,
+        /// The credential's name and tool when it was asked for.
+        name: String,
+        tool: String,
+        /// What the agent said it needs it for.
+        reason: String,
+    },
+    CredentialRes {
+        request_id: GrantId,
+        allowed: bool,
+    },
+}
+
+/// One answer an agent offers with a request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ApprovalOption {
+    pub id: String,
+    /// The agent's own wording.
+    pub name: String,
+    pub kind: ApprovalKind,
 }
 
 impl SessionPayload {
@@ -359,6 +465,12 @@ impl SessionPayload {
             SessionPayload::Moved { .. } => SessionEventType::Moved,
             SessionPayload::ApprovalReq { .. } => SessionEventType::ApprovalReq,
             SessionPayload::ApprovalRes { .. } => SessionEventType::ApprovalRes,
+            SessionPayload::Question { .. } => SessionEventType::Question,
+            SessionPayload::Answer { .. } => SessionEventType::Answer,
+            SessionPayload::Artifact { .. } => SessionEventType::Artifact,
+            SessionPayload::CredentialReq { .. } => SessionEventType::CredentialReq,
+            SessionPayload::CredentialRes { .. } => SessionEventType::CredentialRes,
+            SessionPayload::Check { .. } => SessionEventType::Check,
         }
     }
 }
@@ -367,22 +479,41 @@ impl SessionPayload {
 pub struct SessionEvent {
     pub id: SessionEventId,
     pub block_id: BlockId,
-    /// Monotonic per block, starting at 1.
+    /// In the order of arrival, which is not that of the conversation ([`in_order`]). Monotonic per
+    /// block, starting at 1. Never used again for another event, also not after the user went back.
     #[specta(type = specta_typescript::Number)]
     pub seq: i64,
     pub event_type: SessionEventType,
     pub payload: SessionPayload,
+    /// The message of the user that it belongs to; its own id for such a message. `None`: from
+    /// before any was given to an agent.
+    pub turn: Option<SessionEventId>,
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
 }
 
+/// The order of the conversation: turn by turn. What the agent still has to say about a message
+/// comes before one that was written meanwhile. Mirrored in `apps/web/src/lib/timeline.ts`.
+pub fn in_order(mut events: Vec<SessionEvent>) -> Vec<SessionEvent> {
+    let seqs: HashMap<_, _> = events.iter().map(|e| (e.id, e.seq)).collect();
+    events.sort_by_key(|e| {
+        let turn = e.turn.map_or(0, |t| *seqs.get(&t).unwrap_or(&e.seq));
+        (turn, e.seq)
+    });
+    events
+}
+
+/// A pull request (merge request on GitLab) on the project's origin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct GithubPr {
+pub struct PullRequest {
     pub project_id: ProjectId,
+    pub forge: ForgeKind,
     #[specta(type = specta_typescript::Number)]
-    pub pr_number: i64,
+    pub number: i64,
     pub branch: String,
     pub title: String,
+    /// Its page on the Git host.
+    pub url: String,
     pub state: PrState,
     pub ci_status: Option<CiStatus>,
     #[specta(type = specta_typescript::Number)]
@@ -444,7 +575,10 @@ mod tests {
 
     #[test]
     fn payload_tag_matches_event_type() {
-        let p = SessionPayload::UserPrompt { text: "hi".into() };
+        let p = SessionPayload::UserPrompt {
+            text: "hi".into(),
+            attachments: vec![],
+        };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], p.event_type().as_str());
     }

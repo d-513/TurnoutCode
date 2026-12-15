@@ -3,6 +3,9 @@
 // OWNER: W5 (web). One method per route.
 import type {
   AgentAccess,
+  Artifact,
+  ArtifactList,
+  ArtifactViewUrl,
   AgentConfigItem,
   AgentEntryContent,
   AgentEntryKind,
@@ -16,17 +19,30 @@ import type {
   BranchGraph,
   BranchLane,
   BranchLease,
+  BranchUsage,
   CodeDiff,
   CodeFile,
   CodeTree,
   CodeVersion,
-  CommitInfo,
+  CommitOutcome,
+  CommitRequest,
+  CommitSuggestion,
   CreateBlockRequest,
   CreateBranchRequest,
+  Credential,
+  CredentialCheck,
+  CredentialPreset,
+  LoginPreview,
+  SaveCredentialRequest,
   CreateJoinTokenRequest,
   CreateProjectRequest,
+  DeleteBranchesRequest,
+  DeleteBranchesResponse,
+  EditSession,
+  FileEdit,
   ForceUnlockRequest,
-  GithubPr,
+  GitHost,
+  GitHostCheck,
   HarnessKind,
   HarnessProfileMeta,
   HealthResponse,
@@ -47,12 +63,18 @@ import type {
   ProviderDiagnostic,
   ProvisionRequest,
   PullBranchRequest,
+  RestackRequest,
+  PullRequest,
   PushBranchResponse,
+  RewindRequest,
+  SaveFilesResponse,
   SessionEvent,
+  SessionEventId,
   UpdateAgentAccessRequest,
   UpdateBlockRequest,
   UpdateHubSettingsRequest,
   UpdateProjectRequest,
+  UpsertGitHostRequest,
   UpsertHarnessProfileRequest,
 } from "../bindings";
 
@@ -118,6 +140,29 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+/** A request whose body or answer isn't JSON (artifact files). */
+async function send(method: string, path: string, body?: Blob | string): Promise<Response> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/octet-stream";
+  const res = await fetch(`${API_PREFIX}${path}`, { method, headers, body });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({ code: "internal", message: res.statusText }))) as ApiError;
+    if (res.status === 401 && token) setToken(null);
+    throw new HubError(res.status, err);
+  }
+  return res;
+}
+
+async function fetchRaw(path: string): Promise<Blob> {
+  return (await send("GET", path)).blob();
+}
+
+async function requestRaw<T>(method: string, path: string, body: Blob | string): Promise<T> {
+  return (await (await send(method, path, body)).json()) as T;
+}
+
 const enc = encodeURIComponent;
 
 /** Files to look at: the tip of `branch` in one `version`, or exactly `commit`. */
@@ -149,22 +194,49 @@ export const api = {
   createBranch: (id: ProjectId, req: CreateBranchRequest) => request<BranchLane>("POST", `/projects/${enc(id)}/branches`, req),
   pullBranch: (id: ProjectId, req: PullBranchRequest) =>
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/pull`, req),
+  restackBranch: (id: ProjectId, req: RestackRequest) =>
+    request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/restack`, req),
   pushBranch: (id: ProjectId, branch: string) =>
     request<PushBranchResponse>("POST", `/projects/${enc(id)}/branches/push`, { branch }),
   codeTree: (id: ProjectId, ref: CodeRef) => request<CodeTree>("GET", `/projects/${enc(id)}/code/files${query(ref)}`),
   codeFile: (id: ProjectId, ref: CodeRef, path: string) =>
     request<CodeFile>("GET", `/projects/${enc(id)}/code/file${query({ ...ref, path })}`),
-  codeCommits: (id: ProjectId, ref: CodeRef, skip: number, limit: number) =>
-    request<CommitInfo[]>("GET", `/projects/${enc(id)}/code/commits${query({ ...ref, skip, limit })}`),
   /** A commit's changes, or the branch's uncommitted ones when there is no `commit`. */
   codeDiff: (id: ProjectId, ref: CodeRef) => request<CodeDiff>("GET", `/projects/${enc(id)}/code/diff${query(ref)}`),
   /** Ask the node to sync its uncommitted work, then return the new `local` tree. */
   refreshCode: (id: ProjectId, branch: string) => request<CodeTree>("POST", `/projects/${enc(id)}/code/refresh`, { branch }),
+  /** Hold the branch to edit it by hand. Refused (409) while a chat works there. */
+  openEdit: (id: ProjectId, branch: string) => request<EditSession>("POST", `/projects/${enc(id)}/code/edit`, { branch }),
+  /** Save files, all or nothing. Without edits it only keeps the session alive. */
+  saveFiles: (id: ProjectId, session: string, edits: FileEdit[]) =>
+    request<SaveFilesResponse>("POST", `/projects/${enc(id)}/code/edit/${enc(session)}`, { edits }),
+  closeEdit: (id: ProjectId, session: string) => request<void>("DELETE", `/projects/${enc(id)}/code/edit/${enc(session)}`),
+  /** Commit now, or queued for the end of the turn of an agent that works there. */
+  commit: (id: ProjectId, req: CommitRequest) => request<CommitOutcome>("POST", `/projects/${enc(id)}/code/commit`, req),
+  cancelCommit: (id: ProjectId, branch: string) => request<void>("DELETE", `/projects/${enc(id)}/code/commit${query({ branch })}`),
+  /** Up to ~20 s: an agent on the branch's node writes it. */
+  suggestCommit: (id: ProjectId, branch: string) => request<CommitSuggestion>("POST", `/projects/${enc(id)}/code/commit/suggest`, { branch }),
+  branchUsage: (id: ProjectId) => request<BranchUsage[]>("GET", `/projects/${enc(id)}/branches/usage`),
+  deleteBranches: (id: ProjectId, req: DeleteBranchesRequest) =>
+    request<DeleteBranchesResponse>("POST", `/projects/${enc(id)}/branches/delete`, req),
+  listArtifacts: (id: ProjectId) => request<ArtifactList>("GET", `/projects/${enc(id)}/artifacts`),
+  /** Raw content. Never runs here: for HTML that should run, use `artifactViewUrl`. */
+  artifactFile: (id: ProjectId, path: string) => fetchRaw(`/projects/${enc(id)}/artifacts/file${query({ path })}`),
+  /** Write a file: `base` = the hash it was edited from (409 `stale` if it changed meanwhile); none = create or overwrite. */
+  putArtifact: (id: ProjectId, path: string, body: Blob | string, base?: string | null) =>
+    requestRaw<Artifact>("PUT", `/projects/${enc(id)}/artifacts/file${query({ path, base })}`, body),
+  /** A file, or a folder and everything in it. */
+  deleteArtifact: (id: ProjectId, path: string) =>
+    request<void>("DELETE", `/projects/${enc(id)}/artifacts/file${query({ path })}`),
+  moveArtifact: (id: ProjectId, from: string, to: string) =>
+    request<ArtifactList>("POST", `/projects/${enc(id)}/artifacts/move`, { from, to }),
+  /** Prefix for `${url}/${path}`: served sandboxed, without a login, for frames and new tabs. */
+  artifactViewUrl: (id: ProjectId) => request<ArtifactViewUrl>("POST", `/projects/${enc(id)}/artifacts/view`),
   listBlocks: (id: ProjectId, cursor?: string | null, limit?: number) =>
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>
     request<Block>("POST", `/projects/${enc(id)}/blocks`, req),
-  listPrs: (id: ProjectId) => request<GithubPr[]>("GET", `/projects/${enc(id)}/prs`),
+  listPrs: (id: ProjectId) => request<PullRequest[]>("GET", `/projects/${enc(id)}/prs`),
   prAction: (id: ProjectId, action: PrAction) =>
     request<Block>("POST", `/projects/${enc(id)}/prs/action`, { action }),
   forceUnlock: (id: ProjectId, req: ForceUnlockRequest) =>
@@ -173,7 +245,13 @@ export const api = {
   getBlock: (id: BlockId) => request<BlockDetail>("GET", `/blocks/${enc(id)}`),
   updateBlock: (id: BlockId, req: UpdateBlockRequest) => request<Block>("PATCH", `/blocks/${enc(id)}`, req),
   blockAction: (id: BlockId, action: BlockAction) => request<Block>("POST", `/blocks/${enc(id)}/actions`, action),
-  prompt: (id: BlockId, text: string) => request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text }),
+  prompt: (id: BlockId, text: string, attachments: string[] = []) =>
+    request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments }),
+  /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
+  rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),
+  /** Both return all pins of the chat. */
+  pin: (id: BlockId, event: SessionEventId) => request<SessionEventId[]>("PUT", `/blocks/${enc(id)}/pins/${enc(event)}`),
+  unpin: (id: BlockId, event: SessionEventId) => request<SessionEventId[]>("DELETE", `/blocks/${enc(id)}/pins/${enc(event)}`),
   listEvents: (id: BlockId, afterSeq?: number) =>
     request<SessionEvent[]>("GET", `/blocks/${enc(id)}/events${query({ after_seq: afterSeq })}`),
 
@@ -203,6 +281,25 @@ export const api = {
 
   getHubSettings: () => request<HubSettings>("GET", "/settings"),
   updateHubSettings: (req: UpdateHubSettingsRequest) => request<HubSettings>("PATCH", "/settings", req),
+  listGitHosts: () => request<GitHost[]>("GET", "/git-hosts"),
+  upsertGitHost: (req: UpsertGitHostRequest) => request<GitHost>("POST", "/git-hosts", req),
+  deleteGitHost: (id: string) => request<GitHost>("DELETE", `/git-hosts/${enc(id)}`),
+  checkGitHost: (id: string) => request<GitHostCheck>("POST", `/git-hosts/${enc(id)}/check`),
+
+  /** Credentials for agents: names only, values never come back. */
+  listCredentials: () => request<Credential[]>("GET", "/credentials"),
+  credentialPresets: () => request<CredentialPreset[]>("GET", "/credentials/presets"),
+  /** What "Use my login" would copy from a node, masked. */
+  previewLogin: (tool: string, nodeId: NodeId, path?: string) =>
+    request<LoginPreview>("GET", `/credentials/presets/${enc(tool)}/login${query({ node_id: nodeId, path })}`),
+  createCredential: (req: SaveCredentialRequest) => request<Credential>("POST", "/credentials", req),
+  updateCredential: (id: string, req: SaveCredentialRequest) => request<Credential>("PUT", `/credentials/${enc(id)}`, req),
+  deleteCredential: (id: string) => request<unknown>("DELETE", `/credentials/${enc(id)}`),
+  removeCredentialEverywhere: (id: string) => request<unknown>("POST", `/credentials/${enc(id)}/remove-everywhere`, {}),
+  checkCredential: (id: string, nodeId: NodeId | null) =>
+    request<CredentialCheck>("POST", `/credentials/${enc(id)}/check`, { node_id: nodeId }),
+  answerCredential: (blockId: BlockId, requestId: string, allow: boolean) =>
+    request<Block>("POST", `/blocks/${enc(blockId)}/credential-requests/${enc(requestId)}`, { allow }),
 };
 
 /** `ws(s)://<host>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */

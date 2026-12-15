@@ -2,7 +2,7 @@
 import { vi } from "vitest";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Block, BranchGraph, BranchLane, GithubPr, Node, Project, SessionEvent, SessionPayload } from "../bindings";
+import type { Block, BranchGraph, BranchLane, PullRequest, HarnessKind, Node, Project, SessionEvent, SessionPayload, Work } from "../bindings";
 
 let n = 0;
 const id = (p: string) => `${p}-${String(++n).padStart(4, "0")}`;
@@ -12,8 +12,8 @@ export const project = (o: Partial<Project> = {}): Project => ({
   name: "api",
   bare_repo_path: "/var/lib/turnout/repos/p1.git",
   origin_url: "git@github.com:acme/api.git",
-  github_owner: "acme",
-  github_repo: "api",
+  forge: "github",
+  repo: "acme/api",
   default_branch: "main",
   created_at: Date.now() - 86_400_000,
   ...o,
@@ -56,11 +56,13 @@ export const graph = (lanes: BranchLane[], deps: BranchGraph["dependencies"] = [
   dependencies: deps,
 });
 
-export const pr = (o: Partial<GithubPr> = {}): GithubPr => ({
+export const pr = (o: Partial<PullRequest> = {}): PullRequest => ({
   project_id: "p1",
-  pr_number: 42,
+  forge: "github",
+  number: 42,
   branch: "feat/x",
   title: "Feat X",
+  url: "https://github.com/acme/api/pull/42",
   state: "open",
   ci_status: "success",
   unresolved_cnt: 0,
@@ -84,14 +86,22 @@ export const node = (o: Partial<Node> = {}): Node => ({
   ...o,
 });
 
-export const event = (block_id: string, seq: number, payload: SessionPayload): SessionEvent => ({
+/** `turn`: the `seq` of the message it belongs to. */
+export const event = (block_id: string, seq: number, payload: SessionPayload, turn = 1): SessionEvent => ({
   id: `e-${block_id}-${seq}`,
   block_id,
   seq,
   event_type: payload.type,
   payload,
+  turn: `e-${block_id}-${payload.type === "user_prompt" ? seq : turn}`,
   created_at: 1000 + seq,
 });
+
+/** An agent at work on the message with that `seq`. */
+export const work = (block_id: string, turn = 1, harness: HarnessKind = "claude_code"): Work => ({ turn: `e-${block_id}-${turn}`, harness, since: 1000 });
+
+/** "Codex took over". */
+export const handoff = (from: HarnessKind, to: HarnessKind) => ({ type: "handoff", from, to }) as SessionPayload;
 
 type Handler = (body: unknown, url: URL) => unknown | Response;
 
@@ -102,7 +112,8 @@ export function mockFetch(routes: Record<string, Handler>) {
     const key = `${init?.method ?? "GET"} ${url.pathname.replace(/^\/api\/v1/, "")}`;
     const h = routes[key];
     if (!h) return new Response(JSON.stringify({ code: "not_found", message: `no mock for ${key}` }), { status: 404 });
-    const out = h(init?.body ? JSON.parse(String(init.body)) : undefined, url);
+    // JSON bodies are parsed; files (artifacts) are handed over as they are.
+    const out = h(typeof init?.body === "string" ? JSON.parse(init.body) : init?.body, url);
     if (out instanceof Response) return out;
     return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
   });
@@ -117,7 +128,8 @@ export function callBody(fn: ReturnType<typeof mockFetch>, key: string): unknown
     return `${init?.method ?? "GET"} ${url.pathname.replace(/^\/api\/v1/, "")}` === key;
   });
   if (!call) throw new Error(`no call to ${key}`);
-  return call[1]?.body ? JSON.parse(String(call[1].body)) : undefined;
+  const body = call[1]?.body;
+  return typeof body === "string" ? JSON.parse(body) : body;
 }
 
 /** Choose an option in a `Picker` (button + listbox) by its label. */

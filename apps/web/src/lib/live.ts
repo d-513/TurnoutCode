@@ -20,7 +20,12 @@ export function applyChunk(items: LiveItem[], c: LiveChunk): LiveItem[] | null {
 /** Drop what a stored event makes obsolete. */
 export function settle(items: LiveItem[], e: SessionEvent): LiveItem[] {
   const p = e.payload;
-  const done = p.type === "tool_call" && (p.status === "completed" || p.status === "failed") ? p.tool_call_id : e.id;
+  const done =
+    p.type === "tool_call" && (p.status === "completed" || p.status === "failed")
+      ? p.tool_call_id
+      : p.type === "check" && p.state !== "running"
+        ? p.check_id
+        : e.id;
   const next = items.filter((x) => x.id !== done && x.part !== "thought");
   return next.length === items.length ? items : next;
 }

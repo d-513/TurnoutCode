@@ -8,12 +8,17 @@ use crate::{CasError, Result, hash_bytes};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use turnout_protocol::cas::BlobHash;
+use turnout_protocol::cas::{BLOB_HASH_PREFIX, BlobHash};
 
 /// Temp files live inside the store root so `rename` never crosses filesystems.
 const TMP_DIR: &str = "tmp";
 const CHUNK: usize = 64 * 1024;
+
+/// Blobs arrive before the manifest that refers to them. Until this long after they were last
+/// stored or asked for, [`BlobStore::sweep`] callers must leave them alone.
+pub const GRACE: Duration = Duration::from_secs(60 * 60);
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -40,10 +45,50 @@ impl BlobStore {
         self.root.join(&hex[..2]).join(hex)
     }
 
+    /// Whoever asks is about to refer to the blob, so it counts as new again (see [`GRACE`]).
     pub async fn contains(&self, hash: &BlobHash) -> bool {
-        tokio::fs::try_exists(self.blob_path(hash))
-            .await
-            .unwrap_or(false)
+        let path = self.blob_path(hash);
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return false;
+        };
+        let aged = |t: SystemTime| t.elapsed().is_ok_and(|age| age > GRACE / 4);
+        if meta.modified().is_ok_and(aged) {
+            let _ = tokio::task::spawn_blocking(move || {
+                std::fs::File::open(path)?.set_modified(SystemTime::now())
+            })
+            .await;
+        }
+        true
+    }
+
+    /// Delete the blobs that are not in `keep` and older than `grace`, and leftovers of broken
+    /// uploads. Returns how many bytes that freed.
+    pub async fn sweep(&self, keep: HashSet<BlobHash>, grace: Duration) -> Result<u64> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut freed = 0;
+            for dir in std::fs::read_dir(&root)? {
+                let dir = dir?;
+                if !dir.file_type()?.is_dir() {
+                    continue;
+                }
+                for f in std::fs::read_dir(dir.path())? {
+                    let f = f?;
+                    let name = format!("{BLOB_HASH_PREFIX}{}", f.file_name().to_string_lossy());
+                    if name.parse().is_ok_and(|h: BlobHash| keep.contains(&h)) {
+                        continue;
+                    }
+                    let Ok(meta) = f.metadata() else { continue };
+                    let old = meta.modified()?.elapsed().is_ok_and(|age| age >= grace);
+                    if meta.is_file() && old && std::fs::remove_file(f.path()).is_ok() {
+                        freed += meta.len();
+                    }
+                }
+            }
+            Ok(freed)
+        })
+        .await
+        .map_err(|e| CasError::Io(std::io::Error::other(e)))?
     }
 
     /// Subset of `hashes` not present in the store (order preserved, deduplicated).
@@ -301,6 +346,32 @@ mod tests {
             .missing(&[c.clone(), a.clone(), b.clone(), c.clone(), a])
             .await;
         assert_eq!(m, vec![c, b]);
+    }
+
+    #[tokio::test]
+    async fn sweep_spares_what_is_kept_or_new() {
+        let (_d, s) = store().await;
+        let age = |h: &BlobHash| {
+            let f = std::fs::File::open(s.blob_path(h)).unwrap();
+            f.set_modified(SystemTime::now() - 2 * GRACE).unwrap();
+        };
+        let kept = s.put_bytes(b"kept").await.unwrap();
+        let old = s.put_bytes(b"old").await.unwrap();
+        let wanted = s.put_bytes(b"wanted").await.unwrap();
+        let new = s.put_bytes(b"new").await.unwrap();
+        for path in [&kept, &old, &wanted] {
+            age(path);
+        }
+        // Somebody is about to commit a manifest with it.
+        assert!(s.missing(std::slice::from_ref(&wanted)).await.is_empty());
+
+        let keep = HashSet::from([kept.clone()]);
+        assert_eq!(s.sweep(keep.clone(), GRACE).await.unwrap(), 3);
+        let all = [old.clone(), kept.clone(), wanted, new];
+        assert_eq!(s.missing(&all).await, vec![old]);
+        std::fs::write(s.root().join(TMP_DIR).join("broken.tmp"), "xy").unwrap();
+        assert_eq!(s.sweep(keep, Duration::ZERO).await.unwrap(), 6 + 3 + 2);
+        assert!(s.contains(&kept).await);
     }
 
     #[tokio::test]

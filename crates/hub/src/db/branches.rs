@@ -37,6 +37,25 @@ pub async fn insert(
     Ok(())
 }
 
+/// Remember where a branch now starts from.
+pub async fn set_parent(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    b: &BranchRow,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO project_branches (project_id, branch, parent_branch, created_at) \
+         VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET parent_branch = excluded.parent_branch",
+    )
+    .bind(project_id.to_string())
+    .bind(&b.branch)
+    .bind(&b.parent_branch)
+    .bind(b.created_at)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
 pub async fn get(
     e: impl SqliteExecutor<'_>,
     project_id: ProjectId,

@@ -19,6 +19,9 @@
 
 mod connect;
 mod daemon;
+mod links;
+mod scale;
+mod titlebar;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -175,6 +178,8 @@ fn main() {
         .init();
     // Env + `.env` + in-app overrides from `settings.json`.
     let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
+    #[cfg(target_os = "linux")]
+    scale::before_gtk();
 
     let app = tauri::Builder::default()
         .manage(DaemonState::default())
@@ -187,9 +192,31 @@ fn main() {
             get_local_settings,
             update_local_settings,
             inspect_local_dir,
-            pick_folder
+            pick_folder,
+            titlebar::window_buttons
         ])
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            titlebar::follow_desktop();
+            let config = app.config().app.windows[0].clone();
+            #[cfg(target_os = "linux")]
+            let zoom = scale::start();
+            #[cfg(not(target_os = "linux"))]
+            let zoom = 1.0;
+            let min = (
+                config.min_width.unwrap_or(0.0),
+                config.min_height.unwrap_or(0.0),
+            );
+            // Sizes are the page's: on Xwayland a window pixel is a screen pixel, not a page pixel.
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .inner_size(config.width * zoom, config.height * zoom)
+                .min_inner_size(min.0 * zoom, min.1 * zoom)
+                .on_new_window(|url, _| links::open(url))
+                .build()?;
+            #[cfg(target_os = "linux")]
+            scale::follow(window, min);
+            #[cfg(not(target_os = "linux"))]
+            let _ = (window, min);
             build_tray(app.handle())?;
             let handle = app.handle().clone();
             let socket = daemon_cfg.socket_path();

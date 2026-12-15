@@ -4,8 +4,7 @@ use super::{body, parse_id};
 use crate::{
     branches, db,
     error::{ApiErr, ApiResult},
-    git,
-    github::{self, GithubApi, RepoRef},
+    forge, gc, git,
     scheduler::{NewBlock, Scheduler, ops::validate_branch},
     settings,
     state::AppState,
@@ -17,43 +16,32 @@ use axum::{
 use std::sync::Arc;
 use turnout_protocol::{
     api::{
-        BranchCompare, BranchGraph, BranchLane, CreateBranchRequest, CreateProjectRequest,
-        ForceUnlockRequest, MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
+        BranchCompare, BranchGraph, BranchLane, BranchUsage, CreateBranchRequest,
+        CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse, ForceUnlockRequest,
+        MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
         ProjectSyncResponse, PullBranchRequest, PushBranchRequest, PushBranchResponse,
         UpdateProjectRequest,
     },
+    collab::RestackRequest,
     events::{NoticeLevel, ServerEvent},
     ids::ProjectId,
-    model::{Block, BlockKind, BlockStatus, BranchLease, GithubPr, HarnessKind, Project},
+    model::{Block, BlockKind, BlockStatus, BranchLease, HarnessKind, Project, PullRequest},
     now_ms,
 };
 
-/// `(owner, repo)` from a GitHub https/ssh URL.
-pub fn parse_github(url: &str) -> Option<(String, String)> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("http://github.com/"))
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
-    let rest = rest.trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let mut it = rest.split('/');
-    let (owner, repo) = (it.next()?, it.next()?);
-    if owner.is_empty() || repo.is_empty() || it.next().is_some() {
-        return None;
-    }
-    Some((owner.to_owned(), repo.to_owned()))
-}
-
 pub(super) async fn project(state: &AppState, id: &str) -> ApiResult<Project> {
     let id: ProjectId = parse_id(id, "project")?;
-    db::projects::get(&state.db, id)
+    let mut p = db::projects::get(&state.db, id)
         .await?
-        .ok_or_else(|| ApiErr::NotFound(format!("project {id}")))
+        .ok_or_else(|| ApiErr::NotFound(format!("project {id}")))?;
+    forge::annotate(state, std::slice::from_mut(&mut p)).await?;
+    Ok(p)
 }
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Project>>> {
-    Ok(Json(db::projects::list(&state.db).await?))
+    let mut all = db::projects::list(&state.db).await?;
+    forge::annotate(&state, &mut all).await?;
+    Ok(Json(all))
 }
 
 pub async fn get_one(
@@ -104,19 +92,19 @@ pub async fn create(
         None => requested_branch.clone().unwrap_or(fallback_branch),
     };
     validate_branch(&default_branch)?;
-    let gh = origin_url.as_deref().and_then(parse_github);
     let id = ProjectId::new();
     let mut p = Project {
         id,
         name: name.to_owned(),
         bare_repo_path: state.repos.bare_path(id).display().to_string(),
         origin_url: origin_url.clone(),
-        github_owner: gh.as_ref().map(|g| g.0.clone()),
-        github_repo: gh.map(|g| g.1),
+        forge: None,
+        repo: origin_url.as_deref().and_then(forge::origin::repo_path),
         default_branch,
         created_at: now_ms(),
     };
     db::projects::insert(&state.db, &p).await?;
+    forge::annotate(&state, std::slice::from_mut(&mut p)).await?;
     let init = async {
         state.repos.init_bare(id, origin_url.as_deref()).await?;
         // Remote origin without an explicit branch: adopt origin's default (e.g. `master`)
@@ -254,6 +242,7 @@ pub async fn delete(
         }
     }
     db::projects::delete(db, p.id).await?;
+    gc::soon(&state);
     let bare = state.repos.bare_path(p.id);
     if let Err(e) = tokio::fs::remove_dir_all(&bare).await
         && e.kind() != std::io::ErrorKind::NotFound
@@ -263,27 +252,31 @@ pub async fn delete(
     Ok(Json(p))
 }
 
-/// Run one GitHub PR sync (when configured) + `git fetch origin` for this project now.
+/// Sync pull requests (when the origin's host has a token) + `git fetch origin` for this project
+/// now.
 pub async fn sync(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ProjectSyncResponse>> {
     let p = project(&state, &id).await?;
-    let sp = github::load_project(&state.db, p.id).await?;
     let mut out = ProjectSyncResponse::default();
-    if let Some((client, repo)) = github_for(&state, &p) {
-        let report = github::GithubSync::new(client)
-            .sync_project(&state.db, p.id, &repo)
+    if let Some(f) = forge::for_project(&state, &p).await?
+        && let Some(client) = &f.client
+    {
+        let report = forge::ForgeSync::default()
+            .sync_project(&state.db, p.id, client.as_ref(), &f.repo)
             .await
-            .map_err(|e| ApiErr::Conflict(format!("GitHub sync failed: {e}")))?;
+            .map_err(|e| {
+                ApiErr::Conflict(format!("syncing {}s failed: {e}", forge::pr_word(f.kind).0))
+            })?;
         for pr in &report.updated_prs {
             state.emit(ServerEvent::PrUpdated { pr: pr.clone() });
         }
-        out.github_synced = true;
+        out.prs_synced = true;
         out.updated_prs = report.updated_prs;
     }
-    if sp.origin_url.is_some() {
-        out.updated_branches = branches::refresh(&state, &sp)
+    if p.origin_url.is_some() {
+        out.updated_branches = branches::refresh(&state, &p)
             .await
             .map_err(|e| ApiErr::Conflict(format!("git fetch origin failed: {e}")))?
             .into_iter()
@@ -319,6 +312,29 @@ pub async fn create_branch(
         .ok_or_else(|| ApiErr::NotFound(format!("branch {}", req.name)))
 }
 
+/// What the branches take up, and what deleting them would lose.
+pub async fn branch_usage(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<BranchUsage>>> {
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.branch_usage(&p).await?))
+}
+
+pub async fn delete_branches(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<DeleteBranchesRequest>, JsonRejection>,
+) -> ApiResult<Json<DeleteBranchesResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    // Goes on if the client doesn't wait for it.
+    let job = tokio::spawn(async move { sched.delete_branches(&p, req).await });
+    job.await.map_err(|e| ApiErr::Internal(e.into()))?.map(Json)
+}
+
 /// Bring `origin/<branch>` into the branch.
 pub async fn pull(
     State(state): State<AppState>,
@@ -331,10 +347,21 @@ pub async fn pull(
     Ok(Json(sched.pull_branch(p.id, req).await?))
 }
 
+pub async fn restack(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<RestackRequest>, JsonRejection>,
+) -> ApiResult<Json<MergeBranchesResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.restack_branch(p.id, req).await?))
+}
+
 pub async fn prs(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Vec<GithubPr>>> {
+) -> ApiResult<Json<Vec<PullRequest>>> {
     let p = project(&state, &id).await?;
     Ok(Json(db::prs::list_for_project(&state.db, p.id).await?))
 }
@@ -360,21 +387,12 @@ async fn default_harness(state: &AppState, p: ProjectId, branch: &str) -> ApiRes
         .map_or(HarnessKind::ClaudeCode, |b| b.harness))
 }
 
-/// GitHub client + repo for a project (`None` without `GITHUB_TOKEN` or a GitHub origin).
-fn github_for(state: &AppState, p: &Project) -> Option<(Arc<dyn GithubApi>, RepoRef)> {
-    let repo = RepoRef {
-        owner: p.github_owner.clone()?,
-        repo: p.github_repo.clone()?,
-    };
-    Some((github::client_from_state(state)?, repo))
-}
-
 /// Task block on the PR branch with `prompt` (Address Reviews / Fix CI).
 async fn pr_task(
     state: &AppState,
     sched: &Scheduler,
     p: &Project,
-    pr: &GithubPr,
+    pr: &PullRequest,
     title: String,
     prompt: String,
 ) -> ApiResult<Block> {
@@ -391,6 +409,7 @@ async fn pr_task(
             target_node_id: None,
             plan_mode: false,
             prompt: Some(prompt),
+            attachments: vec![],
             depends_on: vec![],
             submit: true,
         })
@@ -410,10 +429,11 @@ pub async fn pr_action(
         async move {
             db::prs::get(&state.db, p.id, n)
                 .await?
-                .ok_or_else(|| ApiErr::NotFound(format!("PR #{n}")))
+                .ok_or_else(|| ApiErr::NotFound(format!("pull request {n}")))
         }
     };
-    let gh = github_for(&state, &p);
+    let f = forge::for_project(&state, &p).await?;
+    let api = f.as_ref().and_then(|f| Some((f.client.as_ref()?, &f.repo)));
     let block = match req.action {
         PrAction::PushAndOpen { block_id, draft } => {
             let b = db::blocks::get(&state.db, block_id)
@@ -424,7 +444,7 @@ pub async fn pr_action(
                 .parent_branch
                 .clone()
                 .unwrap_or_else(|| p.default_branch.clone());
-            if let Some((client, _)) = &gh {
+            if let Some((client, repo)) = api {
                 let commits = state
                     .repos
                     .log_oneline(p.id, &base, &b.branch)
@@ -435,50 +455,57 @@ pub async fn pr_action(
                     .diff_stat(p.id, &base, &b.branch)
                     .await
                     .unwrap_or_default();
-                let (title, pr_body) = github::draft_pr(&b.title, None, &commits, &stat);
-                let (pr, pull) = github::push_and_open_pr(
+                let (title, pr_body) = forge::draft_pr(&b.title, None, &commits, &stat);
+                let (pr, _) = forge::push_and_open_pr(
                     &state,
                     client.as_ref(),
+                    repo,
                     p.id,
                     &b.branch,
-                    Some(&base),
+                    &base,
                     &title,
                     &pr_body,
                     draft,
                 )
                 .await
-                .map_err(|e| ApiErr::Conflict(format!("push & open PR failed: {e}")))?;
-                sched.notice(
-                    NoticeLevel::Info,
-                    format!(
-                        "opened PR #{} for {}: {}",
-                        pr.pr_number, b.branch, pull.html_url
-                    ),
-                );
+                .map_err(|e| {
+                    ApiErr::Conflict(format!(
+                        "opening the {} failed: {e}",
+                        forge::pr_word(client.kind()).0
+                    ))
+                })?;
+                sched.notice(NoticeLevel::Info, forge::actions::opened_notice(&pr));
             } else {
                 state
                     .repos
                     .push_origin(p.id, &b.branch)
                     .await
                     .map_err(|e| ApiErr::Conflict(format!("push to origin failed: {e}")))?;
+                let why = match &f {
+                    Some(f) => format!(
+                        "Turnout has no token for this Git host; open the {} there",
+                        forge::pr_word(f.kind).0
+                    ),
+                    None => {
+                        "Turnout doesn't know this Git host; open the pull request there".into()
+                    }
+                };
                 sched.notice(
                     NoticeLevel::Warn,
-                    format!(
-                        "pushed {} to origin; no GitHub client/repo configured, open the PR manually",
-                        b.branch
-                    ),
+                    format!("Pushed {} to origin. {why}.", b.branch),
                 );
             }
             b
         }
-        PrAction::AddressReviews { pr_number } => {
-            let pr = get_pr(pr_number).await?;
-            let ctx = match &gh {
+        PrAction::AddressReviews { number } => {
+            let pr = get_pr(number).await?;
+            let name = forge::pr_ref(pr.forge, number);
+            let ctx = match api {
                 Some((client, repo)) => {
-                    match github::address_reviews_context(client.as_ref(), repo, pr_number).await {
+                    match forge::address_reviews_context(client.as_ref(), repo, number).await {
                         Ok((_, ctx)) => Some(ctx),
                         Err(e) => {
-                            tracing::warn!(pr_number, error = %e, "review context fetch failed");
+                            tracing::warn!(number, error = %e, "review context fetch failed");
                             None
                         }
                     }
@@ -487,29 +514,23 @@ pub async fn pr_action(
             };
             let prompt = ctx.unwrap_or_else(|| {
                 format!(
-                    "Address the {} unresolved inline review comments on PR #{pr_number} \"{}\". \
+                    "Address the {} unresolved review comments on {name} \"{}\". \
                      Make the requested changes and summarize each resolution.",
                     pr.unresolved_cnt, pr.title
                 )
             });
-            pr_task(
-                &state,
-                &sched,
-                &p,
-                &pr,
-                format!("Address reviews on PR #{pr_number}"),
-                prompt,
-            )
-            .await?
+            let title = format!("Address reviews on {name}");
+            pr_task(&state, &sched, &p, &pr, title, prompt).await?
         }
-        PrAction::FixCi { pr_number } => {
-            let pr = get_pr(pr_number).await?;
-            let ctx = match &gh {
+        PrAction::FixCi { number } => {
+            let pr = get_pr(number).await?;
+            let name = forge::pr_ref(pr.forge, number);
+            let ctx = match api {
                 Some((client, repo)) => {
-                    match github::fix_ci_context(client.as_ref(), repo, pr_number).await {
+                    match forge::fix_ci_context(client.as_ref(), repo, number).await {
                         Ok((_, ctx)) => Some(ctx),
                         Err(e) => {
-                            tracing::warn!(pr_number, error = %e, "CI context fetch failed");
+                            tracing::warn!(number, error = %e, "CI context fetch failed");
                             None
                         }
                     }
@@ -518,30 +539,23 @@ pub async fn pr_action(
             };
             let prompt = ctx.unwrap_or_else(|| {
                 format!(
-                    "GitHub Actions checks are failing on PR #{pr_number} \"{}\". Reproduce the \
-                     failures locally, fix them, and run the repo check_cmd.",
+                    "Checks are failing on {name} \"{}\". Reproduce the failures locally, \
+                     fix them, and run the repo check_cmd.",
                     pr.title
                 )
             });
-            pr_task(
-                &state,
-                &sched,
-                &p,
-                &pr,
-                format!("Fix CI on PR #{pr_number}"),
-                prompt,
-            )
-            .await?
+            let title = format!("Fix CI on {name}");
+            pr_task(&state, &sched, &p, &pr, title, prompt).await?
         }
         PrAction::Checkout {
-            pr_number,
+            number,
             target_node_id,
         } => {
-            let pr = get_pr(pr_number).await?;
+            let pr = get_pr(number).await?;
             sched
                 .create_block(NewBlock {
                     project_id: p.id,
-                    title: format!("PR #{pr_number}: {}", pr.title),
+                    title: format!("{}: {}", forge::pr_ref(pr.forge, number), pr.title),
                     kind: BlockKind::Chat,
                     branch: pr.branch.clone(),
                     parent_branch: None,
@@ -551,6 +565,7 @@ pub async fn pr_action(
                     target_node_id,
                     plan_mode: false,
                     prompt: None,
+                    attachments: vec![],
                     depends_on: vec![],
                     submit: true,
                 })
@@ -558,19 +573,4 @@ pub async fn pr_action(
         }
     };
     Ok(Json(block))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_github;
-
-    #[test]
-    fn github_urls() {
-        let want = Some(("o".to_string(), "r".to_string()));
-        assert_eq!(parse_github("https://github.com/o/r.git"), want);
-        assert_eq!(parse_github("https://github.com/o/r"), want);
-        assert_eq!(parse_github("git@github.com:o/r.git"), want);
-        assert_eq!(parse_github("https://gitlab.com/o/r"), None);
-        assert_eq!(parse_github("https://github.com/o"), None);
-    }
 }

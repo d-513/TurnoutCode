@@ -6,13 +6,13 @@
 //! 2. if the branch leaves the node, the lease is released right away, so that node may be
 //!    switched off afterwards;
 //! 3. a new branch is created, on request with a copy of the uncommitted changes;
-//! 4. the chat is updated and a `Moved` event with the conversation so far is recorded. The
-//!    agent on the other side starts a new session, and `build_spec` gives it that context until
-//!    it has finished a turn.
+//! 4. the chat is updated and a `Moved` event is recorded. The agent on the other side catches up
+//!    like any other, see [`super::conversation`].
 
-use super::{Scheduler, engine::Action};
+use super::Scheduler;
 use crate::{
-    branches, db,
+    branches,
+    db::{self, leases::LeaseHold},
     error::{ApiErr, ApiResult},
     scheduler::ops::validate_branch,
 };
@@ -22,7 +22,7 @@ use std::time::Duration;
 use turnout_protocol::{
     api::MoveChat,
     events::NoticeLevel,
-    ids::{BlockId, NodeId},
+    ids::{BlockId, NodeId, ProjectId},
     model::{
         Block, BlockKind, BlockStatus, IsolationTier, Node, NodeStatus, PermissionMode, Project,
         SessionEventType, SessionPayload,
@@ -31,18 +31,22 @@ use turnout_protocol::{
     rpc::{HubRequest, StartBlockSpec, rpc_error_codes as codes},
 };
 
-/// How much of the conversation the agent gets: messages, characters of each, characters in all.
-const TURNS: usize = 40;
-const TURN_CHARS: usize = 4_000;
-const CONTEXT_CHARS: usize = 60_000;
-
 /// How long an agent that asked to be moved gets to read the answer.
 const ANSWER_FIRST: Duration = Duration::from_millis(500);
+/// How long [`Scheduler::agent_open`] waits for a branch that is in use.
+const OPEN_WAIT: Duration = Duration::from_secs(20);
 /// Branches listed in [`Scheduler::overview`].
 const OVERVIEW_BRANCHES: usize = 60;
 
-/// Marks a chat as moving for as long as it lives.
-struct Moving(Arc<Mutex<HashSet<BlockId>>>, BlockId);
+/// Keeps a chat in a set (those that are being moved, or going back) for as long as it lives.
+pub(super) struct Moving(Arc<Mutex<HashSet<BlockId>>>, BlockId);
+impl Moving {
+    /// `None`: it is in there already.
+    pub(super) fn start(all: &Arc<Mutex<HashSet<BlockId>>>, id: BlockId) -> Option<Self> {
+        let new = all.lock().unwrap().insert(id);
+        new.then(|| Self(all.clone(), id))
+    }
+}
 impl Drop for Moving {
     fn drop(&mut self) {
         self.0.lock().unwrap().remove(&self.1);
@@ -61,14 +65,29 @@ struct Plan {
     sandbox_only: bool,
 }
 
+/// A chat that reconciles a branch is about that branch.
+fn may_leave(b: &Block, branch: &str) -> ApiResult<()> {
+    if b.kind == BlockKind::Merge && branch != b.branch {
+        return Err(ApiErr::Conflict(format!(
+            "this chat reconciles {}, so it has to stay on that branch",
+            b.branch
+        )));
+    }
+    Ok(())
+}
+
 impl Scheduler {
     pub async fn move_chat(&self, id: BlockId, to: MoveChat) -> ApiResult<Block> {
-        if !self.moving.lock().unwrap().insert(id) {
-            return Err(ApiErr::Conflict("this chat is already being moved".into()));
+        let moving = Moving::start(&self.moving, id)
+            .ok_or_else(|| ApiErr::Conflict("this chat is already being moved".into()))?;
+        if self.rewinding.lock().unwrap().contains(&id) {
+            return Err(ApiErr::Conflict(
+                "this chat is just going back to an earlier message".into(),
+            ));
         }
-        let moving = Moving(self.moving.clone(), id);
         let b = self.block(id).await?;
         let plan = self.plan_move(&b, to).await?;
+        may_leave(&b, &plan.branch)?;
         let active = db::leases::get_hold(&self.state.db, id).await?.is_some();
 
         let moved = match self.leave(&b, &plan, active).await {
@@ -80,7 +99,7 @@ impl Scheduler {
             // Its agent may be gone already: don't leave the chat "running" without one.
             if active {
                 let _g = self.lock.lock().await;
-                self.release_hold(id).await?;
+                self.release_all(id).await?;
                 db::blocks::set_status(&self.state.db, id, BlockStatus::Failed, now_ms()).await?;
                 self.emit_block(id).await;
             }
@@ -111,12 +130,6 @@ impl Scheduler {
         let new_from = trimmed(to.new_from);
         validate_branch(&branch)?;
         let switches = branch != b.branch;
-        if switches && b.kind == BlockKind::Merge {
-            return conflict(format!(
-                "this chat reconciles {}, so it has to stay on that branch",
-                b.branch
-            ));
-        }
         if to.with_changes && new_from.as_deref() != Some(b.branch.as_str()) {
             return Err(ApiErr::BadRequest(
                 "uncommitted changes can only go to a new branch made from the current one".into(),
@@ -136,7 +149,7 @@ impl Scheduler {
                     return Err(ApiErr::NotFound(format!("branch {branch}")));
                 }
             }
-            None => {}
+            None => self.usable(project.id, &branch).await?,
         }
 
         // Where it is, and where it goes.
@@ -193,7 +206,7 @@ impl Scheduler {
 
         // A branch is on one node at a time.
         if let Some(target) = node_id
-            && let Some(other) = db::leases::holds_for_branch(db, project.id, &branch)
+            && let Some(other) = db::leases::users_of_branch(db, project.id, &branch)
                 .await?
                 .iter()
                 .find(|h| h.block_id != b.id && h.node_id != target)
@@ -205,6 +218,22 @@ impl Scheduler {
             return conflict(format!(
                 "\"{title}\" is working on {branch} on {at}, and a branch can only be on one \
                  node at a time. Wait for it, or go on in a new branch."
+            ));
+        }
+        // Wherever the branch is, the chat can go there; away from there it can't be taken.
+        let holder = db::leases::get(db, project.id, &branch)
+            .await?
+            .and_then(|l| l.holder_node_id);
+        if let Some(h) = holder
+            && node_id.is_some_and(|n| n != h)
+            && let Some(op) = self.stuck(project.id, &branch).await?
+        {
+            let at = db::nodes::get(db, h)
+                .await?
+                .map_or_else(|| "another node".into(), |n| n.name);
+            return conflict(format!(
+                "a {op} is not finished on {branch}, and that can only be done on {at}, where it \
+                 was started. Finish or abort it first."
             ));
         }
         Ok(Plan {
@@ -228,10 +257,11 @@ impl Scheduler {
         let lease = db::leases::get(db, p, &branch)
             .await?
             .filter(|l| l.holder_node_id == Some(from.id));
-        let alone = db::leases::holds_for_branch(db, p, &branch)
+        let alone = db::leases::users_of_branch(db, p, &branch)
             .await?
             .iter()
-            .all(|h| h.block_id == b.id);
+            .all(|h| h.block_id == b.id)
+            && db::edits::on(db, p, &branch).await?.is_none();
 
         let up = matches!(from.status, NodeStatus::Online | NodeStatus::Draining);
         let reached = if !up {
@@ -288,12 +318,22 @@ impl Scheduler {
                 branch: branch.clone(),
                 lease_epoch: lease.lease_epoch,
             };
-            let released = self.best_effort(from.id, req).await;
-            if released {
+            let released = self.dispatch.request(from.id, req).await;
+            if released.is_ok() {
                 let _g = self.lock.lock().await;
                 db::leases::set_holder(db, p, &branch, None, now_ms()).await?;
             }
             self.transfers.lock().unwrap().remove(&key);
+            match released {
+                Err(e) if e.code == codes::UNFINISHED => {
+                    return Err(ApiErr::Conflict(format!("{}.", e.message)));
+                }
+                // The scheduler asks again.
+                Err(e) => {
+                    tracing::warn!(node_id = %from.id, %branch, msg = %e.message, "handing over a branch failed");
+                }
+                Ok(_) => {}
+            }
         }
         Ok(None)
     }
@@ -314,13 +354,13 @@ impl Scheduler {
         if let Some(from) = &plan.new_from {
             self.branch_off(plan, from).await?;
         }
-        let context = self.move_context(before, plan, active).await?;
+        let context = self.move_context(before, plan).await?;
         if active {
             self.drop_requests(id).await?;
         }
 
         let _g = self.lock.lock().await;
-        self.release_hold(id).await?;
+        self.release_all(id).await?;
         db::leases::dequeue_block(db, id).await?;
         let mut b = self.block(id).await?;
         if switches {
@@ -347,23 +387,18 @@ impl Scheduler {
         b.updated_at = now_ms();
         db::blocks::save(db, &b).await?;
         db::blocks::set_sandbox_only(db, id, sandboxed).await?;
-        let has_context = !context.is_empty();
-        let ev = self
-            .append_event(
-                id,
-                SessionPayload::Moved {
-                    from_branch: before.branch.clone(),
-                    to_branch: b.branch.clone(),
-                    from_node: plan.from_node.as_ref().map(|n| n.name.clone()),
-                    to_node: plan.node.as_ref().map(|n| n.name.clone()),
-                    note: (!notes.is_empty()).then(|| notes.join(" ")),
-                    context,
-                },
-            )
-            .await?;
-        if has_context {
-            db::blocks::set_pending_move(db, id, Some(ev.seq)).await?;
-        }
+        self.append_event(
+            id,
+            SessionPayload::Moved {
+                from_branch: before.branch.clone(),
+                to_branch: b.branch.clone(),
+                from_node: plan.from_node.as_ref().map(|n| n.name.clone()),
+                to_node: plan.node.as_ref().map(|n| n.name.clone()),
+                note: (!notes.is_empty()).then(|| notes.join(" ")),
+                context,
+            },
+        )
+        .await?;
         // A branch that this chat would have created, and now never will.
         if switches
             && self
@@ -383,6 +418,7 @@ impl Scheduler {
 
     /// The fields of a chat that depend on its branch.
     async fn put_on(&self, b: &mut Block, plan: &Plan) -> ApiResult<()> {
+        self.revive(b.project_id, &plan.branch).await?;
         b.branch = plan.branch.clone();
         b.parent_branch = match &plan.new_from {
             Some(from) => Some(from.clone()),
@@ -409,7 +445,16 @@ impl Scheduler {
             None
         }
         .map(|(_, m)| m)
-        .filter(|m| !m.files.is_empty() || !m.deleted.is_empty() || !m.env_files.is_empty());
+        .filter(|m| !m.is_empty());
+        if snapshot
+            .as_ref()
+            .is_some_and(|m| m.unfinished.as_ref().is_some_and(|u| u.kept.is_none()))
+        {
+            return Err(ApiErr::Conflict(format!(
+                "a rebase is not finished on {from}, and it can't be taken along. Finish or abort \
+                 it first"
+            )));
+        }
         // The changes only make sense on the commit they were made on, which the branch may have
         // moved past (merged on the Hub).
         let mut at = None;
@@ -452,7 +497,7 @@ impl Scheduler {
 
     /// The chat, if its agent is working on `node` right now. Agents in a sandbox can speak as
     /// their node, so this is also what they may act on.
-    async fn working_on(&self, node: NodeId, id: BlockId) -> ApiResult<Block> {
+    pub(super) async fn working_on(&self, node: NodeId, id: BlockId) -> ApiResult<Block> {
         let hold = db::leases::get_hold(&self.state.db, id).await?;
         if hold.is_none_or(|h| h.node_id != node) {
             return Err(ApiErr::Conflict("this chat is not working here".into()));
@@ -475,7 +520,10 @@ impl Scheduler {
             self.working_on(node, id).await?
         } else {
             let b = self.block(id).await?;
-            let idle = matches!(b.status, BlockStatus::Completed | BlockStatus::Failed);
+            let idle = matches!(
+                b.status,
+                BlockStatus::Completed | BlockStatus::Failed | BlockStatus::Stopped
+            );
             if !idle || b.target_node_id != Some(node) {
                 return Err(ApiErr::Conflict("this chat is not working here".into()));
             }
@@ -488,11 +536,73 @@ impl Scheduler {
             node_id: Some(node),
         };
         let plan = self.plan_move(&b, to).await?;
+        may_leave(&b, &plan.branch)?;
         if let Some(from) = &plan.new_from {
             self.branch_off(&plan, from).await?;
         }
-        // Another node may have the branch without working on it.
         let key = (b.project_id, plan.branch.clone());
+        if let Some(why) = self.edited_by_user(key.0, &key.1).await? {
+            return Err(ApiErr::Conflict(why));
+        }
+        self.take_over(node, key.0, &key.1).await?;
+
+        let _g = self.lock.lock().await;
+        // Somebody may have started there in the meantime.
+        if let Some(why) = self.edited_by_user(key.0, &key.1).await? {
+            return Err(ApiErr::Conflict(why));
+        }
+        if db::leases::users_of_branch(db, key.0, &key.1)
+            .await?
+            .iter()
+            .any(|h| h.node_id != node)
+        {
+            return Err(ApiErr::Conflict(format!(
+                "another node has just started working on {}",
+                key.1
+            )));
+        }
+        if let Some(l) = db::leases::lock_on(db, key.0, &key.1).await? {
+            if l.block_id != id {
+                return Err(ApiErr::Conflict(self.in_use(&l, node).await?));
+            }
+            self.unlock(&l).await?; // it had it open, and now it is on it
+        }
+        self.release_hold(id).await?;
+        let mut now_on = self.block(id).await?;
+        self.put_on(&mut now_on, &plan).await?;
+        now_on.updated_at = now_ms();
+        db::blocks::save(db, &now_on).await?;
+        db::leases::ensure(db, key.0, &key.1, now_ms()).await?;
+        let lease = db::leases::get(db, key.0, &key.1)
+            .await?
+            .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease row vanished")))?;
+        let spec = if working {
+            self.grant(&now_on, node, &lease, now_ms()).await?
+        } else {
+            db::leases::set_holder(db, key.0, &key.1, Some(node), now_ms()).await?;
+            self.emit_block(id).await;
+            self.build_spec(now_on, node, &lease, now_ms()).await?
+        };
+        self.append_event(
+            id,
+            SessionPayload::Moved {
+                from_branch: b.branch,
+                to_branch: key.1,
+                from_node: plan.from_node.map(|n| n.name.clone()),
+                to_node: plan.node.map(|n| n.name.clone()),
+                note: None,
+                context: String::new(),
+            },
+        )
+        .await?;
+        branches::changed(&self.state, key.0);
+        Ok(spec)
+    }
+
+    /// Get a branch that another node has, but isn't working on, onto `node`.
+    async fn take_over(&self, node: NodeId, p: ProjectId, branch: &str) -> ApiResult<()> {
+        let db = &self.state.db;
+        let key = (p, branch.to_owned());
         if let Some(l) = db::leases::get(db, key.0, &key.1).await?
             && let Some(other) = l.holder_node_id.filter(|h| *h != node)
             && let Some(n) = db::nodes::get(db, other).await?
@@ -520,52 +630,102 @@ impl Scheduler {
                 )));
             }
         }
+        Ok(())
+    }
 
-        let _g = self.lock.lock().await;
-        // Somebody may have started there in the meantime.
-        if db::leases::holds_for_branch(db, key.0, &key.1)
-            .await?
-            .iter()
-            .any(|h| h.node_id != node)
-        {
-            return Err(ApiErr::Conflict(format!(
-                "another node has just started working on {}",
-                key.1
-            )));
+    /// Who is using a branch, for an agent that wants it.
+    async fn in_use(&self, by: &LeaseHold, node: NodeId) -> ApiResult<String> {
+        let title = self.block(by.block_id).await?.title;
+        let at = match by.node_id == node {
+            true => String::new(),
+            false => db::nodes::get(&self.state.db, by.node_id)
+                .await?
+                .map_or_else(String::new, |n| format!(" on {}", n.name)),
+        };
+        Ok(format!(
+            "\"{title}\" is working on {}{at}. Try again later, or ask the user.",
+            by.branch
+        ))
+    }
+
+    /// Let a chat use the folder of another branch on its node while it stays on its own. No other
+    /// chat starts on that branch, and the Hub doesn't merge it, until the node says it is closed.
+    pub(crate) async fn agent_open(
+        &self,
+        node: NodeId,
+        id: BlockId,
+        branch: String,
+        new_from: Option<String>,
+    ) -> ApiResult<StartBlockSpec> {
+        let db = &self.state.db;
+        let b = self.working_on(node, id).await?;
+        if branch == b.branch {
+            return Err(ApiErr::Conflict(format!("you are on {branch} already")));
         }
-        self.release_hold(id).await?;
-        let mut now_on = self.block(id).await?;
-        self.put_on(&mut now_on, &plan).await?;
-        now_on.updated_at = now_ms();
-        db::blocks::save(db, &now_on).await?;
-        db::leases::ensure(db, key.0, &key.1, now_ms()).await?;
-        let lease = db::leases::get(db, key.0, &key.1)
+        // Most are only there for a moment, to merge something.
+        let patience = tokio::time::Instant::now() + OPEN_WAIT;
+        loop {
+            let users = db::leases::users_of_branch(db, b.project_id, &branch).await?;
+            let why = match users.iter().find(|u| u.block_id != id) {
+                Some(other) => Some(self.in_use(other, node).await?),
+                None => self.edited_by_user(b.project_id, &branch).await?,
+            };
+            let Some(why) = why else {
+                break;
+            };
+            if tokio::time::Instant::now() >= patience {
+                return Err(ApiErr::Conflict(why));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let to = MoveChat {
+            branch: Some(branch),
+            new_from,
+            with_changes: false,
+            node_id: Some(node),
+        };
+        let plan = self.plan_move(&b, to).await?;
+        if let Some(from) = &plan.new_from {
+            self.branch_off(&plan, from).await?;
+        }
+        let (p, branch) = (b.project_id, plan.branch.as_str());
+        self.take_over(node, p, branch).await?;
+
+        // Not in the middle of a merge by the Hub.
+        let _merging = self.merge_lock.lock().await;
+        let _g = self.lock.lock().await;
+        self.working_on(node, id).await?;
+        let users = db::leases::users_of_branch(db, p, branch).await?;
+        if let Some(other) = users.iter().find(|u| u.block_id != id) {
+            return Err(ApiErr::Conflict(self.in_use(other, node).await?));
+        }
+        if let Some(why) = self.edited_by_user(p, branch).await? {
+            return Err(ApiErr::Conflict(why));
+        }
+        let now = now_ms();
+        db::leases::ensure(db, p, branch, now).await?;
+        let lease = db::leases::get(db, p, branch)
             .await?
             .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease row vanished")))?;
-        let spec = if working {
-            match self.grant(&now_on, node, &lease, now_ms()).await? {
-                Action::Start { spec, .. } => *spec,
-                a => return Err(ApiErr::Internal(anyhow::anyhow!("not a start: {a:?}"))),
-            }
-        } else {
-            db::leases::set_holder(db, key.0, &key.1, Some(node), now_ms()).await?;
-            self.emit_block(id).await;
-            self.build_spec(now_on, node, lease.lease_epoch, now_ms())
-                .await?
-        };
-        self.append_event(
-            id,
-            SessionPayload::Moved {
-                from_branch: b.branch,
-                to_branch: key.1,
-                from_node: plan.from_node.map(|n| n.name.clone()),
-                to_node: plan.node.map(|n| n.name.clone()),
-                note: None,
-                context: String::new(),
-            },
-        )
-        .await?;
-        branches::changed(&self.state, key.0);
+        if users.is_empty() {
+            let lock = LeaseHold {
+                block_id: id,
+                project_id: p,
+                branch: branch.to_owned(),
+                node_id: node,
+                lease_epoch: lease.lease_epoch,
+                acquired_at: now,
+            };
+            db::leases::insert_lock(db, &lock).await?;
+        }
+        db::leases::set_holder(db, p, branch, Some(node), now).await?;
+        db::leases::refresh_active_count(db, p, branch, now).await?;
+        self.emit_lease(p, branch).await;
+        // As if the chat were there: that says what its folder needs.
+        let mut there = b.clone();
+        self.put_on(&mut there, &plan).await?;
+        let spec = self.build_spec(there, node, &lease, now).await?;
+        branches::changed(&self.state, p);
         Ok(spec)
     }
 
@@ -626,17 +786,25 @@ impl Scheduler {
             if let Some(d) = l.dirty.as_ref().filter(|d| d.files > 0) {
                 s.push_str(&format!(", {} uncommitted files", d.files));
             }
-            let busy: Vec<_> = db::leases::holds_for_branch(db, project.id, &l.branch)
-                .await?
-                .into_iter()
-                .filter(|h| h.block_id != id)
-                .collect();
-            for h in busy {
+            if let Some(u) = l.dirty.as_ref().and_then(|d| d.unfinished.as_ref()) {
+                let op = super::merge::op_name(u.kind);
+                s.push_str(&format!(", in the middle of a {op}"));
+            }
+            for h in db::leases::users_of_branch(db, project.id, &l.branch).await? {
+                if h.block_id == id {
+                    if l.branch != b.branch {
+                        s.push_str(", open for you");
+                    }
+                    continue;
+                }
                 let title = self.block(h.block_id).await?.title;
                 s.push_str(&format!(
                     ", \"{title}\" is working on it on {}",
                     name(h.node_id)
                 ));
+            }
+            if db::edits::on(db, project.id, &l.branch).await?.is_some() {
+                s.push_str(", the user is editing it by hand");
             }
             s.push('\n');
         }
@@ -658,7 +826,7 @@ impl Scheduler {
     }
 
     /// What the agent asked the user and can't be told any more.
-    async fn drop_requests(&self, id: BlockId) -> ApiResult<()> {
+    pub(super) async fn drop_requests(&self, id: BlockId) -> ApiResult<()> {
         let db = &self.state.db;
         let done: HashSet<String> = db::events::list_of_type(db, id, SessionEventType::ApprovalRes)
             .await?
@@ -677,36 +845,17 @@ impl Scheduler {
                     .await?;
             }
         }
-        Ok(())
+        self.close_questions(id, false, super::questions::GONE)
+            .await
     }
 
-    /// What the new agent session is told. Empty if the chat has no conversation yet.
-    async fn move_context(&self, b: &Block, plan: &Plan, active: bool) -> ApiResult<String> {
-        let db = &self.state.db;
-        if db::events::latest_of_type(db, b.id, SessionEventType::AgentMsg)
-            .await?
-            .is_none()
-            && !active
-        {
+    /// What the agent has to know about the move itself. Empty if none has worked here yet.
+    async fn move_context(&self, b: &Block, plan: &Plan) -> ApiResult<String> {
+        if db::blocks::agent(&self.state.db, b.id).await?.is_none() {
             return Ok(String::new());
         }
         let switches = plan.branch != b.branch;
-        let mut s = format!(
-            "This is the same chat with the same user, but a new session: the chat has moved, and \
-             you can't see the earlier messages. Below is what was said.\n\nChat: {}\nBranch: {}",
-            b.title, plan.branch
-        );
-        if switches {
-            s.push_str(&format!(" (before: {})", b.branch));
-        }
-        match (&plan.from_node, &plan.node) {
-            (Some(a), Some(n)) if a.id != n.id => {
-                s.push_str(&format!("\nMachine: {} (before: {})", n.name, a.name));
-            }
-            _ => {}
-        }
-        s.push_str("\n\n");
-        s.push_str(&match (&plan.new_from, switches) {
+        Ok(match (&plan.new_from, switches) {
             (_, false) => "The files came along, including uncommitted changes. Tools, running \
                  processes and paths outside the repository may differ on this machine."
                 .to_owned(),
@@ -723,20 +872,6 @@ impl Scheduler {
                  not here, so look at the files before you rely on what was said about them.",
                 b.branch
             ),
-        });
-        let mut turns = self.turns(b.id, TURNS, TURN_CHARS).await?;
-        let mut size: usize = turns.iter().map(|t| t.chars().count()).sum();
-        while size > CONTEXT_CHARS && turns.len() > 1 {
-            size -= turns.remove(0).chars().count();
-        }
-        s.push_str("\n\n## The conversation so far\n\n");
-        s.push_str(&turns.join("\n"));
-        if active {
-            s.push_str(
-                "\n\nYou were interrupted in the middle of your turn. Check what is already done, \
-                 then finish what the user asked for last.",
-            );
-        }
-        Ok(s)
+        })
     }
 }

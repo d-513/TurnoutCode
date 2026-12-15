@@ -48,7 +48,7 @@ export type MatrixRow = {
   onlyThere: AgentNodeSync[];
 };
 
-const KIND_ORDER: AgentEntryKind[] = ["mcp_server", "instructions", "file", "variable", "login"];
+const KIND_ORDER: AgentEntryKind[] = ["mcp_server", "instructions", "file", "variable"];
 
 export function matrix(report: AgentSyncReport): MatrixRow[] {
   const rows = new Map<string, MatrixRow>();

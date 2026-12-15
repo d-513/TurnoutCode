@@ -1,0 +1,95 @@
+/* Documents and tables of the Artifacts page and pane. Colours come from the tokens in index.css. */
+@layer components {
+  /* A document has the hierarchy a chat message doesn't need. */
+  .artifact-doc .prose-chat h1 {
+    margin-top: 0.75rem;
+    font-size: 1.375rem;
+    line-height: 1.875rem;
+    letter-spacing: -0.01em;
+  }
+  .artifact-doc .prose-chat h2 {
+    margin-top: 1rem;
+    font-size: 1.125rem;
+    line-height: 1.625rem;
+  }
+  .artifact-doc .prose-chat h3 {
+    margin-top: 0.5rem;
+    font-size: 1rem;
+  }
+  .artifact-doc .prose-chat > :first-child {
+    margin-top: 0;
+  }
+  .artifact-doc .prose-chat img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+
+  /* A plan's steps can be ticked: the app's checkbox instead of the drawn box of a chat. */
+  .artifact-doc .prose-chat .task-list-item {
+    padding-left: 1.625rem;
+  }
+  .artifact-doc .prose-chat .task-list-item > input.check {
+    position: absolute;
+    top: 0.25rem;
+    left: 0;
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--color-field);
+    background-clip: border-box;
+  }
+  .artifact-doc .prose-chat .task-list-item > input.check:checked {
+    background: var(--color-accent);
+  }
+  .artifact-doc .prose-chat .task-list-item > input.check:disabled {
+    cursor: default;
+  }
+  .artifact-doc .prose-chat .task-list-item:has(> input.check:checked) {
+    color: var(--color-muted);
+  }
+
+  .artifact-table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  .artifact-table :is(th, td) {
+    max-width: 24rem;
+    overflow: hidden;
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid var(--color-line-soft);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .artifact-table .num {
+    text-align: right;
+  }
+  .artifact-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    border-bottom-color: var(--color-line-strong);
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-weight: 500;
+  }
+  .artifact-table tbody th {
+    position: sticky;
+    left: 0;
+    background: var(--color-bg);
+    color: var(--color-faint);
+    font-weight: 400;
+    text-align: right;
+  }
+  .artifact-table thead th:first-child {
+    left: 0;
+    z-index: 2;
+  }
+  .artifact-table tbody tr:hover td {
+    background: color-mix(in oklab, var(--color-fg) 4%, transparent);
+  }
+}

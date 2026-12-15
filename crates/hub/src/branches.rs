@@ -10,13 +10,15 @@
 //!   `refs/turnout/incoming/<node>/<branch>`. [`received`] decides what becomes of it: a new
 //!   branch or a fast-forward. Nothing is overwritten, and neither the default branch nor
 //!   one that another node holds is touched.
+//! * A merge that stopped half-way ([`turnout_cas::unfinished`]) comes as a commit under
+//!   [`UNFINISHED_REFS`]. [`keep_unfinished`] holds on to it as long as the newest snapshot of a
+//!   branch needs it.
 
 use crate::{
     code, db,
     db::branches::BranchRow,
     error::ApiResult,
     git::refs::{Fetched, name_clash},
-    github::SyncProject,
     state::AppState,
 };
 use futures::StreamExt;
@@ -26,10 +28,11 @@ use std::{
     time::{Duration, Instant},
 };
 use turnout_protocol::{
-    api::{BranchGraph, BranchLane, UncommittedInfo},
+    api::{BranchGraph, BranchLane, UncommittedInfo, UnfinishedKind, UnfinishedOp},
+    cas::{CasManifest, UNFINISHED_REFS},
     events::{NoticeLevel, ServerEvent},
     ids::{NodeId, ProjectId},
-    model::{Block, GithubPr, IsolationTier, NodeStatus, PrState, Project},
+    model::{Block, IsolationTier, NodeStatus, PrState, Project, PullRequest},
     now_ms,
 };
 
@@ -39,8 +42,8 @@ const QUIET: Duration = Duration::from_secs(1);
 const FRESH: Duration = Duration::from_secs(30);
 pub const INCOMING: &str = "refs/turnout/incoming/";
 
-/// `(snapshot, branch tip, uncommitted files)`.
-type Dirty = (i64, Option<String>, u32);
+/// What there is to say about a branch's uncommitted work, for `(snapshot, branch tip)`.
+type Dirty = (i64, Option<String>, (u32, Option<UnfinishedOp>));
 
 #[derive(Default)]
 struct Fetches {
@@ -70,6 +73,12 @@ impl Branches {
             .and_then(|f| f.last)
             .map_or(Duration::MAX, |t| t.elapsed())
     }
+}
+
+/// A branch was deleted; one of that name starts from scratch.
+pub fn forget(state: &AppState, p: ProjectId, branch: &str) {
+    let mut dirty = state.branches.0.dirty.lock().unwrap();
+    dirty.remove(&(p, branch.to_owned()));
 }
 
 /// Tell clients to reload the graph, soon.
@@ -105,10 +114,7 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
 /// Fetch `origin` and bring the Hub's branches up to date: unleased ones that are strictly
 /// behind are fast-forwarded, and untouched copies of branches deleted there disappear.
 /// Returns what moved on origin.
-pub async fn refresh(
-    state: &AppState,
-    project: &SyncProject,
-) -> anyhow::Result<Vec<(String, String)>> {
+pub async fn refresh(state: &AppState, project: &Project) -> anyhow::Result<Vec<(String, String)>> {
     let running = {
         let mut f = state.branches.0.fetches.lock().unwrap();
         let f = f.entry(project.id).or_default();
@@ -140,7 +146,7 @@ pub async fn refresh(
         Err(e) => tracing::info!(project = %project.id, error = %e, "folder's remote not fetched"),
     }
     sqlx::query(
-        "INSERT INTO github_sync_state (project_id, last_fetch_at) VALUES (?, ?)
+        "INSERT INTO origin_sync_state (project_id, last_fetch_at) VALUES (?, ?)
          ON CONFLICT(project_id) DO UPDATE SET last_fetch_at = excluded.last_fetch_at",
     )
     .bind(project.id.to_string())
@@ -150,7 +156,7 @@ pub async fn refresh(
     Ok(updated)
 }
 
-async fn apply(state: &AppState, project: &SyncProject, f: &Fetched) -> anyhow::Result<()> {
+async fn apply(state: &AppState, project: &Project, f: &Fetched) -> anyhow::Result<()> {
     if f.is_empty() {
         return Ok(());
     }
@@ -163,10 +169,12 @@ async fn apply(state: &AppState, project: &SyncProject, f: &Fetched) -> anyhow::
         });
     }
     let leases = db::leases::list_for_project(&state.db, p).await?;
+    let parked = db::leases::parked_branches(&state.db, p).await?;
     let held = leases
         .iter()
-        .filter(|l| l.holder_node_id.is_some())
+        .filter(|l| l.holder_node_id.is_some() || l.active_count > 0)
         .map(|l| l.branch.clone())
+        .chain(parked)
         .collect();
     state.repos.sync_heads_from_origin(p, &held).await?;
 
@@ -200,7 +208,9 @@ pub fn refresh_now(state: &AppState, id: ProjectId) {
     let state = state.clone();
     tokio::spawn(async move {
         let res = async {
-            let p = crate::github::load_project(&state.db, id).await?;
+            let p = db::projects::get(&state.db, id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("project {id} is gone"))?;
             refresh(&state, &p).await
         };
         if let Err(e) = res.await {
@@ -285,12 +295,44 @@ async fn adopt(
         return Ok(Some("the Hub can't use that name"));
     }
     let heads = repos.list_branches(p).await?;
+    let gone = db::deleted::get(&state.db, p, branch).await?;
+    let going = db::deleted::removal(&state.db, node, p, branch)
+        .await?
+        .is_some_and(|r| r.branch_too);
+    if going || gone.is_some() {
+        // What is left of the deleted branch there, or work on it that nobody has seen?
+        let seen = match gone.as_ref().and_then(|d| d.head_commit.as_deref()) {
+            Some(head) => head == sha || repos.is_ancestor(p, sha, head).await?,
+            None => false,
+        };
+        if seen || repos.unsaved_commits(p, sha).await? == 0 {
+            return Ok(None);
+        }
+        if going {
+            let name = db::nodes::get(&state.db, node)
+                .await?
+                .map_or_else(|| "node".into(), |n| n.name);
+            let kept = repos
+                .create_quarantine_branch(p, branch, &name, sha)
+                .await?;
+            state.emit(ServerEvent::Notice {
+                level: NoticeLevel::Warn,
+                message: format!(
+                    "{name} still had commits on the deleted branch {branch}. They are on {kept} now."
+                ),
+            });
+            return Ok(None);
+        }
+    }
     let Some(have) = heads.get(branch) else {
         let names: BTreeSet<String> = heads.into_keys().collect();
         if name_clash(&names, branch).is_some() {
             return Ok(Some("the name clashes with another branch"));
         }
         repos.create_branch(p, branch, sha, false).await?;
+        let mut tx = db::begin_write(&state.db).await?;
+        db::deleted::revive(&mut tx, p, branch, now_ms()).await?;
+        tx.commit().await?;
         return Ok(None);
     };
     if have == sha || repos.is_ancestor(p, sha, have).await? {
@@ -315,16 +357,62 @@ async fn adopt(
     {
         return Ok(Some("the branch is checked out on another node"));
     }
+    if db::edits::on(&state.db, p, branch).await?.is_some() {
+        return Ok(Some("you are editing that branch by hand"));
+    }
     repos.advance_branch(p, branch, have, sha).await?;
     Ok(None)
+}
+
+/// Keep the objects that the unfinished operation in `m` refers to, before `m` is stored. Fails
+/// if the node didn't push them.
+pub async fn keep_unfinished(
+    state: &AppState,
+    p: ProjectId,
+    m: &CasManifest,
+) -> anyhow::Result<()> {
+    let Some(k) = m.unfinished.as_ref().and_then(|u| u.kept.as_ref()) else {
+        return Ok(());
+    };
+    let known = state.repos.rev_parse(p, &k.commit).await?;
+    anyhow::ensure!(
+        known.as_deref() == Some(k.commit.as_str()),
+        "the state of the unfinished operation on {} is not on the Hub",
+        m.branch
+    );
+    let name = format!("{UNFINISHED_REFS}{}", k.commit);
+    state.repos.set_ref(p, &name, &k.commit).await
+}
+
+/// Let go of what no branch's newest snapshot needs any more. One that a node has just pushed may
+/// go too: its objects stay until Git cleans up, and [`keep_unfinished`] takes them back.
+pub async fn drop_finished(state: &AppState, p: ProjectId) -> anyhow::Result<()> {
+    if !state.repos.exists(p).await {
+        return Ok(());
+    }
+    let kept = state.repos.list_refs(p, UNFINISHED_REFS).await?;
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let mut needed = HashSet::new();
+    for s in db::leases::latest_snapshots(&state.db, p).await? {
+        let m = db::leases::latest_snapshot(&state.db, p, &s.branch).await?;
+        let u = m.and_then(|(_, m)| m.unfinished);
+        needed.extend(u.and_then(|u| u.kept).map(|k| k.commit));
+    }
+    for commit in kept.into_keys().filter(|c| !needed.contains(c)) {
+        let name = format!("{UNFINISHED_REFS}{commit}");
+        state.repos.delete_ref(p, &name).await?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Graph
 // ---------------------------------------------------------------------------
 
-fn best_pr(prs: &[GithubPr], branch: &str) -> Option<GithubPr> {
-    let open = |pr: &GithubPr| matches!(pr.state, PrState::Open | PrState::Draft);
+fn best_pr(prs: &[PullRequest], branch: &str) -> Option<PullRequest> {
+    let open = |pr: &PullRequest| matches!(pr.state, PrState::Open | PrState::Draft);
     prs.iter()
         .filter(|pr| pr.branch == branch)
         .min_by_key(|pr| (!open(pr), -pr.updated_at))
@@ -353,31 +441,37 @@ async fn dirty(
                 cache
                     .get(&key)
                     .filter(|(seq, t, _)| *seq == s.seq && *t == tip)
-                    .map(|d| d.2)
+                    .map(|d| d.2.clone())
             };
-            let files = match known {
-                Some(n) => n,
-                None => match code::uncommitted_files(state, p, &s.branch).await {
-                    Ok(n) => {
+            let read = async || {
+                let files = code::uncommitted_files(state, p, &s.branch).await?;
+                ApiResult::Ok((files, code::unfinished(state, p, &s.branch).await?))
+            };
+            let found = match known {
+                Some(d) => d,
+                None => match read().await {
+                    // Depends on who has the branch.
+                    Ok(d) if matches!(&d.1, Some(u) if u.kind == UnfinishedKind::Rebase) => d,
+                    Ok(d) => {
                         let mut cache = state.branches.0.dirty.lock().unwrap();
-                        cache.insert(key, (s.seq, tip, n));
-                        n
+                        cache.insert(key, (s.seq, tip, d.clone()));
+                        d
                     }
                     Err(e) => {
                         tracing::warn!(branch = %s.branch, error = %e, "reading uncommitted work failed");
-                        0
+                        (0, None)
                     }
                 },
             };
-            (s, files)
+            (s, found)
         })
         .buffer_unordered(4)
         .collect()
         .await;
     Ok(found
         .into_iter()
-        .filter(|(_, files)| *files > 0)
-        .map(|(s, files)| {
+        .filter(|(_, (files, unfinished))| *files > 0 || unfinished.is_some())
+        .map(|(s, (files, unfinished))| {
             let node = s.created_by_node.and_then(|id| nodes.get(&id));
             let info = UncommittedInfo {
                 files,
@@ -385,6 +479,7 @@ async fn dirty(
                 node_online: node
                     .is_some_and(|n| matches!(n.status, NodeStatus::Online | NodeStatus::Draining)),
                 synced_at: s.created_at,
+                unfinished,
             };
             (s.branch, info)
         })
@@ -398,6 +493,7 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     let leases = db::leases::list_for_project(db, p.id).await?;
     let prs = db::prs::list_for_project(db, p.id).await?;
     let merges = db::merges::list_for_project(db, p.id).await?;
+    let mut checks = db::checks::list_for_project(db, p.id).await?;
     let rows: HashMap<String, BranchRow> = db::branches::list_for_project(db, p.id)
         .await?
         .into_iter()
@@ -413,6 +509,16 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             HashMap::new()
         });
     let mut dirty = dirty(state, p.id, &tips).await?;
+    let mut pending: HashMap<String, _> = db::commits::list_for_project(db, p.id)
+        .await?
+        .into_iter()
+        .map(|r| (r.branch, r.commit))
+        .collect();
+    let origin_tips = tips
+        .origin
+        .iter()
+        .map(|(b, c)| (b.clone(), c.sha.clone()))
+        .collect();
 
     // Lane order: default branch, then by first chat, then the rest by latest commit.
     let mut order: Vec<String> = Vec::new();
@@ -465,6 +571,7 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             }),
         };
         let dirty = dirty.remove(&branch);
+        let pending_commit = pending.remove(&branch);
         let created_at = row.map(|r| r.created_at);
         let last_activity_at = blocks
             .iter()
@@ -476,6 +583,7 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             .unwrap_or(0);
         let (behind_origin, ahead_origin) = counted.unwrap_or_default();
         BranchLane {
+            check: checks.remove(&branch),
             parent_branch: row
                 .and_then(|r| r.parent_branch.clone())
                 .or_else(|| blocks.iter().find_map(|b| b.parent_branch.clone())),
@@ -483,21 +591,28 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             pr: best_pr(&prs, &branch),
             branch,
             blocks,
+            incoming: None,
+            restack: None,
             behind_origin,
             ahead_origin,
             merged_into,
             on_origin,
             on_hub,
             tip,
+            pending_commit,
             dirty,
             created_at,
             last_activity_at,
         }
     });
+    let mut lanes: Vec<BranchLane> = lanes.collect();
+    crate::collab::annotate(state, p, &mut lanes, &origin_tips).await;
+    let tags = crate::collab::tags(state, p.id, &lanes).await;
     Ok(BranchGraph {
         project_id: p.id,
-        lanes: lanes.collect(),
+        lanes,
         dependencies,
         branches,
+        tags,
     })
 }

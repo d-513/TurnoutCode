@@ -30,6 +30,8 @@ pub mod hub_client;
 pub mod identity;
 pub mod ipc;
 pub mod local_cache;
+pub mod logins;
+pub mod mask;
 pub mod node;
 pub mod provider;
 pub mod runner;
@@ -270,7 +272,16 @@ mod tests {
         let err = run(cfg, CancellationToken::new()).await.unwrap_err();
         assert!(err.to_string().contains("already using"), "{err}");
         drop(held);
-        lock_state(home.path()).unwrap();
+        // A process that another test is just starting has the lock file too, until its `exec`.
+        let mut again = lock_state(home.path());
+        for _ in 0..100 {
+            if again.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            again = lock_state(home.path());
+        }
+        again.unwrap();
     }
 
     #[tokio::test]

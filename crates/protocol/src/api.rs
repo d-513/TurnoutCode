@@ -17,7 +17,7 @@
 //! | POST   | `/projects`                            | `CreateProjectRequest` | `Project`             |
 //! | GET    | `/projects/{project_id}`               | –                    | `Project`               |
 //! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a chat is running) |
-//! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (GitHub PR sync + `git fetch origin` now) |
+//! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (pull request sync + `git fetch origin` now) |
 //! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename)    |
 //! | GET    | `/projects/{project_id}/branches/compare` | `?head&base`      | `BranchCompare` (merge preview) |
 //! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` |
@@ -30,14 +30,31 @@
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
 //! | POST   | `/projects/{project_id}/blocks`        | `CreateBlockRequest` | `Block`                 |
-//! | GET    | `/projects/{project_id}/prs`           | –                    | `Vec<GithubPr>`         |
+//! | GET    | `/projects/{project_id}/prs`           | –                    | `Vec<PullRequest>`      |
 //! | POST   | `/projects/{project_id}/prs/action`    | `PrActionRequest`    | `Block`                 |
 //! | POST   | `/projects/{project_id}/leases/force-unlock` | `ForceUnlockRequest` | `BranchLease`    |
 //! | GET    | `/blocks/{block_id}`                   | –                    | `BlockDetail`           |
 //! | PATCH  | `/blocks/{block_id}`                   | `UpdateBlockRequest` | `Block`                 |
-//! | POST   | `/blocks/{block_id}/actions`           | `BlockActionRequest` | `Block`                 |
+//! | POST   | `/blocks/{block_id}/actions`           | `BlockActionRequest` | `Block` (also answers the agent's questions) |
 //! | POST   | `/blocks/{block_id}/prompt`            | `PromptRequest`      | `SessionEvent`          |
 //! | GET    | `/blocks/{block_id}/events`            | `?after_seq`         | `Vec<SessionEvent>`     |
+//! | POST   | `/blocks/{block_id}/rewind`            | `RewindRequest`      | `Block` (edit or delete from an earlier message on) |
+//! | PUT/DELETE | `/blocks/{block_id}/pins/{event_id}` | –                  | `Vec<SessionEventId>` (all pins of the chat) |
+//! | POST   | `/projects/{project_id}/code/edit`     | `OpenEditRequest`    | `EditSession` (409 while a chat works there) |
+//! | POST   | `/projects/{project_id}/code/edit/{session_id}` | `SaveFilesRequest` | `SaveFilesResponse` (no changes = keep it open) |
+//! | DELETE | `/projects/{project_id}/code/edit/{session_id}` | –           | – (204)                 |
+//! | POST   | `/projects/{project_id}/code/commit`   | `CommitRequest`      | `CommitOutcome` (queued while an agent works there) |
+//! | DELETE | `/projects/{project_id}/code/commit`   | `?branch`            | – (204; cancels the queued commit) |
+//! | POST   | `/projects/{project_id}/code/commit/suggest` | `SuggestCommitRequest` | `CommitSuggestion` |
+//! | GET    | `/projects/{project_id}/branches/usage` | –                   | `Vec<BranchUsage>` (disk space, what deleting would lose) |
+//! | POST   | `/projects/{project_id}/branches/delete` | `DeleteBranchesRequest` | `DeleteBranchesResponse` |
+//! | GET    | `/projects/{project_id}/artifacts`     | –                    | `ArtifactList`          |
+//! | GET    | `/projects/{project_id}/artifacts/file` | `?path`             | raw bytes (`ETag` = hash; never runs: `Content-Security-Policy: sandbox`) |
+//! | PUT    | `/projects/{project_id}/artifacts/file` | `?path&base` + raw body | `Artifact` (409 `stale` if `base` is not the current hash; no `base` = create or overwrite) |
+//! | DELETE | `/projects/{project_id}/artifacts/file` | `?path` (a file, or a folder and all in it) | – (204) |
+//! | POST   | `/projects/{project_id}/artifacts/move` | `MoveArtifactRequest` | `ArtifactList`        |
+//! | POST   | `/projects/{project_id}/artifacts/view` | –                   | `ArtifactViewUrl`       |
+//! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
 //! | GET    | `/nodes`                               | –                    | `Vec<Node>`             |
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
 //! | POST   | `/nodes/{node_id}/provision`           | `ProvisionRequest`   | `Node` (child, provisioning) |
@@ -51,12 +68,26 @@
 //! | GET    | `/agent-access/{harness}/sync`         | –                    | `AgentSyncReport`       |
 //! | GET    | `/agent-access/{harness}/entry`        | `?kind=&name=&node_id=` | `AgentEntryContent` (secrets masked) |
 //! | POST   | `/projects/{project_id}/branches`      | `CreateBranchRequest` | `BranchLane`           |
-//! | POST   | `/projects/{project_id}/branches/pull` | `PullBranchRequest`  | `MergeBranchesResponse` |
+//! | POST   | `/projects/{project_id}/branches/pull` | `PullBranchRequest`  | `MergeBranchesResponse` (rebase or merge) |
+//! | POST   | `/projects/{project_id}/branches/restack` | `RestackRequest`  | `MergeBranchesResponse` (onto where its parent went) |
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
 //! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
 //! | DELETE | `/harness-profiles/{profile_id}`       | –                    | `HarnessProfileMeta` (deleted; bindings cascade) |
 //! | GET    | `/settings`                            | –                    | `HubSettings`           |
 //! | PATCH  | `/settings`                            | `UpdateHubSettingsRequest` | `HubSettings`     |
+//! | GET    | `/git-hosts`                           | –                    | `Vec<GitHost>` (tokens never, only whether one is set) |
+//! | POST   | `/git-hosts`                           | `UpsertGitHostRequest` | `GitHost` (new, or replaces the one of that host) |
+//! | DELETE | `/git-hosts/{host_id}`                 | –                    | `GitHost` (deleted)     |
+//! | POST   | `/git-hosts/{host_id}/check`           | –                    | `GitHostCheck` (who the token belongs to) |
+//! | GET    | `/credentials`                         | –                    | `Vec<Credential>` (names, never values; where each is) |
+//! | POST   | `/credentials`                         | `SaveCredentialRequest` | `Credential`         |
+//! | PUT    | `/credentials/{credential_id}`         | `SaveCredentialRequest` | `Credential` (rewritten everywhere it is) |
+//! | DELETE | `/credentials/{credential_id}`         | –                    | `Credential` (removed everywhere first) |
+//! | GET    | `/credentials/presets`                 | –                    | `Vec<CredentialPreset>` |
+//! | GET    | `/credentials/presets/{tool}/login`    | `?node_id&path`      | `LoginPreview` (*Use my login*, masked) |
+//! | POST   | `/credentials/{credential_id}/check`   | `CheckCredentialRequest` | `CredentialCheck` |
+//! | POST   | `/credentials/{credential_id}/remove-everywhere` | –          | `Credential`            |
+//! | POST   | `/blocks/{block_id}/credential-requests/{request_id}` | `AnswerCredentialRequest` | `Block` |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //!
 //! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
@@ -65,12 +96,15 @@
 //! `<branch>.<project>.turnout.local` (Hub reverse proxy, outside `/api/v1`).
 
 use crate::{
+    cas::BlobHash,
     events::LiveItem,
-    ids::{BlockId, NodeId, ProjectId},
+    ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockDependency, BlockKind, BranchLease, Effort, GithubPr, HarnessKind,
-        HarnessProfileSecret, Node, PermissionMode, ProviderKind, SessionEvent, Workspace,
+        Block, BlockDependency, BlockKind, BranchLease, CheckState, Effort, ForgeKind, HarnessKind,
+        HarnessProfileSecret, Node, PermissionMode, ProviderKind, PullRequest, SessionEvent,
+        Workspace,
     },
+    questions::Answer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +129,7 @@ pub mod routes {
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
     /// Raw TCP forward WebSocket to a port inside the block's workspace.
     pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
-    /// `POST`: run a GitHub sync + `git fetch origin` for one project now.
+    /// `POST`: sync pull requests + `git fetch origin` for one project now.
     pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
     /// `POST`: stop placing new blocks on a node (running blocks finish).
     pub const NODE_DRAIN: &str = "/nodes/{node_id}/drain";
@@ -108,6 +142,10 @@ pub mod routes {
     pub const HARNESS_PROFILE: &str = "/harness-profiles/{profile_id}";
     /// `GET` / `PATCH`: global Hub settings ([`super::HubSettings`]).
     pub const SETTINGS: &str = "/settings";
+    /// Accounts on Git hosts (GitHub, GitLab, Gitea/Forgejo), one per host.
+    pub const GIT_HOSTS: &str = "/git-hosts";
+    pub const GIT_HOST: &str = "/git-hosts/{host_id}";
+    pub const GIT_HOST_CHECK: &str = "/git-hosts/{host_id}/check";
     /// `GET ?head=&base=`: preview of merging `head` into `base`.
     pub const PROJECT_COMPARE: &str = "/projects/{project_id}/branches/compare";
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
@@ -115,6 +153,8 @@ pub mod routes {
     pub const PROJECT_BRANCHES: &str = "/projects/{project_id}/branches";
     /// `POST`: bring `origin/<branch>` into the branch.
     pub const PROJECT_PULL: &str = "/projects/{project_id}/branches/pull";
+    /// `POST`: move a branch onto the branch its parent was squashed into.
+    pub const PROJECT_RESTACK: &str = "/projects/{project_id}/branches/restack";
     pub const AGENT_ACCESS_SYNC: &str = "/agent-access/{harness}/sync";
     pub const AGENT_ACCESS_ENTRY: &str = "/agent-access/{harness}/entry";
     /// `POST`: push one branch to `origin`.
@@ -123,6 +163,31 @@ pub mod routes {
     pub const PROJECT_CODE_COMMITS: &str = "/projects/{project_id}/code/commits";
     pub const PROJECT_CODE_DIFF: &str = "/projects/{project_id}/code/diff";
     pub const PROJECT_CODE_REFRESH: &str = "/projects/{project_id}/code/refresh";
+    /// `POST`: start editing a branch by hand; holds the branch like a chat does.
+    pub const PROJECT_CODE_EDIT: &str = "/projects/{project_id}/code/edit";
+    /// `POST`: save files (or just keep the session alive). `DELETE`: done editing.
+    pub const PROJECT_CODE_EDIT_SESSION: &str = "/projects/{project_id}/code/edit/{session_id}";
+    /// `POST`: commit now, or after the turn of the agent that works there. `DELETE ?branch`:
+    /// not after all.
+    pub const PROJECT_CODE_COMMIT: &str = "/projects/{project_id}/code/commit";
+    /// `POST`: a message for what is uncommitted, written by an agent on the branch's node.
+    pub const PROJECT_CODE_COMMIT_SUGGEST: &str = "/projects/{project_id}/code/commit/suggest";
+    /// `GET`: every file of the project's artifacts ([`crate::artifacts::ArtifactList`]).
+    pub const PROJECT_ARTIFACTS: &str = "/projects/{project_id}/artifacts";
+    /// `GET ?path` raw bytes, `PUT ?path&base` raw body, `DELETE ?path`.
+    pub const PROJECT_ARTIFACT_FILE: &str = "/projects/{project_id}/artifacts/file";
+    pub const PROJECT_ARTIFACT_MOVE: &str = "/projects/{project_id}/artifacts/move";
+    /// `POST`: a URL prefix that serves the artifacts without a login, sandboxed.
+    pub const PROJECT_ARTIFACT_VIEW: &str = "/projects/{project_id}/artifacts/view";
+    /// Public (the token is the permission). Not under the login.
+    pub const ARTIFACT_VIEW: &str = "/artifacts/view/{token}/{*path}";
+    /// `GET`: what each branch takes up on disk and what deleting it would lose.
+    pub const PROJECT_BRANCH_USAGE: &str = "/projects/{project_id}/branches/usage";
+    pub const PROJECT_BRANCH_DELETE: &str = "/projects/{project_id}/branches/delete";
+    /// `POST`: edit an earlier message, or delete it and everything after it.
+    pub const BLOCK_REWIND: &str = "/blocks/{block_id}/rewind";
+    /// `PUT` / `DELETE`: pin or unpin one message.
+    pub const BLOCK_PIN: &str = "/blocks/{block_id}/pins/{event_id}";
     pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
     /// `GET`: every compute provider and why it can('t) be used on this node.
     pub const NODE_PROVIDERS: &str = "/nodes/{node_id}/providers";
@@ -131,6 +196,14 @@ pub mod routes {
     pub const NODE_AGENT_CONFIG_IMPORT: &str = "/nodes/{node_id}/agent-config/import";
     /// What each agent gets injected (keys, files, MCP servers), by name.
     pub const AGENT_ACCESS: &str = "/agent-access";
+    pub const CREDENTIALS: &str = "/credentials";
+    pub const CREDENTIAL: &str = "/credentials/{credential_id}";
+    pub const CREDENTIAL_PRESETS: &str = "/credentials/presets";
+    pub const CREDENTIAL_LOGIN: &str = "/credentials/presets/{tool}/login";
+    pub const CREDENTIAL_CHECK: &str = "/credentials/{credential_id}/check";
+    pub const CREDENTIAL_REMOVE: &str = "/credentials/{credential_id}/remove-everywhere";
+    pub const BLOCK_CREDENTIAL_REQUEST: &str =
+        "/blocks/{block_id}/credential-requests/{request_id}";
     /// `PATCH`: add/remove single entries of one agent's access.
     pub const AGENT_ACCESS_HARNESS: &str = "/agent-access/{harness}";
     pub const WS: &str = "/ws";
@@ -142,6 +215,8 @@ pub mod error_codes {
     pub const NOT_FOUND: &str = "not_found";
     pub const BAD_REQUEST: &str = "bad_request";
     pub const CONFLICT: &str = "conflict";
+    /// Written from an older version than the current one.
+    pub const STALE: &str = "stale";
     pub const NODE_OFFLINE: &str = "node_offline";
     pub const INTERNAL: &str = "internal";
 }
@@ -205,6 +280,9 @@ pub struct CreateBlockRequest {
     pub plan_mode: bool,
     /// Initial user prompt (becomes `session_events` seq 1).
     pub prompt: Option<String>,
+    /// Paths in the project's artifacts that go with `prompt`.
+    #[serde(default)]
+    pub attachments: Vec<String>,
     /// DAG parents (`block_dependencies`).
     pub depends_on: Vec<DependsOn>,
 }
@@ -218,11 +296,11 @@ pub struct DependsOn {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct UpdateBlockRequest {
     pub title: Option<String>,
+    /// This and the two below also while the agent works: they apply from the next message on.
     pub harness: Option<HarnessKind>,
     pub permission_mode: Option<PermissionMode>,
     pub target_node_id: Option<NodeId>,
-    /// Outer `None` (absent) = unchanged, `null` = back to the agent's default. Also while the
-    /// agent works: it applies from its next turn.
+    /// Outer `None` (absent) = unchanged, `null` = back to the agent's default.
     #[serde(
         default,
         deserialize_with = "present",
@@ -267,14 +345,12 @@ pub enum BlockAction {
     Reject {
         request_id: Option<String>,
     },
+    /// Answer a question of the agent ([`crate::model::SessionPayload::Question`]).
+    Answer(AnswerQuestion),
     /// Plan Mode: execute the checklist in this block.
     RunHere,
     /// Plan Mode: create linked `planned`/`blocked` blocks from the checklist.
     ExplodeToGraph,
-    /// Switch harness mid-block (cross-harness ACP handoff).
-    Handoff {
-        to: HarnessKind,
-    },
     /// Force a Git + CAS snapshot on the running node.
     Snapshot,
     /// Create an Agent-Managed Rebase block onto `origin/<default>`.
@@ -282,6 +358,12 @@ pub enum BlockAction {
     /// Go on with the chat on another branch and/or node. A working agent is stopped and
     /// continues there.
     Move(MoveChat),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct AnswerQuestion {
+    pub request_id: String,
+    pub answer: Answer,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -293,6 +375,9 @@ pub struct BlockActionRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct PromptRequest {
     pub text: String,
+    /// Paths in the project's artifacts, sent along with the message.
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -301,9 +386,25 @@ pub struct BlockDetail {
     pub dependencies: Vec<BlockDependency>,
     pub lease: Option<BranchLease>,
     pub workspace: Option<Workspace>,
-    pub pr: Option<GithubPr>,
+    pub pr: Option<PullRequest>,
     /// What the agent is in the middle of, oldest first.
     pub live: Vec<LiveItem>,
+    /// Pinned messages, in the order of the conversation.
+    pub pins: Vec<SessionEventId>,
+}
+
+/// Go back to an earlier message of the user: it, later ones and all that belongs to them leave
+/// the conversation, for the agent too. Files stay as they are. An agent that is at work on one of
+/// them is stopped first; one that is at work on an earlier message goes on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct RewindRequest {
+    /// A `user_prompt` event of this chat.
+    pub event_id: SessionEventId,
+    /// What to say instead, sent right away. `None` = only delete.
+    pub text: Option<String>,
+    /// With `text`: what goes along with it (paths in the project's artifacts).
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -346,17 +447,17 @@ pub enum PrAction {
     /// New block pre-loaded with unresolved inline review comments.
     AddressReviews {
         #[specta(type = specta_typescript::Number)]
-        pr_number: i64,
+        number: i64,
     },
-    /// New block pre-loaded with failing GitHub Actions logs.
+    /// New block pre-loaded with the failing checks and their logs.
     FixCi {
         #[specta(type = specta_typescript::Number)]
-        pr_number: i64,
+        number: i64,
     },
     /// Pull a teammate's PR into a workspace on `target_node_id`.
     Checkout {
         #[specta(type = specta_typescript::Number)]
-        pr_number: i64,
+        number: i64,
         target_node_id: Option<NodeId>,
     },
 }
@@ -375,6 +476,9 @@ pub struct BranchGraph {
     /// Every branch in the project's repository, including ones without a lane.
     #[serde(default)]
     pub branches: Vec<String>,
+    /// Tags made in folders, newest first.
+    #[serde(default)]
+    pub tags: Vec<crate::collab::GraphTag>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -383,7 +487,13 @@ pub struct BranchLane {
     pub parent_branch: Option<String>,
     pub blocks: Vec<Block>,
     pub lease: Option<BranchLease>,
-    pub pr: Option<GithubPr>,
+    pub pr: Option<PullRequest>,
+    /// What came in on `origin/<branch>` that the branch doesn't have.
+    #[serde(default)]
+    pub incoming: Option<crate::collab::Incoming>,
+    /// Its parent was squashed into another branch: its own commits can move there.
+    #[serde(default)]
+    pub restack: Option<crate::collab::Restack>,
     /// Commits behind `origin/<branch>` (drives the "behind origin" badge).
     #[specta(type = specta_typescript::Number)]
     pub behind_origin: i64,
@@ -405,6 +515,9 @@ pub struct BranchLane {
     /// Work on a node that is not committed yet. `None` = clean or never checked out.
     #[serde(default)]
     pub dirty: Option<UncommittedInfo>,
+    /// A commit that waits for the agent working here to end its turn.
+    #[serde(default)]
+    pub pending_commit: Option<PendingCommit>,
     /// When the branch was created in Turnout (`None`: it came from origin).
     #[serde(default)]
     #[specta(type = Option<specta_typescript::Number>)]
@@ -413,6 +526,35 @@ pub struct BranchLane {
     #[serde(default)]
     #[specta(type = specta_typescript::Number)]
     pub last_activity_at: i64,
+    /// How the repo's check went the last time it ran on this branch.
+    #[serde(default)]
+    pub check: Option<BranchCheck>,
+}
+
+/// The repo's check on a branch (`branch_checks`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchCheck {
+    /// The last run that finished: passed, failed or timed out.
+    pub last: Option<CheckResult>,
+    /// A run is going on now, since then.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub running_since: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CheckResult {
+    pub state: CheckState,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: i64,
+    /// The commit it ran on, and whether uncommitted work was on top.
+    pub commit: String,
+    pub dirty: bool,
+    /// The chat whose turn it followed.
+    pub block_id: BlockId,
+    #[specta(type = specta_typescript::Number)]
+    pub finished_at: i64,
 }
 
 /// `POST /projects/{project_id}/branches`: a branch without a chat.
@@ -428,6 +570,10 @@ pub struct CreateBranchRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct PullBranchRequest {
     pub branch: String,
+    /// `None`: the branch's default ([`crate::collab::Incoming::way`]). Another way than that
+    /// is remembered for the project.
+    #[serde(default)]
+    pub way: Option<crate::collab::BringIn>,
     #[serde(default)]
     pub resolve_with_agent: bool,
     #[serde(default)]
@@ -619,7 +765,6 @@ pub enum AgentSyncState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentEntryKind {
-    Login,
     Variable,
     File,
     McpServer,
@@ -658,7 +803,7 @@ pub struct AgentSyncReport {
 
 /// `GET /agent-access/{harness}/entry?kind=&name=[&node_id=]`: one entry, readable. From
 /// Turnout, or from a node. Secret values (logins, tokens, keys, env and header values) are
-/// replaced by `•••`; `Login` and `Variable` entries have no content at all.
+/// replaced by `•••`; `Variable` entries have no content at all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct AgentEntryContent {
     pub kind: AgentEntryKind,
@@ -692,10 +837,10 @@ pub struct ImportAgentConfigRequest {
 /// `POST /projects/{project_id}/sync` result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct ProjectSyncResponse {
-    /// `false` when no `GITHUB_TOKEN` / GitHub origin (only `git fetch origin` ran).
-    pub github_synced: bool,
+    /// `false` when the origin's host isn't known or has no token (only `git fetch origin` ran).
+    pub prs_synced: bool,
     /// PR rows that changed during this sync.
-    pub updated_prs: Vec<GithubPr>,
+    pub updated_prs: Vec<PullRequest>,
     /// Branches whose `origin/<branch>` moved (`git fetch origin`).
     pub updated_branches: Vec<String>,
 }
@@ -727,18 +872,16 @@ pub struct HarnessProfileSecretInput {
 }
 
 /// `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
-/// `github_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
+/// `origin_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
 /// the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct HubSettings {
     pub hub_data_dir: String,
     /// Web preview host suffix: `<branch>.<project>.<preview_domain>`.
     pub preview_domain: String,
-    /// GitHub/origin sync period (seconds, min 10).
+    /// How often origins, pull requests and CI are checked (seconds, min 10).
     #[specta(type = specta_typescript::Number)]
-    pub github_poll_secs: u64,
-    /// Whether a `GITHUB_TOKEN` is configured (the token itself is never exposed).
-    pub github_configured: bool,
+    pub origin_poll_secs: u64,
     /// Default branch for new projects without an explicit / detectable one.
     pub default_branch: String,
     /// Hub iroh `EndpointId`.
@@ -752,9 +895,43 @@ pub struct UpdateHubSettingsRequest {
     pub preview_domain: Option<String>,
     #[serde(default)]
     #[specta(type = Option<specta_typescript::Number>)]
-    pub github_poll_secs: Option<u64>,
+    pub origin_poll_secs: Option<u64>,
     #[serde(default)]
     pub default_branch: Option<String>,
+}
+
+/// An account on a Git host. The token is never sent back, only whether there is one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GitHost {
+    /// `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub.
+    pub id: String,
+    pub kind: ForgeKind,
+    /// Web address, e.g. `https://gitlab.example.com` (may have a port or a path).
+    pub base_url: String,
+    /// Host name that origins are matched against.
+    pub host: String,
+    pub token_set: bool,
+    /// Comes from the Hub's environment (`GITHUB_TOKEN`); can't be changed here.
+    pub from_env: bool,
+}
+
+/// `POST /git-hosts`: add an account, or replace the one of the same host.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UpsertGitHostRequest {
+    pub kind: ForgeKind,
+    pub base_url: String,
+    /// `None` keeps the token of the account it replaces.
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+/// `POST /git-hosts/{host_id}/check`: does the token work, and whose is it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GitHostCheck {
+    pub ok: bool,
+    /// The account's user name.
+    pub login: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Convenience: event list response alias.
@@ -822,6 +999,27 @@ pub struct UncommittedInfo {
     pub node_online: bool,
     #[specta(type = specta_typescript::Number)]
     pub synced_at: i64,
+    /// Git is in the middle of something in that folder.
+    pub unfinished: Option<UnfinishedOp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UnfinishedKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+/// A merge, rebase, … that stopped, usually at conflicts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct UnfinishedOp {
+    pub kind: UnfinishedKind,
+    /// What is being brought in: a branch name if known, else a short SHA.
+    pub theirs: Option<String>,
+    /// Files with unresolved conflicts.
+    pub conflicts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -855,6 +1053,10 @@ pub struct CodeTree {
     /// Commits here that `origin` lacks, and the other way round.
     pub ahead: u32,
     pub behind: u32,
+    /// Somebody edits the branch by hand right now (any window or device).
+    pub editing: Option<EditSession>,
+    /// Why it can't be edited now, e.g. a chat is working there. Only for `local`.
+    pub locked: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -867,6 +1069,199 @@ pub struct CodeFile {
     pub binary: bool,
     pub too_large: bool,
     pub change: Option<FileStatus>,
+    /// Identifies this content; goes back as `base` of [`FileEdit::Write`]. Set when `text` is.
+    pub hash: Option<BlobHash>,
+}
+
+/// The user edits a branch by hand. While it is open the branch is held as if a chat worked
+/// there: chats on it wait, merges into it are refused. Ends by itself when the editor has not
+/// been heard of for [`EDIT_SESSION_TTL_SECS`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct EditSession {
+    pub id: String,
+    pub project_id: ProjectId,
+    pub branch: String,
+    /// Where saved files go: the node that has the branch checked out, or `None` = only the Hub
+    /// (no node has it; the next one that does gets the changes).
+    pub node_id: Option<NodeId>,
+    pub node_name: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub opened_at: i64,
+}
+
+pub const EDIT_SESSION_TTL_SECS: u64 = 60;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct OpenEditRequest {
+    pub branch: String,
+}
+
+/// One change to a file or folder of a branch. Paths are repo-relative with `/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum FileEdit {
+    Write {
+        path: String,
+        text: String,
+        /// Content the edit started from; `None` = the file must not exist yet.
+        base: Option<BlobHash>,
+    },
+    /// A file, or a folder with everything in it.
+    Delete { path: String },
+    /// Also between folders.
+    Rename { from: String, to: String },
+}
+
+/// All or nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SaveFilesRequest {
+    pub edits: Vec<FileEdit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SavedFile {
+    pub path: String,
+    /// New [`CodeFile::hash`].
+    pub hash: BlobHash,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SaveFilesResponse {
+    /// Files written. Empty when `stale` isn't.
+    pub saved: Vec<SavedFile>,
+    /// Files that changed since the editor read them; nothing was saved.
+    pub stale: Vec<String>,
+}
+
+/// Commit everything uncommitted on the branch. Works without an edit session. While an agent
+/// works on the branch, the commit waits for the end of its turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CommitRequest {
+    pub branch: String,
+    pub message: String,
+    /// Then push the branch to origin.
+    #[serde(default)]
+    pub push: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CommitOutcome {
+    Committed {
+        commit: CommitInfo,
+        /// Asked to push, and pushing failed: why. The commit stays.
+        push_error: Option<String>,
+    },
+    /// An agent works on the branch: the Hub commits when its turn ends.
+    Queued { pending: PendingCommit },
+}
+
+/// A commit that waits for the end of an agent's turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct PendingCommit {
+    pub message: String,
+    pub push: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub queued_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchQuery {
+    pub branch: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SuggestCommitRequest {
+    pub branch: String,
+}
+
+/// A commit message for what is uncommitted on a branch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct CommitSuggestion {
+    pub message: String,
+    /// The agent that wrote it; `None`: made from the names of the changed files.
+    pub agent: Option<HarnessKind>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Deleting branches and freeing disk space
+// ---------------------------------------------------------------------------------------
+
+/// A folder a branch is checked out in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchFolder {
+    pub node_id: NodeId,
+    pub node_name: String,
+    pub node_online: bool,
+    pub path: String,
+    /// Including build output and packages. `None`: the node is offline or didn't answer in time.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub bytes: Option<i64>,
+    /// Stashes made on the branch there (`git stash list`), newest first.
+    pub stashes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct BranchUsage {
+    pub branch: String,
+    pub folders: Vec<BranchFolder>,
+    /// Commits that are in no other branch, here or on origin. Deleting loses them.
+    pub own_commits: u32,
+    pub uncommitted_files: u32,
+    pub chats: u32,
+    pub merged_into: Option<String>,
+    pub on_origin: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub last_activity_at: i64,
+    /// Why nothing can be deleted now: default branch, a chat works on it, …
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteWhat {
+    /// Only its folders on the nodes. The branch, its commits and uncommitted work stay (in the
+    /// Hub), and the next chat gets a new folder.
+    Folders,
+    /// The branch everywhere in Turnout, folders included.
+    Branch,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct DeleteBranchesRequest {
+    pub branches: Vec<String>,
+    pub what: DeleteWhat,
+    /// Also on `origin`.
+    pub origin: bool,
+    /// Also its chats. Otherwise they stay readable and can go on on another branch.
+    pub chats: bool,
+    /// Although commits or uncommitted work would be lost.
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct DeletedBranch {
+    pub branch: String,
+    /// Disk space freed on nodes.
+    #[specta(type = specta_typescript::Number)]
+    pub freed_bytes: i64,
+    /// Anything that could not be done yet, e.g. a folder on an offline node (removed when it is
+    /// back).
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct RefusedBranch {
+    pub branch: String,
+    pub reason: String,
+    /// `force` would do it anyway.
+    pub can_force: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct DeleteBranchesResponse {
+    pub deleted: Vec<DeletedBranch>,
+    pub refused: Vec<RefusedBranch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]

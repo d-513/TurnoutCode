@@ -1,16 +1,26 @@
 // New chat page (`#/projects/:id/new`): just the message bar. Everything about the chat
 // (branch, mode, agent, access, node) is chosen inside it.
 import { useEffect } from "react";
+import { replaceRoute } from "../../lib/router";
+import { attach as attachTo } from "../blocks/drafts";
 import { loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
 import { PageHeader } from "../../components/Layout";
 import { Skeleton } from "../../components/ui";
 import { ChatComposer } from "./ChatComposer";
 
-export function NewChatView({ projectId, branch }: { projectId: string; branch?: string }) {
+export function NewChatView({ projectId, branch, attach }: { projectId: string; branch?: string; attach?: string[] }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const projectsLoaded = useApp((s) => s.projects !== null);
   const graph = useApp((s) => s.graphs[projectId]);
   const nodes = useApp((s) => s.nodes);
+
+  // `?attach=` ("Build this" on the Artifacts page): into the message, out of the address.
+  const attaching = attach?.join("\n");
+  useEffect(() => {
+    if (!attach?.length) return;
+    attachTo(`new:${projectId}`, attach);
+    replaceRoute({ name: "new-chat", projectId, ...(branch ? { branch } : {}) });
+  }, [attaching]);
 
   useEffect(() => {
     if (!projectsLoaded) loadProjects().catch(() => {});
@@ -21,7 +31,7 @@ export function NewChatView({ projectId, branch }: { projectId: string; branch?:
   const ready = nodes?.some((n) => n.status === "online" && n.capabilities.runner);
 
   return (
-    <div className="flex min-h-full flex-col items-center px-4 pt-[18vh] pb-10">
+    <div className="flex min-h-full flex-col items-center px-4 pt-6 pb-10 md:pt-[12vh]">
       <PageHeader title="New chat" />
       <div className="w-full max-w-2xl">
         {projectsLoaded && !project ? (
@@ -35,7 +45,6 @@ export function NewChatView({ projectId, branch }: { projectId: string; branch?:
           <Skeleton className="h-32 rounded-xl" />
         ) : (
           <>
-            <h2 className="mb-4 px-1 text-xl font-semibold text-fg">What's next for {project.name}?</h2>
             <ChatComposer
               project={project}
               branch={branch ?? project.default_branch}

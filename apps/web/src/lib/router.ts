@@ -4,9 +4,13 @@ import { useSyncExternalStore } from "react";
 export type Route =
   | { name: "projects" }
   | { name: "project"; projectId: string; branch?: string }
-  | { name: "new-chat"; projectId: string; branch?: string }
+  /** `attach`: artifacts to put into the new chat's message, taken out of the address once they are there. */
+  | { name: "new-chat"; projectId: string; branch?: string; attach?: string[] }
   | ({ name: "code"; projectId: string } & CodeLocation)
-  | { name: "block"; blockId: string; tab: BlockTab }
+  /** `path`: a file or folder of the project's artifacts. */
+  | { name: "artifacts"; projectId: string; path?: string }
+  /** `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
+  | { name: "block"; blockId: string; tab: BlockTab; artifact?: string; attach?: string[] }
   | { name: "nodes" }
   /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. */
   | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean };
@@ -14,26 +18,23 @@ export type Route =
 /** Code browser position, kept in the URL so it can be linked and Back works. */
 export type CodeLocation = {
   branch?: string;
-  view?: "files" | "commits" | "changes";
+  /** `changes`: what isn't committed, all of it or `path`'s. */
+  view?: "files" | "changes";
   version?: "local" | "origin";
-  /** A commit: its diff in `commits`, its files in `files`. */
-  commit?: string;
   path?: string;
 };
 
-export type SettingsTab = "agents" | "hub" | "local";
-const SETTINGS_TABS: SettingsTab[] = ["agents", "hub", "local"];
+export type SettingsTab = "agents" | "credentials" | "hub" | "local";
+const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "hub", "local"];
 
-export type BlockTab = "session" | "terminal" | "preview" | "desktop";
-const TABS: BlockTab[] = ["session", "terminal", "preview", "desktop"];
+export type BlockTab = "session" | "terminal";
 
-/** `#/projects/:id/code?branch=feat/x&view=commits`; defaults are left out. */
-function codeQuery({ branch, view, version, commit, path }: CodeLocation): string {
+/** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
+function codeQuery({ branch, view, version, path }: CodeLocation): string {
   const q = new URLSearchParams();
   if (branch) q.set("branch", branch);
   if (view && view !== "files") q.set("view", view);
   if (version && version !== "local") q.set("version", version);
-  if (commit) q.set("commit", commit);
   if (path) q.set("path", path);
   const s = q.toString();
   return s ? `?${s}` : "";
@@ -43,8 +44,9 @@ export function parseRoute(full: string): Route {
   const [hash, search = ""] = full.split("?", 2);
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
   if (parts[0] === "projects" && parts[1] && parts[2] === "new") {
-    const branch = new URLSearchParams(search).get("branch");
-    return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}) };
+    const q = new URLSearchParams(search);
+    const branch = q.get("branch");
+    return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}), ...attachments(q) };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "code") {
     const q = new URLSearchParams(search);
@@ -53,19 +55,23 @@ export function parseRoute(full: string): Route {
       name: "code",
       projectId: parts[1],
       branch: q.get("branch") ?? undefined,
-      view: view === "commits" || view === "changes" ? view : "files",
+      view: view === "changes" ? view : "files",
       version: q.get("version") === "origin" ? "origin" : "local",
-      commit: q.get("commit") ?? undefined,
       path: q.get("path") ?? undefined,
     };
+  }
+  if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
+    const path = new URLSearchParams(search).get("path");
+    return { name: "artifacts", projectId: parts[1], ...(path ? { path } : {}) };
   }
   if (parts[0] === "projects" && parts[1]) {
     const branch = new URLSearchParams(search).get("branch");
     return { name: "project", projectId: parts[1], ...(branch ? { branch } : {}) };
   }
   if (parts[0] === "blocks" && parts[1]) {
-    const tab = TABS.includes(parts[2] as BlockTab) ? (parts[2] as BlockTab) : "session";
-    return { name: "block", blockId: parts[1], tab };
+    const q = new URLSearchParams(search);
+    const artifact = q.get("artifact");
+    return { name: "block", blockId: parts[1], tab: parts[2] === "terminal" ? "terminal" : "session", ...(artifact ? { artifact } : {}), ...attachments(q) };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
   if (parts[0] === "settings") {
@@ -84,11 +90,13 @@ export function href(r: Route): string {
     case "project":
       return `#/projects/${e(r.projectId)}${r.branch ? `?branch=${e(r.branch)}` : ""}`;
     case "new-chat":
-      return `#/projects/${e(r.projectId)}/new${r.branch ? `?branch=${e(r.branch)}` : ""}`;
+      return `#/projects/${e(r.projectId)}/new${search([["branch", r.branch], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "code":
       return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
+    case "artifacts":
+      return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
     case "block":
-      return r.tab === "session" ? `#/blocks/${e(r.blockId)}` : `#/blocks/${e(r.blockId)}/${r.tab}`;
+      return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":
       return "#/nodes";
     case "settings":
@@ -99,8 +107,25 @@ export function href(r: Route): string {
 
 export const settingsPath = () => "#/settings";
 
+function attachments(q: URLSearchParams): { attach?: string[] } {
+  const attach = q.getAll("attach").filter(Boolean);
+  return attach.length ? { attach } : {};
+}
+
+function search(pairs: (readonly [string, string | undefined])[]): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of pairs) if (v) q.append(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
 export function navigate(r: Route) {
   location.hash = href(r);
+}
+
+/** The same page at another address, without a step in the history (Back skips it). */
+export function replaceRoute(r: Route) {
+  location.replace(href(r));
 }
 
 function subscribe(cb: () => void) {

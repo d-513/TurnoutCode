@@ -3,6 +3,7 @@
 use anyhow::Context;
 use std::path::Path;
 use tokio::process::Command;
+use turnout_cas::unfinished::{self, Op};
 
 /// Run `git <args>` in `dir`; returns trimmed stdout, errors with stderr on failure.
 pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
@@ -120,32 +121,84 @@ pub async fn current_branch(dir: &Path) -> Option<String> {
 }
 
 /// The operation that was started in this worktree and not completed.
-pub async fn unfinished(dir: &Path) -> Option<&'static str> {
-    for (path, what) in [
-        ("MERGE_HEAD", "merge"),
-        ("rebase-merge", "rebase"),
-        ("rebase-apply", "rebase"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-    ] {
-        if let Ok(p) = git(dir, &["rev-parse", "--git-path", path]).await
-            && dir.join(p).exists()
-        {
-            return Some(what);
+pub async fn unfinished(dir: &Path) -> Option<Op> {
+    unfinished::current(dir).await.ok().flatten()
+}
+
+/// Git has to be left alone in that folder until somebody has sorted it out there.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Unfinished(pub String);
+
+/// At most this many paths are listed in a message.
+const LISTED: usize = 20;
+
+pub fn list_paths(paths: &[String]) -> String {
+    let mut s = paths[..paths.len().min(LISTED)].join(", ");
+    if paths.len() > LISTED {
+        s.push_str(&format!(" and {} more", paths.len() - LISTED));
+    }
+    s
+}
+
+/// Whoever commits here without having a name in Git.
+pub async fn identity(dir: &Path) -> &'static [&'static str] {
+    match git(dir, &["config", "user.email"]).await {
+        Ok(_) => &[],
+        Err(_) => &[
+            "-c",
+            "user.name=Turnout",
+            "-c",
+            "user.email=turnout@localhost",
+        ],
+    }
+}
+
+/// `git add` those of `paths` (files or folders) that were in conflict and have no markers any
+/// more: somebody has resolved them without Git knowing.
+pub async fn mark_resolved(dir: &Path, paths: &[String]) -> anyhow::Result<()> {
+    let args = ["diff", "--name-only", "--diff-filter=U", "-z", "--"];
+    let spec: Vec<_> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+    let args = [
+        &args[..],
+        &spec.iter().map(String::as_str).collect::<Vec<_>>(),
+    ]
+    .concat();
+    let found = git(dir, &args).await?;
+    for f in found.split('\0').filter(|f| !f.is_empty()) {
+        let text = tokio::fs::read(dir.join(f)).await.unwrap_or_default();
+        if !unfinished::has_markers(&text) {
+            let f = format!(":(literal){f}");
+            git(dir, &["add", "--all", "--", &f]).await?;
         }
     }
-    None
+    Ok(())
 }
 
 /// Commit everything in the worktree (unsigned, hooks skipped: nobody is there to answer a
-/// prompt) and return the tip of `branch`. Clean worktree: no commit. Refuses while a
-/// merge/rebase is unfinished or there are changes on another branch, where a commit would
-/// record the wrong thing.
+/// prompt) and return the tip of `branch`. Clean worktree: no commit. A merge whose conflicts are
+/// all resolved is concluded, with both parents. Refuses ([`Unfinished`]) as long as there are
+/// conflicts or another operation is going on, and if there are changes on another branch, where
+/// a commit would record the wrong thing.
 pub async fn commit_all(dir: &Path, branch: &str, message: &str) -> anyhow::Result<String> {
-    if let Some(what) = unfinished(dir).await {
-        anyhow::bail!(
-            "a {what} is unfinished in {}; complete or abort it first",
-            dir.display()
-        );
+    let op = unfinished(dir).await;
+    let left = unfinished::unresolved(dir).await?;
+    if !left.is_empty() {
+        let what = op.map_or_else(String::new, |op| {
+            format!("a {op} is not finished on {branch}: ")
+        });
+        return Err(Unfinished(format!(
+            "{what}there are unresolved conflicts in {}. Resolve them{} first",
+            list_paths(&left),
+            if op.is_some() { " or abort it" } else { "" }
+        ))
+        .into());
+    }
+    if let Some(op) = op.filter(|op| !matches!(op, Op::Merge | Op::Bisect)) {
+        return Err(Unfinished(format!(
+            "a {op} is not finished on {branch}. Finish or abort it first"
+        ))
+        .into());
     }
     let clean = is_clean(dir).await?;
     let on = current_branch(dir).await;
@@ -160,23 +213,23 @@ pub async fn commit_all(dir: &Path, branch: &str, message: &str) -> anyhow::Resu
         let tip = format!("refs/heads/{branch}^{{commit}}");
         return git(dir, &["rev-parse", "--verify", "--quiet", &tip]).await;
     }
-    if clean {
+    // Even if it changes no file, it is the commit that has both parents.
+    let merging = op == Some(Op::Merge);
+    if clean && !merging {
         return head_commit(dir).await;
     }
     git(dir, &["add", "--all"]).await?;
-    if git_ok(dir, &["diff", "--cached", "--quiet"]).await {
+    if !merging && git_ok(dir, &["diff", "--cached", "--quiet"]).await {
         return head_commit(dir).await;
     }
-    let mut args = vec!["-c", "commit.gpgsign=false"];
-    if git(dir, &["config", "user.email"]).await.is_err() {
-        args.extend([
-            "-c",
-            "user.name=Turnout",
-            "-c",
-            "user.email=turnout@localhost",
-        ]);
+    let mut message = message.to_owned();
+    if merging {
+        let prepared = std::fs::read_to_string(unfinished::git_dir(dir).join("MERGE_MSG"));
+        message = unfinished::merge_message(&prepared.unwrap_or_default(), &message);
     }
-    args.extend(["commit", "--quiet", "--no-verify", "-m", message]);
+    let mut args = vec!["-c", "commit.gpgsign=false"];
+    args.extend(identity(dir).await);
+    args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
     git(dir, &args).await?;
     head_commit(dir).await
 }
@@ -221,8 +274,35 @@ mod tests {
         w("a", "feat\n");
         commit_all(d, "feat", "f").await.unwrap();
         assert!(git(d, &["merge", "other"]).await.is_err());
-        let e = commit_all(d, "feat", "bad").await.unwrap_err();
-        assert!(e.to_string().contains("merge is unfinished"), "{e}");
+        let refused = async |why: &str| {
+            let e = commit_all(d, "feat", "bad").await.unwrap_err();
+            assert!(e.is::<Unfinished>() && e.to_string().contains(why), "{e}");
+        };
+        refused("a merge is not finished on feat: there are unresolved conflicts in a.").await;
+        git(d, &["add", "a"]).await.unwrap();
+        refused("unresolved conflicts in a.").await;
+        // Resolved: it is a merge and stays one, even if it changes nothing.
+        w("a", "feat\n");
+        git(d, &["add", "a"]).await.unwrap();
+        let tip = commit_all(d, "feat", "My work").await.unwrap();
+        let log = ["log", "-1", "--format=%P|%B"];
+        let (parents, message) = (
+            git(d, &["rev-parse", "feat~1", "other"]).await.unwrap(),
+            "Merge branch 'other' into feat\n\nMy work",
+        );
+        assert_eq!(
+            git(d, &log).await.unwrap(),
+            format!("{}|{message}", parents.replace('\n', " "))
+        );
+        assert_eq!(commit_all(d, "feat", "again").await.unwrap(), tip);
+
+        // Others are for whoever started them.
+        w("a", "x\n");
+        commit_all(d, "feat", "x").await.unwrap();
+        assert!(git(d, &["cherry-pick", "other"]).await.is_err());
+        w("a", "y\n");
+        git(d, &["add", "a"]).await.unwrap();
+        refused("a cherry-pick is not finished on feat").await;
     }
 
     #[tokio::test]

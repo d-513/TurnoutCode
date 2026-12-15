@@ -5,7 +5,7 @@ use crate::{
     db,
     error::{ApiErr, ApiResult},
     scheduler::ops::validate_branch,
-    settings::{self, DEFAULT_BRANCH, GITHUB_POLL_SECS, MIN_POLL_SECS, PREVIEW_DOMAIN},
+    settings::{self, DEFAULT_BRANCH, MIN_POLL_SECS, ORIGIN_POLL_SECS, PREVIEW_DOMAIN},
     state::AppState,
 };
 use axum::{
@@ -35,13 +35,13 @@ pub async fn update(
         validate_domain(&d)?;
         writes.push((PREVIEW_DOMAIN, d));
     }
-    if let Some(s) = req.github_poll_secs {
+    if let Some(s) = req.origin_poll_secs {
         if !(MIN_POLL_SECS..=MAX_POLL_SECS).contains(&s) {
             return Err(ApiErr::BadRequest(format!(
-                "github_poll_secs must be between {MIN_POLL_SECS} and {MAX_POLL_SECS}"
+                "origin_poll_secs must be between {MIN_POLL_SECS} and {MAX_POLL_SECS}"
             )));
         }
-        writes.push((GITHUB_POLL_SECS, s.to_string()));
+        writes.push((ORIGIN_POLL_SECS, s.to_string()));
     }
     if let Some(b) = req.default_branch {
         let b = b.trim().to_owned();

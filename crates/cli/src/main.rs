@@ -1,7 +1,8 @@
 //! `turnout` CLI — thin client of the Hub API (`turnout_protocol::api`). OWNER: W1.
 //! Reads `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (from `.env` in dev; flags override).
 //!
-//! Commands: `status`, `projects list|create|get|delete|sync`, `nodes list|get|drain|delete`,
+//! Commands: `status`, `projects list|create|get|delete|sync`, `branches usage|delete`,
+//! `nodes list|get|drain|delete`,
 //! `block list|create|get|approve|cancel|merge|logs`, `join-token create`. Every command
 //! accepts `--json` to print the raw API response.
 
@@ -10,18 +11,25 @@ mod client;
 mod output;
 
 use anyhow::bail;
-use args::{BlockCmd, Cli, Cmd, CreateBlockArgs, JoinTokenCmd, NodesCmd, ProjectsCmd};
+use args::{
+    ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CreateBlockArgs, DeleteBranchesArgs,
+    JoinTokenCmd, NodesCmd, ProjectsCmd,
+};
 use clap::Parser;
 use client::{HubClient, fill};
 use reqwest::Method;
 use serde::Serialize;
 use std::io::{IsTerminal, Write};
 use turnout_protocol::api::{
-    BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, CreateJoinTokenRequest,
-    CreateProjectRequest, DependsOn, HealthResponse, JoinTokenResponse, Page, routes,
+    AnswerQuestion, BlockAction, BlockActionRequest, BlockDetail, BranchUsage, CreateBlockRequest,
+    CreateJoinTokenRequest, CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse,
+    DeleteWhat, DependsOn, HealthResponse, JoinTokenResponse, Page, routes,
 };
 use turnout_protocol::ids::{BlockId, NodeId};
-use turnout_protocol::model::{Block, BlockKind, HarnessKind, Node, Project, SessionEvent};
+use turnout_protocol::model::{
+    Block, BlockKind, HarnessKind, Node, Project, SessionEvent, SessionPayload,
+};
+use turnout_protocol::questions::{Answer, AnswerAction};
 
 #[tokio::main]
 async fn main() {
@@ -31,6 +39,60 @@ async fn main() {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
+}
+
+async fn artifacts(c: &HubClient, json: bool, cmd: ArtifactsCmd, now: i64) -> anyhow::Result<()> {
+    use std::io::Read;
+    use turnout_protocol::artifacts::{Artifact, ArtifactList};
+    let file = |p: &turnout_protocol::ids::ProjectId| {
+        fill(
+            routes::PROJECT_ARTIFACT_FILE,
+            &[("project_id", &p.to_string())],
+        )
+    };
+    match cmd {
+        ArtifactsCmd::Ls { project } => {
+            let path = fill(
+                routes::PROJECT_ARTIFACTS,
+                &[("project_id", &project.to_string())],
+            );
+            let l: ArtifactList = c.get(&path, &[]).await?;
+            emit(json, &l, |l| output::artifacts(l, now))?;
+        }
+        ArtifactsCmd::Cat { project, path } => {
+            let q = [("path", path)];
+            let bytes = c.raw(Method::GET, &file(&project), &q, None).await?;
+            std::io::stdout().write_all(&bytes)?;
+        }
+        ArtifactsCmd::Put {
+            project,
+            path,
+            from,
+            base,
+        } => {
+            let body = match from.as_str() {
+                "-" => {
+                    let mut b = Vec::new();
+                    std::io::stdin().read_to_end(&mut b)?;
+                    b
+                }
+                f => std::fs::read(f)?,
+            };
+            let mut q = vec![("path", path)];
+            q.extend(base.map(|b| ("base", b)));
+            let out = c.raw(Method::PUT, &file(&project), &q, Some(body)).await?;
+            let a: Artifact = serde_json::from_slice(&out)?;
+            emit(json, &a, |a| {
+                format!("{} {} ({})\n", a.path, a.hash, output::size(a.size))
+            })?;
+        }
+        ArtifactsCmd::Rm { project, path, yes } => {
+            confirm(&format!("delete {path} from the artifacts"), yes)?;
+            c.raw(Method::DELETE, &file(&project), &[("path", path)], None)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Print `v` as pretty JSON (`--json`) or via the human renderer.
@@ -76,6 +138,7 @@ pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
         target_node_id: a.node,
         plan_mode: a.plan,
         prompt: a.prompt.clone(),
+        attachments: vec![],
         depends_on: a
             .depends_on
             .iter()
@@ -84,6 +147,19 @@ pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
                 require_approval: *approve,
             })
             .collect(),
+    }
+}
+
+pub fn delete_branches_request(a: &DeleteBranchesArgs) -> DeleteBranchesRequest {
+    DeleteBranchesRequest {
+        branches: a.branches.clone(),
+        what: match a.folders {
+            true => DeleteWhat::Folders,
+            false => DeleteWhat::Branch,
+        },
+        origin: a.origin,
+        chats: a.chats,
+        force: a.force,
     }
 }
 
@@ -100,6 +176,7 @@ pub fn merge_request(src: &Block, harness: Option<HarnessKind>) -> CreateBlockRe
         target_node_id: None,
         plan_mode: false,
         prompt: None,
+        attachments: vec![],
         depends_on: vec![DependsOn {
             block_id: src.id,
             require_approval: false,
@@ -177,6 +254,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 })?;
             }
         },
+
+        Cmd::Branches(BranchesCmd::Usage { project }) => {
+            let path = fill(
+                routes::PROJECT_BRANCH_USAGE,
+                &[("project_id", &project.to_string())],
+            );
+            let us: Vec<BranchUsage> = c.get(&path, &[]).await?;
+            emit(json, &us, |us| output::branch_usage(us, now))?;
+        }
+        Cmd::Branches(BranchesCmd::Delete(a)) => {
+            let what = match a.folders {
+                true => "the folders of ",
+                false => "",
+            };
+            confirm(&format!("delete {what}{}", a.branches.join(", ")), a.yes)?;
+            let path = fill(
+                routes::PROJECT_BRANCH_DELETE,
+                &[("project_id", &a.project.to_string())],
+            );
+            let r: DeleteBranchesResponse = c.post(&path, &delete_branches_request(&a)).await?;
+            emit(json, &r, output::deleted_branches)?;
+            if !r.refused.is_empty() {
+                bail!("{} of {} not deleted", r.refused.len(), a.branches.len());
+            }
+        }
+
+        Cmd::Artifacts(cmd) => artifacts(&c, json, cmd, now).await?,
 
         Cmd::Nodes(cmd) => match cmd {
             NodesCmd::List => {
@@ -278,6 +382,54 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     format!("Approved; block {} is {}\n", b.id, b.status)
                 })?;
             }
+            BlockCmd::Answer {
+                block,
+                request_id,
+                decline,
+                values,
+            } => {
+                let evs: Vec<SessionEvent> =
+                    c.get(&block_path(routes::BLOCK_EVENTS, block), &[]).await?;
+                let answered: Vec<&str> = evs
+                    .iter()
+                    .filter_map(|e| match &e.payload {
+                        SessionPayload::Answer { request_id, .. } => Some(request_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let (rid, fields) = evs
+                    .iter()
+                    .rev()
+                    .find_map(|e| match &e.payload {
+                        SessionPayload::Question {
+                            request_id: r,
+                            fields,
+                            ..
+                        } if !answered.contains(&r.as_str())
+                            && request_id.as_ref().is_none_or(|w| w == r) =>
+                        {
+                            Some((r.clone(), fields.clone()))
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("no open question in this chat"))?;
+                let answer = match decline {
+                    true => Answer::closed(AnswerAction::Decline),
+                    false => Answer {
+                        action: AnswerAction::Accept,
+                        values: args::answer_values(&fields, &values)
+                            .map_err(|e| anyhow::anyhow!(e))?,
+                    },
+                };
+                let action = BlockAction::Answer(AnswerQuestion {
+                    request_id: rid,
+                    answer,
+                });
+                let b = block_action(&c, block, action).await?;
+                emit(json, &b, |b| {
+                    format!("Answered; block {} is {}\n", b.id, b.status)
+                })?;
+            }
             BlockCmd::Cancel { block } => {
                 let b = block_action(&c, block, BlockAction::Cancel).await?;
                 emit(json, &b, |b| {
@@ -355,6 +507,61 @@ mod tests {
     }
 
     #[test]
+    fn answers_from_the_command_line() {
+        use turnout_protocol::questions::{AnswerValue, ChoiceOption, FieldInput, QuestionField};
+        let choice = |id: &str, multiple| QuestionField {
+            id: id.into(),
+            title: None,
+            description: None,
+            required: false,
+            input: FieldInput::Choice {
+                options: ["Postgres", "SQLite"]
+                    .map(|v| ChoiceOption {
+                        value: v.into(),
+                        label: v.into(),
+                        description: None,
+                    })
+                    .into(),
+                multiple,
+                default: vec![],
+                other: Some(format!("{id}_custom")),
+            },
+        };
+        let one = [choice("q", false)];
+        let v = args::answer_values(&one, &["SQLite".into()]).unwrap();
+        assert_eq!(v["q"], AnswerValue::Text("SQLite".into()));
+        let v = args::answer_values(&one, &["MySQL".into()]).unwrap();
+        assert_eq!(v["q_custom"], AnswerValue::Text("MySQL".into()));
+        assert!(!v.contains_key("q"));
+        let mut two = vec![choice("a", true)];
+        two.push(QuestionField {
+            id: "n".into(),
+            title: None,
+            description: None,
+            required: true,
+            input: FieldInput::Number {
+                integer: true,
+                minimum: None,
+                maximum: None,
+                default: None,
+            },
+        });
+        let v = args::answer_values(&two, &["a=Postgres, SQLite".into(), "n=3".into()]).unwrap();
+        assert_eq!(
+            v["a"],
+            AnswerValue::Many(vec!["Postgres".into(), "SQLite".into()])
+        );
+        assert_eq!(v["n"], AnswerValue::Number(3.0));
+        assert!(args::answer_values(&two, &["3".into()]).is_err());
+        assert!(args::answer_values(&two, &["n=x".into()]).is_err());
+        let c = parse(&["block", "answer", &BlockId::new().to_string(), "--decline"]);
+        assert!(matches!(
+            c.cmd,
+            Cmd::Block(BlockCmd::Answer { decline: true, .. })
+        ));
+    }
+
+    #[test]
     fn clap_definition_is_valid() {
         Cli::command().debug_assert();
     }
@@ -391,6 +598,28 @@ mod tests {
             matches!(c.cmd, Cmd::Projects(ProjectsCmd::Delete { project, yes: true }) if project == id)
         );
         assert!(Cli::try_parse_from(["turnout", "projects", "get", "not-a-uuid"]).is_err());
+    }
+
+    #[test]
+    fn branches_delete() {
+        let p = ProjectId::new().to_string();
+        let request = |args: &[&str]| {
+            let c = parse(&[&["branches", "delete", &p], args].concat());
+            let Cmd::Branches(BranchesCmd::Delete(a)) = c.cmd else {
+                panic!()
+            };
+            delete_branches_request(&a)
+        };
+        let r = request(&["feat/a", "feat/b", "--chats"]);
+        assert_eq!(r.branches, ["feat/a", "feat/b"]);
+        assert_eq!(r.what, DeleteWhat::Branch);
+        assert!(r.chats && !r.origin && !r.force);
+        let r = request(&["feat/a", "--folders", "--force"]);
+        assert!(r.what == DeleteWhat::Folders && r.force);
+        for bad in [&["feat/a", "--folders", "--origin"][..], &[]] {
+            let args = [&["turnout", "branches", "delete", &p], bad].concat();
+            assert!(Cli::try_parse_from(args).is_err());
+        }
     }
 
     #[test]
@@ -535,6 +764,7 @@ mod tests {
             lines_deleted: 0,
             created_at: 0,
             updated_at: 0,
+            work: None,
         };
         let m = merge_request(&src, None);
         assert_eq!(m.kind, BlockKind::Merge);

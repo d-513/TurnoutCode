@@ -100,7 +100,7 @@ async fn start_hub() -> Hub {
         api_token: None,
         secret_key: "00".repeat(32),
         github_token: None,
-        github_poll_secs: 45,
+        origin_poll_secs: 45,
         web_dist: None,
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],

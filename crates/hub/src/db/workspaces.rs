@@ -95,6 +95,21 @@ pub async fn list_for_node(
     .collect()
 }
 
+pub async fn list_for_project(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<Vec<Workspace>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM workspaces WHERE project_id = ? ORDER BY branch"
+    ))
+    .bind(project_id.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
 /// Smallest slot >= 1 not used by any workspace on `node_id`.
 pub async fn next_free_slot(
     e: impl SqliteExecutor<'_>,

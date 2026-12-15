@@ -2,12 +2,11 @@
 //!
 //! * `inherit` (persistent hosts): never write to `$HOME` dotfiles. Only the profile's env
 //!   vars are injected; MCP servers and instructions travel over ACP session config.
-//! * `materialize` (ephemeral VMs): write profile files into a private RAM-backed dir
-//!   (`/dev/shm` or `$XDG_RUNTIME_DIR` when available, else `<state_dir>/profiles`),
-//!   mode `0700`/`0600`, and point `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` /
-//!   `GEMINI_CLI_HOME` at it (`agy` has no such variable: `acp.rs` passes `--gemini_dir`).
-//!   The instructions are added to each agent's own file. The dir is deleted when the
-//!   [`MaterializedProfile`] drops.
+//! * `materialize` (ephemeral VMs): write profile files into the chat's private home
+//!   ([`super::credentials`], deleted with the chat's folder), mode `0700`/`0600`, and point
+//!   `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` / `GEMINI_CLI_HOME` at it (`agy` has
+//!   no such variable: `acp.rs` passes `--gemini_dir`). The instructions are added to each
+//!   agent's own file.
 
 use std::path::{Component, Path, PathBuf};
 use turnout_protocol::{
@@ -30,7 +29,7 @@ impl ProfileMode {
     }
 }
 
-/// Profile ready to inject into a harness process. Cleans up its directory on drop.
+/// Profile ready to inject into a harness process.
 #[derive(Debug, Default)]
 pub struct MaterializedProfile {
     pub env: Vec<(String, String)>,
@@ -39,14 +38,6 @@ pub struct MaterializedProfile {
     pub mcp_servers: serde_json::Value,
     /// Instructions to hand over with the session, because no file holds them.
     pub session_instructions: Option<String>,
-}
-
-impl Drop for MaterializedProfile {
-    fn drop(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
 }
 
 /// Preferred RAM-backed base dir, if any.
@@ -191,14 +182,14 @@ fn adapter_env(
     out
 }
 
-/// Materialize `secret` for `harness` according to `mode`. `fallback_base` is used for `materialize`
-/// when no tmpfs is available (and always when `force_base` is set, for tests).
+/// Materialize `secret` for `harness` according to `mode`, in sandboxes into `home`. `note`: Turnout's
+/// own instructions, which go into the agents' files too when there are files.
 pub fn materialize(
     secret: &HarnessProfileSecret,
     harness: HarnessKind,
     mode: ProfileMode,
-    fallback_base: &Path,
-    force_base: bool,
+    home: &Path,
+    note: &str,
 ) -> anyhow::Result<MaterializedProfile> {
     let mut out = MaterializedProfile {
         env: secret
@@ -213,23 +204,22 @@ pub fn materialize(
             .clone()
             .filter(|t| !t.trim().is_empty()),
     };
-    let home = crate::agent_config::home();
+    let user_home = crate::agent_config::home();
     out.env
-        .extend(adapter_env(secret, harness, mode, home.as_deref()));
+        .extend(adapter_env(secret, harness, mode, user_home.as_deref()));
     if mode == ProfileMode::Inherit {
         return Ok(out);
     }
-    let base = if force_base {
-        fallback_base.to_path_buf()
-    } else {
-        tmpfs_base().unwrap_or_else(|| fallback_base.to_path_buf())
-    };
-    let dir = base.join(format!("turnout-profile-{}", uuid::Uuid::now_v7()));
+    let dir = home.to_path_buf();
     create_private_dir(&dir)?;
-    out.dir = Some(dir.clone()); // from here on, drop cleans up
+    out.dir = Some(dir.clone());
 
     let mut files = secret.files.clone();
-    if let Some(instr) = out.session_instructions.take() {
+    let note = Some(note.to_owned()).filter(|n| !n.trim().is_empty());
+    for instr in [note, out.session_instructions.take()]
+        .into_iter()
+        .flatten()
+    {
         for rel in INSTRUCTION_FILES {
             let text = files.entry((*rel).to_owned()).or_default();
             if !text.contains(instr.trim()) {
@@ -307,12 +297,11 @@ mod tests {
             HarnessKind::ClaudeCode,
             ProfileMode::Inherit,
             tmp.path(),
-            true,
+            "",
         )
         .unwrap();
         assert!(p.dir.is_none());
         assert_eq!(p.env, vec![("ANTHROPIC_API_KEY".into(), "sk-test".into())]);
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
         assert_eq!(p.session_instructions.as_deref(), Some("be nice"));
     }
 
@@ -325,14 +314,20 @@ mod tests {
             &s,
             HarnessKind::Codex,
             ProfileMode::Materialize,
-            tmp.path(),
-            true,
+            &tmp.path().join("home"),
+            "## Artifacts",
         )
         .unwrap();
         let dir = p.dir.as_ref().unwrap();
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-        assert_eq!(read(".codex/AGENTS.md"), "mine\n\n\nbe nice");
-        assert_eq!(read(".config/opencode/AGENTS.md"), "be nice");
+        assert_eq!(
+            read(".codex/AGENTS.md"),
+            "mine\n\n\n## Artifacts\n\nbe nice"
+        );
+        assert_eq!(
+            read(".config/opencode/AGENTS.md"),
+            "## Artifacts\n\nbe nice"
+        );
         assert_eq!(p.session_instructions, None);
     }
 
@@ -350,7 +345,7 @@ mod tests {
                 files: own(files),
                 ..Default::default()
             };
-            materialize(&s, h, ProfileMode::Materialize, tmp.path(), true).unwrap()
+            materialize(&s, h, ProfileMode::Materialize, &tmp.path().join("h"), "").unwrap()
         };
         let has = |p: &MaterializedProfile, k: &str| p.env.iter().any(|(n, _)| n == k);
         let json = |p: &MaterializedProfile, f: &str| -> serde_json::Value {
@@ -416,14 +411,14 @@ mod tests {
     }
 
     #[test]
-    fn materialize_private_and_cleaned_up() {
+    fn materialize_private() {
         let tmp = tempfile::tempdir().unwrap();
         let p = materialize(
             &secret(),
             HarnessKind::ClaudeCode,
             ProfileMode::Materialize,
-            tmp.path(),
-            true,
+            &tmp.path().join("home"),
+            "",
         )
         .unwrap();
         let dir = p.dir.clone().unwrap();
@@ -450,8 +445,6 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v.ends_with(".claude"))
         );
-        drop(p);
-        assert!(!dir.exists());
     }
 
     #[test]
@@ -465,11 +458,9 @@ mod tests {
                 HarnessKind::Codex,
                 ProfileMode::Materialize,
                 tmp.path(),
-                true
+                ""
             )
             .is_err()
         );
-        // Partially-created dir was cleaned up.
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }

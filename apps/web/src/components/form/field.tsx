@@ -110,7 +110,7 @@ export function FieldRow({
   const id = useId();
   const describedBy = cx(!!hint && `${id}-hint`, !!error && `${id}-message`) || undefined;
   return (
-    <div className="flex flex-col gap-2 px-4 py-3.5 md:flex-row md:items-start md:gap-6">
+    <div className="flex flex-col gap-2 py-3.5 md:flex-row md:items-start md:gap-6">
       <div className="min-w-0 md:w-56 md:shrink-0 md:pt-1.5">
         <label htmlFor={id} className="block text-sm font-medium text-fg">
           {label}

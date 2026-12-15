@@ -1,8 +1,10 @@
 //! clap argument model for `turnout`.
 
 use clap::{Args, Parser, Subcommand};
+use std::collections::BTreeMap;
 use turnout_protocol::ids::{BlockId, NodeId, ProjectId};
 use turnout_protocol::model::{BlockKind, HarnessKind, PermissionMode};
+use turnout_protocol::questions::{AnswerValue, FieldInput, QuestionField};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -36,6 +38,12 @@ pub enum Cmd {
     /// Manage projects.
     #[command(subcommand, visible_alias = "project")]
     Projects(ProjectsCmd),
+    /// Disk space of branches, and deleting them.
+    #[command(subcommand, visible_alias = "branch")]
+    Branches(BranchesCmd),
+    /// The project's artifacts: files that aren't code, shared by all its chats.
+    #[command(subcommand, visible_alias = "artifact")]
+    Artifacts(ArtifactsCmd),
     /// Manage nodes.
     #[command(subcommand, visible_alias = "node")]
     Nodes(NodesCmd),
@@ -55,7 +63,7 @@ pub enum ProjectsCmd {
     /// Create a project (optionally mirroring a Git origin).
     Create {
         name: String,
-        /// GitHub/Git origin URL to mirror.
+        /// Git origin URL to mirror (GitHub, GitLab, Gitea or any Git host), or a local folder.
         #[arg(long)]
         origin: Option<String>,
         #[arg(long)]
@@ -74,6 +82,64 @@ pub enum ProjectsCmd {
     },
     /// Fetch origin into the Hub mirror now.
     Sync { project: ProjectId },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ArtifactsCmd {
+    /// List the files.
+    #[command(visible_alias = "list")]
+    Ls { project: ProjectId },
+    /// Print a file.
+    Cat { project: ProjectId, path: String },
+    /// Write a file, from a local one or from stdin (`-`).
+    Put {
+        project: ProjectId,
+        path: String,
+        #[arg(default_value = "-")]
+        from: String,
+        /// Only if it is still this version (its hash); else nothing is written.
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// Delete a file, or a folder with everything in it.
+    Rm {
+        project: ProjectId,
+        path: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BranchesCmd {
+    /// Folders of every branch with their size, and what only this branch has.
+    Usage { project: ProjectId },
+    /// Delete branches, or only their folders.
+    #[command(visible_alias = "rm")]
+    Delete(DeleteBranchesArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DeleteBranchesArgs {
+    pub project: ProjectId,
+    #[arg(required = true)]
+    pub branches: Vec<String>,
+    /// Only the folders on the nodes: the branch and its uncommitted work stay in the Hub, and
+    /// the next chat gets a new folder.
+    #[arg(long, conflicts_with_all = ["origin", "chats"])]
+    pub folders: bool,
+    /// Also on origin.
+    #[arg(long)]
+    pub origin: bool,
+    /// Also their chats.
+    #[arg(long)]
+    pub chats: bool,
+    /// Although commits, uncommitted work or ignored files would be lost.
+    #[arg(long)]
+    pub force: bool,
+    /// Skip the confirmation guard.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -122,6 +188,18 @@ pub enum BlockCmd {
         request_id: Option<String>,
         #[arg(long)]
         choice: Option<String>,
+    },
+    /// Answer the agent's open question (see `logs`): `field=value` each, or just the value when
+    /// it has one field. Several picks: `a,b`.
+    Answer {
+        block: BlockId,
+        /// Which question, if several are open. Default: the last one.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Don't answer it.
+        #[arg(long)]
+        decline: bool,
+        values: Vec<String>,
     },
     /// Cancel a block.
     Cancel { block: BlockId },
@@ -193,4 +271,86 @@ pub enum JoinTokenCmd {
         #[arg(long)]
         parent: Option<NodeId>,
     },
+}
+
+/// `turnout block answer` values for a question's fields: `field=value`, or one bare value for a
+/// question with one field. Picks of a multiple choice are separated by commas; a value that is
+/// not one of a choice's options is the user's own words.
+pub fn answer_values(
+    fields: &[QuestionField],
+    values: &[String],
+) -> Result<BTreeMap<String, AnswerValue>, String> {
+    let mut out = BTreeMap::new();
+    for v in values {
+        let (f, raw) = match v.split_once('=') {
+            Some((k, raw)) if fields.iter().any(|f| f.id == k.trim()) => (
+                fields.iter().find(|f| f.id == k.trim()).unwrap(),
+                raw.trim(),
+            ),
+            _ if fields.len() == 1 => (&fields[0], v.trim()),
+            _ => {
+                return Err(format!(
+                    "{v:?}: say which field, e.g. {}=…",
+                    fields.first().map_or("x", |f| f.id.as_str())
+                ));
+            }
+        };
+        let value = match &f.input {
+            FieldInput::Choice {
+                options,
+                multiple,
+                other,
+                ..
+            } => {
+                let picks: Vec<String> = match multiple {
+                    true => raw.split(',').map(|p| p.trim().to_owned()).collect(),
+                    false => vec![raw.to_owned()],
+                };
+                let (known, own): (Vec<String>, Vec<String>) = picks
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .partition(|p| options.iter().any(|o| o.value == *p || o.label == *p));
+                let known: Vec<String> = known
+                    .into_iter()
+                    .map(|p| {
+                        let o = options.iter().find(|o| o.value == p || o.label == p);
+                        o.map_or(p, |o| o.value.clone())
+                    })
+                    .collect();
+                if !own.is_empty() {
+                    let o = other.as_ref().ok_or_else(|| {
+                        format!(
+                            "{}: one of {}",
+                            f.id,
+                            options
+                                .iter()
+                                .map(|o| o.value.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?;
+                    out.insert(o.clone(), AnswerValue::Text(own.join(", ")));
+                }
+                match (multiple, known.is_empty()) {
+                    (_, true) => continue,
+                    (true, false) => AnswerValue::Many(known),
+                    (false, false) => AnswerValue::Text(known[0].clone()),
+                }
+            }
+            FieldInput::Text { .. } => AnswerValue::Text(raw.to_owned()),
+            FieldInput::Number { .. } => AnswerValue::Number(
+                raw.parse()
+                    .map_err(|_| format!("{}: {raw:?} is not a number", f.id))?,
+            ),
+            FieldInput::Boolean { .. } => {
+                AnswerValue::Bool(match raw.to_ascii_lowercase().as_str() {
+                    "yes" | "y" | "true" | "1" => true,
+                    "no" | "n" | "false" | "0" => false,
+                    _ => return Err(format!("{}: yes or no", f.id)),
+                })
+            }
+        };
+        out.insert(f.id.clone(), value);
+    }
+    Ok(out)
 }

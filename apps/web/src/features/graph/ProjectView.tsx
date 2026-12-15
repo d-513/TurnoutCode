@@ -2,13 +2,12 @@
 // OWNER: W5 (Team 2).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
-import { href } from "../../lib/router";
 import { loadGraph, loadNodes, loadProjects, notify, syncProject, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { PageHeader } from "../../components/Layout";
-import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, railVar } from "../../components/ui";
+import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, Spinner, railVar } from "../../components/ui";
 import { relativeTime } from "../../lib/format";
-import { IconBranch, IconEye, IconEyeOff, IconPlus, IconRefresh } from "../../components/icons";
+import { IconEye, IconEyeOff, IconRefresh } from "../../components/icons";
 import { BranchGraph, type ComposerState } from "./BranchGraph";
 
 export function ProjectView({ projectId, branch }: { projectId: string; branch?: string }) {
@@ -110,7 +109,7 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
             <Button
               size="sm"
               variant="ghost"
-              icon={<IconRefresh size={14} className={busy ? "animate-spin" : undefined} />}
+              icon={busy ? <Spinner /> : <IconRefresh size={14} />}
               aria-label={origin ? "Refresh from origin" : "Refresh"}
               title={origin ? `Get the latest branches from ${origin}${synced ? `. Last synced ${relativeTime(synced)}.` : ". Opening the project does this by itself."}` : "Refresh"}
               onClick={() => void (origin ? sync() : refresh())}
@@ -121,14 +120,10 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
                 {origin && synced && !busy ? <span className="ml-1.5 font-normal text-faint">synced {relativeTime(synced)}</span> : null}
               </span>
             </Button>
-            <Button size="sm" icon={<IconBranch size={13} />} aria-pressed={panel} aria-label={`All branches (${branchCount})`} onClick={() => setPanel((p) => !p)} className={panel ? "bg-active!" : undefined}>
-              <span className="max-sm:hidden">Branches</span>
-              <span className="text-faint tabular-nums">{branchCount}</span>
+            <Button size="sm" aria-pressed={panel} aria-label={`All branches (${branchCount})`} onClick={() => setPanel((p) => !p)} className={panel ? "bg-active!" : undefined}>
+              Branches
+              <span className="text-faint tabular-nums max-sm:hidden">{branchCount}</span>
             </Button>
-            <ButtonLink href={href({ name: "new-chat", projectId })} size="sm" variant="primary" className="max-md:hidden">
-              <IconPlus size={13} />
-              New chat
-            </ButtonLink>
           </>
         }
       />
@@ -154,9 +149,7 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
             {chatCount === 0 && !composer ? (
               <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center p-6">
                 <EmptyState
-                  compact
-                  className="pointer-events-auto max-w-md bg-surface/90 shadow-pop backdrop-blur"
-                  icon={<IconBranch size={18} />}
+                  className="pointer-events-auto max-w-md rounded-xl bg-overlay p-6 shadow-pop"
                   title="No chats yet"
                   description={
                     <>
@@ -165,7 +158,7 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
                     </>
                   }
                   action={
-                    <Button variant="primary" size="sm" icon={<IconPlus size={13} />} onClick={() => openComposer()}>
+                    <Button variant="primary" size="sm" onClick={() => openComposer()}>
                       New chat
                     </Button>
                   }
@@ -192,7 +185,7 @@ function TimelineSkeleton() {
       ].map(([from, to], i) => (
         <div key={i} className="relative h-[82px]">
           <Skeleton className="absolute top-3 h-4 w-28" style={{ left: `calc(${from}% + 12px)` }} />
-          <span aria-hidden className="absolute top-[52px] h-0.5 rounded-full opacity-25" style={{ left: `${from}%`, right: `${100 - to}%`, background: railVar(i) }} />
+          <span aria-hidden className="absolute top-[52px] h-0.5 opacity-25" style={{ left: `${from}%`, right: `${100 - to}%`, background: railVar(i) }} />
           <Skeleton className="absolute top-8 h-10 w-44 rounded-lg" style={{ left: `${from + 10}%` }} />
         </div>
       ))}

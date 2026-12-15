@@ -4,10 +4,10 @@ import type { AgentAccess, AgentNodeSync, AgentSyncReport, AgentSyncState, Harne
 import { api, errorMessage } from "../../../api/client";
 import { Button, cx, EmptyState, ErrorLine, Modal, Segmented, Skeleton } from "../../../components/ui";
 import { Select } from "../../../components/form";
-import { IconCheck, IconDiff, IconMonitor, IconPlus, IconRefresh, IconServer } from "../../../components/icons";
+import { IconCheck, IconDiff, IconMonitor, IconPlus, IconServer } from "../../../components/icons";
 import { harnessLabel } from "../../../lib/format";
 import { notify } from "../../../store/app";
-import { Patch } from "../../code/Diff";
+import { Patch } from "../../code/Patch";
 import { useLoad } from "../../code/parts";
 import { entryTitle, KIND_NAME } from "./catalog";
 import { columns, foldSame, isLocalAgent, listed, matrix, needsLook, plural, sideBySide, unifiedPatch, type MatrixRow } from "./compare";
@@ -81,16 +81,15 @@ export function CompareTab({
   if (!report)
     return (
       <EmptyState
-        compact
         title="Couldn't check your nodes"
         action={
-          <Button size="sm" busy={checking} icon={<IconRefresh size={13} />} onClick={onRefresh}>
+          <Button size="sm" busy={checking} onClick={onRefresh}>
             Try again
           </Button>
         }
       />
     );
-  if (!report.nodes.length) return <EmptyState compact title="No nodes yet" description="Connect a computer on the Nodes page. What it has then shows up here next to what Turnout has." />;
+  if (!report.nodes.length) return <EmptyState title="No nodes yet" description="Connect a computer on the Nodes page. What it has then shows up here next to what Turnout has." />;
 
   /** Take the node's version. The Hub fetches it, so secrets come along without being shown. */
   const copy = async (row: MatrixRow, n: AgentNodeSync): Promise<void> => {
@@ -138,7 +137,7 @@ export function CompareTab({
             everything.
           </p>
         </div>
-        <Button size="sm" variant="ghost" busy={checking} icon={<IconRefresh size={13} />} onClick={onRefresh}>
+        <Button size="sm" variant="ghost" busy={checking} onClick={onRefresh}>
           Check again
         </Button>
       </div>
@@ -206,7 +205,7 @@ function Table({ groups, nodes, harness, action }: ViewProps) {
           <tbody key={gi}>
             {g.title ? (
               <tr>
-                <th scope="rowgroup" colSpan={cols.length + 2} className={cx("border-b border-line bg-white/[0.02] py-1.5 text-2xs font-medium text-faint", gi > 0 && "border-t")}>
+                <th scope="rowgroup" colSpan={cols.length + 2} className={cx("border-b border-line bg-fg/[0.02] py-1.5 text-2xs font-medium text-faint", gi > 0 && "border-t")}>
                   <span className="sticky left-0 pl-4">{g.title}</span>
                 </th>
               </tr>
@@ -227,7 +226,7 @@ function Table({ groups, nodes, harness, action }: ViewProps) {
                           {c.label}
                         </span>
                       ) : (
-                        <span className="text-ghost" aria-label="Not there">
+                        <span className="text-faint" aria-label="Not there">
                           –
                         </span>
                       )}
@@ -369,7 +368,7 @@ function CompareDialog({ row, access: a, copy, onClose }: { row: MatrixRow; acce
       {!ready ? (
         failed ? null : <Skeleton className="h-40 rounded-lg" />
       ) : (
-        <div className="overflow-hidden rounded-lg ring-1 ring-line-strong ring-inset">
+        <div className="overflow-hidden rounded-lg outline outline-line-strong -outline-offset-1">
           {!stored ? (
             <CodeText path={row.name} text={right} />
           ) : !rows.some((r) => !r.same) ? (
@@ -393,8 +392,8 @@ function CompareDialog({ row, access: a, copy, onClose }: { row: MatrixRow; acce
 
 function SideBySide({ rows, left, right }: { rows: ReturnType<typeof sideBySide>; left: string; right: string }) {
   const half = (n: number | undefined, text: string | undefined, changed: string) => (
-    <div className={cx("flex min-w-0", text === undefined ? "bg-white/[0.02]" : changed)}>
-      <span className="w-9 shrink-0 pr-2 text-right text-ghost tabular-nums select-none">{n}</span>
+    <div className={cx("flex min-w-0", text === undefined ? "bg-fg/[0.02]" : changed)}>
+      <span className="w-9 shrink-0 pr-2 text-right text-faint tabular-nums select-none">{n}</span>
       <span className="min-w-0 flex-1 pr-3 [overflow-wrap:anywhere] whitespace-pre-wrap">{text || " "}</span>
     </div>
   );
@@ -407,7 +406,7 @@ function SideBySide({ rows, left, right }: { rows: ReturnType<typeof sideBySide>
       <div className="py-1 font-mono text-xs leading-5 [tab-size:2]">
         {foldSame(rows).map((f, i) =>
           "hidden" in f ? (
-            <p key={i} className="my-1 bg-white/[0.025] py-0.5 text-center font-sans text-2xs text-faint">
+            <p key={i} className="my-1 bg-fg/[0.025] py-0.5 text-center font-sans text-2xs text-faint">
               {f.hidden} lines the same
             </p>
           ) : (

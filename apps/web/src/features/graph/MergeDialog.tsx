@@ -9,7 +9,7 @@ import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Picker } from "../../components/Popover";
 import { branchOptions } from "./ChatComposer";
 import { AgentOptions, AgentStarted, count, Note, Ref, useAgentChoice } from "./Reconcile";
-import { IconArrowRight, IconArrowUp, IconBranch, IconCheckCircle, IconMerge, IconSparkle } from "../../components/icons";
+import { IconArrowRight, IconBranch, IconCheckCircle } from "../../components/icons";
 
 const MAX_ROWS = 8;
 
@@ -102,7 +102,6 @@ export function MergeDialog({
             {merged && canPush ? (
               <Button
                 variant="primary"
-                icon={<IconArrowUp size={14} />}
                 busy={busy === "push"}
                 onClick={async () => {
                   setBusy("push");
@@ -169,11 +168,11 @@ export function MergeDialog({
             Cancel
           </Button>
           {conflicts ? (
-            <Button variant="primary" icon={<IconSparkle size={14} />} busy={busy === "agent"} disabled={!canMerge} onClick={() => void merge(true)}>
+            <Button variant="primary" busy={busy === "agent"} disabled={!canMerge} onClick={() => void merge(true)}>
               Let an agent merge them
             </Button>
           ) : (
-            <Button variant="primary" icon={<IconMerge size={14} />} busy={busy === "merge"} disabled={!canMerge} onClick={() => void merge(false)}>
+            <Button variant="primary" busy={busy === "merge"} disabled={!canMerge} onClick={() => void merge(false)}>
               Merge into {base}
             </Button>
           )}
@@ -257,7 +256,7 @@ function Rows<T>({ items, render }: { items: T[]; render: (t: T) => ReactNode })
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, MAX_ROWS);
   return (
-    <ul className="divide-y divide-line-soft rounded-lg bg-black/20 px-3 ring-1 ring-inset ring-line">
+    <ul className="divide-y divide-line-soft rounded-lg bg-field px-3 outline -outline-offset-1 outline-line">
       {shown.map((it, i) => (
         <li key={i} className="flex min-h-8 min-w-0 items-center gap-3 py-1">
           {render(it)}

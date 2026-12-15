@@ -1,0 +1,4 @@
+# One Mermaid for the diagrams in chats and for the whiteboard's converter. Newer ones name subgraphs in a way
+# @excalidraw/mermaid-to-excalidraw 2.x cannot find, and such diagrams only become a picture.
+overrides:
+  mermaid: 11.12.3

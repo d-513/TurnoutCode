@@ -295,7 +295,9 @@ async fn control_reader(
         match msg {
             DaemonToHub::Hello(_) => tracing::warn!(%node_id, "duplicate Hello ignored"),
             // Not behind events that take long, such as one that starts the next chat.
-            DaemonToHub::Notify(ev @ DaemonEvent::Live(_)) => handler.on_event(node_id, ev).await,
+            DaemonToHub::Notify(ev @ DaemonEvent::Live { .. }) => {
+                handler.on_event(node_id, ev).await
+            }
             DaemonToHub::Notify(ev) => {
                 let _ = ev_tx.send(ev);
             }

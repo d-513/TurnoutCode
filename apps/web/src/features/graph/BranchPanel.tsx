@@ -2,12 +2,12 @@
 // only a mark there.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { BranchGraph, BranchLane, Project } from "../../bindings";
-import { isMerged, lastActivity, reconciling } from "../../lib/graphLayout";
+import { isDeleted, isMerged, lastActivity, reconciling } from "../../lib/graph";
 import { relativeTime } from "../../lib/format";
 import { Button, cx, IconButton, Menu, Segmented } from "../../components/ui";
 import { SearchInput } from "../../components/form";
 import { AheadBehind, Uncommitted } from "../../components/status";
-import { IconBranch, IconPlus, IconX } from "../../components/icons";
+import { IconBranch, IconX } from "../../components/icons";
 import { VirtualRows } from "../code/parts";
 import { onlyOnOrigin, type BranchActions } from "./branchActions";
 
@@ -90,7 +90,10 @@ export function BranchPanel({
         <h2 className="min-w-0 flex-1 truncate pl-1 text-sm font-medium text-fg">
           Branches <span className="ml-1 font-normal text-faint tabular-nums">{graph.lanes.length}</span>
         </h2>
-        <Button size="sm" icon={<IconPlus size={13} />} onClick={() => actions.create()}>
+        <Button size="sm" variant="ghost" title="Delete branches, or only their folders to free disk space" onClick={() => actions.cleanUp("folders")}>
+          Clean up
+        </Button>
+        <Button size="sm" onClick={() => actions.create()}>
           New branch
         </Button>
         <IconButton label="Close branches" tooltip={false} onClick={onClose}>
@@ -184,7 +187,9 @@ function Row({
   selected: boolean;
   onShow: () => void;
 }) {
-  const where = !project.origin_url ? null : onlyOnOrigin(l) ? "Only on origin" : l.on_origin === false ? "Not on origin" : null;
+  const deleted = isDeleted(l);
+  const gone = deleted || onlyOnOrigin(l);
+  const where = deleted ? "Deleted" : !project.origin_url ? null : onlyOnOrigin(l) ? "Only on origin" : l.on_origin === false ? "Not on origin" : null;
   const merging = reconciling(l);
   return (
     <div
@@ -192,14 +197,14 @@ function Row({
       aria-posinset={index + 1}
       aria-setsize={total}
       style={style}
-      className={cx("group flex items-center gap-1 border-b border-line-soft pr-2 pl-3", selected ? "bg-white/[0.06]" : "hover:bg-white/[0.03]")}
+      className={cx("group flex items-center gap-1 border-b border-line-soft pr-2 pl-3", selected ? "bg-fg/[0.06]" : "hover:bg-fg/[0.03]")}
     >
       <div className="relative min-w-0 flex-1">
         <button type="button" data-row={index} onClick={onShow} aria-label={`Show ${l.branch} on the timeline`} className="absolute inset-0 rounded-md" />
         <div className="pointer-events-none relative px-1 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
-            <IconBranch size={12} className={cx("shrink-0", onlyOnOrigin(l) ? "text-ghost" : "text-faint")} />
-            <span className={cx("min-w-0 truncate font-mono text-xs", onlyOnOrigin(l) ? "text-muted" : "text-fg")}>{l.branch}</span>
+            <IconBranch size={12} className={cx("shrink-0", gone ? "text-ghost" : "text-faint")} />
+            <span className={cx("min-w-0 truncate font-mono text-xs", gone ? "text-muted" : "text-fg")}>{l.branch}</span>
             <Uncommitted dirty={l.dirty} projectId={project.id} branch={l.branch} size="count" className="pointer-events-auto" />
             <AheadBehind ahead={l.ahead_origin} behind={l.behind_origin} className="shrink-0" />
             <span className="ml-auto shrink-0 text-2xs text-faint tabular-nums">{relativeTime(lastActivity(l))}</span>

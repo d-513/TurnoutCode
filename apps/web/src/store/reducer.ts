@@ -6,7 +6,7 @@ import type {
   BranchGraph,
   BranchLane,
   BranchLease,
-  GithubPr,
+  PullRequest,
   LiveItem,
   Node,
   NoticeLevel,
@@ -30,13 +30,17 @@ export interface AppState {
   hubVersion: string | null;
   projects: Project[] | null;
   graphs: Record<ProjectId, BranchGraph>;
+  /** Goes up when branches, uncommitted work or who may edit them changed. */
+  branchRevs: Record<ProjectId, number>;
+  /** Version of each project's artifacts the Hub last announced: reload the list when it moves. */
+  artifactRevs: Record<ProjectId, number>;
   details: Record<BlockId, BlockDetail>;
   /** Session events per block, sorted by `seq`, deduplicated. */
   events: Record<BlockId, SessionEvent[]>;
   /** What agents are writing right now, for chats that are open (see `lib/live.ts`). */
   live: Record<BlockId, LiveItem[]>;
   nodes: Node[] | null;
-  prs: Record<ProjectId, GithubPr[]>;
+  prs: Record<ProjectId, PullRequest[]>;
   /** When each project was last compared with its origin, as far as this window knows. */
   synced: Record<ProjectId, number>;
   notices: Notice[];
@@ -48,6 +52,8 @@ export const initialState = (token: string | null = null): AppState => ({
   hubVersion: null,
   projects: null,
   graphs: {},
+  branchRevs: {},
+  artifactRevs: {},
   details: {},
   events: {},
   live: {},
@@ -139,7 +145,8 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       const working = b.status === "running" || b.status === "needs_approval";
       return {
         ...s,
-        live: working || !s.live[b.id]?.length ? s.live : { ...s.live, [b.id]: [] },
+        // A check goes on after the turn (`lib/live.ts`).
+        live: working || !s.live[b.id]?.length ? s.live : { ...s.live, [b.id]: s.live[b.id].filter((l) => l.part === "check") },
         graphs: graph ? { ...s.graphs, [b.project_id]: upsertBlockInGraph(graph, b) } : s.graphs,
         details: detail ? { ...s.details, [b.id]: { ...detail, block: b } } : s.details,
       };
@@ -161,12 +168,32 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "session_event_appended": {
       const e = ev.event;
+      // Not open yet: loading it brings all of them (`loadEvents`).
+      if (!s.events[e.block_id]) return s;
       const live = s.live[e.block_id];
       return {
         ...s,
         events: { ...s.events, [e.block_id]: mergeEvents(s.events[e.block_id], [e]) },
         live: live?.length ? { ...s.live, [e.block_id]: settle(live, e) } : s.live,
       };
+    }
+
+    case "session_rewound": {
+      const id = ev.block_id;
+      const gone = new Set(ev.removed);
+      const kept = s.events[id]?.filter((e) => !gone.has(e.id));
+      // An agent that is at work on an earlier message goes on.
+      const work = s.details[id]?.block.work;
+      return {
+        ...s,
+        events: kept ? { ...s.events, [id]: kept } : s.events,
+        live: s.live[id]?.length && !(work && !gone.has(work.turn)) ? { ...s.live, [id]: [] } : s.live,
+      };
+    }
+
+    case "pins_changed": {
+      const d = s.details[ev.block_id];
+      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, pins: ev.pins } } } : s;
     }
 
     case "live": {
@@ -206,7 +233,7 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
         graphs: graph
           ? { ...s.graphs, [pr.project_id]: mapLanes(graph, (l) => (l.branch === pr.branch ? { ...l, pr } : l)) }
           : s.graphs,
-        prs: prs ? { ...s.prs, [pr.project_id]: upsertBy(prs, pr, (p) => p.pr_number === pr.pr_number) } : s.prs,
+        prs: prs ? { ...s.prs, [pr.project_id]: upsertBy(prs, pr, (p) => p.number === pr.number) } : s.prs,
         details: Object.fromEntries(
           Object.entries(s.details).map(([id, d]) => [
             id,
@@ -219,7 +246,10 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
     case "branches_changed":
     case "origin_updated":
       // Behind/ahead counts are recomputed by the Hub; the store layer refetches the graph.
-      return s;
+      return { ...s, branchRevs: { ...s.branchRevs, [ev.project_id]: (s.branchRevs[ev.project_id] ?? 0) + 1 } };
+
+    case "artifacts_changed":
+      return { ...s, artifactRevs: { ...s.artifactRevs, [ev.project_id]: ev.version } };
 
     case "notice":
       return pushNotice(s, ev.level, ev.message);

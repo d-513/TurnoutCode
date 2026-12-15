@@ -26,14 +26,15 @@
               glib
               gtk3
               libsoup_3
+              librsvg # themes with SVG window buttons
               webkitgtk_4_1
             ];
 
             # The tray library is dlopen'ed, so it isn't covered by the binary's RUNPATH.
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libayatana-appindicator ];
 
-            # TLS support for WebKit.
-            GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules";
+            # TLS support for WebKit, and dconf: without it GTK sees GNOME's defaults, not the user's settings.
+            GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules:${pkgs.dconf.lib}/lib/gio/modules";
 
             # GTK file dialogs abort without their GSettings schemas.
             shellHook = ''

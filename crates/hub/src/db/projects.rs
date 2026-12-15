@@ -4,17 +4,20 @@ use super::parse_col;
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{ids::ProjectId, model::Project};
 
-const COLS: &str =
-    "id, name, bare_repo_path, origin_url, github_owner, github_repo, default_branch, created_at";
+const COLS: &str = "id, name, bare_repo_path, origin_url, default_branch, created_at";
 
+/// `forge` is left to `crate::forge::annotate`: it depends on the configured Git hosts.
 fn from_row(r: &SqliteRow) -> Result<Project, sqlx::Error> {
+    let origin_url: Option<String> = r.try_get("origin_url")?;
     Ok(Project {
         id: parse_col("id", &r.try_get::<String, _>("id")?)?,
         name: r.try_get("name")?,
         bare_repo_path: r.try_get("bare_repo_path")?,
-        origin_url: r.try_get("origin_url")?,
-        github_owner: r.try_get("github_owner")?,
-        github_repo: r.try_get("github_repo")?,
+        forge: None,
+        repo: origin_url
+            .as_deref()
+            .and_then(crate::forge::origin::repo_path),
+        origin_url,
         default_branch: r.try_get("default_branch")?,
         created_at: r.try_get("created_at")?,
     })
@@ -22,15 +25,13 @@ fn from_row(r: &SqliteRow) -> Result<Project, sqlx::Error> {
 
 pub async fn insert(e: impl SqliteExecutor<'_>, p: &Project) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO projects (id, name, bare_repo_path, origin_url, github_owner, github_repo, \
-         default_branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO projects (id, name, bare_repo_path, origin_url, default_branch, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(p.id.to_string())
     .bind(&p.name)
     .bind(&p.bare_repo_path)
     .bind(&p.origin_url)
-    .bind(&p.github_owner)
-    .bind(&p.github_repo)
     .bind(&p.default_branch)
     .bind(p.created_at)
     .execute(e)

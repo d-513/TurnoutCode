@@ -13,10 +13,11 @@
 //! their head when something starts on them ([`RepoStore::ensure_local`]).
 //! What `origin` means for a project imported from a local folder: see [`refs`].
 //!
-//! GitHub credentials (if any, [`RepoStore::set_github_token`]) are passed to `git` through
-//! `GIT_CONFIG_*` env vars (never argv, never logged).
+//! Logins for Git hosts ([`RepoStore::set_credentials`], see `crate::forge::hosts`) are passed to
+//! `git` through `GIT_CONFIG_*` env vars (never argv, never a config file, never logged).
 
 pub mod browse;
+pub mod collab;
 pub mod refs;
 
 use std::{
@@ -34,19 +35,24 @@ type Counts = HashMap<(String, String), (i64, i64)>;
 #[derive(Clone)]
 pub struct RepoStore {
     root: PathBuf,
-    github_token: Arc<RwLock<Option<String>>>,
+    /// `(url prefix, header)`: `http.<prefix>.extraHeader` for every Git host with a token.
+    credentials: Arc<RwLock<Vec<(String, String)>>>,
     /// See [`RepoStore::behind_ahead_all`].
     counts: Arc<Mutex<Counts>>,
+    collab: Arc<Mutex<collab::Memo>>,
 }
 
 impl std::fmt::Debug for RepoStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RepoStore")
             .field("root", &self.root)
-            .field("github_token", &"<redacted>")
+            .field("credentials", &"<redacted>")
             .finish()
     }
 }
+
+/// Who a commit is by: `(name, email)`.
+pub type Identity = (String, String);
 
 /// Result of [`RepoStore::merge`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +63,10 @@ pub enum Merged {
     Commit(String),
     /// Conflicting paths; nothing was changed.
     Conflicts(Vec<String>),
+}
+
+fn turnout() -> Identity {
+    ("Turnout".into(), "turnout@localhost".into())
 }
 
 /// Result of fast-forwarding one `refs/heads/<branch>` towards `origin/<branch>`.
@@ -86,8 +96,9 @@ impl RepoStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            github_token: Arc::new(RwLock::new(None)),
+            credentials: Default::default(),
             counts: Default::default(),
+            collab: Default::default(),
         }
     }
 
@@ -95,9 +106,9 @@ impl RepoStore {
         &self.root
     }
 
-    /// Credential used for `https://github.com/` fetch/push. Shared by all clones.
-    pub fn set_github_token(&self, token: Option<String>) {
-        *self.github_token.write().expect("token lock") = token;
+    /// Logins for fetch/push over https, as `(url prefix, header)`. Shared by all clones.
+    pub fn set_credentials(&self, credentials: Vec<(String, String)>) {
+        *self.credentials.write().expect("credentials lock") = credentials;
     }
 
     /// `<data_dir>/repos/<project-id>.git`
@@ -124,16 +135,17 @@ impl RepoStore {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        let token = self.github_token.read().expect("token lock").clone();
-        let auth = token.map(|token| {
-            let basic = base64_encode(format!("x-access-token:{token}").as_bytes());
-            format!("AUTHORIZATION: basic {basic}")
-        });
-        let auth = auth
-            .as_deref()
-            .map(|a| ("http.https://github.com/.extraheader", a));
+        let credentials = self.credentials.read().expect("credentials lock").clone();
+        let auth: Vec<(String, &str)> = credentials
+            .iter()
+            .map(|(url, header)| (format!("http.{url}.extraheader"), header.as_str()))
+            .collect();
         let mut n = 0;
-        for (k, v) in config.iter().copied().chain(auth) {
+        for (k, v) in config
+            .iter()
+            .copied()
+            .chain(auth.iter().map(|(k, v)| (k.as_str(), *v)))
+        {
             cmd.env(format!("GIT_CONFIG_KEY_{n}"), k)
                 .env(format!("GIT_CONFIG_VALUE_{n}"), v);
             n += 1;
@@ -264,7 +276,7 @@ impl RepoStore {
         }
         let empty_tree = self.git(project_id, &["mktree"]).await?;
         let sha = self
-            .commit_tree(project_id, &empty_tree, &[], "Initial commit")
+            .commit_tree(project_id, &empty_tree, &[], "Initial commit", &turnout())
             .await?;
         let r = format!("refs/heads/{default_branch}");
         // `""` as old value: only create, never clobber a concurrently pushed head.
@@ -339,31 +351,6 @@ impl RepoStore {
         project_id: ProjectId,
     ) -> anyhow::Result<BTreeMap<String, String>> {
         self.list_refs(project_id, "refs/heads/").await
-    }
-
-    /// Fetch GitHub `refs/pull/<n>/head` into `refs/heads/<local_branch>` (PR checkout).
-    /// Returns the PR head commit.
-    pub async fn fetch_pull_head(
-        &self,
-        project_id: ProjectId,
-        pr_number: i64,
-        local_branch: &str,
-    ) -> anyhow::Result<String> {
-        check_branch(local_branch)?;
-        self.git(
-            project_id,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "origin",
-                &format!("+refs/pull/{pr_number}/head:refs/heads/{local_branch}"),
-            ],
-        )
-        .await?;
-        self.rev_parse(project_id, &format!("refs/heads/{local_branch}"))
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("PR head not found after fetch"))
     }
 
     /// `(behind, ahead)` of `refs/heads/<branch>` vs `refs/remotes/origin/<branch>`.
@@ -547,6 +534,18 @@ impl RepoStore {
         .map(drop)
     }
 
+    /// Point any ref (full name) at `commit`, which has to be in the repo.
+    pub async fn set_ref(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        commit: &str,
+    ) -> anyhow::Result<()> {
+        self.git(project_id, &["update-ref", name, commit])
+            .await
+            .map(drop)
+    }
+
     /// Delete any ref (full name).
     pub async fn delete_ref(&self, project_id: ProjectId, name: &str) -> anyhow::Result<()> {
         self.git(project_id, &["update-ref", "-d", name])
@@ -650,7 +649,7 @@ impl RepoStore {
                 Ok(tree) => tree,
                 Err(paths) => return Ok(Merged::Conflicts(paths)),
             };
-            self.commit_tree(project_id, &tree, &[&ours, &theirs], message)
+            self.commit_tree(project_id, &tree, &[&ours, &theirs], message, &turnout())
                 .await?
         };
         // Old value = what we merged with: loses cleanly against a concurrent push.
@@ -662,13 +661,64 @@ impl RepoStore {
         Ok(Merged::Commit(new))
     }
 
-    /// `git commit-tree` with the Turnout identity, unsigned.
+    /// Commit `tree` on top of `tip`, which must still be the tip of `branch`. `merged`: further
+    /// parents.
+    pub async fn commit(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        tip: &str,
+        merged: &[String],
+        tree: &str,
+        message: &str,
+    ) -> anyhow::Result<String> {
+        check_branch(branch)?;
+        let parents: Vec<&str> = [tip]
+            .into_iter()
+            .chain(merged.iter().map(String::as_str))
+            .collect();
+        let who = self.user(project_id).await?;
+        let sha = self
+            .commit_tree(project_id, tree, &parents, message, &who)
+            .await?;
+        let r = format!("refs/heads/{branch}");
+        self.git(
+            project_id,
+            &["update-ref", "-m", "turnout: commit", &r, &sha, tip],
+        )
+        .await?;
+        Ok(sha)
+    }
+
+    /// The user, as far as Git on this computer knows: in the folder the project was made from,
+    /// else in general. Nodes do the same with theirs (`commit_all`).
+    async fn user(&self, project_id: ProjectId) -> anyhow::Result<Identity> {
+        let get = async |key: &str| {
+            let origin = self
+                .git_opt(project_id, &["remote", "get-url", "origin"])
+                .await?;
+            if let Some(dir) = origin.as_deref().and_then(local_repo_path)
+                && let Some(v) = git_in(&dir, &["config", key]).await?
+            {
+                return anyhow::Ok(Some(v));
+            }
+            self.git_opt(project_id, &["config", key]).await
+        };
+        let (name, email) = (get("user.name").await?, get("user.email").await?);
+        Ok(match (name, email) {
+            (Some(n), Some(e)) if !n.is_empty() && !e.is_empty() => (n, e),
+            _ => turnout(),
+        })
+    }
+
+    /// `git commit-tree`, unsigned.
     async fn commit_tree(
         &self,
         project_id: ProjectId,
         tree: &str,
         parents: &[&str],
         message: &str,
+        (name, email): &Identity,
     ) -> anyhow::Result<String> {
         let mut cmd = self.base_cmd(project_id);
         cmd.args(["-c", "commit.gpgsign=false", "commit-tree", "--no-gpg-sign"]);
@@ -676,10 +726,10 @@ impl RepoStore {
             cmd.args(["-p", p]);
         }
         cmd.args(["-m", message, tree])
-            .env("GIT_AUTHOR_NAME", "Turnout")
-            .env("GIT_AUTHOR_EMAIL", "turnout@localhost")
-            .env("GIT_COMMITTER_NAME", "Turnout")
-            .env("GIT_COMMITTER_EMAIL", "turnout@localhost");
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
         let out = cmd.output().await?;
         if !out.status.success() {
             anyhow::bail!(

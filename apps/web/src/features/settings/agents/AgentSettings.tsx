@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentAccess, AgentSyncReport, HarnessKind, HarnessProfileMeta } from "../../../bindings";
 import { api, errorMessage } from "../../../api/client";
 import { AgentLogo } from "../../../components/AgentLogo";
-import { Button, cx, Dot, ErrorLine, Segmented, Skeleton, toneText } from "../../../components/ui";
-import { IconBack, IconKey } from "../../../components/icons";
+import { Button, cx, ErrorLine, Segmented, Skeleton, toneText } from "../../../components/ui";
+import { IconBack } from "../../../components/icons";
 import { harnessLabel } from "../../../lib/format";
 import { href, navigate, useRoute } from "../../../lib/router";
 import { notify } from "../../../store/app";
 import { AGENTS, Cmd, INSTALL, LOCAL_AGENTS, MAIN_AGENTS } from "./catalog";
-import { agentTruth, listed, matrix, needsLook, plural, setupSummary } from "./compare";
+import { agentTruth, listed, matrix, needsLook, setupSummary } from "./compare";
 import { CompareTab, useNarrow } from "./CompareTab";
 import { RemoveButton } from "./parts";
 import { SetupTab } from "./SetupTab";
@@ -115,16 +115,15 @@ function AgentList({ agents, reports, current, asked }: { agents: AgentAccess[];
       {agents.map((a) => {
         const r = reports[a.harness];
         const t = r === undefined ? null : agentTruth(a.harness, r);
-        const n = attention(r);
         return (
           <li key={a.harness}>
             <a
               href={href({ name: "settings", tab: "agents", agent: a.harness })}
               aria-current={a.harness === current ? "page" : undefined}
               className={cx(
-                "flex min-h-13 items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-white/[0.04]",
+                "flex min-h-13 items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-fg/[0.04]",
                 // On phones the list stands alone, so nothing is selected until something is opened.
-                a.harness === current && (asked ? "bg-white/[0.06]" : "md:bg-white/[0.06]"),
+                a.harness === current && (asked ? "bg-fg/[0.09]" : "md:bg-fg/[0.09]"),
               )}
             >
               <AgentLogo agent={a.harness} size={22} className={cx(t?.state === "missing" && "opacity-45 grayscale")} />
@@ -132,11 +131,6 @@ function AgentList({ agents, reports, current, asked }: { agents: AgentAccess[];
                 <span className={cx("block truncate text-sm font-medium", t?.state === "missing" ? "text-muted" : "text-fg")}>{harnessLabel(a.harness)}</span>
                 <span className={cx("block truncate text-xs", t?.state === "sign_in" ? "text-warn" : "text-faint")}>{t ? t.label : "Checking…"}</span>
               </span>
-              {n ? (
-                <span className="shrink-0 text-xs text-warn tabular-nums" title={`${plural(n, "thing")} to compare`} aria-label={`${plural(n, "thing")} to compare`}>
-                  {n}
-                </span>
-              ) : null}
             </a>
           </li>
         );
@@ -171,12 +165,11 @@ function Detail({
     <article aria-label={name}>
       <header className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-4">
         <AgentLogo agent={a.harness} size={32} />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-36 flex-1">
           <h2 className="text-lg font-semibold text-fg">{name}</h2>
           <p className="flex flex-wrap items-center gap-x-2 text-xs">
             {truth ? (
               <span className={cx("inline-flex items-center gap-1.5", truth.tone === "ok" ? "text-muted" : toneText(truth.tone))}>
-                <Dot tone={truth.tone} className="size-1.5" />
                 {truth.label}
               </span>
             ) : (
@@ -197,7 +190,7 @@ function Detail({
               label: (
                 <>
                   Compare nodes
-                  {n ? <span className="ml-1.5 text-warn tabular-nums">{n}</span> : null}
+                  {n ? <span className="ml-1.5 text-muted tabular-nums">{n}</span> : null}
                 </>
               ),
             },
@@ -206,12 +199,12 @@ function Detail({
       </header>
 
       {a.shared_with.length ? (
-        <p className="mb-6 rounded-lg bg-white/[0.03] px-3.5 py-2.5 text-xs text-muted">
+        <p className="mb-6 rounded-lg bg-fg/[0.03] px-3.5 py-2.5 text-xs text-muted">
           Shares its setup with <span className="text-fg">{listed(a.shared_with.map(harnessLabel))}</span>. Changes here apply there too.
         </p>
       ) : null}
       {truth?.state === "missing" ? (
-        <p className="mb-6 rounded-lg bg-white/[0.03] px-3.5 py-2.5 text-xs leading-relaxed text-pretty text-muted">
+        <p className="mb-6 rounded-lg bg-fg/[0.03] px-3.5 py-2.5 text-xs leading-relaxed text-pretty text-muted">
           None of the nodes that are online has {name}.{" "}
           {install ? (
             <>
@@ -253,10 +246,9 @@ function BrokenStore({ error, onFixed }: { error: string; onFixed: () => void })
       {profiles.length ? (
         <>
           <p className="mb-3 text-xs text-muted">Put the old key back, or remove the setups that can't be read and add them again.</p>
-          <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label="Stored setups">
+          <ul className="divide-y divide-line border-y border-line" aria-label="Stored setups">
             {profiles.map((p) => (
-              <li key={p.id} className="flex min-h-11 items-center gap-3 pr-2 pl-4">
-                <IconKey size={14} className="shrink-0 text-faint" />
+              <li key={p.id} className="flex min-h-11 items-center gap-3 pr-2">
                 <span className="min-w-0 flex-1 truncate text-sm text-fg">{p.name}</span>
                 <RemoveButton what={p.name} onClick={() => remove(p.id)} />
               </li>

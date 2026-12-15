@@ -3,8 +3,8 @@ import { useEffect } from "react";
 import { startRealtime, useApp } from "./store/app";
 import { href, useRoute } from "./lib/router";
 import { Layout, useActiveProjectId, type Crumb } from "./components/Layout";
+import { ProjectLogo } from "./components/ui";
 import { Toasts } from "./components/Toasts";
-import { Monogram } from "./components/ui";
 import { BareTitleBar } from "./components/WindowChrome";
 import { Login } from "./features/auth/Login";
 import { ProjectsView } from "./features/projects/ProjectsView";
@@ -12,6 +12,7 @@ import { NewChatView } from "./features/graph/NewChatView";
 import { ProjectView } from "./features/graph/ProjectView";
 import { BlockView } from "./features/blocks/BlockView";
 import { CodeView } from "./features/code/CodeView";
+import { ArtifactsView } from "./features/artifacts/ArtifactsView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
 
@@ -38,7 +39,7 @@ function Authed() {
 
   const blockId = route.name === "block" ? route.blockId : null;
   const block = useApp((s) => (blockId ? s.details[blockId]?.block : undefined));
-  // Project the route is inside (timeline or one of its chats) — the sidebar locks into it.
+  // Project the route is inside (timeline or one of its chats).
   const projectId = useActiveProjectId(route);
   const projectName = useApp((s) => (projectId ? s.projects?.find((p) => p.id === projectId)?.name : undefined));
 
@@ -48,21 +49,10 @@ function Authed() {
   } else if (route.name === "settings") {
     crumbs.push({ label: "Settings" });
   } else {
-    crumbs.push({ label: "Projects", href: href({ name: "projects" }) });
-    if (projectId) {
-      crumbs.push({
-        label: projectName ?? "Project",
-        href: href({ name: "project", projectId }),
-        icon: projectName ? <Monogram name={projectName} size={16} /> : undefined,
-      });
-    }
-    if (route.name === "block") {
-      crumbs.push({ label: block?.title || "Chat" });
-    } else if (route.name === "new-chat") {
-      crumbs.push({ label: "New chat" });
-    } else if (route.name === "code") {
-      crumbs.push({ label: "Code" });
-    }
+    if (projectId) crumbs.push({ label: projectName ?? "Project", href: href({ name: "project", projectId }), icon: projectName ? <ProjectLogo name={projectName} size={18} /> : undefined });
+    crumbs.push({
+      label: route.name === "block" ? block?.title || "Chat" : route.name === "new-chat" ? "New chat" : route.name === "code" ? "Code" : route.name === "artifacts" ? "Artifacts" : route.name === "project" ? "Timeline" : "Projects",
+    });
   }
 
   return (
@@ -72,11 +62,13 @@ function Authed() {
       ) : route.name === "project" ? (
         <ProjectView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "new-chat" ? (
-        <NewChatView key={route.projectId} projectId={route.projectId} branch={route.branch} />
+        <NewChatView key={route.projectId} projectId={route.projectId} branch={route.branch} attach={route.attach} />
       ) : route.name === "code" ? (
         <CodeView key={route.projectId} projectId={route.projectId} loc={route} />
+      ) : route.name === "artifacts" ? (
+        <ArtifactsView key={route.projectId} projectId={route.projectId} path={route.path} />
       ) : route.name === "block" ? (
-        <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} />
+        <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} artifact={route.artifact} attach={route.attach} />
       ) : route.name === "settings" ? (
         <SettingsView tab={route.tab} />
       ) : (

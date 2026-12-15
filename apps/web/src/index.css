@@ -3,75 +3,74 @@
 @import "@fontsource-variable/atkinson-hyperlegible-next/wght.css";
 @import "@fontsource-variable/atkinson-hyperlegible-next/wght-italic.css";
 @import "@fontsource-variable/atkinson-hyperlegible-mono/wght.css";
+/* Code itself (the editor, diffs): drawn for code, crisper than Atkinson Mono at small sizes. */
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 
 /* ──────────────────────────────────────────────────────────────────────────────────────
-   Turnout design system — "Obsidian & Precision Slate".
+   Turnout design system: ink on paper, and the reverse. DESIGN.md explains the choices.
 
-   Token names are stable (Stage 2 views use them); values are the design. Use them as
-   Tailwind utilities: `bg-surface`, `text-muted`, `border-line`, `bg-accent/10`, …
+   Follows the system's light or dark setting: light values here, dark ones in the media query below.
 
-   Surfaces   bg (canvas) → surface (sidebar/panels) → raised (cards, inputs) → overlay
-   Text       fg (primary) → muted (secondary) → faint (tertiary / placeholders)
-   Lines      line (hairline) → line-strong (hover / focus / emphasis)
-   Tones      accent · info · ok · warn · err · merge   (see `Tone` in lib/format.ts)
-   Rails      --rail-0 … --rail-5 (git graph lanes; also `text-rail-N` / `bg-rail-N`)
+   Surfaces   bg (page) · surface (sidebar, panels) · raised (what you typed, buttons) · overlay (menus, dialogs)
+   Text       fg · muted · faint (all readable on every surface) · ghost (lines and glyphs, never text)
+   Lines      line · line-strong (hover, emphasis) · line-soft
+   Colour     is information, never decoration. warn = needs you or not committed, err, ok; the interface
+              itself is ink (`accent`, `info` and `merge` are ink too). Branches have their own: --rail-N.
    ────────────────────────────────────────────────────────────────────────────────────── */
 @theme {
   --font-sans: "Atkinson Hyperlegible Next Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "Atkinson Hyperlegible Mono Variable", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-code: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* Surfaces */
-  --color-bg: #09090b;
-  --color-surface: #111114;
-  --color-raised: #16161a;
-  --color-overlay: #1b1b20;
-  --color-hover: #1e1e23;
-  --color-active: #26262c;
+  --color-bg: oklch(0.988 0.002 155);
+  --color-surface: oklch(0.962 0.004 155);
+  --color-raised: oklch(0.948 0.005 155);
+  --color-overlay: oklch(1 0 0);
+  --color-hover: oklch(0.925 0.006 155);
+  --color-active: oklch(0.895 0.007 155);
+  --color-scrim: oklch(0.2 0.006 155 / 0.4);
 
-  /* Hairlines (translucent so they read on every surface) */
-  --color-line: rgb(255 255 255 / 0.07);
-  --color-line-strong: rgb(255 255 255 / 0.13);
-  --color-line-soft: rgb(255 255 255 / 0.04);
+  --color-line: oklch(0.2 0.006 155 / 0.11);
+  --color-line-strong: oklch(0.2 0.006 155 / 0.22);
+  --color-line-soft: oklch(0.2 0.006 155 / 0.06);
 
-  /* Text */
-  --color-fg: #f4f4f5;
-  --color-muted: #a1a1aa;
-  --color-faint: #71717a;
-  --color-ghost: #52525b;
-  --color-placeholder: #85858f;
+  --color-fg: oklch(0.205 0.006 155);
+  --color-muted: oklch(0.4 0.008 155);
+  --color-faint: oklch(0.49 0.008 155);
+  --color-ghost: oklch(0.66 0.008 155);
+  --color-placeholder: oklch(0.5 0.008 155);
 
-  /* Form controls: wells cut into whatever surface they sit on */
-  --color-field: rgb(0 0 0 / 0.25);
-  --color-field-focus: rgb(0 0 0 / 0.35);
-  --color-field-line: rgb(255 255 255 / 0.13);
-  --color-field-line-hover: rgb(255 255 255 / 0.22);
+  /* Form controls */
+  --color-field: oklch(1 0 0);
+  --color-field-focus: oklch(1 0 0);
+  --color-field-line: oklch(0.2 0.006 155 / 0.24);
+  --color-field-line-hover: oklch(0.2 0.006 155 / 0.42);
 
-  /* Primary action = crisp white; brand accent = cobalt / ice-blue */
-  --color-primary: #fafafa;
-  --color-primary-hover: #e4e4e7;
-  --color-primary-ink: #09090b;
-  --color-accent: #3b82f6;
-  --color-accent-hover: #2563eb;
-  --color-accent-soft: #60a5fa;
-  --color-accent-ink: #ffffff;
+  /* The interface is ink: main buttons, selection, focus, checked controls. */
+  --color-primary: var(--color-fg);
+  --color-primary-hover: oklch(0.32 0.008 155);
+  --color-primary-ink: var(--color-bg);
+  --color-accent: var(--color-fg);
+  --color-accent-hover: var(--color-primary-hover);
+  --color-accent-soft: var(--color-fg);
+  --color-accent-ink: var(--color-bg);
 
-  /* Semantic tones (restrained — dots and tints, never fills that shout) */
-  --color-info: #60a5fa;
-  --color-ok: #34d399;
-  --color-warn: #fbbf24;
-  --color-err: #f87171;
-  --color-merge: #a78bfa;
+  --color-info: var(--color-fg);
+  --color-merge: var(--color-muted);
+  --color-ok: oklch(0.49 0.115 155);
+  --color-warn: oklch(0.5 0.12 58);
+  --color-err: oklch(0.53 0.19 26);
 
-  /* Branch rails (git graph). Mirrored as plain --rail-N below. */
-  --color-rail-0: #e4e4e7;
-  --color-rail-1: #60a5fa;
-  --color-rail-2: #a78bfa;
-  --color-rail-3: #38bdf8;
-  --color-rail-4: #f59e0b;
-  --color-rail-5: #f472b6;
+  /* Branches. Equal in lightness; no hue that means something else (green, amber, red). */
+  --color-rail-0: var(--rail-0);
+  --color-rail-1: var(--rail-1);
+  --color-rail-2: var(--rail-2);
+  --color-rail-3: var(--rail-3);
+  --color-rail-4: var(--rail-4);
+  --color-rail-5: var(--rail-5);
 
-  /* Type scale (tight, dense developer UI) */
-  --text-2xs: 0.6875rem;
+  /* Type scale: 12 · 13 · 14 · 16 · 20 · 24. Nothing is smaller than 12px. */
+  --text-2xs: 0.75rem;
   --text-2xs--line-height: 1rem;
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.125rem;
@@ -93,11 +92,9 @@
   --radius-xl: 6px;
   --radius-2xl: 8px;
 
-  /* Elevation: inner top highlight + soft drop shadow (no glows) */
-  --shadow-hairline: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
-  --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(0 0 0 / 0.4);
-  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.08), 0 8px 24px -4px rgb(0 0 0 / 0.6), 0 2px 6px -1px rgb(0 0 0 / 0.4);
-  --shadow-modal: 0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 64px -12px rgb(0 0 0 / 0.8);
+  /* Elevation: only what floats above the page casts a shadow. */
+  --shadow-pop: 0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 8px 24px -6px oklch(0.2 0.006 155 / 0.22);
+  --shadow-modal: 0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 24px 56px -12px oklch(0.2 0.006 155 / 0.35);
 
   /* Motion */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
@@ -106,7 +103,6 @@
   --animate-pop-in: pop-in 180ms var(--ease-out-quint) both;
   --animate-slide-up: slide-up 220ms var(--ease-out-quint) both;
   --animate-slide-in-left: slide-in-left 220ms var(--ease-out-quint) both;
-  --animate-live: live 1.6s ease-in-out infinite alternate;
   --animate-shunt: shunt 900ms ease-in-out infinite alternate;
   --animate-run-down: run-down 1.8s linear infinite;
 
@@ -126,11 +122,6 @@
     from { transform: translateX(-100%); }
     to { transform: none; }
   }
-  /* A status dot for something in progress (running / connecting). */
-  @keyframes live {
-    from { opacity: 1; }
-    to { opacity: 0.35; }
-  }
   /* Busy mark in controls: a carriage going back and forth on a 12-unit track. */
   @keyframes shunt {
     from { transform: none; }
@@ -143,22 +134,93 @@
   }
 }
 
-/* Plain CSS variables for SVG / canvas / inline styles (git graph, xterm, charts). */
+/* Plain CSS variables for SVG and inline styles. */
 :root {
-  --rail-0: #e4e4e7;
-  --rail-1: #60a5fa;
-  --rail-2: #a78bfa;
-  --rail-3: #38bdf8;
-  --rail-4: #f59e0b;
-  --rail-5: #f472b6;
+  --rail-0: var(--color-fg);
+  --rail-1: oklch(0.54 0.13 245);
+  --rail-2: oklch(0.54 0.15 335);
+  --rail-3: oklch(0.54 0.09 195);
+  --rail-4: oklch(0.54 0.11 118);
+  --rail-5: oklch(0.54 0.16 292);
   --rail-count: 6;
+
+  /* Code: VS Code's Light Modern / Dark Modern colours, so code reads as people know it. Only in
+     code; operators and punctuation are ink. */
+  --syntax-comment: #008000;
+  --syntax-keyword: #0000ff;
+  --syntax-control: #af00db;
+  --syntax-string: #a31515;
+  --syntax-regexp: #811f3f;
+  --syntax-escape: #ee0000;
+  --syntax-number: #098658;
+  --syntax-type: #267f99;
+  --syntax-function: #795e26;
+  --syntax-variable: #001080;
+  --syntax-constant: #0070c1;
+  --syntax-tag: #800000;
+  --syntax-attribute: #e50000;
 
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 56px;
   --header-h: 44px;
   --control-h: 2rem;
-  --focus-field: 0 0 0 3px color-mix(in oklab, var(--color-accent) 20%, transparent);
-  --focus-ring: 0 0 0 1px var(--color-bg), 0 0 0 3px color-mix(in oklab, var(--color-accent) 70%, transparent);
+  --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: oklch(0.19 0.004 155);
+    --color-surface: oklch(0.162 0.004 155);
+    --color-raised: oklch(0.235 0.005 155);
+    --color-overlay: oklch(0.255 0.005 155);
+    --color-hover: oklch(0.275 0.006 155);
+    --color-active: oklch(0.32 0.006 155);
+    --color-scrim: oklch(0.1 0.004 155 / 0.65);
+
+    --color-line: oklch(0.95 0.004 155 / 0.1);
+    --color-line-strong: oklch(0.95 0.004 155 / 0.2);
+    --color-line-soft: oklch(0.95 0.004 155 / 0.05);
+
+    --color-fg: oklch(0.95 0.004 155);
+    --color-muted: oklch(0.78 0.006 155);
+    --color-faint: oklch(0.69 0.007 155);
+    --color-ghost: oklch(0.47 0.007 155);
+    --color-placeholder: oklch(0.68 0.007 155);
+
+    --color-field: oklch(0.155 0.004 155);
+    --color-field-focus: oklch(0.14 0.004 155);
+    --color-field-line: oklch(0.95 0.004 155 / 0.2);
+    --color-field-line-hover: oklch(0.95 0.004 155 / 0.36);
+
+    --color-primary-hover: oklch(0.86 0.006 155);
+
+    --color-ok: oklch(0.78 0.11 155);
+    --color-warn: oklch(0.82 0.14 75);
+    --color-err: oklch(0.72 0.16 26);
+
+    --shadow-pop: 0 0 0 1px oklch(0.95 0.004 155 / 0.12), 0 8px 24px -6px oklch(0.08 0 0 / 0.7);
+    --shadow-modal: 0 0 0 1px oklch(0.95 0.004 155 / 0.12), 0 24px 56px -12px oklch(0.08 0 0 / 0.85);
+
+    --rail-1: oklch(0.76 0.1 245);
+    --rail-2: oklch(0.76 0.12 335);
+    --rail-3: oklch(0.76 0.08 195);
+    --rail-4: oklch(0.76 0.1 118);
+    --rail-5: oklch(0.76 0.11 292);
+
+    --syntax-comment: #6a9955;
+    --syntax-keyword: #569cd6;
+    --syntax-control: #c586c0;
+    --syntax-string: #ce9178;
+    --syntax-regexp: #d16969;
+    --syntax-escape: #d7ba7d;
+    --syntax-number: #b5cea8;
+    --syntax-type: #4ec9b0;
+    --syntax-function: #dcdcaa;
+    --syntax-variable: #9cdcfe;
+    --syntax-constant: #4fc1ff;
+    --syntax-tag: #569cd6;
+    --syntax-attribute: #9cdcfe;
+  }
 }
 
 @layer base {
@@ -168,14 +230,21 @@
     height: 100%;
   }
   html {
-    color-scheme: dark;
+    color-scheme: light dark;
     background: var(--color-bg);
   }
   body {
-    @apply bg-bg font-sans text-sm text-fg antialiased;
+    @apply bg-bg font-sans text-sm text-fg;
     font-variant-numeric: tabular-nums;
     text-rendering: optimizeLegibility;
     -webkit-tap-highlight-color: transparent;
+  }
+  /* macOS only: its smoothing thickens stems. Fine screens and light text on dark don't need it; dark text on
+     a 1x screen would turn thin and grey without it. */
+  @media (min-resolution: 2dppx), (prefers-color-scheme: dark) {
+    body {
+      @apply antialiased;
+    }
   }
   h1,
   h2,
@@ -183,17 +252,18 @@
     letter-spacing: -0.01em;
     text-wrap: balance;
   }
+  /* Tight (about -0.03em), and every character a whole pixel wide: Atkinson Mono is 0.632em, and a 1x
+     screen puts glyphs on whole pixels, so fractional widths space them unevenly. */
   code,
   kbd,
   pre,
   samp,
   .font-mono {
     font-variant-ligatures: none;
-    letter-spacing: -0.03em;
+    letter-spacing: calc(round(0.602em, 1px) - 0.632em);
   }
   ::selection {
-    background: color-mix(in oklab, var(--color-accent) 35%, transparent);
-    color: var(--color-fg);
+    background: color-mix(in oklab, var(--color-fg) 22%, transparent);
   }
   :focus {
     outline: none;
@@ -220,7 +290,7 @@
   /* Scrollbars: thin, low-contrast, appear brighter on hover. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.1) transparent;
+    scrollbar-color: color-mix(in oklab, var(--color-fg) 10%, transparent) transparent;
   }
   ::-webkit-scrollbar {
     width: 10px;
@@ -230,13 +300,13 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgb(255 255 255 / 0.08);
+    background: color-mix(in oklab, var(--color-fg) 8%, transparent);
     border: 3px solid transparent;
     border-radius: 999px;
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: rgb(255 255 255 / 0.18);
+    background-color: color-mix(in oklab, var(--color-fg) 18%, transparent);
   }
   ::-webkit-scrollbar-corner {
     background: transparent;
@@ -282,34 +352,33 @@
     background: var(--color-field);
     color: var(--color-fg);
     font-size: var(--text-sm);
-    box-shadow: inset 0 0 0 1px var(--color-field-line);
+    outline: 1px solid var(--color-field-line);
+    outline-offset: -1px;
     transition:
-      box-shadow 150ms,
+      outline-color 150ms,
       background-color 150ms;
   }
   .field-box:hover {
-    box-shadow: inset 0 0 0 1px var(--color-field-line-hover);
+    outline-color: var(--color-field-line-hover);
   }
+  /* One pixel in, one out. */
   .field-box:has(> :is(input, textarea):focus),
   .field-select:is(:focus-visible, [aria-expanded="true"]) {
     background: var(--color-field-focus);
-    box-shadow:
-      inset 0 0 0 1px var(--color-accent),
-      var(--focus-field);
+    outline: 2px solid var(--color-accent);
   }
   .field-box:has(> [aria-invalid="true"]),
   .field-select[aria-invalid="true"] {
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-err) 60%, transparent);
+    outline-color: color-mix(in oklab, var(--color-err) 60%, transparent);
   }
   .field-box:has(> [aria-invalid="true"]:focus),
   .field-select[aria-invalid="true"]:is(:focus-visible, [aria-expanded="true"]) {
-    box-shadow:
-      inset 0 0 0 1px var(--color-err),
-      0 0 0 3px color-mix(in oklab, var(--color-err) 18%, transparent);
+    outline: 1px solid var(--color-err);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-err) 18%, transparent);
   }
   .field-box:has(> :is(input, textarea):read-only:not(:disabled)) {
     background: transparent;
-    box-shadow: inset 0 0 0 1px var(--color-line);
+    outline-color: var(--color-line);
   }
   .field-box:has(> :is(input, textarea):disabled) {
     opacity: 0.5;
@@ -399,7 +468,7 @@
     border-top: 1px solid var(--color-line);
   }
   .field-step:hover:not(:disabled) {
-    background: rgb(255 255 255 / 0.05);
+    background: color-mix(in oklab, var(--color-fg) 5%, transparent);
   }
 
   /* Checkbox and radio: the native input, redrawn. */
@@ -415,11 +484,12 @@
     border-radius: var(--radius-sm);
     background: var(--color-field);
     color: var(--color-accent-ink);
-    box-shadow: inset 0 0 0 1px var(--color-field-line-hover);
+    outline: 1px solid var(--color-field-line-hover);
+    outline-offset: -1px;
     cursor: pointer;
     transition:
       background-color 120ms,
-      box-shadow 120ms;
+      outline-color 120ms;
   }
   .check::before {
     content: "";
@@ -432,7 +502,7 @@
   }
   .check:is(:checked, :indeterminate) {
     background: var(--color-accent);
-    box-shadow: inset 0 0 0 1px var(--color-accent);
+    outline-color: var(--color-accent);
   }
   .check:is(:checked, :indeterminate)::before {
     transform: scale(1);
@@ -451,7 +521,7 @@
   }
   .check-radio:indeterminate {
     background: var(--color-field);
-    box-shadow: inset 0 0 0 1px var(--color-field-line-hover);
+    outline-color: var(--color-field-line-hover);
   }
   .check-radio:indeterminate::before {
     clip-path: none;
@@ -462,7 +532,7 @@
     box-shadow: var(--focus-ring);
   }
   .check[aria-invalid="true"]:not(:checked) {
-    box-shadow: inset 0 0 0 1px var(--color-err);
+    outline-color: var(--color-err);
   }
   .check:disabled {
     cursor: not-allowed;
@@ -479,7 +549,7 @@
   }
   .choice:hover .check:not(:checked, :indeterminate, :disabled),
   .choice-card:hover .check:not(:checked, :indeterminate, :disabled) {
-    box-shadow: inset 0 0 0 1px var(--color-faint);
+    outline-color: var(--color-faint);
   }
   .choice-card {
     display: flex;
@@ -487,25 +557,26 @@
     gap: 0.75rem;
     padding: 0.75rem;
     border-radius: var(--radius-lg);
-    background: rgb(255 255 255 / 0.02);
-    box-shadow: inset 0 0 0 1px var(--color-line-strong);
+    background: color-mix(in oklab, var(--color-fg) 2%, transparent);
+    outline: 1px solid var(--color-line-strong);
+    outline-offset: -1px;
     cursor: pointer;
     transition:
       background-color 150ms,
-      box-shadow 150ms;
+      outline-color 150ms;
   }
   .choice-card:hover {
-    background: rgb(255 255 255 / 0.04);
+    background: color-mix(in oklab, var(--color-fg) 4%, transparent);
   }
   .choice-card:has(:checked) {
     background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 55%, transparent);
+    outline-color: color-mix(in oklab, var(--color-accent) 55%, transparent);
   }
   .choice-card:has(:focus-visible) {
     box-shadow: var(--focus-ring);
   }
   .choice-card .check:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--color-field-line-hover);
+    box-shadow: none;
   }
   :is(.choice, .choice-card, .switch-row):has(> input:disabled, > .switch > input:disabled) {
     cursor: not-allowed;
@@ -528,7 +599,7 @@
     margin: 0;
     appearance: none;
     border-radius: 999px;
-    background: rgb(255 255 255 / 0.14);
+    background: var(--color-ghost);
     cursor: pointer;
     transition: background-color 150ms;
   }
@@ -539,7 +610,7 @@
     inset: calc((1.125rem - var(--control-h)) / 2) -0.25rem;
   }
   .switch > input:hover {
-    background: rgb(255 255 255 / 0.2);
+    background: var(--color-faint);
   }
   .switch > input:checked {
     background: var(--color-accent);
@@ -555,9 +626,8 @@
     width: 0.875rem;
     height: 0.875rem;
     border-radius: 999px;
-    background: var(--color-primary);
+    background: var(--color-bg);
     color: var(--color-ghost);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
     transform: translateX(0.125rem);
     pointer-events: none;
     transition: transform 150ms var(--ease-snappy);
@@ -634,11 +704,14 @@ input[type="number"] {
   appearance: textfield;
 }
 input[type="number"]::-webkit-inner-spin-button,
-input[type="number"]::-webkit-outer-spin-button,
-input[type="search"]::-webkit-search-decoration,
-input[type="search"]::-webkit-search-cancel-button {
+input[type="number"]::-webkit-outer-spin-button {
   margin: 0;
   -webkit-appearance: none;
+}
+/* WebKitGTK draws these also without an appearance; our own button clears the field. */
+input[type="search"]::-webkit-search-decoration,
+input[type="search"]::-webkit-search-cancel-button {
+  display: none;
 }
 input::-ms-reveal {
   display: none;
@@ -684,8 +757,7 @@ input:-webkit-autofill:is(:hover, :focus) {
     top: 0;
     bottom: 0;
     left: 7px;
-    width: 1px;
-    background: var(--color-line-strong);
+    border-left: 1px solid var(--color-line-strong);
   }
   .track > li:first-child::before {
     top: 0.75rem;
@@ -724,6 +796,163 @@ input:-webkit-autofill:is(:hover, :focus) {
     height: 33.3%;
     background: var(--color-fg);
     animation: var(--animate-run-down);
+  }
+}
+
+/* ── Messages ─────────────────────────────────────────────────────────────────────────────
+   Their actions sit in the margin to the right (features/blocks/MessageActions.tsx) and stay in
+   view beside a long message. From 64rem the margin holds a row of icons; from 74rem the one on
+   the left holds the pinned messages (Pins.tsx), which are a line on top otherwise.
+   ──────────────────────────────────────────────────────────────────────────────────────── */
+@layer components {
+  .chat {
+    container: chat / inline-size;
+  }
+  .track > .msg {
+    scroll-margin-top: 1rem;
+  }
+  .msg-side {
+    position: absolute;
+    top: var(--gap, 1rem);
+    bottom: 0;
+    left: 100%;
+    width: 1.5rem;
+  }
+  .msg-sticky {
+    position: sticky;
+    top: 0.75rem;
+    display: flow-root;
+  }
+  .msg-more {
+    display: block;
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+  .msg-more button {
+    color: var(--color-faint);
+  }
+  .msg:hover .msg-more,
+  [data-pinned] .msg-more,
+  .msg-more:has(:focus-visible, [aria-expanded="true"]) {
+    opacity: 1;
+  }
+  .msg-row {
+    position: absolute;
+    top: -2px;
+    left: 0.25rem;
+    display: none;
+    gap: 1px;
+  }
+  @container chat (width >= 64rem) {
+    .msg-row {
+      display: flex;
+      animation: var(--animate-fade-in);
+    }
+    .msg-more {
+      margin-left: 0.375rem;
+    }
+    .msg-more:has(+ .msg-row):not(:has(:focus-visible, [aria-expanded="true"])) {
+      opacity: 0;
+    }
+    .msg-more:has(:focus-visible, [aria-expanded="true"]) + .msg-row {
+      display: none;
+    }
+  }
+  /* The narrow margin of a phone, with a target that reaches into the text. */
+  @media (pointer: coarse) {
+    .msg-more {
+      opacity: 1;
+    }
+    .msg-side {
+      width: 1rem;
+    }
+    .msg-more button {
+      width: 1rem;
+      color: var(--color-ghost);
+    }
+    .msg-more button::after {
+      content: "";
+      position: absolute;
+      inset: -0.5rem 0 -0.5rem -1rem;
+    }
+    [data-pinned] .msg-more button {
+      color: var(--color-muted);
+    }
+  }
+
+  /* Jumped to from a pin. */
+  .track > .msg::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--gap, 1rem) - 0.375rem) -0.5rem -0.375rem 1.5rem;
+    border-radius: var(--radius-md);
+    background: color-mix(in oklab, var(--color-fg) 9%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 900ms;
+  }
+  .track > .msg[data-flash]::after {
+    opacity: 1;
+    transition: none;
+  }
+
+  /* Going back to a message: what will be gone. */
+  .track > [data-cut] ~ li,
+  .track > [data-cut="delete"] .msg-sent {
+    opacity: 0.35;
+    transition: opacity 150ms;
+  }
+
+  .pins-aside {
+    display: none;
+  }
+  @container chat (width >= 74rem) {
+    .pins-line {
+      display: none;
+    }
+    .pins-aside {
+      position: absolute;
+      z-index: 1;
+      top: 2rem;
+      left: 1.5rem;
+      display: block;
+      width: calc((100cqw - 47rem) / 2 - 2.5rem);
+      max-width: 17rem;
+      max-height: calc(100% - 4rem);
+      overflow-y: auto;
+    }
+  }
+  .pin-list {
+    --pin-bg: var(--color-bg);
+  }
+  .pins-pop .pin-list {
+    --pin-bg: var(--color-overlay);
+  }
+  .pin-list > li::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 7px;
+    border-left: 1px solid var(--color-line-strong);
+  }
+  .pin-list > li:first-child::before {
+    top: 0.9375rem;
+  }
+  .pin-list > li:last-child::before {
+    bottom: auto;
+    height: 0.9375rem;
+  }
+  .pin-list > li:only-child::before {
+    display: none;
+  }
+  /* Interrupts the line behind it. */
+  .pin-stop {
+    z-index: 1;
+    outline: 3px solid var(--pin-bg);
+  }
+  .pin-stop:has(svg) {
+    background: var(--pin-bg);
   }
 }
 
@@ -801,7 +1030,8 @@ input:-webkit-autofill:is(:hover, :focus) {
   .prose-chat .task-list-item input:checked {
     background: var(--color-muted);
     border-color: var(--color-muted);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2 4.2 7.4 8 2.8' fill='none' stroke='%2309090b' stroke-width='1.6'/%3E%3C/svg%3E");
+    background-clip: content-box;
+    padding: 2px;
   }
   .prose-chat blockquote {
     padding-left: 0.875rem;
@@ -815,6 +1045,8 @@ input:-webkit-autofill:is(:hover, :focus) {
   .prose-chat td {
     padding: 0.3125rem 1.5rem 0.3125rem 0;
     border-bottom: 1px solid var(--color-line);
+    /* Not inside words: a wide table scrolls. */
+    overflow-wrap: break-word;
     text-align: left;
     vertical-align: top;
   }
@@ -827,7 +1059,7 @@ input:-webkit-autofill:is(:hover, :focus) {
   .prose-chat :not(pre) > code {
     padding: 0.0625rem 0.25rem;
     border-radius: var(--radius-sm);
-    background: rgb(255 255 255 / 0.07);
+    background: color-mix(in oklab, var(--color-fg) 7%, transparent);
     font-family: var(--font-mono);
     font-size: 0.93em;
   }
@@ -840,12 +1072,6 @@ input:-webkit-autofill:is(:hover, :focus) {
   .pt-safe {
     padding-top: env(safe-area-inset-top);
   }
-  /* Frosted chrome for sticky headers / bottom nav. */
-  .glass {
-    background: color-mix(in oklab, var(--color-bg) 72%, transparent);
-    backdrop-filter: saturate(160%) blur(14px);
-    -webkit-backdrop-filter: saturate(160%) blur(14px);
-  }
   .tabular {
     font-variant-numeric: tabular-nums;
   }
@@ -855,21 +1081,20 @@ input:-webkit-autofill:is(:hover, :focus) {
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
-  /* Ambient radial light for hero/empty surfaces (cool, low-intensity — not a glow). */
-  .ambient {
-    background:
-      radial-gradient(60% 50% at 50% 0%, rgb(96 165 250 / 0.08), transparent 70%),
-      radial-gradient(40% 40% at 85% 10%, rgb(167 139 250 / 0.045), transparent 70%),
-      var(--color-bg);
-  }
-  /* Faint dotted grid canvas (graph backgrounds). */
-  .dot-grid {
-    background-image: radial-gradient(rgb(255 255 255 / 0.055) 1px, transparent 1px);
-    background-size: 16px 16px;
-  }
   .skeleton {
-    background: rgb(255 255 255 / 0.05);
+    background: color-mix(in oklab, var(--color-fg) 5%, transparent);
   }
+}
+
+/* Formulas. Unlayered, to win over KaTeX's own sheet. */
+.prose-chat .katex {
+  font-size: 1.12em;
+}
+.prose-chat .katex-display {
+  margin: 0;
+  padding-block: 0.25rem;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
 }
 
 /* xterm: sit flush in a raised panel. */

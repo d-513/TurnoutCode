@@ -13,10 +13,13 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
+    http::StatusCode,
 };
 use std::sync::Arc;
 use turnout_protocol::api::{
-    CodeDiff, CodeFile, CodeQuery, CodeTree, CommitInfo, RefreshCodeRequest,
+    BranchQuery, CodeDiff, CodeFile, CodeQuery, CodeTree, CommitInfo, CommitOutcome, CommitRequest,
+    CommitSuggestion, EditSession, OpenEditRequest, RefreshCodeRequest, SaveFilesRequest,
+    SaveFilesResponse, SuggestCommitRequest,
 };
 
 type Q = Result<Query<CodeQuery>, QueryRejection>;
@@ -79,4 +82,71 @@ pub async fn refresh(
         ..Default::default()
     };
     Ok(Json(code::tree(&state, p.id, &q).await?))
+}
+
+pub async fn open_edit(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<OpenEditRequest>, JsonRejection>,
+) -> ApiResult<Json<EditSession>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.open_edit(p.id, &req.branch).await?))
+}
+
+pub async fn save(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, session)): Path<(String, String)>,
+    req: Result<Json<SaveFilesRequest>, JsonRejection>,
+) -> ApiResult<Json<SaveFilesResponse>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.save_files(p.id, &session, req.edits).await?))
+}
+
+pub async fn close_edit(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, session)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let p = project(&state, &id).await?;
+    sched.close_edit(p.id, &session).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn commit(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<CommitRequest>, JsonRejection>,
+) -> ApiResult<Json<CommitOutcome>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.commit_code(p.id, req).await?))
+}
+
+pub async fn cancel_commit(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    q: Result<Query<BranchQuery>, QueryRejection>,
+) -> ApiResult<StatusCode> {
+    let Query(q) = q.map_err(|e| ApiErr::BadRequest(e.body_text()))?;
+    let p = project(&state, &id).await?;
+    validate_branch(&q.branch)?;
+    sched.cancel_commit(p.id, &q.branch).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn suggest_commit(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<SuggestCommitRequest>, JsonRejection>,
+) -> ApiResult<Json<CommitSuggestion>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.suggest_commit(p.id, &req.branch).await?))
 }

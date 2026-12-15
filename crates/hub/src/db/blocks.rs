@@ -1,15 +1,18 @@
 //! `blocks` + `block_dependencies`.
 
-use super::{parse_col, parse_opt};
+use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
     ids::{BlockId, NodeId, ProjectId},
-    model::{Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode},
+    model::{Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, Work},
 };
 
 const COLS: &str = "id, project_id, branch, parent_branch, title, kind, status, harness, \
                     permission_mode, target_node_id, plan_mode, files_changed, lines_added, \
                     lines_deleted, created_at, updated_at, effort";
+/// Nobody works without a hold, so nothing has to be cleared when it goes.
+const WORK: &str = "CASE WHEN EXISTS(SELECT 1 FROM lease_holds h WHERE h.block_id = blocks.id) \
+                    THEN work END AS work";
 
 fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
     Ok(Block {
@@ -33,6 +36,10 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
         effort: parse_opt("effort", r.try_get("effort")?)?,
+        work: r
+            .try_get::<Option<String>, _>("work")?
+            .map(|w| json_col("work", &w))
+            .transpose()?,
     })
 }
 
@@ -102,7 +109,7 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
 }
 
 pub async fn get(e: impl SqliteExecutor<'_>, id: BlockId) -> Result<Option<Block>, sqlx::Error> {
-    sqlx::query(&format!("SELECT {COLS} FROM blocks WHERE id = ?"))
+    sqlx::query(&format!("SELECT {COLS}, {WORK} FROM blocks WHERE id = ?"))
         .bind(id.to_string())
         .fetch_optional(e)
         .await?
@@ -119,7 +126,7 @@ pub async fn list_page(
     limit: i64,
 ) -> Result<Vec<Block>, sqlx::Error> {
     sqlx::query(&format!(
-        "SELECT {COLS} FROM blocks WHERE project_id = ? AND (? IS NULL OR id < ?) \
+        "SELECT {COLS}, {WORK} FROM blocks WHERE project_id = ? AND (? IS NULL OR id < ?) \
          ORDER BY id DESC LIMIT ?"
     ))
     .bind(project_id.to_string())
@@ -139,7 +146,7 @@ pub async fn list_for_project(
     project_id: ProjectId,
 ) -> Result<Vec<Block>, sqlx::Error> {
     sqlx::query(&format!(
-        "SELECT {COLS} FROM blocks WHERE project_id = ? ORDER BY id"
+        "SELECT {COLS}, {WORK} FROM blocks WHERE project_id = ? ORDER BY id"
     ))
     .bind(project_id.to_string())
     .fetch_all(e)
@@ -155,7 +162,7 @@ pub async fn list_by_status(
     status: BlockStatus,
 ) -> Result<Vec<Block>, sqlx::Error> {
     sqlx::query(&format!(
-        "SELECT {COLS} FROM blocks WHERE status = ? ORDER BY created_at, id"
+        "SELECT {COLS}, {WORK} FROM blocks WHERE status = ? ORDER BY created_at, id"
     ))
     .bind(status.as_str())
     .fetch_all(e)
@@ -171,7 +178,7 @@ pub async fn list_for_branch(
     branch: &str,
 ) -> Result<Vec<Block>, sqlx::Error> {
     sqlx::query(&format!(
-        "SELECT {COLS} FROM blocks WHERE project_id = ? AND branch = ? ORDER BY id"
+        "SELECT {COLS}, {WORK} FROM blocks WHERE project_id = ? AND branch = ? ORDER BY id"
     ))
     .bind(project_id.to_string())
     .bind(branch)
@@ -221,23 +228,59 @@ pub async fn set_sandbox_only(
     Ok(())
 }
 
-/// Event of the last move whose context no agent has worked with yet (migration 0008).
-pub async fn pending_move(
+/// The agent the user's messages go to (migration 0010). `None`: none has been started yet.
+pub async fn agent(
     e: impl SqliteExecutor<'_>,
     id: BlockId,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT pending_move FROM blocks WHERE id = ?")
+) -> Result<Option<HarnessKind>, sqlx::Error> {
+    let a = sqlx::query_scalar("SELECT agent FROM blocks WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_one(e)
+        .await?;
+    parse_opt("agent", a)
+}
+
+pub async fn set_agent(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    agent: Option<HarnessKind>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET agent = ? WHERE id = ?")
+        .bind(agent.map(|a| a.as_str()))
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// What its agent does from now on. [`Block::work`] as long as the block has a hold.
+pub async fn set_work(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    work: Option<&Work>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET work = ? WHERE id = ?")
+        .bind(work.map(to_json).transpose()?)
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// `seq` of the last message that was given to an agent (migration 0010).
+pub async fn delivered(e: impl SqliteExecutor<'_>, id: BlockId) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT delivered_seq FROM blocks WHERE id = ?")
         .bind(id.to_string())
         .fetch_one(e)
         .await
 }
 
-pub async fn set_pending_move(
+pub async fn set_delivered(
     e: impl SqliteExecutor<'_>,
     id: BlockId,
-    seq: Option<i64>,
+    seq: i64,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE blocks SET pending_move = ? WHERE id = ?")
+    sqlx::query("UPDATE blocks SET delivered_seq = ? WHERE id = ?")
         .bind(seq)
         .bind(id.to_string())
         .execute(e)
@@ -268,21 +311,6 @@ pub async fn set_target(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE blocks SET target_node_id = ?, updated_at = ? WHERE id = ?")
         .bind(target.map(|t| t.to_string()))
-        .bind(now)
-        .bind(id.to_string())
-        .execute(e)
-        .await?;
-    Ok(())
-}
-
-pub async fn set_harness(
-    e: impl SqliteExecutor<'_>,
-    id: BlockId,
-    harness: HarnessKind,
-    now: i64,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE blocks SET harness = ?, updated_at = ? WHERE id = ?")
-        .bind(harness.as_str())
         .bind(now)
         .bind(id.to_string())
         .execute(e)

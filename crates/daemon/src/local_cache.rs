@@ -9,6 +9,7 @@
 //!   pending rows are replayed in insertion order.
 //! * `cached_session_events`, `local_leases`, `local_workspaces`: state needed to keep
 //!   working offline and to reconcile on reconnect.
+//! * `agent_sessions`, `agent_prompts`: what agents remember of their chats (`runner/memory.rs`).
 
 use sqlx::{
     Row, SqlitePool,
@@ -17,10 +18,11 @@ use sqlx::{
 use std::path::Path;
 use std::str::FromStr;
 use turnout_protocol::{
-    ids::{BlockId, NodeId, OpId, ProjectId},
-    model::{Block, SessionEvent, WorkspaceKind},
+    cas::BlobHash,
+    ids::{BlockId, NodeId, OpId, ProjectId, SessionEventId},
+    model::{Block, HarnessKind, SessionEvent, WorkspaceKind},
     now_ms,
-    rpc::DaemonEvent,
+    rpc::{DaemonEvent, Turn},
 };
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/daemon");
@@ -97,6 +99,26 @@ pub struct LocalWorkspace {
     pub kind: WorkspaceKind,
 }
 
+/// A point in a conversation, as named by the agent in one of its sessions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cursor {
+    pub session: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSession {
+    pub id: String,
+    /// Where its conversation ends, if the agent has said so.
+    pub end: Option<Cursor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentPrompt {
+    pub event_id: SessionEventId,
+    pub before: Option<Cursor>,
+}
+
 /// Typed wrapper over the local cache pool. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct LocalCache {
@@ -162,6 +184,66 @@ impl LocalCache {
             .bind(key)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Entries whose key starts with `prefix`.
+    pub async fn meta_like(&self, prefix: &str) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(
+            sqlx::query("SELECT key, value FROM meta WHERE substr(key, 1, length(?1)) = ?1")
+                .bind(prefix)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect(),
+        )
+    }
+
+    pub async fn meta_delete_like(&self, prefix: &str) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1")
+            .bind(prefix)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- artifacts
+
+    /// What this node last had from the Hub of a project's artifacts: path → hash.
+    pub async fn artifacts_known(
+        &self,
+        project_id: ProjectId,
+    ) -> anyhow::Result<std::collections::BTreeMap<String, BlobHash>> {
+        sqlx::query("SELECT path, hash FROM artifacts WHERE project_id = ?")
+            .bind(project_id.to_string())
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|r| Ok((r.get(0), r.get::<String, _>(1).parse()?)))
+            .collect()
+    }
+
+    /// `None`: it has nothing there.
+    pub async fn set_artifact_known(
+        &self,
+        project_id: ProjectId,
+        path: &str,
+        hash: Option<&BlobHash>,
+    ) -> anyhow::Result<()> {
+        let q = match hash {
+            Some(h) => sqlx::query(
+                "INSERT INTO artifacts (project_id, path, hash) VALUES (?, ?, ?) \
+                 ON CONFLICT (project_id, path) DO UPDATE SET hash = excluded.hash",
+            )
+            .bind(project_id.to_string())
+            .bind(path)
+            .bind(h.to_string()),
+            None => sqlx::query("DELETE FROM artifacts WHERE project_id = ? AND path = ?")
+                .bind(project_id.to_string())
+                .bind(path),
+        };
+        q.execute(&self.pool).await?;
         Ok(())
     }
 
@@ -300,29 +382,227 @@ impl LocalCache {
         .get(0))
     }
 
-    /// Recent cached events of a block (oldest first), for handoff context.
-    pub async fn recent_session_events(
+    // ---------------------------------------------------------------- agents' memory
+
+    /// The session an agent has in a chat, if it can be resumed.
+    pub async fn agent_session(
         &self,
-        block_id: BlockId,
-        limit: i64,
-    ) -> anyhow::Result<Vec<(i64, String, String)>> {
-        let rows = sqlx::query(
-            "SELECT seq, event_type, payload_json FROM cached_session_events \
-             WHERE block_id = ? ORDER BY seq DESC LIMIT ?",
+        block: BlockId,
+        harness: HarnessKind,
+    ) -> anyhow::Result<Option<AgentSession>> {
+        let row = sqlx::query(
+            "SELECT session_id, cursor_session, cursor FROM agent_sessions \
+             WHERE block_id = ? AND harness = ?",
         )
-        .bind(block_id.to_string())
-        .bind(limit)
-        .fetch_all(&self.pool)
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .fetch_optional(&self.pool)
         .await?;
-        let mut v: Vec<_> = rows
-            .into_iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        v.reverse();
-        Ok(v)
+        Ok(row.map(|r| AgentSession {
+            id: r.get(0),
+            end: row_to_cursor(&r),
+        }))
+    }
+
+    pub async fn remember_agent(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        s: &AgentSession,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO agent_sessions (block_id, harness, session_id, cursor_session, cursor) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT(block_id, harness) DO UPDATE SET \
+               session_id = excluded.session_id, cursor_session = excluded.cursor_session, \
+               cursor = excluded.cursor",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .bind(&s.id)
+        .bind(s.end.as_ref().map(|c| &c.session))
+        .bind(s.end.as_ref().map(|c| &c.id))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_agent_end(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        end: Option<&Cursor>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE agent_sessions SET cursor_session = ?, cursor = ? \
+             WHERE block_id = ? AND harness = ?",
+        )
+        .bind(end.map(|c| &c.session))
+        .bind(end.map(|c| &c.id))
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The user's messages that the agent's session has been given, oldest first.
+    pub async fn agent_prompts(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+    ) -> anyhow::Result<Vec<AgentPrompt>> {
+        sqlx::query(
+            "SELECT event_id, cursor_session, cursor FROM agent_prompts \
+             WHERE block_id = ? AND harness = ? ORDER BY id",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(AgentPrompt {
+                event_id: r.get::<String, _>(0).parse()?,
+                before: row_to_cursor(r),
+            })
+        })
+        .collect()
+    }
+
+    /// Nothing happens if it has been given this one before.
+    pub async fn add_agent_prompt(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        event: SessionEventId,
+        before: Option<&Cursor>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO agent_prompts (block_id, harness, event_id, cursor_session, cursor) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .bind(event.to_string())
+        .bind(before.map(|c| &c.session))
+        .bind(before.map(|c| &c.id))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_before_prompt(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        event: SessionEventId,
+        before: &Cursor,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE agent_prompts SET cursor_session = ?, cursor = ? \
+             WHERE block_id = ? AND harness = ? AND event_id = ? AND cursor IS NULL",
+        )
+        .bind(&before.session)
+        .bind(&before.id)
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .bind(event.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget that message and those after it.
+    pub async fn forget_prompts_from(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        event: SessionEventId,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "DELETE FROM agent_prompts WHERE block_id = ?1 AND harness = ?2 AND id >= \
+             (SELECT id FROM agent_prompts WHERE block_id = ?1 AND harness = ?2 AND event_id = ?3)",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .bind(event.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn forget_agent(&self, block: BlockId, harness: HarnessKind) -> anyhow::Result<()> {
+        for table in ["agent_sessions", "agent_prompts"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE block_id = ? AND harness = ?"
+            ))
+            .bind(block.to_string())
+            .bind(harness.as_str())
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// What the chat's agent is working on, see [`Turn`].
+    pub async fn turn(&self, block: BlockId) -> anyhow::Result<Turn> {
+        let t: Option<Option<String>> =
+            sqlx::query_scalar("SELECT turn FROM cached_blocks WHERE id = ?")
+                .bind(block.to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(t.flatten().map(|t| t.parse()).transpose()?)
+    }
+
+    pub async fn set_turn(&self, block: BlockId, turn: Turn) -> anyhow::Result<()> {
+        sqlx::query("UPDATE cached_blocks SET turn = ? WHERE id = ?")
+            .bind(turn.map(|t| t.to_string()))
+            .bind(block.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     // ---------------------------------------------------------------- leases
+
+    /// A branch renamed in its folder: call it `to` in everything kept about it. `keys`: meta keys
+    /// to move, as `(old, new)`.
+    pub async fn rename_branch(
+        &self,
+        project_id: ProjectId,
+        from: &str,
+        to: &str,
+        keys: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for table in ["local_leases", "local_workspaces"] {
+            let sql = format!("UPDATE {table} SET branch = ? WHERE project_id = ? AND branch = ?");
+            sqlx::query(&sql)
+                .bind(to)
+                .bind(project_id.to_string())
+                .bind(from)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "UPDATE cached_blocks SET branch = ?1, body_json = json_set(body_json, '$.branch', ?1) \
+             WHERE project_id = ?2 AND branch = ?3",
+        )
+        .bind(to)
+        .bind(project_id.to_string())
+        .bind(from)
+        .execute(&mut *tx)
+        .await?;
+        for (old, new) in keys {
+            sqlx::query("UPDATE OR REPLACE meta SET key = ? WHERE key = ?")
+                .bind(new)
+                .bind(old)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 
     pub async fn upsert_lease(&self, l: &LocalLease) -> anyhow::Result<()> {
         sqlx::query(
@@ -444,6 +724,36 @@ impl LocalCache {
         .transpose()
     }
 
+    /// Blocks that ran on this node on that branch, as far as it knows.
+    pub async fn cached_blocks_on(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Vec<BlockId>> {
+        sqlx::query("SELECT id FROM cached_blocks WHERE project_id = ? AND branch = ?")
+            .bind(project_id.to_string())
+            .bind(branch)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|r| Ok(r.get::<String, _>(0).parse()?))
+            .collect()
+    }
+
+    /// The block was deleted.
+    pub async fn forget_block(&self, id: BlockId) -> anyhow::Result<()> {
+        for q in [
+            "DELETE FROM cached_session_events WHERE block_id = ?",
+            "DELETE FROM cached_blocks WHERE id = ?",
+        ] {
+            sqlx::query(q)
+                .bind(id.to_string())
+                .execute(&self.pool)
+                .await?;
+        }
+        self.meta_delete_like(&format!("acp_session:{id}:")).await
+    }
+
     // ---------------------------------------------------------------- workspaces
 
     pub async fn upsert_workspace(&self, w: &LocalWorkspace) -> anyhow::Result<()> {
@@ -532,6 +842,13 @@ impl LocalCache {
     }
 }
 
+fn row_to_cursor(r: &sqlx::sqlite::SqliteRow) -> Option<Cursor> {
+    Some(Cursor {
+        session: r.get::<Option<String>, _>("cursor_session")?,
+        id: r.get::<Option<String>, _>("cursor")?,
+    })
+}
+
 fn row_to_lease(r: sqlx::sqlite::SqliteRow) -> anyhow::Result<LocalLease> {
     Ok(LocalLease {
         project_id: r.get::<String, _>(0).parse()?,
@@ -571,11 +888,13 @@ mod tests {
             block_id: b,
             status: BlockStatus::Running,
             detail: None,
+            turn: None,
         };
         let ev2 = DaemonEvent::BlockStatus {
             block_id: b,
             status: BlockStatus::Completed,
             detail: Some("done".into()),
+            turn: None,
         };
         cache.outbox_enqueue_event(&ev1).await.unwrap();
         let op2 = cache.outbox_enqueue_event(&ev2).await.unwrap();
@@ -666,12 +985,15 @@ mod tests {
             block_id: b,
             seq: 4,
             event_type: SessionEventType::UserPrompt,
-            payload: SessionPayload::UserPrompt { text: "hi".into() },
+            payload: SessionPayload::UserPrompt {
+                text: "hi".into(),
+                attachments: vec![],
+            },
+            turn: None,
             created_at: 1,
         };
         cache.cache_session_event(&ev).await.unwrap();
         cache.cache_session_event(&ev).await.unwrap();
         assert_eq!(cache.max_event_seq(b).await.unwrap(), 4);
-        assert_eq!(cache.recent_session_events(b, 10).await.unwrap().len(), 1);
     }
 }

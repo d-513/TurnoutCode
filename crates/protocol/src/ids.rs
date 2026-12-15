@@ -59,6 +59,11 @@ id_type!(/// `session_events.id`
     SessionEventId);
 id_type!(/// `harness_profiles.id`
     HarnessProfileId);
+id_type!(/// `credentials.id`
+    CredentialId);
+id_type!(/// `credential_grants.id`: a credential handed to (or asked for by) one chat. Also the id of
+    /// the request in the chat.
+    GrantId);
 id_type!(/// Idempotency key for daemon outbox operations (offline mode).
     OpId);
 

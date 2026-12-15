@@ -9,14 +9,23 @@
 //! Enums are stored as `turnout_protocol::model` `as_str()` strings, IDs as UUID strings,
 //! timestamps as Unix ms.
 
+pub mod artifacts;
 pub mod blocks;
 pub mod branches;
+pub mod checks;
+pub mod collab;
+pub mod commits;
+pub mod credentials;
+pub mod deleted;
+pub mod edits;
 pub mod events;
+pub mod git_hosts;
 pub mod harness;
 pub mod join_tokens;
 pub mod leases;
 pub mod merges;
 pub mod nodes;
+pub mod pins;
 pub mod projects;
 pub mod prs;
 pub mod sessions;

@@ -1,0 +1,246 @@
+//! A Hub and nodes with real runners, connected by real iroh connections (loopback, no relays).
+
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+use turnout_daemon::{
+    config::DaemonConfig, hub_client, local_cache::LocalCache, node::Node as Daemon, runner::Runner,
+};
+use turnout_hub::{
+    api,
+    config::HubConfig,
+    db,
+    git::RepoStore,
+    scheduler::Scheduler,
+    state::AppState,
+    transport::{self, NodeRegistry},
+};
+use turnout_protocol::{
+    PROTOCOL_VERSION,
+    model::{HarnessKind, IsolationTier, NodeCapabilities, RunnerCapabilities},
+    rpc::{ALPN, Hello},
+};
+
+pub const TOKEN: &str = "test-token";
+
+async fn endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
+    iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .alpns(alpns)
+        .bind()
+        .await
+        .unwrap()
+}
+
+pub struct Hub {
+    pub state: AppState,
+    sched: Arc<Scheduler>,
+    endpoint: iroh::Endpoint,
+    pub url: String,
+    http: reqwest::Client,
+    pub dir: tempfile::TempDir,
+}
+
+pub async fn hub() -> Hub {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = endpoint(vec![ALPN.to_vec()]).await;
+    let config = HubConfig {
+        http_addr: "127.0.0.1:0".into(),
+        data_dir: dir.path().to_path_buf(),
+        database_url: "sqlite::memory:".into(),
+        admin_user: "admin".into(),
+        admin_password: "pw".into(),
+        api_token: Some(TOKEN.into()),
+        secret_key: "ab".repeat(32),
+        github_token: None,
+        origin_poll_secs: 45,
+        web_dist: None,
+        preview_domain: "turnout.local".into(),
+        cors_origins: vec![],
+        iroh_port: 0,
+    };
+    let state = AppState {
+        config: Arc::new(config),
+        db: db::test_pool().await,
+        events: tokio::sync::broadcast::channel(1024).0,
+        nodes: NodeRegistry::new(endpoint.id().to_string()),
+        repos: RepoStore::new(dir.path().join("repos")),
+        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+            .await
+            .unwrap(),
+        branches: Default::default(),
+        live: Default::default(),
+    };
+    let sched = Arc::new(Scheduler::new(state.clone()));
+    tokio::spawn(transport::serve(
+        state.clone(),
+        endpoint.clone(),
+        sched.clone(),
+    ));
+    let app = api::router_with(state.clone(), sched.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Hub {
+        state,
+        sched,
+        endpoint,
+        url,
+        http: reqwest::Client::new(),
+        dir,
+    }
+}
+
+impl Hub {
+    pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let method = method.parse().unwrap();
+        let mut req = self.http.request(method, format!("{}{path}", self.url));
+        req = req.bearer_auth(TOKEN);
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let res = req.send().await.unwrap();
+        let status = res.status().as_u16();
+        (status, res.json().await.unwrap_or(Value::Null))
+    }
+    pub async fn get(&self, path: &str) -> Value {
+        let (st, v) = self.call("GET", path, None).await;
+        assert_eq!(st, 200, "{path}: {v}");
+        v
+    }
+    pub async fn post(&self, path: &str, body: Value) -> Value {
+        let (st, v) = self.call("POST", path, Some(body)).await;
+        assert_eq!(st, 200, "{path}: {v}");
+        v
+    }
+}
+
+/// `turnoutd` without its discovery and reconnecting. The same name is the same node. Its folders are
+/// in `<hub.dir>/<name>/code`.
+pub struct Node {
+    stop: CancellationToken,
+    session: tokio::task::JoinHandle<()>,
+}
+
+impl Node {
+    pub async fn stop(self, hub: &Hub) {
+        let before = hub.state.nodes.online_nodes().await.len();
+        self.stop.cancel();
+        self.session.await.unwrap();
+        for _ in 0..200 {
+            if hub.state.nodes.online_nodes().await.len() < before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("still online");
+    }
+}
+
+pub async fn node(hub: &Hub, name: &str) -> Node {
+    let home = hub.dir.path().join(name).join("home");
+    let mut cfg = DaemonConfig::for_home(&home);
+    cfg.code_root = hub.dir.path().join(name).join("code");
+    cfg.cas_debounce_ms = 50;
+    tokio::fs::create_dir_all(&home).await.unwrap();
+    let cache = LocalCache::open(&cfg.local_cache_path()).await.unwrap();
+    let link = hub_client::HubLink::new(cache.clone());
+    let stop = CancellationToken::new();
+    let runner = Runner::start(&cfg, link.clone(), cache.clone(), stop.clone())
+        .await
+        .unwrap();
+    let secret = turnout_daemon::identity::load_or_create(&cfg.node_key_path())
+        .await
+        .unwrap();
+    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(secret)
+        .bind()
+        .await
+        .unwrap();
+    let capabilities = NodeCapabilities {
+        runner: Some(RunnerCapabilities {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            harnesses: vec![HarnessKind::Codex],
+            git_version: None,
+            gui: false,
+        }),
+        providers: vec![],
+    };
+    let node_id = cache.node_id().await.unwrap();
+    let join_token = match node_id {
+        Some(_) => None,
+        None => {
+            let t = hub.sched.mint_join_token(name, None).await;
+            Some(t.unwrap().token)
+        }
+    };
+    let hello = Hello {
+        protocol_version: PROTOCOL_VERSION,
+        daemon_version: "test".into(),
+        node_id,
+        join_token,
+        name: name.into(),
+        isolation_tier: IsolationTier::Host,
+        capabilities: capabilities.clone(),
+    };
+    let daemon = Arc::new(Daemon {
+        link: link.clone(),
+        cache,
+        runner: Some(runner),
+        providers: vec![],
+        diagnostics: vec![],
+        endpoint_id: endpoint.id().to_string(),
+        name: name.into(),
+        capabilities,
+        host: turnout_daemon::capabilities::host_info(),
+    });
+    let conn = endpoint.connect(hub.endpoint.addr(), ALPN).await.unwrap();
+    let mut online = link.watch_online();
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let session = tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            let beat = Duration::from_secs(15);
+            let c = Some(conn.clone());
+            hub_client::run_session(&link, daemon, hello, recv, send, c, beat, stop)
+                .await
+                .unwrap();
+            conn.close(0u32.into(), b"bye");
+            endpoint.close().await;
+        }
+    });
+    let up = online.wait_for(|up| *up);
+    tokio::time::timeout(Duration::from_secs(10), up)
+        .await
+        .expect("not welcomed")
+        .unwrap();
+    Node { stop, session }
+}
+
+pub async fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = tokio::process::Command::new("git")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .await
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "git {args:?}: {err}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Run `test` with `agent` as the command of Codex; `None`: an agent that never starts, so a chat only
+/// brings the branch to the node. The caller must be the only test of its process.
+pub fn run(agent: Option<&str>, test: impl Future<Output = ()>) {
+    let agent = agent.unwrap_or("false");
+    // SAFETY: no other thread runs yet.
+    unsafe {
+        std::env::set_var("TURNOUT_HARNESS_CMD_CODEX", agent);
+        // Commits on the "node" must not be signed with the developer's key.
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(test);
+}

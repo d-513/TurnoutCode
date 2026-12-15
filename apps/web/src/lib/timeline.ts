@@ -1,57 +1,85 @@
 // Fold raw session events into renderable timeline items. Pure + unit-tested. OWNER: W5.
-import type { HarnessKind, LiveItem, SessionEvent, SessionPayload } from "../bindings";
+import type { LiveItem, SessionEvent, SessionEventId, SessionPayload, Work } from "../bindings";
 
 type P<T extends SessionPayload["type"]> = Extract<SessionPayload, { type: T }>;
 
-export type TimelineItem =
-  | { kind: "user"; seq: number; at: number; payload: P<"user_prompt"> }
-  | { kind: "agent"; seq: number; at: number; payload: P<"agent_msg"> }
-  | { kind: "tool"; seq: number; at: number; payload: P<"tool_call">; updates: number; toolKind?: string; live?: { input?: string; output?: string } }
-  | { kind: "diff"; seq: number; at: number; payload: P<"diff"> }
-  | { kind: "handoff"; seq: number; at: number; payload: P<"handoff"> }
-  | { kind: "moved"; seq: number; at: number; payload: P<"moved"> }
-  | { kind: "approval"; seq: number; at: number; payload: P<"approval_req">; resolution: P<"approval_res"> | null };
+/**
+ * `id`: the first event of the item, which is also what gets pinned and rewound to. `ids`: every stored event in it
+ * (none while it is only live text). `rev`: the last event that changed it.
+ */
+type Base = { id: SessionEventId; ids: SessionEventId[]; seq: number; rev: number; at: number };
+export type TimelineItem = Base &
+  (
+    | { kind: "user"; payload: P<"user_prompt"> }
+    | { kind: "agent"; payload: P<"agent_msg"> }
+    | { kind: "tool"; payload: P<"tool_call">; toolKind?: string; live?: { input?: string; output?: string } }
+    | { kind: "handoff"; payload: P<"handoff"> }
+    | { kind: "moved"; payload: P<"moved"> }
+    | { kind: "approval"; payload: P<"approval_req">; resolution: P<"approval_res"> | null }
+    | { kind: "credential"; payload: P<"credential_req">; resolution: P<"credential_res"> | null }
+    /** Files of the artifacts the agent wrote or deleted one after the other in a turn, each once. */
+    | { kind: "artifact"; payload: P<"artifact">; files: P<"artifact">[] }
+    | { kind: "question"; payload: P<"question">; answer: P<"answer"> | null }
+    /** The repo's check after a turn: its start and its end are one item. `live`: what it printed so far. */
+    | { kind: "check"; payload: P<"check">; live?: string }
+  );
+export type ItemOf<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
-export function buildTimeline(events: SessionEvent[]): TimelineItem[] {
+/**
+ * The order of the conversation: turn by turn. What the agent still has to say about a message comes before one that
+ * was written meanwhile. Mirrors `model::in_order` on the Hub; `seq` is the order of arrival.
+ */
+export function inOrder(events: SessionEvent[]): SessionEvent[] {
+  const seqs = new Map(events.map((e) => [e.id, e.seq]));
+  const turn = (e: SessionEvent) => (e.turn ? (seqs.get(e.turn) ?? e.seq) : 0);
+  return events.slice().sort((a, b) => turn(a) - turn(b) || a.seq - b.seq);
+}
+
+/** `previous`: the last result for this chat. Items that did not change are taken from it, so that they are not drawn again. */
+export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] = []): TimelineItem[] {
   const items: TimelineItem[] = [];
   const tools = new Map<string, number>(); // tool_call_id → index in items
   const approvals = new Map<string, number>(); // request_id → index
+  const checks = new Map<string, number>(); // check_id → index
   const pendingRes = new Map<string, P<"approval_res">>(); // res arrived before req (gap)
+  const asks = new Map<string, number>(); // credential request_id → index
+  const pendingAnswers = new Map<string, P<"credential_res">>();
+  const questions = new Map<string, number>(); // request_id → index
+  const early = new Map<string, P<"answer">>(); // answers that come before their question in the order of the conversation
+  let turnOver = false;
+  let artifactsOf: SessionEventId | null | undefined; // turn of the artifact item at the end
 
-  for (const ev of events) {
+  for (const ev of inOrder(events)) {
     const p = ev.payload;
-    const base = { seq: ev.seq, at: ev.created_at };
+    const base: Base = { id: ev.id, ids: [ev.id], seq: ev.seq, rev: ev.seq, at: ev.created_at };
     switch (p.type) {
       case "user_prompt":
         items.push({ kind: "user", ...base, payload: p });
         break;
       case "agent_msg": {
-        // Streaming chunks from the same harness coalesce into one bubble.
+        // Consecutive messages of one agent are one text.
         const last = items[items.length - 1];
-        if (last?.kind === "agent" && last.payload.harness === p.harness) {
-          items[items.length - 1] = { ...last, payload: { ...last.payload, text: last.payload.text + p.text } };
+        if (!turnOver && last?.kind === "agent" && last.payload.harness === p.harness) {
+          items[items.length - 1] = { ...last, ids: [...last.ids, ev.id], rev: ev.seq, payload: { ...last.payload, text: last.payload.text + p.text } };
         } else items.push({ kind: "agent", ...base, payload: p });
         break;
       }
       case "tool_call": {
         const i = tools.get(p.tool_call_id);
         if (i !== undefined) {
-          const prev = items[i] as Extract<TimelineItem, { kind: "tool" }>;
+          const prev = items[i] as ItemOf<"tool">;
           items[i] = {
             ...prev,
+            rev: ev.seq,
             payload: { ...prev.payload, ...p, title: p.title || prev.payload.title },
-            updates: prev.updates + 1,
             toolKind: rawKind(p.raw) ?? prev.toolKind,
           };
         } else {
           tools.set(p.tool_call_id, items.length);
-          items.push({ kind: "tool", ...base, payload: p, updates: 0, toolKind: rawKind(p.raw) });
+          items.push({ kind: "tool", ...base, payload: p, toolKind: rawKind(p.raw) });
         }
         break;
       }
-      case "diff":
-        items.push({ kind: "diff", ...base, payload: p });
-        break;
       case "handoff":
         items.push({ kind: "handoff", ...base, payload: p });
         break;
@@ -62,36 +90,108 @@ export function buildTimeline(events: SessionEvent[]): TimelineItem[] {
         approvals.set(p.request_id, items.length);
         items.push({ kind: "approval", ...base, payload: p, resolution: pendingRes.get(p.request_id) ?? null });
         break;
+      case "artifact": {
+        const last = items[items.length - 1];
+        if (last?.kind === "artifact" && artifactsOf === (ev.turn ?? null)) {
+          const files = last.files.some((f) => f.path === p.path) ? last.files.map((f) => (f.path === p.path ? p : f)) : [...last.files, p];
+          items[items.length - 1] = { ...last, ids: [...last.ids, ev.id], rev: ev.seq, files };
+        } else items.push({ kind: "artifact", ...base, payload: p, files: [p] });
+        artifactsOf = ev.turn ?? null;
+        break;
+      }
+      case "credential_req":
+        asks.set(p.request_id, items.length);
+        items.push({ kind: "credential", ...base, payload: p, resolution: pendingAnswers.get(p.request_id) ?? null });
+        break;
+      case "credential_res": {
+        const i = asks.get(p.request_id);
+        if (i !== undefined) {
+          const prev = items[i] as ItemOf<"credential">;
+          items[i] = { ...prev, rev: ev.seq, resolution: p };
+        } else pendingAnswers.set(p.request_id, p);
+        break;
+      }
+      case "check": {
+        const i = checks.get(p.check_id);
+        if (i !== undefined) {
+          const prev = items[i] as ItemOf<"check">;
+          items[i] = { ...prev, ids: [...prev.ids, ev.id], rev: ev.seq, payload: p };
+        } else {
+          checks.set(p.check_id, items.length);
+          items.push({ kind: "check", ...base, payload: p });
+        }
+        break;
+      }
       case "approval_res": {
         const i = approvals.get(p.request_id);
         if (i !== undefined) {
-          const prev = items[i] as Extract<TimelineItem, { kind: "approval" }>;
-          items[i] = { ...prev, resolution: p };
+          const prev = items[i] as ItemOf<"approval">;
+          items[i] = { ...prev, rev: ev.seq, resolution: p };
         } else pendingRes.set(p.request_id, p);
         break;
       }
+      case "question":
+        questions.set(p.request_id, items.length);
+        items.push({ kind: "question", ...base, payload: p, answer: early.get(p.request_id) ?? null });
+        break;
+      case "answer": {
+        const i = questions.get(p.request_id);
+        if (i !== undefined) {
+          const prev = items[i] as ItemOf<"question">;
+          // The first one counts: the Hub records one, a late withdrawal can't follow it.
+          if (!prev.answer) items[i] = { ...prev, rev: ev.seq, answer: p };
+        } else if (!early.has(p.request_id)) early.set(p.request_id, p);
+        break;
+      }
     }
+    // Sent when a turn ends. What changed is on the Code page, not in the conversation.
+    turnOver = p.type === "diff";
   }
-  return items;
+  const before = new Map(previous.map((it) => [it.id, it]));
+  return items.map((it) => {
+    const old = before.get(it.id);
+    return old?.rev === it.rev ? old : it;
+  });
 }
 
-/** Add what the agent is in the middle of: text at the end, input and output to their tool calls. */
-export function withLive(items: TimelineItem[], live: LiveItem[], events: SessionEvent[], harness: HarnessKind): { items: TimelineItem[]; thought: string } {
+/**
+ * The conversation as it is now: with what the agent is in the middle of (text after its turn, input and output in
+ * their tool calls). `waiting`: so many messages at the end are for after that.
+ */
+export function withLive(
+  stored: TimelineItem[],
+  live: LiveItem[],
+  events: SessionEvent[],
+  work: Work | null,
+): { items: TimelineItem[]; thought: string; waiting: number } {
+  // A check runs after the turn, while nobody is at work.
+  const output = new Map(live.filter((l) => l.part === "check").map((l) => [l.id, l.text]));
+  if (output.size) {
+    stored = stored.map((it) => {
+      if (it.kind !== "check" || it.payload.state !== "running") return it;
+      const text = output.get(it.payload.check_id);
+      return text === undefined ? it : { ...it, live: text };
+    });
+  }
+  const turn = work ? (events.find((e) => e.id === work.turn)?.seq ?? Infinity) : Infinity;
+  const waiting = stored.filter((i) => i.kind === "user" && i.seq > turn).length;
   let thought = "";
-  if (!live.length) return { items, thought };
-  const out = items.slice();
+  if (!live.length || !work) return { items: stored, thought, waiting };
+  const out = stored.slice(0, stored.length - waiting);
+  const last = events.filter((e) => e.payload.type !== "user_prompt" || e.seq <= turn).at(-1);
   for (const l of live) {
     if (l.part === "thought") thought = l.text;
+    else if (l.part === "check") continue;
     else if (l.part === "text") {
       // Stored in the meantime?
       if (events.some((e) => e.id === l.id)) continue;
-      const last = out.at(-1);
-      if (last?.kind === "agent" && last.payload.harness === harness) {
-        out[out.length - 1] = { ...last, payload: { ...last.payload, text: last.payload.text + l.text } };
+      const before = out.at(-1);
+      if (before?.kind === "agent" && before.payload.harness === work.harness && last?.payload.type !== "diff") {
+        out[out.length - 1] = { ...before, payload: { ...before.payload, text: before.payload.text + l.text } };
       } else {
-        // The number its event will most likely get, so that React keeps the element when it comes.
         const seq = (events.at(-1)?.seq ?? 0) + 1;
-        out.push({ kind: "agent", seq, at: Date.now(), payload: { type: "agent_msg", text: l.text, harness } });
+        // Its event will have the same id, so React keeps the element when it comes.
+        out.push({ kind: "agent", id: l.id, ids: [], seq, rev: seq, at: Date.now(), payload: { type: "agent_msg", text: l.text, harness: work.harness } });
       }
     } else {
       const i = out.findIndex((t) => t.kind === "tool" && t.payload.tool_call_id === l.id);
@@ -100,7 +200,7 @@ export function withLive(items: TimelineItem[], live: LiveItem[], events: Sessio
       out[i] = { ...t, live: { ...t.live, [l.part === "tool_input" ? "input" : "output"]: l.text } };
     }
   }
-  return { items: out, thought };
+  return { items: [...out, ...stored.slice(stored.length - waiting)], thought, waiting };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -134,24 +234,42 @@ export function toolOutput(raw: unknown): string | null {
   return out || null;
 }
 
-/** Unresolved approval requests, oldest first (drives the sticky approval gate). */
-export function pendingApprovals(items: TimelineItem[]) {
-  return items.filter((i): i is Extract<TimelineItem, { kind: "approval" }> => i.kind === "approval" && !i.resolution);
+/** Requests, credential requests and questions of the agent that wait for the user. */
+export function waitingForUser(items: TimelineItem[]) {
+  return items.filter(
+    (i): i is ItemOf<"approval"> | ItemOf<"question"> | ItemOf<"credential"> =>
+      ((i.kind === "approval" || i.kind === "credential") && !i.resolution) || (i.kind === "question" && !i.answer),
+  );
 }
 
-/** Classify a unified-diff line for coloring. */
-export function diffLineClass(line: string): "add" | "del" | "hunk" | "meta" | "ctx" {
-  if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) return "meta";
-  if (line.startsWith("@@")) return "hunk";
-  if (line.startsWith("+")) return "add";
-  if (line.startsWith("-")) return "del";
-  return "ctx";
-}
+// --- what the user typed ----------------------------------------------------------------
 
-/** Message body segments: prose vs fenced code (```lang … ```). Unclosed fences stay code. */
-export type MessageSegment = { kind: "text"; text: string } | { kind: "code"; text: string; lang: string };
+/** Parts of a prompt: text, fenced code (an unclosed fence stays code) and `> ` quotes. */
+export type MessageSegment = { kind: "text"; text: string } | { kind: "code"; text: string; lang: string } | { kind: "quote"; text: string };
 
 export function splitMessage(text: string): MessageSegment[] {
+  const out: MessageSegment[] = [];
+  let lines: string[] = [];
+  let quoted = false;
+  let fenced = false;
+  const flush = () => {
+    const part = lines.join("\n");
+    lines = [];
+    if (quoted) out.push({ kind: "quote", text: part });
+    else out.push(...splitFences(part));
+  };
+  for (const line of text.split("\n")) {
+    const quote = !fenced && /^ {0,3}>/.test(line);
+    if (quote !== quoted && lines.length) flush();
+    quoted = quote;
+    if (!quote && (line.match(/```/g)?.length ?? 0) % 2) fenced = !fenced;
+    lines.push(quote ? line.replace(/^ {0,3}> ?/, "") : line);
+  }
+  flush();
+  return out;
+}
+
+function splitFences(text: string): MessageSegment[] {
   const out: MessageSegment[] = [];
   const re = /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
   let last = 0;
@@ -161,7 +279,7 @@ export function splitMessage(text: string): MessageSegment[] {
       continue;
     }
     if (m.index > last) out.push({ kind: "text", text: text.slice(last, m.index) });
-    out.push({ kind: "code", lang: m[1].trim(), text: m[2].replace(/\n$/, "") });
+    out.push({ kind: "code", text: m[2].replace(/\n$/, ""), lang: m[1].trim().split(/\s/)[0] });
     last = re.lastIndex;
   }
   if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
@@ -171,4 +289,29 @@ export function splitMessage(text: string): MessageSegment[] {
 /** Split prose into plain text and `inline code` spans (odd indices are code). */
 export function splitInlineCode(text: string): string[] {
   return text.split(/`([^`\n]+)`/);
+}
+
+/** A prompt that answers to pieces of the conversation: they come first, as Markdown quotes. */
+export function withQuotes(quotes: string[], text: string): string {
+  return [...quotes.map((q) => q.trim().replace(/^/gm, "> ").replace(/ +$/gm, "")), text].filter(Boolean).join("\n\n");
+}
+
+/** One line that tells a message from the others: how it begins, without Markdown. */
+export function excerpt(text: string): string {
+  const own = splitMessage(text).filter((s) => s.kind !== "quote");
+  const first = own.find((s) => s.text.trim()) ?? { kind: "text", text: text.replace(/^ {0,3}> ?/gm, "") };
+  const plain =
+    first.kind === "code"
+      ? first.text
+      : first.text
+          .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+          .replace(/^\s*(#{1,6}|[-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/gm, "")
+          .replace(/(\*\*|__|~~|`)/g, "");
+  // The first paragraph, or more if that says little ("Two findings:").
+  let line = "";
+  for (const p of plain.split(/\n\s*\n/)) {
+    line = `${line} ${p.replace(/\s+/g, " ").trim()}`.trim();
+    if (line.length >= 40) break;
+  }
+  return line.length > 160 ? `${line.slice(0, 160).trimEnd()}…` : line;
 }

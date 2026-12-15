@@ -8,21 +8,25 @@
 //! * RPC (`POST /git-<svc>`): open with `advertise_refs: false`, write the (already
 //!   gunzipped) request body, finish the send side, read the response to EOF.
 //!
+//! A push that would bring back a branch the user deleted is refused, from every node.
+//!
 //! If the project has no bare repo the stream is reset (daemon sees a read error).
 
 use crate::{branches, db, state::AppState};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use turnout_protocol::{
+    cas::UNFINISHED_REFS,
     ids::{NodeId, ProjectId},
     model::IsolationTier,
     rpc::GitService,
 };
 
 /// Reads the ref updates at the start of a push: `<old> <new> <ref>[\0caps]` pkt-lines up to
-/// the flush packet. Returns the refs and the bytes read, which git still has to get.
+/// the flush packet. Returns the new commits and refs, and the bytes read, which git still has to
+/// get.
 async fn read_push_commands(
     r: &mut (impl AsyncRead + Unpin),
-) -> anyhow::Result<(Vec<String>, Vec<u8>)> {
+) -> anyhow::Result<(Vec<(String, String)>, Vec<u8>)> {
     const MAX: usize = 1024 * 1024;
     let (mut refs, mut raw) = (Vec::new(), Vec::new());
     loop {
@@ -45,9 +49,12 @@ async fn read_push_commands(
         r.read_exact(&mut line).await?;
         raw.extend(&line);
         let line = std::str::from_utf8(line.split(|b| *b == 0).next().unwrap_or_default())?;
+        if line.starts_with("shallow ") {
+            continue; // from a shallow clone
+        }
         let mut parts = line.trim_end().splitn(3, ' ');
         match (parts.next(), parts.next(), parts.next()) {
-            (Some(_), Some(_), Some(name)) => refs.push(name.to_owned()),
+            (Some(_), Some(new), Some(name)) => refs.push((new.to_owned(), name.to_owned())),
             _ => anyhow::bail!("unsupported push command"),
         }
     }
@@ -59,13 +66,22 @@ async fn sandbox_may_push(
     state: &AppState,
     node: NodeId,
     p: ProjectId,
+    commit: &str,
     name: &str,
 ) -> anyhow::Result<bool> {
+    // The name says what is in it: this can't replace or delete anybody's.
+    if let Some(named) = name.strip_prefix(UNFINISHED_REFS) {
+        return Ok(named == commit);
+    }
     if name.starts_with(&format!("{}{node}/", branches::INCOMING)) {
         return Ok(true);
     }
     if name.starts_with("refs/turnout/offline/") {
         return Ok(true);
+    }
+    // New tags only: one that is there already isn't a sandbox's to move or delete.
+    if name.starts_with("refs/tags/") {
+        return Ok(state.repos.rev_parse(p, name).await?.is_none());
     }
     let Some(branch) = name
         .strip_prefix("refs/heads/")
@@ -76,6 +92,26 @@ async fn sandbox_may_push(
     Ok(db::leases::get(&state.db, p, branch)
         .await?
         .is_some_and(|l| l.holder_node_id == Some(node)))
+}
+
+/// The branch was deleted, and this node still has it. What it has on it arrives as offline work
+/// (`refs/turnout/offline/`) or as a new branch (`refs/turnout/incoming/`).
+async fn was_deleted(
+    state: &AppState,
+    node: NodeId,
+    p: ProjectId,
+    name: &str,
+) -> anyhow::Result<bool> {
+    let Some(branch) = name
+        .strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("refs/turnout/worktree/"))
+    else {
+        return Ok(false);
+    };
+    Ok(db::deleted::get(&state.db, p, branch).await?.is_some()
+        || db::deleted::removal(&state.db, node, p, branch)
+            .await?
+            .is_some_and(|r| r.branch_too))
 }
 
 pub async fn serve(
@@ -97,26 +133,32 @@ pub async fn serve(
         .await?
         .is_none_or(|n| n.isolation_tier == IsolationTier::Sandboxed);
     let mut commands = Vec::new();
-    if sandbox {
-        let mut refused = None;
-        if !db::blocks::node_works_on(&state.db, node_id, project_id).await? {
-            refused = Some(format!("no chat of project {project_id} runs there"));
-        } else if matches!(service, GitService::ReceivePack) && !advertise_refs {
-            let (refs, raw) = read_push_commands(&mut recv).await?;
-            commands = raw;
-            for name in refs {
-                if !sandbox_may_push(state, node_id, project_id, &name).await? {
-                    refused = Some(format!("it may not push {name}"));
-                    break;
-                }
+    let mut refused = None;
+    if sandbox
+        && !db::blocks::node_works_on(&state.db, node_id, project_id).await?
+        // It has to hand over its work before it deletes the folder.
+        && !db::deleted::removals_on(&state.db, node_id, project_id).await?
+    {
+        refused = Some(format!("no chat of project {project_id} runs there"));
+    } else if matches!(service, GitService::ReceivePack) && !advertise_refs {
+        let (refs, raw) = read_push_commands(&mut recv).await?;
+        commands = raw;
+        for (commit, name) in refs {
+            if sandbox && !sandbox_may_push(state, node_id, project_id, &commit, &name).await? {
+                refused = Some(format!("it may not push {name}"));
+                break;
+            }
+            if was_deleted(state, node_id, project_id, &name).await? {
+                refused = Some(format!("{name} was deleted"));
+                break;
             }
         }
-        if let Some(why) = refused {
-            tracing::warn!(%node_id, %project_id, "refused git access from a sandbox: {why}");
-            let _ = send.reset(403u32.into());
-            let _ = recv.stop(403u32.into());
-            anyhow::bail!("refused git access from sandbox {node_id}: {why}");
-        }
+    }
+    if let Some(why) = refused {
+        tracing::warn!(%node_id, %project_id, "refused git access: {why}");
+        let _ = send.reset(403u32.into());
+        let _ = recv.stop(403u32.into());
+        anyhow::bail!("refused git access from {node_id}: {why}");
     }
     let before = match service {
         GitService::ReceivePack if !advertise_refs => Some(repos.list_branches(project_id).await?),
@@ -189,13 +231,18 @@ mod tests {
     async fn push_commands_are_read_and_kept() {
         let z = "0".repeat(40);
         let body = format!(
-            "{}{}0000PACKrest",
+            "{}{}{}0000PACKrest",
+            pkt(&format!("shallow {z}\n")),
             pkt(&format!("{z} {z} refs/heads/a\0 report-status agent=git/2")),
             pkt(&format!("{z} {z} refs/heads/b\n")),
         );
         let mut r = body.as_bytes();
         let (refs, raw) = read_push_commands(&mut r).await.unwrap();
-        assert_eq!(refs, ["refs/heads/a", "refs/heads/b"]);
+        let names: Vec<_> = refs
+            .iter()
+            .map(|(new, name)| (new == &z, &name[..]))
+            .collect();
+        assert_eq!(names, [(true, "refs/heads/a"), (true, "refs/heads/b")]);
         assert_eq!(r, b"PACKrest");
         assert_eq!([raw.as_slice(), r].concat(), body.as_bytes());
 

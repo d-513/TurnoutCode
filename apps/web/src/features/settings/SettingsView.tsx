@@ -1,14 +1,14 @@
-// Settings, three tabs (`#/settings/<tab>`):
-//  * Agents: logins, dotfiles, MCP servers and instructions per agent (`AgentSettings`).
+// Settings, four tabs (`#/settings/<tab>`):
+//  * Agents: dotfiles, MCP servers, variables and instructions per agent (`AgentSettings`).
+//  * Credentials: logins for agents and their tools (`CredentialsSettings`).
 //  * This computer: the local node's `settings.json`, edited over the desktop app's
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
-//  * Hub: global settings (`/settings`).
+//  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { HubSettings } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { PageHeader } from "../../components/Layout";
 import {
-  Badge,
   Button,
   CopyButton,
   cx,
@@ -19,9 +19,6 @@ import {
 } from "../../components/ui";
 import {
   IconAlert,
-  IconMonitor,
-  IconServer,
-  IconSparkle,
 } from "../../components/icons";
 import { FieldRow, FormActions, NumberInput, PathInput, SwitchRow, TextField } from "../../components/form";
 import { navigate, type SettingsTab } from "../../lib/router";
@@ -33,8 +30,10 @@ import {
   type LocalSettings,
   type LocalSettingsPatch,
 } from "../../lib/tauri";
-import { notify } from "../../store/app";
+import { logout, notify, useApp } from "../../store/app";
 import { AgentSettings } from "./agents/AgentSettings";
+import { CredentialsSettings } from "./CredentialsSettings";
+import { GitHosts } from "./GitHosts";
 
 export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
   return (
@@ -46,13 +45,20 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
         value={tab}
         onChange={(t) => navigate({ name: "settings", tab: t })}
         options={[
-          { value: "agents", label: "Agents", icon: <IconSparkle size={14} /> },
-          { value: "local", label: "This computer", icon: <IconMonitor size={14} /> },
-          { value: "hub", label: "Hub", icon: <IconServer size={14} /> },
+          { value: "agents", label: "Agents" },
+          { value: "credentials", label: "Credentials" },
+          { value: "local", label: "This computer" },
+          { value: "hub", label: "Hub" },
         ]}
       />
       <div className={cx("mt-6", tab !== "agents" && "max-w-3xl")} role="tabpanel">
-        {tab === "agents" ? <AgentSettings /> : tab === "local" ? <LocalNodeSettings /> : <HubGlobalSettings />}
+        {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "local" ? <LocalNodeSettings /> : <>
+            <HubGlobalSettings />
+            <GitHosts />
+            <Button className="mt-8" onClick={logout}>
+              Sign out on this device
+            </Button>
+          </>}
       </div>
     </div>
   );
@@ -70,16 +76,16 @@ function Group({ title, description, actions, children }: { title: string; descr
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
       </div>
-      <div className="divide-y divide-line rounded-xl border border-line bg-surface shadow-card">{children}</div>
+      <div className="divide-y divide-line border-y border-line">{children}</div>
     </section>
   );
 }
 
 function InfoRow({ label, value, copy, mono = true }: { label: string; value: ReactNode; copy?: string; mono?: boolean }) {
   return (
-    <div className="flex items-center gap-4 px-4 py-2.5">
+    <div className="flex items-center gap-4 py-2.5">
       <span className="w-36 shrink-0 text-xs text-muted">{label}</span>
-      <span className={cx("min-w-0 flex-1 truncate text-xs text-fg", mono && "font-mono")} title={typeof value === "string" ? value : undefined}>
+      <span className={cx("min-w-0 flex-1 text-xs text-fg", mono ? "truncate font-mono" : "text-pretty")} title={typeof value === "string" ? value : undefined}>
         {value}
       </span>
       {copy ? <CopyButton text={copy} /> : null}
@@ -92,8 +98,8 @@ function Notice({ children, tone = "warn" }: { children: ReactNode; tone?: "warn
     <div
       role="status"
       className={cx(
-        "mb-4 flex items-start gap-2 rounded-lg px-3 py-2.5 text-xs leading-relaxed ring-1 ring-inset",
-        tone === "warn" ? "bg-warn/[0.07] text-warn ring-warn/20" : "bg-white/[0.03] text-muted ring-line",
+        "mb-4 flex items-start gap-2 rounded-lg px-3 py-2.5 text-sm",
+        tone === "warn" ? "bg-warn/10 text-warn" : "bg-fg/[0.05] text-muted",
       )}
     >
       <IconAlert size={14} className="mt-px shrink-0" />
@@ -198,7 +204,7 @@ function LocalNodeSettings() {
 
   const role = (k: "run_chats" | "launch_sandboxes", other: boolean, label: string, hint: string) => (
     <SwitchRow
-      className="px-4 py-3.5"
+      className="py-3.5"
       title={label}
       description={!other ? `${hint} Stays on while the other is off.` : hint}
       checked={draft[k]}
@@ -292,7 +298,7 @@ function LocalNodeSettings() {
         </Button>
       </FormActions>
 
-      <div className="rounded-xl border border-line bg-surface/60">
+      <div className="border-y border-line">
         <InfoRow label="Data folder" value={settings.state_dir} />
         <div className="border-t border-line" />
         <InfoRow label="Settings file" value={settings.settings_path} />
@@ -304,7 +310,6 @@ function LocalNodeSettings() {
 function BrowserLocalCard() {
   return (
     <EmptyState
-      icon={<IconMonitor size={18} />}
       title="These settings live on each computer"
       description={
         <>
@@ -320,14 +325,15 @@ function BrowserLocalCard() {
 // --- hub -------------------------------------------------------------------
 
 function HubGlobalSettings() {
+  const version = useApp((s) => s.hubVersion);
   const [hub, setHub] = useState<HubSettings | null>(null);
-  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; github_poll_secs: number | null }>({ preview_domain: "", default_branch: "", github_poll_secs: null });
+  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; origin_poll_secs: number | null }>({ preview_domain: "", default_branch: "", origin_poll_secs: null });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const apply = (h: HubSettings) => {
     setHub(h);
-    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, github_poll_secs: h.github_poll_secs });
+    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, origin_poll_secs: h.origin_poll_secs });
   };
   useEffect(() => {
     api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
@@ -336,7 +342,7 @@ function HubGlobalSettings() {
   if (!hub) {
     return error ? (
       <Group title="Hub">
-        <div className="p-4">
+        <div className="py-4">
           <ErrorLine error={`Couldn't load Hub settings: ${error}`} className="mb-0" />
         </div>
       </Group>
@@ -345,14 +351,14 @@ function HubGlobalSettings() {
     );
   }
 
-  const poll = draft.github_poll_secs;
+  const poll = draft.origin_poll_secs;
   const pollBad = poll === null || !Number.isInteger(poll) || poll < 10;
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
-    github_poll_secs: !pollBad && poll !== hub.github_poll_secs ? poll : null,
+    origin_poll_secs: !pollBad && poll !== hub.origin_poll_secs ? poll : null,
   };
-  const dirty = poll !== hub.github_poll_secs || Object.values(changed).some((v) => v !== null);
+  const dirty = poll !== hub.origin_poll_secs || Object.values(changed).some((v) => v !== null);
 
   const save = async () => {
     setSaving(true);
@@ -376,7 +382,7 @@ function HubGlobalSettings() {
       }}
     >
       <ErrorLine error={error} />
-      <Group title="Hub" description="Global control-plane settings shared by every node and device.">
+      <Group title="Previews, branches and origin">
         <FieldRow
           label="Preview domain"
           hint={
@@ -391,8 +397,8 @@ function HubGlobalSettings() {
           <TextField mono value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
         </FieldRow>
         <FieldRow
-          label="GitHub poll interval"
-          hint="How often pull requests, CI and origin are checked."
+          label="Origin poll interval"
+          hint="How often origins, pull requests and CI are checked."
           error={pollBad ? "At least 10 whole seconds" : null}
         >
           <NumberInput
@@ -401,11 +407,11 @@ function HubGlobalSettings() {
             unit="seconds"
             min={10}
             step={10}
-            value={draft.github_poll_secs}
-            onValue={(github_poll_secs) => setDraft((d) => ({ ...d, github_poll_secs }))}
+            value={draft.origin_poll_secs}
+            onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
           />
         </FieldRow>
-        <FormActions className="px-4 py-3" status={dirty ? "Unsaved changes" : null}>
+        <FormActions className="py-3" status={dirty ? "Unsaved changes" : null}>
           {dirty ? (
             <Button variant="ghost" disabled={saving} onClick={() => apply(hub)}>
               Discard
@@ -417,22 +423,10 @@ function HubGlobalSettings() {
         </FormActions>
       </Group>
 
-      <section aria-label="Hub status" className="rounded-xl border border-line bg-surface/60">
-        <InfoRow
-          label="GitHub token"
-          mono={false}
-          value={
-            hub.github_configured ? (
-              <Badge>Configured</Badge>
-            ) : (
-              <span className="text-muted">
-                <Badge tone="warn">Not configured</Badge> <span className="ml-1">set GITHUB_TOKEN in Hub .env</span>
-              </span>
-            )
-          }
-        />
+      <section aria-label="Hub status" className="mb-8 border-y border-line">
+        <InfoRow label="Version" value={version ?? "unknown"} />
         <div className="border-t border-line" />
-        <InfoRow label="Hub data dir" value={hub.hub_data_dir} />
+        <InfoRow label="Data folder" value={hub.hub_data_dir} />
         <div className="border-t border-line" />
         <InfoRow label="Endpoint ID" value={hub.endpoint_id} copy={hub.endpoint_id} />
       </section>

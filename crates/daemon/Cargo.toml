@@ -23,8 +23,9 @@ tokio-util = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
+libc = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }  # an agent's form fields keep their order
 toml = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }

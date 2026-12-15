@@ -2,10 +2,20 @@
 //! `<worktree_root>/<repo>/<branch-slug>` when a worktree root is configured) on
 //! hosts, plain `git clone` from the `turnout` remote on ephemeral VMs; port slots via
 //! `turnout_protocol::ports`; `.turnout.toml` `setup_cmd`. OWNER: W4.
+//!
+//! Remotes: `turnout` is the Hub (internal, for syncing). `origin` is the project's real origin,
+//! exactly as the user gave it, so plain `git push`, `git pull` and `git status` mean what people
+//! expect; whether that works is up to the credentials on the node. A folder origin is only set
+//! where that folder exists. An `origin` that a folder already has is left alone.
+//!
+//! Origin is fetched in the background ([`link_origin`]). Such a fetch writes into its folder (and
+//! the repository a worktree belongs to) until its last process is gone, so whatever moves or
+//! deletes folders stops the fetches there first ([`WorkspaceManager::stop_fetches`]).
 
 use super::git::{current_branch, git, git_ok, is_clean, unfinished};
 use crate::local_cache::{LocalCache, LocalWorkspace};
 use std::path::{Path, PathBuf};
+use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
     config::{REPO_CONFIG_FILE, RepoConfig},
     ids::{NodeId, ProjectId},
@@ -16,6 +26,14 @@ use turnout_protocol::{
 
 /// Name of the Git remote that points at the Hub (via the loopback git proxy).
 pub const TURNOUT_REMOTE: &str = "turnout";
+/// `meta` keys of folders that are to be deleted.
+pub const TRASH: &str = "trash:";
+/// Cache keys: what a project's folders are called in a code root, see `dir_name`.
+const DIR_NAME: &str = "dir_name:";
+/// `meta` keys: where a project's artifacts folder is.
+const ARTIFACTS: &str = "artifacts_dir:";
+/// Name of the artifacts folder next to the branch folders. No branch slug starts with a dot.
+pub const ARTIFACTS_DIR: &str = ".artifacts";
 /// What the `HEAD` of an empty anchor checkout points at.
 pub const ANCHOR_UNBORN: &str = "turnout-anchor-unborn";
 
@@ -51,8 +69,9 @@ pub fn branch_slug(branch: &str) -> String {
 /// Directory name of a project's anchor repo (`~/code/<repo>`).
 pub fn repo_dir_name(project: &Project) -> String {
     let base = project
-        .github_repo
+        .repo
         .as_deref()
+        .and_then(|r| r.rsplit('/').next())
         .filter(|s| !s.is_empty())
         .unwrap_or(&project.name);
     let slug = branch_slug(base);
@@ -98,11 +117,18 @@ pub struct WorkspaceInfo {
     pub kind: WorkspaceKind,
     /// Created by this call (setup_cmd ran).
     pub created: bool,
+    /// The project's artifacts folder.
+    pub artifacts: PathBuf,
 }
 
 impl WorkspaceInfo {
     pub fn env(&self) -> Vec<(String, String)> {
-        workspace_env(self.slot_id).unwrap_or_default()
+        let mut env = workspace_env(self.slot_id).unwrap_or_default();
+        env.push((
+            turnout_protocol::artifacts::ENV_VAR.into(),
+            self.artifacts.display().to_string(),
+        ));
+        env
     }
     pub fn to_wire(&self, node_id: NodeId) -> Workspace {
         Workspace {
@@ -133,6 +159,65 @@ pub struct WorkspaceManager {
     tier: IsolationTier,
     cache: LocalCache,
     lock: tokio::sync::Mutex<()>,
+    fetches: Fetches,
+}
+
+/// Fetches of origin running in the background, by folder.
+#[derive(Default)]
+struct Fetches(std::sync::Mutex<Vec<Fetch>>);
+
+struct Fetch {
+    folder: PathBuf,
+    /// The repository's `.git`, which the fetch writes into too (the anchor's, for a worktree).
+    git_dir: PathBuf,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Fetches {
+    async fn start(&self, folder: PathBuf, branch: String) {
+        let git_dir = super::publish::common_dir(&folder)
+            .await
+            .unwrap_or_else(|_| folder.clone());
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|f| !f.task.is_finished());
+        if all.iter().any(|f| f.folder == folder) {
+            return;
+        }
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(link_origin(folder.clone(), branch, cancel.clone()));
+        all.push(Fetch {
+            folder,
+            git_dir,
+            cancel,
+            task,
+        });
+    }
+
+    /// Stops every fetch that writes somewhere under `dir`, and waits until its processes are gone.
+    async fn stop(&self, dir: &Path) {
+        let stopped: Vec<Fetch> = {
+            let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (stop, keep) = std::mem::take(&mut *all)
+                .into_iter()
+                .partition(|f| f.folder.starts_with(dir) || f.git_dir.starts_with(dir));
+            *all = keep;
+            stop
+        };
+        for f in stopped {
+            f.cancel.cancel();
+            let _ = f.task.await;
+        }
+    }
+}
+
+impl Drop for Fetches {
+    fn drop(&mut self) {
+        let all = self.0.get_mut().unwrap_or_else(|e| e.into_inner());
+        for f in all.iter() {
+            f.cancel.cancel();
+        }
+    }
 }
 
 impl WorkspaceManager {
@@ -147,7 +232,14 @@ impl WorkspaceManager {
             tier,
             cache,
             lock: Default::default(),
+            fetches: Default::default(),
         }
+    }
+
+    /// Stops the background fetches that write under `dir` and waits for them. Call it before
+    /// moving or deleting a folder by other means than [`Self::remove`].
+    pub async fn stop_fetches(&self, dir: &Path) {
+        self.fetches.stop(dir).await;
     }
 
     /// Current roots (absolute).
@@ -163,6 +255,10 @@ impl WorkspaceManager {
         };
     }
 
+    async fn heal_checkout(&self, path: &Path, project_id: ProjectId) -> anyhow::Result<bool> {
+        heal_checkout(&self.fetches, path, project_id).await
+    }
+
     fn code_root(&self) -> PathBuf {
         self.roots().code_root
     }
@@ -174,23 +270,47 @@ impl WorkspaceManager {
         }
     }
 
-    pub fn anchor_path(&self, project: &Project) -> PathBuf {
-        self.code_root().join(repo_dir_name(project))
+    pub async fn anchor_path(&self, project: &Project) -> anyhow::Result<PathBuf> {
+        Ok(self.code_root().join(self.dir_name(project).await?))
+    }
+
+    /// What this project's folders are called here. Usually like the repository, unless that name
+    /// belongs to something else: another project, or a folder that the user made.
+    async fn dir_name(&self, project: &Project) -> anyhow::Result<String> {
+        let root = self.code_root();
+        let here = format!("{DIR_NAME}{}:", root.display());
+        let key = format!("{here}{}", project.id);
+        if let Some(name) = self.cache.meta_get(&key).await? {
+            return Ok(name);
+        }
+        let name = repo_dir_name(project);
+        let taken = self
+            .cache
+            .meta_like(&here)
+            .await?
+            .iter()
+            .any(|(_, n)| *n == name)
+            || !is_ours(&root.join(&name), project.id).await;
+        let name = if taken {
+            let id = project.id.to_string();
+            format!("{name}-{}", &id[id.len() - 6..])
+        } else {
+            name
+        };
+        self.cache.meta_set(&key, &name).await?;
+        Ok(name)
     }
 
     /// Where the workspace for `(project, branch)` lives.
-    pub fn workspace_path(&self, project: &Project, branch: &str) -> PathBuf {
+    pub async fn workspace_path(&self, project: &Project, branch: &str) -> anyhow::Result<PathBuf> {
         let roots = self.roots();
-        match self.kind() {
-            // A sandbox has one clone per branch: branches run side by side there too.
-            WorkspaceKind::Worktree | WorkspaceKind::Clone => match &roots.worktree_root {
-                Some(wt) => wt.join(repo_dir_name(project)).join(branch_slug(branch)),
-                None => roots
-                    .code_root
-                    .join(format!("{}-turnout", repo_dir_name(project)))
-                    .join(branch_slug(branch)),
-            },
+        let name = self.dir_name(project).await?;
+        // The same in a sandbox, which has one clone per branch: branches run side by side there too.
+        Ok(match &roots.worktree_root {
+            Some(wt) => wt.join(name),
+            None => roots.code_root.join(format!("{name}-turnout")),
         }
+        .join(branch_slug(branch)))
     }
 
     pub async fn get(
@@ -198,18 +318,51 @@ impl WorkspaceManager {
         project_id: ProjectId,
         branch: &str,
     ) -> anyhow::Result<Option<WorkspaceInfo>> {
+        let Some(w) = self.cache.workspace(project_id, branch).await? else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(w.path);
+        Ok(Some(WorkspaceInfo {
+            project_id: w.project_id,
+            branch: w.branch,
+            artifacts: self.artifacts_dir(project_id, &path).await?,
+            path,
+            slot_id: w.slot_id,
+            kind: w.kind,
+            created: false,
+        }))
+    }
+
+    /// The project's artifacts folder: next to its branch folders, never inside one. Where the first
+    /// branch folder (`near`) was made, and there it stays.
+    pub async fn artifacts_dir(
+        &self,
+        project_id: ProjectId,
+        near: &Path,
+    ) -> anyhow::Result<PathBuf> {
+        let key = format!("{ARTIFACTS}{project_id}");
+        if let Some(dir) = self.cache.meta_get(&key).await? {
+            return Ok(PathBuf::from(dir));
+        }
+        let dir = near.parent().unwrap_or(near).join(ARTIFACTS_DIR);
+        self.cache
+            .meta_set(&key, &dir.display().to_string())
+            .await?;
+        Ok(dir)
+    }
+
+    /// Every project with an artifacts folder here.
+    pub async fn artifacts_dirs(&self) -> anyhow::Result<Vec<(ProjectId, PathBuf)>> {
+        for w in self.cache.workspaces().await? {
+            self.artifacts_dir(w.project_id, Path::new(&w.path)).await?;
+        }
         Ok(self
             .cache
-            .workspace(project_id, branch)
+            .meta_like(ARTIFACTS)
             .await?
-            .map(|w| WorkspaceInfo {
-                project_id: w.project_id,
-                branch: w.branch,
-                path: PathBuf::from(w.path),
-                slot_id: w.slot_id,
-                kind: w.kind,
-                created: false,
-            }))
+            .into_iter()
+            .filter_map(|(k, v)| Some((k[ARTIFACTS.len()..].parse().ok()?, PathBuf::from(v))))
+            .collect())
     }
 
     /// Create (or reuse) the workspace for `(project, branch)`.
@@ -239,7 +392,7 @@ impl WorkspaceManager {
             {
                 PathBuf::from(&w.path)
             }
-            _ => self.workspace_path(project, branch),
+            _ => self.workspace_path(project, branch).await?,
         };
 
         let slot_id = match &existing {
@@ -250,7 +403,7 @@ impl WorkspaceManager {
             },
         };
 
-        let created = !heal_checkout(&path, project.id).await?;
+        let created = !self.heal_checkout(&path, project.id).await?;
         if created {
             match self.kind() {
                 WorkspaceKind::Worktree => {
@@ -265,6 +418,12 @@ impl WorkspaceManager {
         } else if let Some(url) = remote_url {
             ensure_remote(&path, url).await?;
         }
+        ensure_origin(&path, project.origin_url.as_deref()).await?;
+        if self.tier == IsolationTier::Sandboxed
+            && let Err(e) = super::credentials::use_chat_logins(&path).await
+        {
+            tracing::warn!(error = %e, "git can't take logins from chats here");
+        }
 
         let info = WorkspaceInfo {
             project_id: project.id,
@@ -273,6 +432,7 @@ impl WorkspaceManager {
             slot_id,
             kind: self.kind(),
             created,
+            artifacts: self.artifacts_dir(project.id, &path).await?,
         };
         self.cache
             .upsert_workspace(&LocalWorkspace {
@@ -283,6 +443,11 @@ impl WorkspaceManager {
                 kind: info.kind,
             })
             .await?;
+        let key = format!("branch.{branch}.remote");
+        if created || git(&path, &["config", "--get", &key]).await.ok().as_deref() != Some("origin")
+        {
+            self.fetches.start(path, branch.to_owned()).await;
+        }
         Ok(info)
     }
 
@@ -294,12 +459,14 @@ impl WorkspaceManager {
         path: &Path,
         remote_url: Option<&str>,
     ) -> anyhow::Result<()> {
-        let anchor = self.anchor_path(project);
-        if !heal_checkout(&anchor, project.id).await? {
+        let anchor = self.anchor_path(project).await?;
+        if !self.heal_checkout(&anchor, project.id).await? {
             let url = remote_url
                 .or(project.origin_url.as_deref())
                 .ok_or_else(|| anyhow::anyhow!("no remote to clone {} from", project.name))?;
             clone(url, &anchor).await?;
+            // Pushing a new branch creates it on origin and makes it the upstream.
+            git(&anchor, &["config", "push.autoSetupRemote", "true"]).await?;
         }
         if let Some(url) = remote_url {
             ensure_remote(&anchor, url).await?;
@@ -323,7 +490,16 @@ impl WorkspaceManager {
         } else {
             match resolve_start(&anchor, branch, base_branch, &project.default_branch).await {
                 Some(start) => {
-                    git(&anchor, &["worktree", "add", "-b", branch, &path_s, &start]).await?;
+                    let args = [
+                        "worktree",
+                        "add",
+                        "--no-track",
+                        "-b",
+                        branch,
+                        &path_s,
+                        &start,
+                    ];
+                    git(&anchor, &args).await?;
                 }
                 // Nothing to branch from (remote repo truly has no commits): new worktree
                 // on an unborn branch. The first commit there creates the branch.
@@ -350,7 +526,7 @@ impl WorkspaceManager {
         let url = remote_url
             .or(project.origin_url.as_deref())
             .ok_or_else(|| anyhow::anyhow!("no remote to clone {} from", project.name))?;
-        if !heal_checkout(path, project.id).await? {
+        if !self.heal_checkout(path, project.id).await? {
             if let Some(parent) = path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
@@ -360,31 +536,48 @@ impl WorkspaceManager {
                 &["clone", "--origin", TURNOUT_REMOTE, url, &path_s],
             )
             .await?;
+            git(path, &["config", "push.autoSetupRemote", "true"]).await?;
         }
         checkout_branch(path, branch, base_branch, &project.default_branch).await
     }
 
-    /// Remove a workspace (worktree or clone dir) and forget its slot.
-    pub async fn remove(&self, project: &Project, branch: &str) -> anyhow::Result<()> {
+    /// Take the folder of a branch out of the way and forget it and its slot. Returns where the
+    /// folder is now; deleting it can take long, and is up to the caller ([`super::cleanup`]).
+    pub async fn remove(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+    ) -> anyhow::Result<Option<PathBuf>> {
         let _guard = self.lock.lock().await;
-        if let Some(w) = self.cache.workspace(project.id, branch).await? {
-            let path = PathBuf::from(&w.path);
-            if w.kind == WorkspaceKind::Worktree {
-                let anchor = self.anchor_path(project);
-                let p = path.to_string_lossy().into_owned();
-                if git(&anchor, &["worktree", "remove", "--force", &p])
-                    .await
-                    .is_err()
-                {
-                    let _ = tokio::fs::remove_dir_all(&path).await;
-                    let _ = git(&anchor, &["worktree", "prune"]).await;
-                }
-            } else {
-                let _ = tokio::fs::remove_dir_all(&path).await;
+        let Some(w) = self.cache.workspace(project_id, branch).await? else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(&w.path);
+        let others = self.cache.workspaces().await?;
+        let shared = others.iter().any(|o| o.path == w.path && *o != w);
+        let mut trash = None;
+        if !shared && tokio::fs::symlink_metadata(&path).await.is_ok() {
+            anyhow::ensure!(
+                w.kind == WorkspaceKind::Clone || !path.join(".git").is_dir(),
+                "{} is a repository of its own, not a folder that Turnout made",
+                path.display()
+            );
+            let common = super::publish::common_dir(&path).await.ok();
+            self.fetches.stop(&path).await;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let to = path.with_file_name(format!(".deleted-{name}-{}", now_ms()));
+            // First: whatever happens next, it is not forgotten.
+            self.cache
+                .meta_set(&format!("{TRASH}{}", to.display()), "")
+                .await?;
+            tokio::fs::rename(&path, &to).await?;
+            if let Some(common) = common.filter(|_| w.kind == WorkspaceKind::Worktree) {
+                let _ = git(&common, &["worktree", "prune"]).await;
             }
-            self.cache.delete_workspace(project.id, branch).await?;
+            trash = Some(to);
         }
-        Ok(())
+        self.cache.delete_workspace(project_id, branch).await?;
+        Ok(trash)
     }
 }
 
@@ -420,14 +613,32 @@ async fn is_checkout_root(path: &Path) -> bool {
     }
 }
 
+/// Nothing is at `path`, or a repository that Turnout made there for this project.
+async fn is_ours(path: &Path, project_id: ProjectId) -> bool {
+    let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+        return true;
+    };
+    // Not recursive: only removes an empty one.
+    if meta.is_dir() && tokio::fs::remove_dir(path).await.is_ok() {
+        return true;
+    }
+    is_checkout_root(path).await
+        && git(path, &["remote", "get-url", TURNOUT_REMOTE])
+            .await
+            .is_ok_and(|url| remote_project_id(&url).is_none_or(|id| id == project_id.to_string()))
+}
+
 /// Make `path` safe to (re)use as the checkout of `project_id`.
 ///
 /// Returns `true` if it already is a valid checkout of this project (reuse it; callers
 /// refresh the `turnout` remote URL, since the git proxy port changes on every daemon
-/// start). Anything else at `path` — a leftover/partial/empty/corrupt dir, a plain file,
-/// or a checkout whose `turnout` remote points at a different project — is deleted so a
-/// fresh clone / worktree can take its place; returns `false`.
-async fn heal_checkout(path: &Path, project_id: ProjectId) -> anyhow::Result<bool> {
+/// start). Anything else at `path` (a leftover or corrupt dir, a file, a checkout whose `turnout`
+/// remote points at a different project) is moved aside, never deleted: there may be work in it.
+async fn heal_checkout(
+    fetches: &Fetches,
+    path: &Path,
+    project_id: ProjectId,
+) -> anyhow::Result<bool> {
     let meta = match tokio::fs::symlink_metadata(path).await {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -436,6 +647,9 @@ async fn heal_checkout(path: &Path, project_id: ProjectId) -> anyhow::Result<boo
     let reason = if !meta.is_dir() {
         "not a directory"
     } else if !is_checkout_root(path).await {
+        if tokio::fs::remove_dir(path).await.is_ok() {
+            return Ok(false); // It was empty.
+        }
         "not a git checkout"
     } else {
         let remote = git(path, &["remote", "get-url", TURNOUT_REMOTE]).await.ok();
@@ -444,12 +658,11 @@ async fn heal_checkout(path: &Path, project_id: ProjectId) -> anyhow::Result<boo
             _ => return Ok(true),
         }
     };
-    tracing::warn!(path = %path.display(), reason, "removing stale workspace dir");
-    if meta.is_dir() {
-        tokio::fs::remove_dir_all(path).await?;
-    } else {
-        tokio::fs::remove_file(path).await?;
-    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let aside = path.with_file_name(format!("{name}.old-{}", now_ms()));
+    tracing::warn!(path = %path.display(), to = %aside.display(), reason, "moved out of the way");
+    fetches.stop(path).await;
+    tokio::fs::rename(path, &aside).await?;
     Ok(false)
 }
 
@@ -460,9 +673,158 @@ async fn clone(url: &str, dest: &Path) -> anyhow::Result<()> {
     let dest_s = dest.to_string_lossy().into_owned();
     git(
         dest.parent().unwrap_or(Path::new(".")),
-        &["clone", url, &dest_s],
+        &["clone", "--origin", TURNOUT_REMOTE, url, &dest_s],
     )
     .await?;
+    Ok(())
+}
+
+/// `url` points at the Hub through this node's git proxy.
+fn is_hub_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") && remote_project_id(url).is_some()
+}
+
+/// `origin` is the project's origin: added if missing, replaced if it points at the Hub, left
+/// alone otherwise (a folder that had its own, or one an agent changed). A folder origin only
+/// where that folder exists.
+pub async fn ensure_origin(repo: &Path, origin_url: Option<&str>) -> anyhow::Result<()> {
+    let want = origin_url.filter(|u| match local_path(u) {
+        Some(p) => p.is_dir(),
+        None => true,
+    });
+    match (git(repo, &["remote", "get-url", "origin"]).await.ok(), want) {
+        (Some(cur), _) if !is_hub_url(&cur) => {}
+        (Some(_), Some(url)) => drop(git(repo, &["remote", "set-url", "origin", url]).await?),
+        (Some(_), None) => drop(git(repo, &["remote", "remove", "origin"]).await?),
+        (None, Some(url)) => drop(git(repo, &["remote", "add", "origin", url]).await?),
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// The folder an origin URL names (`/abs/path`, `file:///abs/path`).
+fn local_path(url: &str) -> Option<PathBuf> {
+    let url = url.trim();
+    if let Some(rest) = url.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        return rest.starts_with('/').then(|| PathBuf::from(rest));
+    }
+    Path::new(url).is_absolute().then(|| PathBuf::from(url))
+}
+
+/// Ask origin what it has (with the node's own credentials; never asks), then let `branch` follow
+/// `origin/<branch>` if there is one. A branch that follows the Hub stops doing so: plain `git
+/// push` and `git pull` are about origin. Slow or failing hosts only cost the upstream.
+pub async fn link_origin(worktree: PathBuf, branch: String, cancel: CancellationToken) {
+    let (worktree, branch) = (worktree.as_path(), branch.as_str());
+    if git(worktree, &["remote", "get-url", "origin"])
+        .await
+        .is_err()
+    {
+        return;
+    }
+    match fetch_origin(worktree, &cancel).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => tracing::info!(error = %e, "origin not fetched"),
+    }
+    if let Err(e) = set_upstream(worktree, branch).await {
+        tracing::warn!(%branch, error = %e, "can't set the upstream");
+    }
+}
+
+/// `git fetch origin` in a process group of its own, which is killed (with everything git started:
+/// remote helpers, `index-pack`) when `cancel` fires or after two minutes, and only then returns.
+/// `Ok(false)`: stopped.
+async fn fetch_origin(dir: &Path, cancel: &CancellationToken) -> anyhow::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(["fetch", "--quiet", "--prune", "--no-tags", "origin"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=15",
+        )
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    let mut group = Group(child.id());
+    let mut stderr = child.stderr.take();
+    let finished = async {
+        let mut err = String::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = s.read_to_string(&mut err).await;
+        }
+        (child.wait().await, err)
+    };
+    let out = tokio::select! {
+        out = finished => Some(out),
+        _ = cancel.cancelled() => None,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {
+            tracing::info!(dir = %dir.display(), "fetching origin took too long");
+            None
+        }
+    };
+    let Some((status, err)) = out else {
+        group.signal(libc::SIGKILL);
+        let _ = child.wait().await;
+        group.gone().await;
+        return Ok(false);
+    };
+    group.0 = None;
+    anyhow::ensure!(status?.success(), "git fetch origin: {}", err.trim());
+    Ok(true)
+}
+
+/// A process group that is killed when this is dropped, unless it finished.
+struct Group(Option<u32>);
+
+impl Group {
+    fn signal(&self, sig: i32) -> bool {
+        // SAFETY: plain syscall; a pid of 0 would be our own group and never gets here.
+        self.0
+            .filter(|&id| id > 0)
+            .is_some_and(|id| unsafe { libc::killpg(id as i32, sig) } == 0)
+    }
+
+    /// Waits (up to 5 s) until none of the group's processes is left; reap the leader first.
+    async fn gone(&mut self) {
+        for _ in 0..500 {
+            if !self.signal(0) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.signal(libc::SIGKILL);
+    }
+}
+
+async fn set_upstream(repo: &Path, branch: &str) -> anyhow::Result<()> {
+    let key = format!("branch.{branch}.remote");
+    let remote = git(repo, &["config", "--get", &key]).await.ok();
+    let theirs = format!("refs/remotes/origin/{branch}");
+    if git_ok(repo, &["rev-parse", "--verify", "--quiet", &theirs]).await {
+        if remote.as_deref() != Some("origin") {
+            let to = format!("--set-upstream-to=origin/{branch}");
+            git(repo, &["branch", "--quiet", &to, branch]).await?;
+        }
+    } else if remote.as_deref() == Some(TURNOUT_REMOTE) {
+        git(repo, &["branch", "--quiet", "--unset-upstream", branch]).await?;
+    }
     Ok(())
 }
 
@@ -552,25 +914,6 @@ pub async fn return_to_branch(worktree: &Path, branch: &str) -> Option<String> {
     on
 }
 
-/// Fast-forward a branch to the Hub's copy if it is strictly behind. Git keeps local changes
-/// and refuses if they overlap; then the worktree simply stays as it is.
-pub async fn catch_up(worktree: &Path, branch: &str) {
-    if let Err(e) = git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE]).await {
-        tracing::debug!(error = %e, "fetch before catching up failed");
-        return;
-    }
-    let remote = format!("refs/remotes/{TURNOUT_REMOTE}/{branch}");
-    let local = format!("refs/heads/{branch}");
-    if git_ok(worktree, &["merge-base", "--is-ancestor", &remote, &local]).await
-        || !git_ok(worktree, &["merge-base", "--is-ancestor", &local, &remote]).await
-    {
-        return;
-    }
-    if let Err(e) = fast_forward(worktree, branch, &remote).await {
-        tracing::warn!(%branch, error = %e, "worktree is behind the Hub and can't catch up");
-    }
-}
-
 async fn branch_exists(repo: &Path, branch: &str) -> bool {
     git_ok(
         repo,
@@ -638,7 +981,7 @@ async fn checkout_branch(
     } else {
         match resolve_start(repo, branch, base, default_branch).await {
             Some(start) => {
-                git(repo, &["checkout", "-b", branch, &start]).await?;
+                git(repo, &["checkout", "--no-track", "-b", branch, &start]).await?;
             }
             // Empty repo: switch the unborn HEAD to the new branch name.
             None => {
@@ -748,8 +1091,8 @@ pub(crate) mod tests {
             name: name.into(),
             bare_repo_path: String::new(),
             origin_url: Some(origin.display().to_string()),
-            github_owner: None,
-            github_repo: None,
+            forge: None,
+            repo: None,
             default_branch: "main".into(),
             created_at: 0,
         }
@@ -781,6 +1124,147 @@ pub(crate) mod tests {
         assert_eq!(get("TURNOUT_PORT_RANGE_END"), Some("10299"));
         assert_eq!(get("TURNOUT_VNC_PORT"), Some("10299"));
         assert!(workspace_env(0).is_none());
+    }
+
+    /// Waits until `branch` follows `want` (or nothing), as `link_origin` sets it in the background.
+    async fn upstream_becomes(repo: &Path, branch: &str, want: Option<&str>) {
+        let spec = format!("{branch}@{{upstream}}");
+        for _ in 0..200 {
+            let now = git(repo, &["rev-parse", "--abbrev-ref", &spec]).await.ok();
+            if now.as_deref() == want {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("{branch} never followed {want:?}");
+    }
+
+    #[tokio::test]
+    async fn origin_is_the_real_upstream() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        git(&origin, &["branch", "feat/up"]).await.unwrap();
+        // The Hub's mirror, reached as `turnout`.
+        let hub = tmp.path().join("hub.git");
+        let (o, h) = (origin.display().to_string(), hub.display().to_string());
+        git(tmp.path(), &["clone", "-q", "--bare", &o, &h])
+            .await
+            .unwrap();
+        let p = project("demo", &origin);
+
+        for tier in [IsolationTier::Host, IsolationTier::Sandboxed] {
+            let code_root = tmp.path().join(format!("code-{tier}"));
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(code_root, tier, cache);
+            let ws = mgr
+                .ensure(&p, "feat/up", None, None, Some(&h))
+                .await
+                .unwrap();
+            let url = async |r: &str| git(&ws.path, &["remote", "get-url", r]).await.unwrap();
+            assert_eq!(url("origin").await, o, "{tier}");
+            assert_eq!(url(TURNOUT_REMOTE).await, h, "{tier}");
+            // Origin has the branch: `git push` / `git pull` / `git status` are about it.
+            upstream_becomes(&ws.path, "feat/up", Some("origin/feat/up")).await;
+            // Origin doesn't: no upstream at all (not the Hub's), the first push makes one.
+            let b = format!("feat/new-{tier}");
+            let new = mgr.ensure(&p, &b, None, None, Some(&h)).await.unwrap();
+            link_origin(new.path.clone(), b.clone(), CancellationToken::new()).await;
+            upstream_becomes(&new.path, &b, None).await;
+            let auto = git(&new.path, &["config", "push.autoSetupRemote"]).await;
+            assert_eq!(auto.unwrap(), "true", "{tier}");
+            git(&new.path, &["push", "-q"]).await.unwrap();
+            assert!(git_ok(&origin, &["rev-parse", "--verify", &b]).await);
+            upstream_becomes(&new.path, &b, Some(&format!("origin/{b}"))).await;
+        }
+    }
+
+    /// A fetch of origin that hangs (here: a host that never answers) is stopped, with the
+    /// processes git started for it, before its folder is taken away.
+    #[tokio::test]
+    async fn folders_are_removed_only_after_their_fetches_stopped() {
+        use tokio::io::AsyncReadExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tmp.path().join("hub");
+        init_repo(&hub).await;
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = project("demo", &hub);
+        p.origin_url = Some(format!("http://{}/r.git", silent.local_addr().unwrap()));
+        let h = hub.display().to_string();
+        for tier in [IsolationTier::Host, IsolationTier::Sandboxed] {
+            let code_root = tmp.path().join(format!("code-{tier}"));
+            let cache = LocalCache::in_memory().await.unwrap();
+            let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
+            let ws = mgr
+                .ensure(&p, "feat/f", None, None, Some(&h))
+                .await
+                .unwrap();
+            // git-remote-http, two processes below the daemon, is waiting for an answer.
+            let (mut conn, _) = silent.accept().await.unwrap();
+            let t = std::time::Instant::now();
+            let trash = mgr.remove(p.id, "feat/f").await.unwrap().unwrap();
+            assert!(t.elapsed() < std::time::Duration::from_secs(10));
+            assert!(!ws.path.exists());
+            let mut buf = vec![0; 4096];
+            while conn.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+            tokio::fs::remove_dir_all(&trash).await.unwrap();
+            // The same for everything under a folder (the anchor, the code root).
+            mgr.ensure(&p, "feat/g", None, None, Some(&h))
+                .await
+                .unwrap();
+            let (mut conn, _) = silent.accept().await.unwrap();
+            mgr.stop_fetches(&code_root).await;
+            while conn.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+            tokio::fs::remove_dir_all(&code_root).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn origin_is_left_alone_unless_it_is_the_hub() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        init_repo(&repo).await;
+        let get = async || git(&repo, &["remote", "get-url", "origin"]).await.ok();
+        let hub = "http://127.0.0.1:4567/git/0193f2a0-0000-7000-8000-000000000000";
+
+        ensure_origin(&repo, None).await.unwrap();
+        assert_eq!(get().await, None);
+        ensure_origin(&repo, Some("git@gitlab.com:g/r.git"))
+            .await
+            .unwrap();
+        assert_eq!(get().await.as_deref(), Some("git@gitlab.com:g/r.git"));
+        // The user's (or an agent's) own stays.
+        git(
+            &repo,
+            &["remote", "set-url", "origin", "git@gitlab.com:me/fork.git"],
+        )
+        .await
+        .unwrap();
+        ensure_origin(&repo, Some("git@gitlab.com:g/r.git"))
+            .await
+            .unwrap();
+        assert_eq!(get().await.as_deref(), Some("git@gitlab.com:me/fork.git"));
+        // One that points at the Hub never stays.
+        git(&repo, &["remote", "set-url", "origin", hub])
+            .await
+            .unwrap();
+        ensure_origin(&repo, Some("https://gitlab.com/g/r.git"))
+            .await
+            .unwrap();
+        assert_eq!(get().await.as_deref(), Some("https://gitlab.com/g/r.git"));
+        // A folder origin only where the folder is.
+        git(&repo, &["remote", "set-url", "origin", hub])
+            .await
+            .unwrap();
+        ensure_origin(&repo, Some("/nowhere/on/this/node"))
+            .await
+            .unwrap();
+        assert_eq!(get().await, None);
+        let here = tmp.path().display().to_string();
+        ensure_origin(&repo, Some(&format!("file://{here}")))
+            .await
+            .unwrap();
+        assert_eq!(get().await, Some(format!("file://{here}")));
     }
 
     #[tokio::test]
@@ -853,7 +1337,8 @@ pub(crate) mod tests {
         assert_eq!(ws2.slot_id, 1);
         assert_ne!(ws2.path, ws.path);
 
-        mgr.remove(&p, "feat/y").await.unwrap();
+        let trash = mgr.remove(p.id, "feat/y").await.unwrap().unwrap();
+        assert!(trash.join("README.md").exists());
         assert!(!ws2.path.exists());
         assert!(mgr.get(p.id, "feat/y").await.unwrap().is_none());
     }
@@ -916,7 +1401,7 @@ pub(crate) mod tests {
         let mgr = WorkspaceManager::new(code_root.clone(), IsolationTier::Host, cache);
         let p = project("demo", &origin);
         assert_eq!(
-            mgr.workspace_path(&p, "feat/x"),
+            mgr.workspace_path(&p, "feat/x").await.unwrap(),
             code_root.join("demo-turnout").join(branch_slug("feat/x"))
         );
 
@@ -934,14 +1419,14 @@ pub(crate) mod tests {
                 .unwrap(),
             "feat/x"
         );
-        mgr.remove(&p, "feat/x").await.unwrap();
+        mgr.remove(p.id, "feat/x").await.unwrap();
         assert!(!ws.path.exists());
 
         // Back to the default sibling layout.
         mgr.set_roots(code_root.clone(), None);
         assert_eq!(mgr.roots().worktree_root, None);
         assert_eq!(
-            mgr.workspace_path(&p, "main"),
+            mgr.workspace_path(&p, "main").await.unwrap(),
             code_root.join("demo-turnout").join(branch_slug("main"))
         );
     }
@@ -990,7 +1475,8 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(ws.path.is_absolute() && ws.path.starts_with(&abs_root));
             assert!(ws.path.join(".git").exists());
-            let _ = tokio::fs::remove_dir_all(&abs_root).await;
+            mgr.stop_fetches(&abs_root).await;
+            tokio::fs::remove_dir_all(&abs_root).await.unwrap();
         }
         // Nothing was created under `<code_root>/<relative code_root>`.
         let mut rd = tokio::fs::read_dir(tmp.path()).await.unwrap();
@@ -1015,7 +1501,8 @@ pub(crate) mod tests {
             let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
             let p = project("demo", &origin);
             // Leftover junk at the clone/anchor path and the worktree path.
-            for dir in [mgr.anchor_path(&p), mgr.workspace_path(&p, "feat/j")] {
+            let anchor = mgr.anchor_path(&p).await.unwrap();
+            for dir in [anchor, mgr.workspace_path(&p, "feat/j").await.unwrap()] {
                 tokio::fs::create_dir_all(dir.join("sub")).await.unwrap();
                 tokio::fs::write(dir.join("junk.txt"), "x").await.unwrap();
             }
@@ -1025,6 +1512,9 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(ws.created);
             assert!(!ws.path.join("junk.txt").exists());
+            let beside = std::fs::read_dir(ws.path.parent().unwrap()).unwrap();
+            let kept = beside.filter(|e| e.as_ref().unwrap().path().join("junk.txt").exists());
+            assert_eq!(kept.count(), 1);
             assert!(ws.path.join("README.md").exists());
             assert_eq!(
                 git(&ws.path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -1032,6 +1522,7 @@ pub(crate) mod tests {
                     .unwrap(),
                 "feat/j"
             );
+            mgr.stop_fetches(&code_root).await;
             tokio::fs::remove_dir_all(&code_root).await.unwrap();
         }
     }
@@ -1057,6 +1548,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             // Daemon restart: new proxy port -> new URL; the cache forgot the workspace.
+            mgr.stop_fetches(&code_root).await;
             let cache = LocalCache::in_memory().await.unwrap();
             let mgr = WorkspaceManager::new(code_root.clone(), tier, cache);
             let again = mgr
@@ -1072,8 +1564,48 @@ pub(crate) mod tests {
                     .unwrap(),
                 url2
             );
+            mgr.stop_fetches(&code_root).await;
             tokio::fs::remove_dir_all(&code_root).await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn never_takes_the_folder_of_somebody_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let root = tmp.path().join("code");
+        // What the user has there: a repository and a plain folder, named like the projects.
+        init_repo(&root.join("mine")).await;
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/todo.txt"), "x").unwrap();
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr = WorkspaceManager::new(root.clone(), IsolationTier::Host, cache);
+        let url = origin.display().to_string();
+        let mut paths = vec![];
+        for name in ["mine", "notes", "twin", "twin"] {
+            let p = project(name, &origin);
+            let ws = mgr.ensure(&p, "main", None, None, Some(&url)).await;
+            paths.push(ws.unwrap().path);
+            // The same again.
+            let again = mgr.ensure(&p, "main", None, None, Some(&url)).await;
+            let again = again.unwrap();
+            assert!(!again.created);
+            assert_eq!(&again.path, paths.last().unwrap());
+        }
+        paths.dedup();
+        assert_eq!(paths.len(), 4);
+        assert!(paths.iter().all(|p| p.join("README.md").exists()));
+        assert_eq!(paths[2], root.join("twin-turnout/main"));
+        let mine = root.join("mine");
+        assert_eq!(
+            git(&mine, &["symbolic-ref", "--short", "HEAD"])
+                .await
+                .unwrap(),
+            "main"
+        );
+        assert_eq!(git(&mine, &["remote"]).await.unwrap(), "");
+        assert!(root.join("notes/todo.txt").exists());
     }
 
     #[tokio::test]

@@ -91,6 +91,7 @@ struct LiveSession {
 
 struct LinkInner {
     cache: LocalCache,
+    masker: crate::mask::Masker,
     session: RwLock<Option<LiveSession>>,
     outbox_wake: Notify,
     next_req: AtomicU64,
@@ -108,6 +109,7 @@ impl HubLink {
         Self {
             inner: Arc::new(LinkInner {
                 cache,
+                masker: Default::default(),
                 session: RwLock::new(None),
                 outbox_wake: Notify::new(),
                 next_req: AtomicU64::new(1),
@@ -118,6 +120,11 @@ impl HubLink {
 
     pub fn cache(&self) -> &LocalCache {
         &self.inner.cache
+    }
+
+    /// Hides credentials in what [`Self::emit`] sends.
+    pub fn masker(&self) -> &crate::mask::Masker {
+        &self.inner.masker
     }
 
     pub fn is_online(&self) -> bool {
@@ -139,8 +146,9 @@ impl HubLink {
 
     /// Ship an event to the Hub. Heartbeats and live text are sent only when online; everything else
     /// is persisted in the outbox first (delivered now or replayed after reconnect).
-    pub async fn emit(&self, ev: DaemonEvent) {
-        if matches!(ev, DaemonEvent::Heartbeat { .. } | DaemonEvent::Live(_)) {
+    pub async fn emit(&self, mut ev: DaemonEvent) {
+        self.inner.masker.mask(&mut ev);
+        if matches!(ev, DaemonEvent::Heartbeat { .. } | DaemonEvent::Live { .. }) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;
             }
@@ -776,6 +784,7 @@ mod tests {
             block_id: b,
             status: BlockStatus::Running,
             detail: None,
+            turn: None,
         })
         .await;
         link.emit(DaemonEvent::Heartbeat {
@@ -858,6 +867,7 @@ mod tests {
             block_id: b,
             status: BlockStatus::Completed,
             detail: None,
+            turn: None,
         })
         .await;
         match next(&mut h_r).await {
@@ -955,6 +965,7 @@ mod tests {
             block_id: b,
             status: BlockStatus::Failed,
             detail: None,
+            turn: None,
         })
         .await;
         let (daemon_io, hub_io) = tokio::io::duplex(1 << 16);

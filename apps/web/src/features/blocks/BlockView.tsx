@@ -1,53 +1,56 @@
-// Session workspace: context bar (branch, status, node, actions), Chat / Terminal / Preview
-// switcher, in-flow approval + plan gates, and the docked composer.
+// Session workspace: context bar (branch, status, node), Chat / Terminal switcher, in-flow approval + plan
+// gates, and the docked message bar, which also starts, stops and retries.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Block, BlockAction, BlockDetail, HarnessKind, Project } from "../../bindings";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Block, BlockAction, BlockDetail, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
-import { blockAction, forceUnlock, loadBlock, loadEvents, loadNodes, loadProjects, notify, updateBlockHarness, useApp } from "../../store/app";
+import { blockAction, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { HARNESSES, KIND_LABEL } from "../../lib/format";
-import { buildTimeline, pendingApprovals, withLive } from "../../lib/timeline";
-import { href, navigate, type BlockTab } from "../../lib/router";
-import { AgentLogo } from "../../components/AgentLogo";
-import { Button, Dot, EmptyState, ErrorLine, Menu, Modal, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
+import { harnessLabel, KIND_LABEL } from "../../lib/format";
+import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
+import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
+import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
-import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
+import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
 import {
   IconCamera,
   IconCheck,
   IconGraph,
-  IconMerge,
-  IconPlay,
   IconRebase,
   IconRefresh,
-  IconStop,
-  IconTerminal,
-  IconUnlock,
 } from "../../components/icons";
 import { EventStream, Gate } from "./EventStream";
-import { Composer, HandoffModal } from "./Composer";
+import { Composer } from "./Composer";
 import { MoveControls } from "./MoveControls";
-import { PreviewPane } from "./PreviewPane";
+import type { Revising } from "./MessageActions";
 import { MergeDialog } from "../graph/MergeDialog";
 import { branchNames } from "../graph/NewChatView";
+import { ArtifactPane } from "../artifacts/ArtifactPane";
+import { attach as attachTo, quote } from "./drafts";
+import { CommitButton, useLane } from "../commit/Commit";
 
 // xterm.js is heavy; load it only when the Terminal tab opens.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 
 const EMPTY: never[] = [];
 
-type View = "chat" | "terminal" | "preview";
-const VIEW_OF: Record<BlockTab, View> = { session: "chat", terminal: "terminal", preview: "preview", desktop: "preview" };
-const TAB_OF: Record<View, BlockTab> = { chat: "session", terminal: "terminal", preview: "preview" };
-
-export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) {
+export function BlockView({ blockId, tab, artifact, attach }: { blockId: string; tab: BlockTab; artifact?: string; attach?: string[] }) {
   const detail = useApp((s) => s.details[blockId]);
   const events = useApp((s) => s.events[blockId] ?? EMPTY);
-  const dirty = useApp((s) => (detail ? s.graphs[detail.block.project_id]?.lanes.find((l) => l.branch === detail.block.branch)?.dirty : undefined));
+  const lane = useLane(detail?.block.project_id, detail?.block.branch);
+  const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
+  const [revising, setRevising] = useState<Revising | null>(null);
+
+  // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
+  const attaching = attach?.join("\n");
+  useEffect(() => {
+    if (!attach?.length) return;
+    attachTo(blockId, attach);
+    replaceRoute({ name: "block", blockId, tab, ...(artifact ? { artifact } : {}) });
+  }, [attaching]);
 
   useEffect(() => {
     setError(null);
@@ -58,108 +61,122 @@ export function BlockView({ blockId, tab }: { blockId: string; tab: BlockTab }) 
   }, [blockId]);
 
   const live = useApp((s) => s.live[blockId] ?? EMPTY);
-  const harness = detail?.block.harness ?? "claude_code";
-  const stored = useMemo(() => buildTimeline(events), [events]);
-  const { items: timeline, thought } = useMemo(() => withLive(stored, live, events, harness), [stored, live, events, harness]);
+  const last = useRef<TimelineItem[]>([]);
+  const stored = useMemo(() => (last.current = buildTimeline(events, last.current)), [events]);
+  const work = detail?.block.work ?? null;
+  const { items: timeline, thought, waiting } = useMemo(() => withLive(stored, live, events, work), [stored, live, events, work]);
+  const mine = stored.filter((i) => i.kind === "user").at(-1)?.id;
+  const editLast = useCallback(() => mine && setRevising({ id: mine, mode: "edit" }), [mine]);
 
   if (!detail) return <Loading error={error} />;
 
   const b = detail.block;
   const project = projects?.find((p) => p.id === b.project_id);
   const node = nodes?.find((n) => n.id === (detail.workspace?.node_id ?? b.target_node_id));
-  const pending = pendingApprovals(timeline);
-  const active = b.status === "running" || b.status === "needs_approval" || b.status === "queued_for_lease";
-  const view = VIEW_OF[tab];
+  const pending = waitingForUser(timeline);
+  // A finished turn that waits for review also needs approval, but then nobody works.
+  const writing = work?.harness ?? b.harness;
+  const working = b.status === "running" || (b.status === "needs_approval" && pending.length > 0);
   const gate = sessionGate(b, pending.length > 0);
-  const guiUnavailable =
-    node?.capabilities.runner && !node.capabilities.runner.gui ? `${node.name} has no headless GUI stack (Xvfb/Weston + WayVNC).` : null;
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
-      <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} hasSession={events.length > 0} />} />
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 border-b border-line px-1 md:px-2">
+      <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
+      <header className="flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2">
         <TabBar
-          className="-mb-px self-end border-transparent! [&>a]:h-11"
+          className="-mb-px self-end border-transparent! max-md:order-last [&>a]:h-11"
           tabs={[
             {
               label: "Chat",
-              active: view === "chat",
-              href: href({ name: "block", blockId, tab: TAB_OF.chat }),
-              badge: pending.length && view !== "chat" ? <Dot tone="warn" className="size-1.5" label="Waiting for you" /> : null,
+              active: tab === "session",
+              href: href({ name: "block", blockId, tab: "session" }),
+              badge: pending.length && tab !== "session" ? <StatusMark status="needs_approval" /> : null,
             },
-            { label: "Terminal", active: view === "terminal", href: href({ name: "block", blockId, tab: TAB_OF.terminal }) },
-            { label: "Preview", active: view === "preview", href: href({ name: "block", blockId, tab: TAB_OF.preview }) },
+            { label: "Terminal", active: tab === "terminal", href: href({ name: "block", blockId, tab: "terminal" }) },
           ]}
         />
-        <div className="scrollbar-none ml-auto flex min-h-9 min-w-0 items-center gap-4 overflow-x-auto px-2 text-xs text-muted">
-          {b.files_changed > 0 ? (
-            <span className="shrink-0 tabular-nums" title={`${b.files_changed} files changed`}>
-              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}
-              <span className="text-err">−{b.lines_deleted}</span>
-            </span>
-          ) : null}
-          {detail.pr ? <PrBadge pr={detail.pr} /> : null}
+        {/* Most important first: on a phone the end of this line is what you scroll to. */}
+        <div className="scrollbar-none flex min-h-10 min-w-0 items-center gap-4 overflow-x-auto px-2 text-xs text-muted max-md:w-full max-md:border-b max-md:border-line-soft md:ml-auto">
+          <span className="shrink-0">
+            <StatusDot status={b.status} showLabel />
+          </span>
+          {b.kind !== "chat" ? <span className="shrink-0">{KIND_LABEL[b.kind]}</span> : null}
           <MoveControls block={b} node={node} />
           <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
-          <a
-            href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
-            className="inline-flex shrink-0 items-center transition-colors hover:text-fg"
-            title={`Browse the code on ${b.branch}`}
-          >
-            Code
-          </a>
-          {b.kind !== "chat" ? <span className="shrink-0">{KIND_LABEL[b.kind]}</span> : null}
-          <StatusDot status={b.status} showLabel />
+          <CommitButton project={project} lane={lane} />
+          {detail.pr ? <PrBadge pr={detail.pr} /> : null}
+          {b.files_changed > 0 ? (
+            <a
+              href={href({ name: "code", projectId: b.project_id, branch: b.branch, view: "changes" })}
+              className="shrink-0 tabular-nums underline-offset-2 transition-colors hover:text-fg hover:underline"
+              title={`See the changes on ${b.branch}`}
+            >
+              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}
+              <span className="text-err">−{b.lines_deleted}</span>
+            </a>
+          ) : (
+            <a
+              href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
+              className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline"
+              title={`Browse the code on ${b.branch}`}
+            >
+              Code
+            </a>
+          )}
         </div>
       </header>
 
-      {b.status === "needs_approval" && view !== "chat" ? <ApprovalBanner blockId={blockId} /> : null}
+      {b.status === "needs_approval" && tab !== "session" ? <ApprovalBanner blockId={blockId} /> : null}
       {error ? <ErrorLine error={error} className="mx-4 mt-3 mb-0" /> : null}
 
-      <div className="flex min-h-0 flex-1 flex-col">
-        {view === "chat" ? (
-          <>
-            <EventStream
-              blockId={blockId}
-              items={timeline}
-              thought={thought}
-              running={b.status === "running"}
-              tail={gate ? <GateCard block={b} planReady={gate === "plan"} /> : null}
-            />
-            <Composer
-              block={b}
-              hasSession={events.length > 0}
-              disabled={b.status === "merged"}
-              placeholder={
-                b.status === "merged"
-                  ? "This branch has been merged, so the chat is read-only"
-                  : b.status === "completed" || b.status === "failed"
-                    ? "Send a follow-up"
-                    : undefined
-              }
-            />
-          </>
-        ) : view === "terminal" ? (
-          active || detail.workspace ? (
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {tab === "session" ? (
+            <>
+              <EventStream
+                projectId={b.project_id}
+                blockId={blockId}
+                items={timeline}
+                thought={thought}
+                running={b.status === "running"}
+                working={working}
+                since={work?.since}
+                waiting={waiting}
+                waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
+                readOnly={b.status === "merged"}
+                pins={detail.pins}
+                revising={revising}
+                onRevise={setRevising}
+                tail={gate ? <GateCard block={b} planReady={gate === "plan"} /> : null}
+              />
+              <Composer detail={detail} working={working} writing={writing} onEditLast={mine ? editLast : undefined} />
+            </>
+          ) : working || b.status === "queued_for_lease" || detail.workspace ? (
             <Suspense fallback={<Centered><Spinner /></Centered>}>
               <TerminalPane blockId={blockId} />
             </Suspense>
           ) : (
             <Centered>
-              <EmptyState icon={<IconTerminal size={18} />} title="No shell yet" className="max-w-md border-none">
+              <EmptyState title="No shell yet" className="max-w-md border-none">
                 The terminal attaches to this session's workspace as soon as it's running on a node.
               </EmptyState>
             </Centered>
-          )
-        ) : (
-          <PreviewPane
-            block={b}
-            project={project}
-            mode={tab === "desktop" ? "desktop" : "web"}
-            live={active || !!detail.workspace}
-            guiUnavailable={guiUnavailable}
-          />
-        )}
+          )}
+        </div>
+        {artifact && tab === "session" ? (
+          // Beside the conversation where there is room; over everything on a phone.
+          <aside className="flex min-h-0 flex-col bg-bg max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+            <ArtifactPane
+              projectId={b.project_id}
+              path={artifact}
+              onClose={() => navigate({ name: "block", blockId, tab })}
+              onQuote={(text) => {
+                // The agent should know where the quote is from.
+                attachTo(blockId, [artifact]);
+                quote(blockId, text);
+              }}
+            />
+          </aside>
+        ) : null}
       </div>
     </div>
   );
@@ -217,14 +234,14 @@ function GateCard({ block, planReady }: { block: Block; planReady: boolean }) {
 
   return (
     <Gate
-      label={planReady ? "Plan ready for review" : "Waiting for approval"}
+      label={planReady ? "Plan ready for review" : "Needs you"}
       title={title}
       actions={
         <>
           {planReady ? (
             <>
               <Button variant="primary" busy={busy === "run_here"} onClick={() => run("run_here", { action: "run_here" })}>
-                Approve &amp; continue
+                Approve and continue
               </Button>
               <Button busy={busy === "explode"} onClick={() => run("explode", { action: "explode_to_graph" })}>
                 Split into branch steps
@@ -232,7 +249,7 @@ function GateCard({ block, planReady }: { block: Block; planReady: boolean }) {
             </>
           ) : (
             <Button variant="primary" busy={busy === "approve"} onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}>
-              {block.kind === "merge" ? "Approve & merge" : "Approve & continue"}
+              {block.kind === "merge" ? "Approve and merge" : "Approve and continue"}
             </Button>
           )}
           {block.status === "needs_approval" ? (
@@ -246,15 +263,15 @@ function GateCard({ block, planReady }: { block: Block; planReady: boolean }) {
   );
 }
 
-/** Slim banner on Terminal / Preview while the session waits for approval. */
+/** Slim banner on the terminal while the session waits for approval. */
 function ApprovalBanner({ blockId }: { blockId: string }) {
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5 text-xs">
-      <Dot tone="warn" className="size-1.5" />
-      <span className="font-medium text-warn">Needs your approval</span>
-      <span className="hidden text-muted sm:inline">The agent is paused until you respond.</span>
+    <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line bg-warn/10 px-4 text-xs">
+      <StatusMark status="needs_approval" label={false} />
+      <span className="font-medium text-warn">Needs you</span>
+      <span className="hidden text-muted sm:inline">The agent waits for your answer in the chat.</span>
       <a href={href({ name: "block", blockId, tab: "session" })} className="ml-auto text-fg underline underline-offset-2">
-        Review in chat
+        Answer
       </a>
     </div>
   );
@@ -262,7 +279,7 @@ function ApprovalBanner({ blockId }: { blockId: string }) {
 
 // --- actions ----------------------------------------------------------------------------
 
-function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; project: Project | undefined; hasSession: boolean }) {
+function SessionActions({ detail, project }: { detail: BlockDetail; project: Project | undefined }) {
   const b = detail.block;
   const graph = useApp((s) => s.graphs[b.project_id]);
   const { isSettled, settle, unsettle } = useSettled();
@@ -270,21 +287,8 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
   const lane = graph?.lanes.find((l) => l.branch === b.branch);
   const base = lane?.parent_branch ?? b.parent_branch ?? project?.default_branch;
   const { busy, run } = useAction(b.id);
-  const [handoffTo, setHandoffTo] = useState<HarnessKind | null>(null);
-  const [confirmUnlock, setConfirmUnlock] = useState(false);
-  const [unlocking, setUnlocking] = useState(false);
 
-  const canRun = b.status === "planned" || b.status === "failed" || b.status === "blocked";
-  const canCancel = b.status === "running" || b.status === "queued_for_lease" || b.status === "needs_approval";
-  const live = b.status === "running" || b.status === "needs_approval";
-  const leaseConflict = b.status === "queued_for_lease" && !!detail.lease?.holder_node_id;
-
-  const switchAgent = async (h: HarnessKind) => {
-    if (hasSession) setHandoffTo(h);
-    else await updateBlockHarness(b.id, h).catch(() => {});
-  };
-
-  const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "merged");
+  const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "stopped" || b.status === "merged");
 
   const items: MenuItem[] = [
     {
@@ -296,20 +300,10 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
       ? { label: "Reopen chat", icon: <IconRefresh size={14} />, onSelect: () => unsettle(b.id) }
       : { label: "Settle chat", icon: <IconCheck size={14} />, onSelect: () => settle(b.id) },
     "separator",
-    ...(live
+    ...(b.status === "running" || b.status === "needs_approval"
       ? [{ label: "Snapshot workspace", icon: <IconCamera size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]
       : []),
     { label: "Rebase onto origin", icon: <IconRebase size={14} />, onSelect: () => void run("rebase", { action: "rebase" }) },
-    ...(b.status !== "merged"
-      ? [
-          "separator" as const,
-          ...HARNESSES.filter((h) => h.kind !== b.harness).map((h) => ({
-            label: `${hasSession ? "Hand off to" : "Switch to"} ${h.label}`,
-            icon: <AgentLogo agent={h.kind} size={14} />,
-            onSelect: () => void switchAgent(h.kind),
-          })),
-        ]
-      : []),
   ];
 
   return (
@@ -317,23 +311,8 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
       <span className="inline-flex max-sm:hidden">
         <SettleButton blockId={b.id} />
       </span>
-      {leaseConflict ? (
-        <Button size="sm" variant="ghost" icon={<IconUnlock size={13} />} onClick={() => setConfirmUnlock(true)} title="Another session holds this branch">
-          Force unlock
-        </Button>
-      ) : null}
-      {canRun ? (
-        <Button size="sm" variant="primary" icon={<IconPlay size={13} />} busy={busy === "run"} onClick={() => run("run", { action: "run" })}>
-          {b.status === "planned" ? "Start" : "Retry"}
-        </Button>
-      ) : null}
-      {canCancel ? (
-        <Button size="sm" variant="danger" icon={<IconStop size={13} />} busy={busy === "cancel"} onClick={() => run("cancel", { action: "cancel" })}>
-          Cancel
-        </Button>
-      ) : null}
       {canMerge ? (
-        <Button size="sm" icon={<IconMerge size={13} />} title={`Merge ${b.branch} into ${base}`} onClick={() => setMerging(true)}>
+        <Button size="sm" title={`Merge ${b.branch} into ${base}`} onClick={() => setMerging(true)}>
           Merge
         </Button>
       ) : null}
@@ -342,40 +321,6 @@ function SessionActions({ detail, project, hasSession }: { detail: BlockDetail; 
 
       {merging && project && base ? (
         <MergeDialog project={project} head={b.branch} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
-      ) : null}
-      {handoffTo ? <HandoffModal block={b} to={handoffTo} onClose={() => setHandoffTo(null)} /> : null}
-      {confirmUnlock ? (
-        <Modal
-          title="Force unlock this branch?"
-          description={`Another node currently holds ${b.branch}.`}
-          size="sm"
-          onClose={() => setConfirmUnlock(false)}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setConfirmUnlock(false)}>
-                Keep waiting
-              </Button>
-              <Button
-                variant="danger"
-                busy={unlocking}
-                icon={<IconUnlock size={14} />}
-                onClick={async () => {
-                  setUnlocking(true);
-                  await forceUnlock(b.project_id, b.branch).catch(() => {});
-                  setUnlocking(false);
-                  setConfirmUnlock(false);
-                }}
-              >
-                Force unlock
-              </Button>
-            </>
-          }
-        >
-          <p className="text-[13px] leading-relaxed text-muted">
-            This chat can then take over the branch. If the other node comes back with work that was never synced, that work gets a branch of
-            its own for you to merge.
-          </p>
-        </Modal>
       ) : null}
     </div>
   );
@@ -387,19 +332,12 @@ function SettleButton({ blockId }: { blockId: string }) {
   if (isSettled(blockId)) {
     return (
       <span className="inline-flex shrink-0 items-center gap-1">
-        <span className="hidden h-6 items-center gap-1 rounded-md bg-white/[0.04] px-1.5 text-2xs font-medium text-faint ring-1 ring-inset ring-line sm:inline-flex">
-          <IconCheck size={12} />
-          Settled
-        </span>
+        <span className="hidden text-xs text-faint sm:inline">Settled</span>
         <Button
           size="sm"
           variant="ghost"
-          icon={<IconRefresh size={13} />}
-          title="Reopen — show this chat in the sidebar again"
-          onClick={() => {
-            unsettle(blockId);
-            notify("info", "Chat reopened");
-          }}
+          title="Show this chat in the sidebar again"
+          onClick={() => unsettle(blockId)}
         >
           Reopen
         </Button>
@@ -410,12 +348,8 @@ function SettleButton({ blockId }: { blockId: string }) {
     <Button
       size="sm"
       variant="ghost"
-      icon={<IconCheck size={13} />}
-      title="Settle chat — remove from sidebar"
-      onClick={() => {
-        settle(blockId);
-        notify("info", "Chat settled");
-      }}
+      title="Done with it: take this chat out of the sidebar"
+      onClick={() => settle(blockId)}
     >
       Settle
     </Button>

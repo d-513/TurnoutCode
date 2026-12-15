@@ -5,13 +5,13 @@
 //!
 //! Order: validate every path -> verify every blob is present -> remove `deleted` paths
 //! (pruning emptied parent dirs) -> atomically write `files` + `env_files` (temp file +
-//! rename, preserving the mode of any file being replaced). Paths may never escape the
-//! worktree: absolute paths, `..`, `.git` components, and writes through symlinked parent
-//! directories are rejected.
+//! rename), symlinks last -> restore `unfinished` (its commit has to be there already). Paths may
+//! never escape the worktree: absolute paths, `..`, `.git` components, and writes through
+//! symlinked parent directories are rejected.
 
-use crate::{BlobStore, CasError, Result};
+use crate::{BlobStore, CasError, Result, unfinished};
 use std::path::{Component, Path, PathBuf};
-use turnout_protocol::cas::CasManifest;
+use turnout_protocol::cas::{CasManifest, FileMode};
 
 /// Reject absolute paths, `..`, `.`/empty segments, backslashes, NULs and `.git` components.
 pub fn validate_rel_path(p: &str) -> Result<()> {
@@ -40,11 +40,13 @@ pub async fn apply_manifest(
     store: &BlobStore,
     manifest: &CasManifest,
 ) -> Result<()> {
-    let writes: Vec<_> = manifest
+    let mut writes: Vec<_> = manifest
         .files
         .iter()
         .chain(manifest.env_files.iter())
         .collect();
+    let mode = |p: &str| manifest.modes.get(p).copied();
+    writes.sort_by_key(|(p, _)| mode(p) == Some(FileMode::Symlink));
     for p in manifest
         .deleted
         .iter()
@@ -77,7 +79,10 @@ pub async fn apply_manifest(
         make_dirs(&root, &parent).await?;
         ensure_inside(&root, &target).await?;
         let bytes = store.read_bytes(hash).await?;
-        write_atomic(&target, &bytes).await?;
+        write_atomic(&target, &bytes, mode(rel)).await?;
+    }
+    if let Some(u) = &manifest.unfinished {
+        unfinished::restore(worktree, u).await?;
     }
     Ok(())
 }
@@ -129,7 +134,7 @@ async fn prune_empty_parents(root: &Path, target: &Path) {
     }
 }
 
-async fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
+async fn write_atomic(target: &Path, bytes: &[u8], mode: Option<FileMode>) -> Result<()> {
     let existing_perms = match tokio::fs::symlink_metadata(target).await {
         Ok(m) if m.is_dir() => {
             tokio::fs::remove_dir_all(target).await?;
@@ -144,8 +149,26 @@ async fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
         .to_string_lossy();
     let tmp = target.with_file_name(format!(".{name}.turnout-{}.tmp", std::process::id()));
     let res = async {
+        #[cfg(unix)]
+        if mode == Some(FileMode::Symlink) {
+            let to = std::os::unix::ffi::OsStrExt::from_bytes(bytes);
+            tokio::fs::symlink(std::ffi::OsStr::new::<std::ffi::OsStr>(to), &tmp).await?;
+            return tokio::fs::rename(&tmp, target).await;
+        }
         tokio::fs::write(&tmp, bytes).await?;
         if let Some(perms) = existing_perms {
+            tokio::fs::set_permissions(&tmp, perms).await?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = tokio::fs::metadata(&tmp).await?.permissions();
+            let m = perms.mode();
+            // Executable for whoever may read it, as Git does.
+            perms.set_mode(match mode {
+                Some(FileMode::Executable) => m | ((m & 0o444) >> 2),
+                _ => m & !0o111,
+            });
             tokio::fs::set_permissions(&tmp, perms).await?;
         }
         tokio::fs::rename(&tmp, target).await?;
@@ -155,7 +178,7 @@ async fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     if res.is_err() {
         let _ = tokio::fs::remove_file(&tmp).await;
     }
-    res
+    res.map_err(CasError::Io)
 }
 
 fn invalid(p: &Path) -> CasError {
@@ -165,6 +188,7 @@ fn invalid(p: &Path) -> CasError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::walker::git;
 
     #[test]
     fn path_validation() {
@@ -255,26 +279,43 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn preserves_mode_and_replaces_file_with_dir() {
+    async fn sets_modes_and_replaces_file_with_dir() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let store = BlobStore::open(dir.path().join("s")).await.unwrap();
         let wt = dir.path().join("wt");
         std::fs::create_dir(&wt).unwrap();
+        git(&wt, &["init", "-q"]).await.unwrap();
         std::fs::write(wt.join("run.sh"), "old").unwrap();
-        std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        std::fs::write(wt.join("now-plain.sh"), "old").unwrap();
+        let exec = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(wt.join("now-plain.sh"), exec).unwrap();
         std::fs::write(wt.join("thing"), "file").unwrap();
         let a = store.put_bytes(b"#!/bin/sh\n").await.unwrap();
         let b = store.put_bytes(b"nested").await.unwrap();
+        let to = store.put_bytes(b"thing/inner").await.unwrap();
         let m = CasManifest {
-            files: [("run.sh".to_string(), a), ("thing/inner".to_string(), b)].into(),
+            files: [
+                ("a-link".to_string(), to),
+                ("now-plain.sh".to_string(), b.clone()),
+                ("run.sh".to_string(), a),
+                ("thing/inner".to_string(), b),
+            ]
+            .into(),
+            modes: [
+                ("run.sh".to_string(), FileMode::Executable),
+                ("a-link".to_string(), FileMode::Symlink),
+            ]
+            .into(),
             deleted: vec!["thing".into()],
             ..Default::default()
         };
         apply_manifest(&wt, &store, &m).await.unwrap();
         let meta = std::fs::metadata(wt.join("run.sh")).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+        assert_eq!(meta.permissions().mode() & 0o100, 0o100);
+        let meta = std::fs::metadata(wt.join("now-plain.sh")).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o111, 0);
+        assert_eq!(std::fs::read(wt.join("a-link")).unwrap(), b"nested");
         assert_eq!(std::fs::read(wt.join("thing/inner")).unwrap(), b"nested");
     }
 }

@@ -1,58 +1,167 @@
 // The conversation, drawn as one track (`.track` in index.css): prompts are stops, agent text runs alongside,
 // tool calls are ticks, approvals hold the line. OWNER: W5 (Team B — session workspace).
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { BlockId } from "../../bindings";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ApprovalKind, BlockId, HarnessKind, ProjectId, SessionEventId } from "../../bindings";
 import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
-import { diffLineClass, splitInlineCode, splitMessage, toolOutput, type TimelineItem } from "../../lib/timeline";
+import { splitInlineCode, splitMessage, toolOutput, type ItemOf, type TimelineItem } from "../../lib/timeline";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
-import { IconArrowDown, IconBranch, IconChevron, IconServer, IconSwap } from "../../components/icons";
+import { Question } from "./Question";
+import { IconBranch, IconChevron, IconFile, IconServer, IconSwap } from "../../components/icons";
 import { CodeBlock, Markdown } from "./Markdown";
-
-type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
+import { MessageActions, type Revising } from "./MessageActions";
+import { Pins, type Pin } from "./Pins";
+import { ConfirmDelete, EditMessage, type Cut } from "./Revise";
+import { SelectionQuote } from "./SelectionQuote";
+import { quote } from "./drafts";
+import { Chips, openArtifact } from "./Attachments";
+import { Wrote } from "./Wrote";
+import { CheckRun } from "./CheckRun";
+import { CredentialRequest } from "./CredentialRequest";
 
 export function EventStream({
+  projectId,
   blockId,
   items,
   thought = "",
   running,
+  working,
+  since,
+  waiting,
+  waitingFor,
+  readOnly,
+  pins,
+  revising,
+  onRevise,
   tail,
 }: {
+  projectId: ProjectId;
   blockId: BlockId;
   items: TimelineItem[];
   /** What the agent is thinking right now. */
   thought?: string;
   running: boolean;
+  /** The agent is in the middle of a turn, also while it waits for an answer. */
+  working: boolean;
+  /** When this turn began. */
+  since: number | undefined;
+  /** So many messages at the end are for after this turn. */
+  waiting: number;
+  /** What to say about them. */
+  waitingFor: string;
+  /** Nothing can be said here any more. */
+  readOnly: boolean;
+  pins: SessionEventId[];
+  /** The message being edited or deleted. */
+  revising: Revising | null;
+  onRevise: (r: Revising | null) => void;
   /** Rendered after the last item (session-level gates). */
   tail?: ReactNode;
 }) {
+  const view = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLOListElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [detached, setDetached] = useState(false);
 
+  const changed = useRef(0);
   useEffect(() => {
+    changed.current = Date.now();
     if (stick.current) end.current?.scrollIntoView?.({ block: "end" });
   }, [items, running, thought]);
 
-  const jump = () => {
+  // A growing composer or a smaller window must not push the last thing said (or asked) out of sight. Text is drawn
+  // a little after it came (`Markdown`), so it counts for a moment; a tool call you open does not scroll.
+  useEffect(() => {
+    if (!view.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((sizes) => {
+      const ours = sizes.some((s) => s.target === view.current) || Date.now() - changed.current < 2000;
+      if (stick.current && ours) end.current?.scrollIntoView({ block: "end" });
+    });
+    ro.observe(view.current);
+    ro.observe(view.current.firstElementChild!);
+    return () => ro.disconnect();
+  }, []);
+
+  const toEnd = () => {
     stick.current = true;
     setDetached(false);
     end.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
   };
 
-  const turnStart = items.filter((i) => i.kind === "user").at(-1)?.at ?? items[0]?.at;
+  const rows = useMemo(() => layout(items), [items]);
+  const pinned = useMemo(() => {
+    const at = new Map<SessionEventId, number>();
+    items.forEach((it, i) => it.ids.forEach((id) => at.set(id, i)));
+    return pins
+      .filter((event) => at.has(event))
+      .sort((a, b) => at.get(a)! - at.get(b)!)
+      .map((event) => ({ event, it: items[at.get(event)!] }))
+      .filter((p): p is Pin => p.it.kind === "user" || p.it.kind === "agent");
+  }, [items, pins]);
+  const pinOf = useMemo(() => new Map(pinned.map((p) => [p.it.id, p.event])), [pinned]);
+
+  const jumpTo = (p: Pin) => {
+    const el = [...(list.current?.children ?? [])].find((c) => (c as HTMLElement).dataset.id === p.it.id) as HTMLElement | undefined;
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ block: "start" });
+    el.dataset.flash = "";
+    setTimeout(() => delete el.dataset.flash, 900);
+  };
+
+  const finish = useCallback(() => {
+    onRevise(null);
+    document.querySelector<HTMLElement>("[data-message-bar] textarea")?.focus({ preventScroll: true });
+  }, [onRevise]);
+  const onQuote = useCallback((text: string) => quote(blockId, text), [blockId]);
+
+  const cutAt = revising ? items.findIndex((i) => i.id === revising.id) : -1;
+  const now = items.length - waiting;
+  const lines = rows.map((r, i) => (
+    <Row
+      key={r.it.id}
+      projectId={projectId}
+      blockId={blockId}
+      {...r}
+      running={running && r.it.kind === "tool"}
+      pin={pinOf.get(r.it.id)}
+      readOnly={readOnly}
+      waitingFor={i >= now ? waitingFor : undefined}
+      revise={i === cutAt ? revising!.mode : undefined}
+      more={i === cutAt && i < items.length - 1}
+      working={i === cutAt && working}
+      onRevise={onRevise}
+      onDone={finish}
+    />
+  ));
+  // One list, so that a message that has waited stays the same element when its turn comes.
+  const ends = [
+    tail ? (
+      <li key="tail" className="[--gap:1.25rem]">
+        {tail}
+      </li>
+    ) : null,
+    running ? (
+      <li key="working" className="[--gap:1rem]">
+        <Working since={since} thought={thought} />
+      </li>
+    ) : null,
+  ];
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="chat relative flex min-h-0 flex-1 flex-col">
+      <Pins blockId={blockId} pins={pinned} onJump={jumpTo} />
       <div
+        ref={view}
         onScroll={(e) => {
           const el = e.currentTarget;
           const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           stick.current = near;
           if (near === detached) setDetached(!near);
         }}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         aria-live="polite"
         // Read out when it is finished, not word by word.
         aria-busy={running}
@@ -62,26 +171,17 @@ export function EventStream({
           {items.length === 0 && !tail && !running ? (
             <p className="text-muted">No messages yet. Write the first one below.</p>
           ) : (
-            <ol className="track">
-              {items.map((it, i) => (
-                <li key={it.seq} className={gap(it, items[i - 1])}>
-                  <Item blockId={blockId} it={it} running={running} speaker={speakerBefore(items, i)} />
-                </li>
-              ))}
-              {tail ? <li className="[--gap:1.25rem]">{tail}</li> : null}
-              {running ? (
-                <li className="[--gap:1rem]">
-                  <Working since={turnStart} thought={thought} />
-                </li>
-              ) : null}
+            <ol ref={list} className="track">
+              {[...lines.slice(0, now), ...ends, ...lines.slice(now)]}
             </ol>
           )}
         </div>
         <div ref={end} />
       </div>
+      {readOnly ? null : <SelectionQuote within={list} onQuote={onQuote} />}
       {detached ? (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2">
-          <Button size="sm" onClick={jump} icon={<IconArrowDown size={12} />}>
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+          <Button size="sm" onClick={toEnd} className="pointer-events-auto bg-overlay shadow-pop outline-none!">
             Jump to latest
           </Button>
         </div>
@@ -90,28 +190,116 @@ export function EventStream({
   );
 }
 
+/** What a row needs to know about its neighbours. Strings and booleans, so that `memo` sees when nothing changed. */
+type Placed = {
+  it: TimelineItem;
+  gap: string;
+  /** The agent's logo: where it begins to speak. */
+  logo: boolean;
+  /** Its name too: where another one spoke before. */
+  named: boolean;
+};
+
+function layout(items: TimelineItem[]): Placed[] {
+  let who: HarnessKind | null = null;
+  let fresh = true;
+  return items.map((it, i) => {
+    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false };
+    if (it.kind === "user") fresh = true;
+    else if (it.kind === "handoff") {
+      who = it.payload.to;
+      fresh = true;
+    } else if (it.kind === "agent") {
+      placed.named = who !== it.payload.harness;
+      placed.logo = placed.named || fresh;
+      who = it.payload.harness;
+      fresh = false;
+    }
+    return placed;
+  });
+}
+
 /** Space above an item: a new prompt starts a new section, consecutive tool calls form one list. */
 function gap(it: TimelineItem, prev: TimelineItem | undefined): string {
   if (!prev) return "[--gap:0px]";
   if (it.kind === "user") return "[--gap:2.5rem]";
   if (it.kind === "tool" && prev.kind === "tool") return "[--gap:0px]";
-  if (it.kind === "tool" || prev.kind === "tool") return "[--gap:0.75rem]";
+  if (it.kind === "tool" || prev.kind === "tool" || it.kind === "check") return "[--gap:0.75rem]";
   return "[--gap:1.25rem]";
 }
 
-/** Who spoke last, as far as the reader knows: null at the start of a turn, so the agent is marked again. */
-function speakerBefore(items: TimelineItem[], i: number): { harness: string | null; sameTurn: boolean } {
-  let sameTurn = true;
-  for (let j = i - 1; j >= 0; j--) {
-    const p = items[j];
-    if (p.kind === "agent") return { harness: p.payload.harness, sameTurn };
-    if (p.kind === "user") sameTurn = false;
+type RowProps = Placed & {
+  projectId: ProjectId;
+  blockId: BlockId;
+  running: boolean;
+  /** The pinned event in this message. */
+  pin: SessionEventId | undefined;
+  readOnly: boolean;
+  /** No agent has got it yet: what to say about that. */
+  waitingFor: string | undefined;
+  revise: Revising["mode"] | undefined;
+  onRevise: (r: Revising | null) => void;
+  onDone: () => void;
+} & Omit<Cut, "waits">;
+
+/** Memoised: while text streams in, only its own row is drawn again. */
+const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, running, pin, readOnly, waitingFor, revise, more, working, onRevise, onDone }: RowProps) {
+  const [hover, setHover] = useState(false);
+  const message = it.kind === "user" || it.kind === "agent";
+  const cut = { more, working, waits: !!waitingFor };
+  if (!message) {
+    return (
+      <li data-id={it.id} className={gap}>
+        <Item projectId={projectId} blockId={blockId} it={it} running={running} readOnly={readOnly} />
+      </li>
+    );
   }
-  return { harness: null, sameTurn: false };
-}
+  return (
+    <li
+      data-id={it.id}
+      data-cut={revise}
+      className={cx("msg", gap)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === "mouse") setHover(true);
+      }}
+      onPointerLeave={() => setHover(false)}
+    >
+      {it.kind === "agent" ? (
+        <>
+          {logo ? (
+            <Mark>
+              <span className="bg-bg py-1">
+                <AgentLogo agent={it.payload.harness} size={15} />
+              </span>
+            </Mark>
+          ) : null}
+          <span className={named ? "mb-0.5 block text-sm leading-6 text-muted" : "sr-only"}>{harnessLabel(it.payload.harness)}</span>
+          <Markdown text={it.payload.text} />
+        </>
+      ) : revise === "edit" ? (
+        <>
+          <Mark className="h-11!">
+            <Stop className={waitingFor ? OPEN : "bg-fg"} />
+          </Mark>
+          <EditMessage projectId={projectId} blockId={blockId} it={it} cut={cut} onDone={onDone} />
+        </>
+      ) : (
+        <>
+          <UserMessage projectId={projectId} blockId={blockId} it={it} waits={!!waitingFor} />
+          {revise === "delete" ? (
+            <ConfirmDelete blockId={blockId} it={it} cut={cut} onDone={onDone} />
+          ) : waitingFor ? (
+            <p className="mt-1.5 text-[13px] leading-5 text-muted">{waitingFor}</p>
+          ) : null}
+        </>
+      )}
+      {revise ? null : <MessageActions blockId={blockId} it={it} pin={pin} hover={hover} readOnly={readOnly} onRevise={onRevise} />}
+    </li>
+  );
+});
 
 /** Sits on the line, level with the first line of text. `bg-bg` interrupts the line behind it. */
-function Mark({ children, className }: { children?: ReactNode; className?: string }) {
+export function Mark({ children, className }: { children?: ReactNode; className?: string }) {
   return (
     <span aria-hidden className={cx("track-mark", className)}>
       {children}
@@ -120,56 +308,57 @@ function Mark({ children, className }: { children?: ReactNode; className?: strin
 }
 const Stop = ({ className }: { className: string }) => <span className={cx("size-[7px] outline-4 outline-bg", className)} />;
 
+const OPEN = "bg-bg border border-fg";
+
+function UserMessage({ projectId, blockId, it, waits }: { projectId: ProjectId; blockId: BlockId; it: ItemOf<"user">; waits: boolean }) {
+  const files = it.payload.attachments;
+  return (
+    <div className="msg-sent relative rounded-md bg-raised px-3.5 py-2.5">
+      <Mark className="-left-8">
+        <Stop className={waits ? OPEN : "bg-fg"} />
+      </Mark>
+      <span className="sr-only">You: </span>
+      <time className="float-right ml-4 text-xs leading-6 text-faint select-none">{relativeTime(it.at)}</time>
+      <MessageText text={it.payload.text} />
+      {files.length ? <Chips projectId={projectId} paths={files} onOpen={(p) => openArtifact(blockId, p)} className={it.payload.text ? "mt-2" : "pt-0.5"} /> : null}
+    </div>
+  );
+}
+
 function Item({
+  projectId,
   blockId,
   it,
   running,
-  speaker,
+  readOnly,
 }: {
+  projectId: ProjectId;
   blockId: BlockId;
-  it: TimelineItem;
+  it: Exclude<TimelineItem, { kind: "user" | "agent" }>;
   running: boolean;
-  speaker: { harness: string | null; sameTurn: boolean };
+  readOnly: boolean;
 }) {
   switch (it.kind) {
-    case "user":
-      return (
-        <div className="relative rounded-md bg-raised px-3.5 py-2.5">
-          <Mark className="-left-8">
-            <Stop className="bg-fg" />
-          </Mark>
-          <span className="sr-only">You: </span>
-          <time className="float-right ml-4 text-xs leading-6 text-faint">{relativeTime(it.at)}</time>
-          <MessageText text={it.payload.text} />
-        </div>
-      );
-    case "agent": {
-      const who = it.payload.harness;
-      const changed = speaker.harness !== who;
-      return (
-        <>
-          {changed || !speaker.sameTurn ? (
-            <Mark>
-              <span className="bg-bg py-1">
-                <AgentLogo agent={who} size={15} />
-              </span>
-            </Mark>
-          ) : null}
-          <span className={changed ? "mb-0.5 block text-sm leading-6 text-muted" : "sr-only"}>{harnessLabel(who)}</span>
-          <Markdown text={it.payload.text} />
-        </>
-      );
-    }
+    case "check":
+      return <CheckRun blockId={blockId} it={it} readOnly={readOnly} />;
     case "tool":
       return <ToolCall it={it} running={running} />;
-    case "diff":
-      return <Changes it={it} />;
     case "handoff":
-      return <Handoff it={it} />;
+      return <Took icon={<IconSwap size={13} />}>{harnessLabel(it.payload.to)} took over</Took>;
     case "moved":
       return <Moved it={it} />;
     case "approval":
       return <Approval blockId={blockId} it={it} />;
+    case "credential":
+      return <CredentialRequest blockId={blockId} it={it} />;
+    case "artifact":
+      return (
+        <Took icon={<IconFile size={13} />}>
+          <Wrote projectId={projectId} files={it.files} onOpen={(p) => openArtifact(blockId, p)} />
+        </Took>
+      );
+    case "question":
+      return <Question blockId={blockId} it={it} />;
   }
 }
 
@@ -215,13 +404,15 @@ export function elapsed(ms: number): string {
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-/** What the user typed, as typed: only code is set apart. */
+/** What the user typed, as typed: only code and quotes are set apart. */
 export function MessageText({ text }: { text: string }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="space-y-2">
       {splitMessage(text).map((s, i) =>
         s.kind === "code" ? (
           <CodeBlock key={i} code={s.text} lang={s.lang} />
+        ) : s.kind === "quote" ? (
+          <Quoted key={i} text={s.text} />
         ) : (
           <p key={i} className="wrap-anywhere whitespace-pre-wrap">
             {splitInlineCode(s.text.replace(/^\n+|\n+$/g, "")).map((t, j) =>
@@ -240,11 +431,29 @@ export function MessageText({ text }: { text: string }) {
   );
 }
 
+/** A reminder of what is answered to, not the message itself: long ones are cut short until you press them. */
+function Quoted({ text }: { text: string }) {
+  const [whole, setWhole] = useState(false);
+  const long = text.length > 320 || text.split("\n").length > 4;
+  return (
+    <blockquote className="border-l border-ghost pl-3 text-sm leading-5 text-muted">
+      <div className={cx(long && !whole && "max-h-15 overflow-hidden")}>
+        <Markdown text={text} />
+      </div>
+      {long ? (
+        <button type="button" onClick={() => setWhole((w) => !w)} className="mt-0.5 text-xs text-faint select-none hover:text-fg pointer-coarse:min-h-10">
+          {whole ? "Show less" : "Show all"}
+        </button>
+      ) : null}
+    </blockquote>
+  );
+}
+
 // --- tool calls -------------------------------------------------------------------------
 
 const OUTPUT = "overflow-auto rounded-md border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
 
-function ToolCall({ it, running }: { it: Of<"tool">; running: boolean }) {
+function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean }) {
   const p = it.payload;
   // Turnout's own entries (setup, why an agent stopped): `SessionEmitter::note` in the daemon.
   const note = p.raw as { turnout?: string; output?: string } | null;
@@ -266,16 +475,16 @@ function ToolCall({ it, running }: { it: Of<"tool">; running: boolean }) {
         {failed ? (
           <Stop className="bg-err" />
         ) : unfinished && running ? (
-          <Stop className="bg-bg ring-1 ring-fg ring-inset" />
+          <Stop className={OPEN} />
         ) : (
-          <span className="ml-[7px] h-px w-[7px] bg-faint" />
+          <span className="ml-[7px] w-[7px] border-t border-faint" />
         )}
       </Mark>
       <button
         type="button"
         onClick={() => setOpen(!(open || (output && toggled !== false)))}
         aria-expanded={open || !!(output && toggled !== false)}
-        className="group/tool flex h-7 w-full items-center gap-2 text-left text-[13px] text-muted transition-colors hover:text-fg pointer-coarse:h-9"
+        className="group/tool flex h-7 w-full items-center gap-2 text-left text-[13px] text-muted transition-colors hover:text-fg pointer-coarse:h-10"
       >
         <span className={cx("min-w-0 truncate", !own && "font-mono", failed && "text-fg")}>
           {command ? (
@@ -296,7 +505,7 @@ function ToolCall({ it, running }: { it: Of<"tool">; running: boolean }) {
   );
 }
 
-function ToolDetails({ it, own, command, running }: { it: Of<"tool">; own: boolean; command: boolean; running: boolean }) {
+function ToolDetails({ it, own, command, running }: { it: ItemOf<"tool">; own: boolean; command: boolean; running: boolean }) {
   const { raw, title } = it.payload;
   const json = JSON.stringify(raw, null, 2);
   const out = own ? (raw as { output?: string }).output : (toolOutput(raw) ?? (running || !json || json === "{}" || json === "null" ? null : json));
@@ -310,77 +519,10 @@ function ToolDetails({ it, own, command, running }: { it: Of<"tool">; own: boole
   );
 }
 
-// --- diffs ------------------------------------------------------------------------------
-
-export function DiffView({ patch }: { patch: string }) {
-  return (
-    <pre className="max-h-[28rem] overflow-auto rounded-md border border-line bg-surface py-2 font-mono text-xs leading-[1.6]">
-      {patch.split("\n").map((l, i) => {
-        const c = diffLineClass(l);
-        return (
-          <div
-            key={i}
-            className={cx(
-              "min-w-fit px-3.5",
-              c === "add" && "bg-ok/[0.08] text-ok",
-              c === "del" && "bg-err/[0.08] text-err",
-              c === "hunk" && "text-faint",
-              c === "meta" && "text-fg",
-              c === "ctx" && "text-muted",
-            )}
-          >
-            {l || " "}
-          </div>
-        );
-      })}
-    </pre>
-  );
-}
-
-function Changes({ it }: { it: Of<"diff"> }) {
-  const p = it.payload;
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="text-sm leading-6">
-      <Mark>
-        <Stop className="bg-bg ring-1 ring-muted ring-inset" />
-      </Mark>
-      <div className="flex items-baseline gap-2.5">
-        <span className="text-fg">
-          {p.files_changed} file{p.files_changed === 1 ? "" : "s"} changed
-        </span>
-        <span className="tabular-nums">
-          <span className="text-ok">+{p.lines_added}</span> <span className="text-err">−{p.lines_deleted}</span>
-        </span>
-        {p.patch ? (
-          <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="ml-auto text-xs text-muted hover:text-fg">
-            {open ? "Hide patch" : "Show patch"}
-          </button>
-        ) : null}
-      </div>
-      {p.stat ? <pre className="overflow-x-auto font-mono text-xs leading-5 text-muted">{p.stat.replace(/^ +/gm, "")}</pre> : null}
-      {open && p.patch ? (
-        <div className="mt-2">
-          <DiffView patch={p.patch} />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-// --- handoffs ---------------------------------------------------------------------------
-
-function Handoff({ it }: { it: Of<"handoff"> }) {
-  const p = it.payload;
-  return (
-    <Switched icon={<IconSwap size={13} />} context={p.context}>
-      Handed off from {harnessLabel(p.from)} to {harnessLabel(p.to)}
-    </Switched>
-  );
-}
+// --- where and by whom the chat goes on ---------------------------------------------------
 
 /** The chat went on somewhere else. */
-function Moved({ it }: { it: Of<"moved"> }) {
+function Moved({ it }: { it: ItemOf<"moved"> }) {
   const p = it.payload;
   const branch = p.from_branch !== p.to_branch;
   const node = !!p.to_node && p.from_node !== p.to_node;
@@ -403,47 +545,42 @@ function Moved({ it }: { it: Of<"moved"> }) {
   );
 }
 
-/** A break in the conversation that a new agent session was briefed for. */
+/** A quiet line of its own: from here on somebody or somewhere else. */
+function Took({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="text-sm leading-6 text-muted">
+      <Mark>
+        <span className="bg-bg py-1 text-muted">{icon}</span>
+      </Mark>
+      {children}
+    </div>
+  );
+}
+
+/** The same, for a new agent session that was briefed for it. */
 function Switched({ icon, context, children }: { icon: ReactNode; context: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const mark = (
-    <Mark>
-      <span className="bg-bg py-1 text-muted">{icon}</span>
-    </Mark>
-  );
-  if (!context) {
-    return (
-      <div className="text-sm leading-6 text-muted">
-        {mark}
-        {children}
-      </div>
-    );
-  }
+  if (!context) return <Took icon={icon}>{children}</Took>;
   return (
     <>
-      {mark}
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        title="What the agent was told"
-        className="flex items-center gap-2 text-left text-sm leading-6 text-muted transition-colors hover:text-fg"
-      >
-        <span>{children}</span>
-        <IconChevron size={11} className={cx("text-ghost transition-transform duration-150", open && "rotate-90")} />
-      </button>
+      <Took icon={icon}>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          title="What the agent was told"
+          className="flex items-center gap-2 text-left transition-colors hover:text-fg"
+        >
+          <span>{children}</span>
+          <IconChevron size={11} className={cx("text-ghost transition-transform duration-150", open && "rotate-90")} />
+        </button>
+      </Took>
       {open ? <pre className={cx(OUTPUT, "mt-1 wrap-anywhere whitespace-pre-wrap text-muted")}>{context}</pre> : null}
     </>
   );
 }
 
 // --- approvals --------------------------------------------------------------------------
-
-/** Turn ACP option ids (`allow_once`) into readable labels while keeping the id visible. */
-function optionLabel(opt: string): string {
-  const s = opt.replace(/[_-]+/g, " ").trim();
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : opt;
-}
 
 /** The line stops here until the user decides. Used for agent requests and for session-level gates. */
 export function Gate({ label, title, children, actions }: { label: string; title: string; children?: ReactNode; actions: ReactNode }) {
@@ -453,14 +590,17 @@ export function Gate({ label, title, children, actions }: { label: string; title
         <Stop className="bg-warn" />
       </Mark>
       <p className="text-sm leading-6 text-warn">{label}</p>
-      <p className="wrap-anywhere whitespace-pre-wrap text-fg">{title}</p>
-      {children ? <p className="text-sm leading-5 text-muted">{children}</p> : null}
+      <p className="text-pretty text-fg">{title}</p>
+      {children}
       <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div>
     </div>
   );
 }
 
-function Approval({ blockId, it }: { blockId: BlockId; it: Of<"approval"> }) {
+/** The agent writes these labels, and they can be long: wrap them. */
+const ANSWER = "h-auto! min-h-8 max-w-full py-1 text-left whitespace-normal! pointer-coarse:min-h-10";
+
+function Approval({ blockId, it }: { blockId: BlockId; it: ItemOf<"approval"> }) {
   const [busy, setBusy] = useState<string | null>(null);
   const p = it.payload;
   const act = async (key: string, run: () => Promise<unknown>) => {
@@ -469,45 +609,68 @@ function Approval({ blockId, it }: { blockId: BlockId; it: Of<"approval"> }) {
     setBusy(null);
   };
 
-  if (it.resolution) {
-    const rejected = it.resolution.choice === "reject";
+  const answered = it.resolution?.choice;
+  if (answered) {
+    const option = p.options.find((o) => o.id === answered);
+    const kind = option?.kind ?? (answered === "reject" ? "reject_once" : "allow_once");
+    const rejected = kind.startsWith("reject");
     return (
       <div className="flex items-baseline gap-4 text-sm leading-6">
         <Mark>
-          <span className="ml-[7px] h-px w-[7px] bg-faint" />
+          <span className="ml-[7px] w-[7px] border-t border-faint" />
         </Mark>
-        <span className="min-w-0 truncate text-muted" title={p.title}>
+        <span className="min-w-0 truncate font-mono text-[13px] text-muted" title={p.title}>
           {p.title}
         </span>
-        <span className={cx("ml-auto shrink-0 text-xs", rejected ? "text-err" : "text-faint")}>{rejected ? "Rejected" : optionLabel(it.resolution.choice)}</span>
+        <span className={cx("ml-auto shrink-0 text-xs", rejected ? "text-err" : "text-faint")}>{OUTCOME[kind]}</span>
       </div>
     );
   }
 
-  const options = p.options.length ? p.options : ["approve"];
+  const allow = ORDER.flatMap((k) => p.options.filter((o) => o.kind === k));
+  const reject = p.options.filter((o) => o.kind.startsWith("reject"));
+  const approve = (choice: string | null) => act(choice ?? "allow", () => blockAction(blockId, { action: "approve", request_id: p.request_id, choice }));
   return (
     <Gate
-      label="Approval requested"
-      title={p.title}
+      label="Needs you"
+      title="The agent asks before it does this:"
       actions={
         <>
-          {options.map((opt, i) => (
-            <Button
-              key={opt}
-              variant={i === 0 ? "primary" : "secondary"}
-              busy={busy === opt}
-              title={opt}
-              onClick={() => act(opt, () => blockAction(blockId, { action: "approve", request_id: p.request_id, choice: opt }))}
-            >
-              {optionLabel(opt)}
-              <span className="sr-only"> ({opt})</span>
+          {allow.length ? (
+            allow.map((o, i) => (
+              <Button key={o.id} className={ANSWER} variant={i ? "secondary" : "primary"} busy={busy === o.id} onClick={() => approve(o.id)}>
+                {o.name}
+              </Button>
+            ))
+          ) : (
+            <Button variant="primary" busy={busy === "allow"} onClick={() => approve(null)}>
+              Allow
             </Button>
-          ))}
-          <Button variant="ghost" busy={busy === "__reject"} onClick={() => act("__reject", () => blockAction(blockId, { action: "reject", request_id: p.request_id }))}>
-            Reject
-          </Button>
+          )}
+          {reject.length ? (
+            reject.map((o) => (
+              <Button key={o.id} variant="ghost" busy={busy === o.id} onClick={() => approve(o.id)}>
+                {o.name}
+              </Button>
+            ))
+          ) : (
+            <Button variant="ghost" busy={busy === "reject"} onClick={() => act("reject", () => blockAction(blockId, { action: "reject", request_id: p.request_id }))}>
+              Reject
+            </Button>
+          )}
         </>
       }
-    />
+    >
+      <pre className={cx(OUTPUT, "mt-2 max-h-60 wrap-anywhere whitespace-pre-wrap text-fg")}>{p.title}</pre>
+    </Gate>
   );
 }
+
+/** Allowing once is the main button: it decides the least. */
+const ORDER: ApprovalKind[] = ["allow_once", "allow_always"];
+const OUTCOME: Record<ApprovalKind, string> = {
+  allow_once: "Allowed",
+  allow_always: "Always allowed",
+  reject_once: "Rejected",
+  reject_always: "Always rejected",
+};

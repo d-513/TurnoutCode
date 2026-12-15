@@ -128,6 +128,34 @@ impl HubClient {
         serde_json::from_str(&text).with_context(|| format!("decoding POST {path}"))
     }
 
+    /// Raw bytes both ways (artifacts).
+    pub async fn raw(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Vec<u8>>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let what = format!("{method} {path}");
+        let mut req = self.http.request(method, self.url(path)).query(query);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        let resp = req.send().await.with_context(|| {
+            format!("{what}: cannot reach Hub at {} (is it running?)", self.base)
+        })?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.unwrap_or_default();
+        if !status.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(anyhow!(error_message(status, &text, &what)));
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// POST/DELETE whose response body may be empty; returns JSON (or `null`).
     pub async fn call_value(
         &self,

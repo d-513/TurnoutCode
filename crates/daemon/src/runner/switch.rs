@@ -1,6 +1,7 @@
 //! A working chat goes on with another branch, which means in another folder: every branch has
 //! its own. Either the agent asks for it ([`Runner::switch_branch`], a tool) or it has used plain
-//! `git switch`, and the folder is put right when its turn ends ([`Runner::settle`]).
+//! `git switch`, and the folder is put right when its turn ends ([`Runner::settle`]). To only do
+//! something in another branch's folder it needn't move: see [`super::open`].
 
 use super::{
     BlockState, Runner,
@@ -9,7 +10,9 @@ use super::{
     workspace::{self, TURNOUT_REMOTE, WorkspaceInfo},
 };
 use std::path::{Path, PathBuf};
+use turnout_cas::unfinished;
 use turnout_protocol::{
+    cas::Unfinished,
     ids::{BlockId, ProjectId},
     model::BlockKind,
     rpc::{DaemonRequest, HubResponse, StartBlockSpec},
@@ -18,50 +21,79 @@ use turnout_protocol::{
 /// Uncommitted work taken out of one folder to be put into another.
 struct Carried {
     from: PathBuf,
-    /// Keeps the work safe, also after it has arrived.
+    /// A stash, or what [`unfinished::park`] makes.
+    commit: String,
+    /// Keeps it safe, also after it has arrived.
     name: String,
+    /// The merge, … it is part of.
+    unfinished: Option<Unfinished>,
 }
 
 const CARRIED: &str = "refs/turnout/carried/";
 
-/// Take all uncommitted changes out of `dir`, new files included. `None` if there are none.
-async fn pick_up(dir: &Path, branch: &str) -> anyhow::Result<Option<Carried>> {
-    if git::is_clean(dir).await? {
-        return Ok(None);
+/// Why the branch can't be taken away from this folder, if it can't.
+pub(super) async fn cant_leave(dir: &Path, branch: &str) -> Option<String> {
+    let op = git::unfinished(dir).await?;
+    let kept = unfinished::read(dir).await.ok().flatten();
+    if kept.is_some_and(|u| u.kept.is_some()) {
+        return None;
     }
-    let name = format!("{CARRIED}{}", workspace::branch_slug(branch));
-    // `stash create` would leave out new files.
-    let who = [
-        "-c",
-        "user.name=Turnout",
-        "-c",
-        "user.email=turnout@localhost",
-    ];
-    let mut args = who.to_vec();
-    args.extend([
-        "stash",
-        "push",
-        "--quiet",
-        "--include-untracked",
-        "-m",
-        "turnout",
-    ]);
-    git(dir, &args).await?;
-    // Stashes are shared between folders. Ours is only passing through there.
-    let sha = git(dir, &["rev-parse", "refs/stash"]).await?;
-    git(dir, &["update-ref", &name, &sha]).await?;
-    if git(dir, &["rev-parse", "refs/stash"]).await.ok().as_deref() == Some(sha.as_str()) {
-        git(dir, &["stash", "drop", "--quiet"]).await?;
-    }
-    let from = dir.to_owned();
-    Ok(Some(Carried { from, name }))
+    Some(format!(
+        "a {op} is not finished on {branch}, and that can only be done where it was started, in \
+         {}. Finish or abort it there first",
+        dir.display()
+    ))
 }
 
-/// Empty the folder of a branch that goes on elsewhere, unless something else is checked out or
-/// going on there. Its uncommitted work stays available under [`CARRIED`].
+/// Where uncommitted work taken out of the folder of `branch` is kept.
+pub(super) fn carried_ref(branch: &str) -> String {
+    format!("{CARRIED}{}", workspace::branch_slug(branch))
+}
+
+/// Take all uncommitted changes out of `dir`, new files included. `None` if there are none.
+async fn pick_up(dir: &Path, branch: &str) -> anyhow::Result<Option<Carried>> {
+    let name = carried_ref(branch);
+    let unfinished = unfinished::read(dir).await?;
+    let commit = if let Some(u) = &unfinished {
+        // Git doesn't stash in the middle of something.
+        let parked = unfinished::park(dir, u).await?;
+        git(dir, &["update-ref", &name, &parked]).await?;
+        unfinished::leave(dir).await?;
+        parked
+    } else if git::is_clean(dir).await? {
+        return Ok(None);
+    } else {
+        // `stash create` would leave out new files.
+        let mut args = git::identity(dir).await.to_vec();
+        args.extend([
+            "stash",
+            "push",
+            "--quiet",
+            "--include-untracked",
+            "-m",
+            "turnout",
+        ]);
+        git(dir, &args).await?;
+        // Stashes are shared between folders. Ours is only passing through there.
+        let sha = git(dir, &["rev-parse", "refs/stash"]).await?;
+        git(dir, &["update-ref", &name, &sha]).await?;
+        if git(dir, &["rev-parse", "refs/stash"]).await.ok().as_deref() == Some(sha.as_str()) {
+            git(dir, &["stash", "drop", "--quiet"]).await?;
+        }
+        sha
+    };
+    Ok(Some(Carried {
+        from: dir.to_owned(),
+        commit,
+        name,
+        unfinished,
+    }))
+}
+
+/// Empty the folder of a branch that goes on elsewhere, unless something else is checked out
+/// there. Its uncommitted work stays available under [`CARRIED`].
 pub(super) async fn leave_clean(dir: &Path, branch: &str) -> anyhow::Result<()> {
-    if git::unfinished(dir).await.is_none() && current_branch(dir).await.as_deref() == Some(branch)
-    {
+    if current_branch(dir).await.as_deref() == Some(branch) && !git::is_unborn(dir).await {
         pick_up(dir, branch).await?;
     }
     Ok(())
@@ -69,25 +101,48 @@ pub(super) async fn leave_clean(dir: &Path, branch: &str) -> anyhow::Result<()> 
 
 async fn put_down(dir: &Path, c: &Carried) -> anyhow::Result<()> {
     // Sandboxes have a clone per branch instead of linked worktrees.
-    if !git_ok(dir, &["rev-parse", "--verify", "--quiet", &c.name]).await {
+    if !git_ok(dir, &["cat-file", "-e", &c.commit]).await {
         let spec = format!("+{0}:{0}", c.name);
         let from = c.from.display().to_string();
         git(dir, &["fetch", "--quiet", &from, &spec]).await?;
     }
-    if git_ok(dir, &["stash", "apply", "--quiet", "--index", &c.name]).await {
+    if let Some(u) = &c.unfinished {
+        unfinished::unpark(dir, &c.commit, u).await?;
         return Ok(());
     }
-    git(dir, &["stash", "apply", "--quiet", &c.name])
+    if git_ok(dir, &["stash", "apply", "--quiet", "--index", &c.commit]).await {
+        return Ok(());
+    }
+    git(dir, &["stash", "apply", "--quiet", &c.commit])
         .await
         .map(drop)
 }
 
-fn files(n: usize) -> String {
+/// What git calls a branch in this folder: clones only have the Hub's copy of other branches.
+pub(super) async fn name_in(dir: &Path, branch: &str) -> String {
+    let local = format!("refs/heads/{branch}");
+    match git_ok(dir, &["rev-parse", "--verify", "--quiet", &local]).await {
+        true => branch.to_owned(),
+        false => format!("{TURNOUT_REMOTE}/{branch}"),
+    }
+}
+
+/// For the agent: nobody has run the `setup_cmd` in a folder that was made for it just now.
+pub(super) async fn setup_hint(ws: &WorkspaceInfo) -> String {
+    let cfg = workspace::load_repo_config(&ws.path).await;
+    let cmd = cfg.ok().and_then(|c| c.setup_cmd);
+    match cmd.filter(|c| ws.created && !c.trim().is_empty()) {
+        Some(cmd) => format!(" This folder is new: run `{cmd}` before you build or test."),
+        None => String::new(),
+    }
+}
+
+pub(super) fn files(n: usize) -> String {
     format!("{n} uncommitted file{}", if n == 1 { "" } else { "s" })
 }
 
 impl Runner {
-    fn working(&self, id: BlockId) -> anyhow::Result<BlockState> {
+    pub(super) fn working(&self, id: BlockId) -> anyhow::Result<BlockState> {
         self.block(id)
             .ok_or_else(|| anyhow::anyhow!("this chat is not running here any more"))
     }
@@ -142,8 +197,8 @@ impl Runner {
             "this chat reconciles {}, so it has to stay on that branch",
             b.branch
         );
-        if let Some(what) = git::unfinished(&dir).await {
-            anyhow::bail!("finish or abort the {what} in {} first", dir.display());
+        if let Some(why) = cant_leave(&dir, &b.branch).await {
+            anyhow::bail!("{why}");
         }
         let on = current_branch(&dir).await;
         anyhow::ensure!(
@@ -160,7 +215,11 @@ impl Runner {
         let left = git::git(&dir, &["status", "--porcelain"]).await?;
         let left = left.lines().count();
         let shared = self.shared_now(id, b.project.id, &b.branch);
-        let take = create && from == b.branch && left > 0 && !shared;
+        let op = git::unfinished(&dir).await;
+        let take = create && from == b.branch && (left > 0 || op.is_some()) && !shared;
+        if let Some(op) = op.filter(|_| !take) {
+            anyhow::bail!("finish or abort the {op} in {} first", dir.display());
+        }
 
         let spec = self.ask_switch(id, branch, create.then_some(from)).await?;
         let carried = match take {
@@ -173,7 +232,12 @@ impl Runner {
             "You are on {branch} now. Its folder is\n{}\nRun commands and edit files there from now on (`cd` there first).",
             ws.path.display()
         );
-        if take {
+        if let Some(op) = op {
+            s.push_str(&format!(
+                " The {op} came along as it was, with {}.",
+                files(left)
+            ));
+        } else if take {
             s.push_str(&format!(" Your {} came along.", files(left)));
         } else if left > 0 {
             s.push_str(&format!(" {} stayed on {}", files(left), b.branch));
@@ -183,31 +247,11 @@ impl Runner {
                 "."
             });
         }
-        let old = match git_ok(
-            &ws.path,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{}", b.branch),
-            ],
-        )
-        .await
-        {
-            true => b.branch.clone(),
-            false => format!("{TURNOUT_REMOTE}/{}", b.branch),
-        };
+        let old = name_in(&ws.path, &b.branch).await;
         s.push_str(&format!(
             " The commits of the branch you left are in `{old}`."
         ));
-        if let Ok(cfg) = workspace::load_repo_config(&ws.path).await
-            && ws.created
-            && let Some(cmd) = cfg.setup_cmd.filter(|c| !c.trim().is_empty())
-        {
-            s.push_str(&format!(
-                " This folder is new: run `{cmd}` before you build or test."
-            ));
-        }
+        s.push_str(&setup_hint(&ws).await);
         Ok(s)
     }
 
@@ -248,7 +292,7 @@ impl Runner {
         }
         let place = Place {
             cwd: ws.path.clone(),
-            env: ws.env(),
+            env: self.chat_env(id, &ws),
         };
         if let Some(b) = self.blocks.lock().unwrap().get_mut(&id) {
             b.branch = spec.block.branch.clone();
@@ -286,10 +330,11 @@ impl Runner {
             return Ok(());
         }
         let emitter = SessionEmitter::new(id, self.link.clone(), self.cache.clone()).await?;
-        let unfinished = git::unfinished(&dir).await;
-        let (Some(on), None) = (&on, unfinished) else {
-            let what = match unfinished {
-                Some(what) => format!("A {what} is not finished"),
+        let op = git::unfinished(&dir).await;
+        let stays = op.filter(|op| !op.can_travel());
+        let (Some(on), None) = (&on, stays) else {
+            let what = match op {
+                Some(op) => format!("A {op} is not finished"),
                 None => format!("The folder is on a single commit, not on {}", b.branch),
             };
             emitter.note("branch", &what, true, String::new()).await;
@@ -299,6 +344,20 @@ impl Runner {
             // Not under another agent's feet. Whoever finishes last tidies up for both.
             self.strays.lock().unwrap().insert(id);
             return Ok(());
+        }
+        match self.renamed(id, on).await {
+            Ok(true) => {
+                self.strays.lock().unwrap().remove(&id);
+                let what = format!("{} is called {on} now", b.branch);
+                emitter.note("branch", &what, true, String::new()).await;
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let what = format!("The folder of {} is on {on}", b.branch);
+                emitter.note("branch", &what, false, format!("{e:#}")).await;
+                return Ok(());
+            }
         }
         let mut movers = vec![id];
         {
@@ -413,6 +472,53 @@ mod tests {
         for dir in [&b, &clone] {
             let s = git(dir, &["status", "--porcelain"]).await.unwrap();
             assert_eq!(s, " M f\nA  staged\n?? new", "{}", dir.display());
+        }
+    }
+
+    /// A merge that is going on comes along to a new branch.
+    #[tokio::test]
+    async fn an_unfinished_merge_moves_between_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, clone) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        let g = async |dir: &Path, args: &[&str]| {
+            let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+            all.extend(["-c", "commit.gpgsign=false"]);
+            all.extend(args);
+            git(dir, &all).await
+        };
+        std::fs::create_dir(&a).unwrap();
+        g(&a, &["init", "-q", "-b", "main"]).await.unwrap();
+        for (on, text) in [("main", "1\n"), ("side", "2\n"), ("main", "3\n")] {
+            let _ = g(&a, &["checkout", "-q", "-B", on]).await;
+            if text == "3\n" {
+                g(&a, &["reset", "-q", "--hard", "side~1"]).await.unwrap();
+            }
+            std::fs::write(a.join("f"), text).unwrap();
+            g(&a, &["add", "f"]).await.unwrap();
+            g(&a, &["commit", "-qm", text]).await.unwrap();
+        }
+        assert!(g(&a, &["merge", "side"]).await.is_err());
+        std::fs::write(a.join("new"), "n").unwrap();
+        let c = pick_up(&a, "main").await.unwrap().unwrap();
+        assert!(git::is_clean(&a).await.unwrap());
+        assert_eq!(git::unfinished(&a).await, None);
+
+        g(&a, &["worktree", "add", "-q", "-b", "other", "../b"])
+            .await
+            .unwrap();
+        g(tmp.path(), &["clone", "-q", "a", "c"]).await.unwrap();
+        for dir in [&b, &clone] {
+            put_down(dir, &c).await.unwrap();
+            let s = git(dir, &["status", "--porcelain"]).await.unwrap();
+            assert_eq!(s, "UU f\n?? new", "{}", dir.display());
+            g(dir, &["add", "f"]).await.unwrap();
+            g(dir, &["commit", "-qm", "merged"]).await.unwrap();
+            let parents = g(dir, &["log", "-1", "--format=%p"]).await.unwrap();
+            assert_eq!(parents.split(' ').count(), 2);
         }
     }
 }

@@ -8,6 +8,7 @@
 //! * [`walker`] — `git status --porcelain -z -uall` parser -> [`walker::DirtyTree`].
 //! * [`snapshot`] — build a [`turnout_protocol::cas::CasManifest`] from a worktree.
 //! * [`hydrate`] — apply a manifest onto a worktree checked out at `base_commit`.
+//! * [`unfinished`] — take a half-done merge, cherry-pick or revert along.
 //!
 //! Never stores `.git` objects or build artifacts. All git access goes through the system
 //! `git` binary (`tokio::process::Command`) for 100% `.gitignore` fidelity.
@@ -15,6 +16,7 @@
 pub mod hydrate;
 pub mod snapshot;
 pub mod store;
+pub mod unfinished;
 pub mod walker;
 
 pub use store::BlobStore;
@@ -34,8 +36,8 @@ pub enum CasError {
     },
     #[error("invalid path in manifest: {0}")]
     InvalidPath(String),
-    #[error("not implemented: {0}")]
-    NotImplemented(&'static str),
+    #[error("the unfinished {0} can't be restored: {1}")]
+    Unfinished(&'static str, String),
 }
 
 pub type Result<T, E = CasError> = std::result::Result<T, E>;

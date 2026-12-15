@@ -1,188 +1,218 @@
-// A branch's name on the canvas. It sits above the rail at the fork and, as you scroll, stays at the
-// edge of the view until the branch's own stretch of time is over (CSS `sticky` inside the span).
-import type { BranchLane, Project } from "../../bindings";
-import { reconciling, type LaneLayout, type Level } from "../../lib/graphLayout";
+// A branch's name on the canvas. It sits above the rail at the fork and, as you scroll, stays at the edge of
+// the view until the branch's own stretch of time is over (CSS `sticky` inside the span). Its size never
+// depends on the pointer: what shows up on hover has its place kept free.
+import { Fragment, memo, type ReactNode } from "react";
+import type { BranchLane, Node, Project } from "../../bindings";
+import { isDeleted, lastActivity, reconciling, type LaneLayout } from "../../lib/graph";
 import { isQuarantineBranch, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
-import { Button, cx, Dot, IconButton, Menu } from "../../components/ui";
-import { PrBadge, QuarantineBadge, Uncommitted } from "../../components/status";
-import { IconArrowDown, IconArrowUp, IconMerge, IconPlus } from "../../components/icons";
+import { Button, cx, Menu } from "../../components/ui";
+import { PrBadge, QuarantineBadge, StatusMark, Uncommitted } from "../../components/status";
 import type { BranchActions } from "./branchActions";
+import { UnfinishedNote } from "./UnfinishedNote";
+import { BranchCheckMark } from "./BranchCheck";
+import { incomingText } from "./BringIn";
 
-const chats = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
+export const chats = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
 
 /** What became of a branch that is no longer worked on. */
-export function branchFate(l: LaneLayout, lastActivity: number): string {
+export function branchFate(l: { state: LaneLayout["state"]; lane: BranchLane }): string {
+  if (isDeleted(l.lane)) return "deleted";
+  const last = relativeTime(lastActivity(l.lane));
   if (l.state === "merged") {
     const m = l.lane.merged_into;
     return m ? `merged into ${m.base} ${relativeTime(m.merged_at)}` : "merged";
   }
-  return l.lane.blocks.length ? `last active ${relativeTime(lastActivity)}` : `last commit ${relativeTime(lastActivity)}`;
+  return l.lane.blocks.length ? `last active ${last}` : `last commit ${last}`;
 }
 
-export function BranchLabel({
+/** Room for the menu button. */
+const MENU_W = 28;
+
+export const BranchLabel = memo(function BranchLabel({
   project,
-  layout: l,
-  level,
-  color,
-  top,
-  width,
-  viewWidth,
-  fate,
+  lane: l,
+  nameH,
+  right,
+  end,
+  maxRoom,
+  nodes,
+  lit,
   selected,
-  composing,
-  hovered,
   actions,
-  nodeName,
-  onHover,
   onSelect,
-  onCompose,
 }: {
   project: Project;
-  layout: LaneLayout;
-  level: Level;
-  color: string;
-  top: number;
-  /** Length of the branch's stretch on the canvas. */
-  width: number;
-  viewWidth: number;
-  fate: string;
+  lane: LaneLayout;
+  nameH: number;
+  /** Where the room for it ends. */
+  right: number;
+  /** Set when the name stands at the end of the line instead: where, and how much room there is. */
+  end: { x: number; width: number; above: boolean } | null;
+  /** What can be seen of that at once, so that the name can stay in view. */
+  maxRoom: number;
+  nodes: Node[];
+  lit: boolean;
   selected: boolean;
-  composing: boolean;
-  hovered: boolean;
   actions: BranchActions;
-  nodeName: (id?: string | null) => string | undefined;
-  onHover: (on: boolean) => void;
-  onSelect: () => void;
-  onCompose: () => void;
+  onSelect: (lane: number) => void;
 }) {
-  const lane: BranchLane = l.lane;
-  const quiet = level === "quiet";
+  const lane = l.lane;
   const spine = l.state === "spine";
   const over = l.state === "merged" || l.state === "idle";
-  const recovered = isQuarantineBranch(lane.branch);
+  const room = end ? end.width : Math.min(right - l.spanStart, maxRoom);
+  const small = nameH < 19;
   const merging = reconciling(lane);
   const running = lane.blocks.filter((b) => b.status === "running" && b !== merging).length;
-  const waiting = lane.blocks.filter((b) => b.status === "needs_approval" && b !== merging).length;
-  const target = actions.mergeTarget(lane);
-  const reading = hovered || selected;
+  const waiting = lane.blocks.filter((b) => b.status === "needs_approval" && b !== merging);
+  const fate = over ? branchFate(l) : "";
 
-  const menu = <Menu label={`Actions for ${lane.branch}`} size="xs" align="start" items={actions.items(lane)} />;
-  const name = (
-    <button
-      type="button"
-      aria-pressed={spine ? undefined : selected}
-      aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
-      title={lane.branch}
-      onClick={onSelect}
-      className={cx(
-        "min-w-0 truncate rounded font-mono transition-colors duration-150",
-        quiet ? "text-2xs leading-4" : "text-xs leading-5 font-medium",
-        recovered ? "text-err" : quiet && !reading ? "text-faint" : over && !reading ? "text-muted" : "text-fg",
-      )}
-    >
-      {lane.branch}
-    </button>
-  );
+  // The name comes first, then what fits after it: worked out, not measured, so it never depends on anything else.
+  let width = room - 14 - (room > 90 ? MENU_W + 6 : 0);
+  const textW = (s: string) => s.length * 6.9;
+  const items = actions.items(lane);
+  const short = lane.branch.slice(lane.branch.lastIndexOf("/") + 1);
+  const name = textW(lane.branch) <= width || room > 220 ? lane.branch : short;
+  if (textW(name) > width && width < 64 && !end) return null;
+  width -= Math.min(width, textW(name));
+
+  /** Widths are upper bounds. Most important first. */
+  const facts: [number, ReactNode][] = [];
+  if (merging) {
+    facts.push([
+      120,
+      <a
+        href={href({ name: "block", blockId: merging.id, tab: "session" })}
+        className={cx("inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 hover:underline", merging.status === "needs_approval" ? "text-warn" : "text-muted")}
+        title="An agent is combining changes that touch the same lines. Open its chat."
+      >
+        <StatusMark status={merging.status} label={false} />
+        {merging.status === "needs_approval" ? "Merge needs you" : "Reconciling"}
+      </a>,
+    ]);
+  }
+  if (waiting.length) {
+    facts.push([
+      84,
+      <a
+        href={href({ name: "block", blockId: waiting[0].id, tab: "session" })}
+        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
+        title={`Open ${waiting[0].title}`}
+      >
+        <StatusMark status="needs_approval" label={false} />
+        {waiting.length > 1 ? `${waiting.length} need you` : "Needs you"}
+      </a>,
+    ]);
+  }
+  if (lane.check && !over) facts.push([lane.check.running_since != null ? 70 : 94, <BranchCheckMark lane={lane} />]);
+  if (lane.dirty?.files) {
+    const roomy = width - facts.reduce((n, [w]) => n + w, 0) > 190;
+    facts.push([roomy ? 170 : 50, <Uncommitted dirty={lane.dirty} projectId={project.id} branch={lane.branch} size={roomy ? "label" : "count"} />]);
+  }
+  if (isQuarantineBranch(lane.branch) && !over) facts.push([86, <QuarantineBadge />]);
+  if (lane.behind_origin > 0 && !over && !small) {
+    const roomy = width - facts.reduce((n, [w]) => n + w, 0) > 260;
+    const text = incomingText(lane, !roomy);
+    facts.push([
+      roomy ? textW(text) + 16 : 60,
+      <Button
+        size="xs"
+        variant="ghost"
+        className="h-5! shrink-0"
+        aria-label={`Bring ${incomingText(lane)} into ${lane.branch}`}
+        title={`${incomingText(lane)} on origin. Bring them in.`}
+        onClick={() => actions.pull(lane)}
+      >
+        {text}
+      </Button>,
+    ]);
+  }
+  if (lane.restack && !over && !small) {
+    const text = `Move onto ${lane.restack.onto}`;
+    facts.push([
+      textW(text) + 16,
+      <Button
+        size="xs"
+        variant="ghost"
+        className="h-5! shrink-0"
+        title={`${lane.restack.parent} went into ${lane.restack.onto} as other commits. Move this branch's own commits there.`}
+        onClick={() => actions.restack(lane)}
+      >
+        {text}
+      </Button>,
+    ]);
+  }
+  if (running) {
+    facts.push([
+      68,
+      <span className="shrink-0 text-2xs text-muted" title={`${chats(running)} running`}>
+        {running} running
+      </span>,
+    ]);
+  }
+  if (lane.pr && l.state !== "merged" && !isDeleted(lane)) facts.push([120, <PrBadge pr={lane.pr} />]);
+  if (spine && !small && lane.ahead_origin > 0 && actions.canPush(lane)) {
+    facts.push([
+      72,
+      <Button size="xs" variant="ghost" className="h-5! shrink-0" title={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
+        Push {lane.ahead_origin}
+      </Button>,
+    ]);
+  }
+  if (over) facts.push([textW(fate), <span className="shrink-0 text-2xs text-faint">{fate}</span>]);
+  if (spine && !lane.blocks.length && !lane.tip) facts.push([80, <span className="shrink-0 text-2xs text-faint">no chats yet</span>]);
+  let fits = 0;
+  while (fits < facts.length && facts[fits][0] + 6 <= width) width -= facts[fits++][0] + 6;
 
   return (
-    <div className={cx("pointer-events-none absolute", reading ? "z-30" : "z-20")} style={{ left: l.spanStart, width, top }}>
+    <div className="pointer-events-none absolute z-20" style={end ? { left: end.x, width: end.width, top: end.above ? l.railY - nameH - 5 : l.railY - nameH / 2 } : { left: l.spanStart, width: right - l.spanStart, top: l.top }}>
       <div
         data-testid="lane"
         data-branch={lane.branch}
-        data-level={level}
+        data-lane={l.index}
         data-no-pan
-        onMouseEnter={() => onHover(true)}
-        onMouseLeave={() => onHover(false)}
-        onFocus={() => onHover(true)}
-        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && onHover(false)}
-        className={cx(
-          "pointer-events-auto sticky left-2 flex w-max items-center rounded-md bg-bg",
-          quiet ? "h-[18px] gap-1 pr-1 pl-1" : "h-6 gap-1.5 pl-1.5",
-          selected && "ring-1 ring-line-strong ring-inset",
-        )}
-        // While it is read, the name may run past the branch's own stretch.
-        style={{ maxWidth: Math.min(quiet && !reading ? width - 8 : Math.max(width, 420), (viewWidth || 4000) - 16) }}
+        className={cx("group/label pointer-events-auto sticky left-2 flex w-max flex-col", end?.above && "ml-auto")}
+        style={{ maxWidth: room }}
       >
-        <span aria-hidden className={cx("shrink-0 rounded-full", quiet ? "size-1.5" : "size-2")} style={{ background: color, opacity: over && !reading ? 0.6 : 1 }} />
-        {name}
-        {quiet ? (
-          <>
-            {lane.dirty ? <Uncommitted dirty={lane.dirty} projectId={project.id} branch={lane.branch} size="count" /> : null}
-            {l.state === "merged" && !reading ? <IconMerge size={10} className="shrink-0 text-faint" /> : null}
-            {reading ? (
-              <span className="shrink-0 text-2xs text-muted">
-                {fate}
-                {lane.blocks.length ? ` · ${chats(lane.blocks.length)}` : ""}
-              </span>
-            ) : null}
-            <span className={cx("-my-1 shrink-0", !reading && "w-0 overflow-hidden [@media(hover:none)]:w-auto")}>{menu}</span>
-          </>
-        ) : (
-          <>
-            {merging ? (
-              <a
-                href={href({ name: "block", blockId: merging.id, tab: "session" })}
-                className={cx("inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 hover:underline", merging.status === "needs_approval" ? "text-warn" : "text-info")}
-                title="An agent is combining changes that touch the same lines. Open its chat."
-              >
-                <Dot tone={merging.status === "needs_approval" ? "warn" : "info"} pulse={merging.status === "running"} className="size-1.5" />
-                {merging.status === "needs_approval" ? "Merge needs you" : "Reconciling"}
-              </a>
-            ) : null}
-            {running ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info" title={`${chats(running)} running`}>
-                <Dot tone="info" pulse className="size-1.5" />
-                {running} running
-              </span>
-            ) : null}
-            {waiting ? (
-              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-warn" title={`${chats(waiting)} waiting for approval`}>
-                <Dot tone="warn" className="size-1.5" />
-                {waiting} waiting
-              </span>
-            ) : null}
-            {recovered && !over ? <QuarantineBadge /> : null}
-            {lane.pr ? <PrBadge pr={lane.pr} /> : null}
-            <Uncommitted dirty={lane.dirty} projectId={project.id} branch={lane.branch} />
-            {over ? <span className="min-w-0 truncate text-2xs text-faint">{fate}</span> : null}
-            {spine && !lane.blocks.length && !lane.tip ? <span className="text-2xs text-faint">no chats yet</span> : null}
-            <span className="flex shrink-0 items-center gap-0.5">
-              {lane.behind_origin > 0 && (!over || reading) ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={<IconArrowDown size={11} />}
-                  aria-label={`Pull ${lane.behind_origin} commits from origin into ${lane.branch}`}
-                  title={lane.ahead_origin > 0 ? `Origin has ${lane.behind_origin} commits this branch doesn't, and the other way round ${lane.ahead_origin}` : `${lane.behind_origin} commits behind origin`}
-                  onClick={() => actions.pull(lane)}
-                >
-                  Pull {lane.behind_origin}
-                </Button>
-              ) : null}
-              {spine && actions.canPush(lane) && lane.ahead_origin > 0 ? (
-                <Button size="xs" variant="ghost" icon={<IconArrowUp size={11} />} title={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
-                  Push {lane.ahead_origin}
-                </Button>
-              ) : null}
-              {target && !merging ? (
-                <IconButton label={`Merge ${lane.branch} into ${target}`} title={`Merge into ${target}`} tooltip={false} size="xs" onClick={() => actions.merge(lane.branch, target)}>
-                  <IconMerge size={13} />
-                </IconButton>
-              ) : null}
-              <IconButton label={`New chat on ${lane.branch}`} title={`New chat on ${lane.branch}`} tooltip={false} size="xs" aria-expanded={composing} onClick={onCompose}>
-                <IconPlus size={13} />
-              </IconButton>
-              {menu}
+        <div className="flex w-max max-w-full items-center" style={{ height: nameH }}>
+          <div className="flex h-full min-w-0 items-center gap-1.5 bg-bg px-1.5">
+          <button
+            type="button"
+            aria-pressed={spine ? undefined : selected}
+            aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
+            title={lane.branch}
+            onClick={() => onSelect(l.index)}
+            className={cx(
+              "min-w-0 shrink truncate rounded font-mono text-xs leading-5 font-medium transition-colors duration-100",
+              isQuarantineBranch(lane.branch) ? "text-err" : lit || selected ? "text-fg" : over ? "text-faint" : "text-fg",
+              selected && "underline decoration-2 underline-offset-4",
+            )}
+            style={{ lineHeight: `${Math.min(20, nameH)}px` }}
+          >
+            {name}
+          </button>
+          {facts.slice(0, fits).map(([, node], i) => (
+            <Fragment key={i}>{node}</Fragment>
+          ))}
+          </div>
+          {room > 90 && items.length ? (
+            <span
+              className={cx(
+                "flex shrink-0 items-center justify-center [&_button]:max-h-full transition-opacity duration-100 group-hover/label:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100",
+                lit || selected ? "opacity-100" : "opacity-0",
+              )}
+              style={{ width: MENU_W, height: nameH }}
+            >
+              <Menu label={`Actions for ${lane.branch}`} size="xs" align="start" items={items} />
             </span>
-            {reading && lane.lease?.holder_node_id ? (
-              <span className="shrink-0 pr-2 text-2xs text-faint" title="This branch's files are checked out there; its chats run there">
-                on {nodeName(lane.lease.holder_node_id) ?? "a removed node"}
-              </span>
-            ) : null}
-          </>
-        )}
+          ) : null}
+        </div>
+        {l.noteH > 18 ? (
+          <div className="flex w-max max-w-full items-center bg-bg pr-1 pl-1.5" style={{ height: l.noteH }}>
+            <UnfinishedNote project={project} lane={lane} nodes={nodes} />
+          </div>
+        ) : null}
       </div>
     </div>
   );
-}
+});

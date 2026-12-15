@@ -1,0 +1,60 @@
+/* Excalidraw in Turnout's ink: its purple becomes ink, its greys our surfaces, its font ours (DESIGN.md). The canvas
+   itself is Excalidraw's: in dark mode it inverts the drawing, which turns our paper and ink into almost exactly the dark ones.
+   Not scoped to the board: dialogs are portalled to the body. This file only loads with the whiteboard. */
+:root .excalidraw,
+:root .excalidraw.theme--dark {
+  --ui-font: var(--font-sans);
+  --color-primary: var(--color-fg);
+  --color-primary-darker: var(--color-primary-hover);
+  --color-primary-darkest: var(--color-fg);
+  --color-primary-hover: var(--color-primary-hover);
+  --color-primary-light: var(--color-active);
+  --color-primary-light-darker: var(--color-active);
+  --color-brand-hover: var(--color-primary-hover);
+  --color-brand-active: var(--color-fg);
+  --color-selection: var(--color-fg);
+  --color-surface-primary-container: var(--color-active);
+  --color-on-primary-container: var(--color-fg);
+  --color-surface-high: var(--color-hover);
+  --color-surface-mid: var(--color-surface);
+  --color-surface-low: var(--color-surface);
+  --color-surface-lowest: var(--color-bg);
+  --color-on-surface: var(--color-fg);
+  --color-logo-icon: var(--color-fg);
+  --color-promo: var(--color-fg);
+  --color-slider-track: var(--color-line-strong);
+  --color-slider-thumb: var(--color-fg);
+  --text-primary-color: var(--color-fg);
+  --island-bg-color: var(--color-overlay);
+  --sidebar-bg-color: var(--color-overlay);
+  --default-bg-color: var(--color-bg);
+  --input-bg-color: var(--color-field);
+  --input-border-color: var(--color-field-line);
+  --input-hover-bg-color: var(--color-hover);
+  --input-label-color: var(--color-muted);
+  --popup-secondary-bg-color: var(--color-surface);
+  --overlay-bg-color: var(--color-scrim);
+  --default-border-color: var(--color-line);
+  --dialog-border-color: var(--color-line);
+  --sidebar-border-color: var(--color-line);
+  --keybinding-color: var(--color-faint);
+  --focus-highlight-color: var(--color-fg);
+  --select-highlight-color: var(--color-fg);
+  --link-color: var(--color-fg);
+  --shadow-island: var(--shadow-pop);
+  --modal-shadow: var(--shadow-modal);
+  --sidebar-shadow: var(--shadow-pop);
+  --border-radius-md: var(--radius-md);
+  --border-radius-lg: var(--radius-xl);
+  font-family: var(--font-sans);
+}
+
+/* The library offers to browse excalidraw.com's; nothing here keeps one. */
+.excalidraw .default-sidebar-trigger {
+  display: none;
+}
+
+/* The board takes focus to receive shortcuts; the page's focus ring would frame the whole of it. */
+.excalidraw.excalidraw-container:focus-visible {
+  box-shadow: none;
+}
