@@ -11,21 +11,22 @@ use crate::{
 };
 use axum::{
     Extension, Json,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{Path, State, rejection::JsonRejection},
+    http::StatusCode,
 };
 use std::sync::Arc;
 use turnout_protocol::{
     api::{
         BranchCompare, BranchGraph, BranchLane, BranchUsage, CreateBranchRequest,
-        CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse, ForceUnlockRequest,
-        MergeBranchesRequest, MergeBranchesResponse, PrAction, PrActionRequest,
-        ProjectSyncResponse, PullBranchRequest, PushBranchRequest, PushBranchResponse,
-        UpdateProjectRequest,
+        CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse, FollowBaseRequest,
+        ForceUnlockRequest, MergeBranchesRequest, MergeBranchesResponse, MergePreviewRequest,
+        PrAction, PrActionRequest, ProjectSyncResponse, PullBranchRequest, PushBranchRequest,
+        PushBranchResponse, UpdateProjectRequest,
     },
     collab::RestackRequest,
     events::{NoticeLevel, ServerEvent},
     ids::ProjectId,
-    model::{Block, BlockKind, BlockStatus, BranchLease, HarnessKind, Project, PullRequest},
+    model::{Block, BlockStatus, BranchLease, HarnessKind, Project, PullRequest},
     now_ms,
 };
 
@@ -166,20 +167,29 @@ pub async fn update(
     Ok(Json(p))
 }
 
-#[derive(serde::Deserialize)]
-pub struct CompareQuery {
-    head: String,
-    base: String,
-}
-
-pub async fn compare(
+pub async fn merge_preview(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
     Path(id): Path<String>,
-    Query(q): Query<CompareQuery>,
-) -> ApiResult<Json<BranchCompare>> {
+    req: Result<Json<MergePreviewRequest>, JsonRejection>,
+) -> ApiResult<Json<Vec<BranchCompare>>> {
+    let req = body(req)?;
     let p = project(&state, &id).await?;
-    Ok(Json(sched.compare_branches(p.id, &q.head, &q.base).await?))
+    Ok(Json(sched.merge_preview(p.id, req).await?))
+}
+
+pub async fn follow(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<FollowBaseRequest>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    sched
+        .follow_base(p.id, req.branch.trim(), req.base.as_deref().map(str::trim))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn merge(
@@ -202,11 +212,14 @@ pub async fn push(
     let req = body(req)?;
     let p = project(&state, &id).await?;
     validate_branch(&req.branch)?;
-    if let Err(e) = state.repos.push_origin(p.id, &req.branch).await {
-        // If origin is ahead, show by how much.
-        branches::refresh_now(&state, p.id);
-        return Err(ApiErr::Conflict(format!("{e:#}")));
-    }
+    let replaced = match crate::history::push(&state, p.id, &req.branch).await {
+        Ok(n) => n,
+        Err(e) => {
+            // If origin is ahead or was rewritten, show it.
+            branches::refresh_now(&state, p.id);
+            return Err(ApiErr::Conflict(format!("{e:#}")));
+        }
+    };
     branches::changed(&state, p.id);
     let commit = state
         .repos
@@ -221,6 +234,7 @@ pub async fn push(
     Ok(Json(PushBranchResponse {
         branch: req.branch,
         commit,
+        replaced,
     }))
 }
 
@@ -400,16 +414,18 @@ async fn pr_task(
         .create_block(NewBlock {
             project_id: p.id,
             title,
-            kind: BlockKind::Task,
+            step: None,
             branch: pr.branch.clone(),
             parent_branch: None,
             harness: default_harness(state, p.id, &pr.branch).await?,
             permission_mode: None,
             effort: None,
             target_node_id: None,
-            plan_mode: false,
             prompt: Some(prompt),
             attachments: vec![],
+            task: None,
+            trial: None,
+            reviews: None,
             depends_on: vec![],
             submit: true,
         })
@@ -476,9 +492,7 @@ pub async fn pr_action(
                 })?;
                 sched.notice(NoticeLevel::Info, forge::actions::opened_notice(&pr));
             } else {
-                state
-                    .repos
-                    .push_origin(p.id, &b.branch)
+                crate::history::push(&state, p.id, &b.branch)
                     .await
                     .map_err(|e| ApiErr::Conflict(format!("push to origin failed: {e}")))?;
                 let why = match &f {
@@ -556,16 +570,18 @@ pub async fn pr_action(
                 .create_block(NewBlock {
                     project_id: p.id,
                     title: format!("{}: {}", forge::pr_ref(pr.forge, number), pr.title),
-                    kind: BlockKind::Chat,
+                    step: None,
                     branch: pr.branch.clone(),
                     parent_branch: None,
                     harness: default_harness(&state, p.id, &pr.branch).await?,
                     permission_mode: None,
                     effort: None,
                     target_node_id,
-                    plan_mode: false,
                     prompt: None,
                     attachments: vec![],
+                    task: None,
+                    trial: None,
+                    reviews: None,
                     depends_on: vec![],
                     submit: true,
                 })

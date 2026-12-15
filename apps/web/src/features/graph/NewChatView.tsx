@@ -2,25 +2,27 @@
 // (branch, mode, agent, access, node) is chosen inside it.
 import { useEffect } from "react";
 import { replaceRoute } from "../../lib/router";
-import { attach as attachTo } from "../blocks/drafts";
+import { attach as attachTo, chooseStep } from "../blocks/drafts";
+import type { UserStep } from "../../lib/steps";
 import { loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
 import { PageHeader } from "../../components/Layout";
 import { Skeleton } from "../../components/ui";
 import { ChatComposer } from "./ChatComposer";
 
-export function NewChatView({ projectId, branch, attach }: { projectId: string; branch?: string; attach?: string[] }) {
+export function NewChatView({ projectId, branch, attach, step }: { projectId: string; branch?: string; attach?: string[]; step?: UserStep }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const projectsLoaded = useApp((s) => s.projects !== null);
   const graph = useApp((s) => s.graphs[projectId]);
   const nodes = useApp((s) => s.nodes);
 
-  // `?attach=` ("Build this" on the Artifacts page): into the message, out of the address.
+  // `?attach=&step=` ("Build this" on the Artifacts page): into the message, out of the address.
   const attaching = attach?.join("\n");
   useEffect(() => {
-    if (!attach?.length) return;
-    attachTo(`new:${projectId}`, attach);
+    if (!attach?.length && !step) return;
+    if (step) chooseStep(`new:${projectId}`, step);
+    if (attach?.length) attachTo(`new:${projectId}`, attach);
     replaceRoute({ name: "new-chat", projectId, ...(branch ? { branch } : {}) });
-  }, [attaching]);
+  }, [attaching, step]);
 
   useEffect(() => {
     if (!projectsLoaded) loadProjects().catch(() => {});

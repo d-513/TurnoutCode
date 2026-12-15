@@ -102,9 +102,9 @@ impl T {
     /// A chat on `node` and branch, done with its first message.
     async fn chat(&self, node: &str, branch: &str, prompt: &str) -> String {
         let req = json!({
-            "title": format!("Chat on {node}"), "kind": "chat", "branch": branch, "parent_branch": null,
+            "title": format!("Chat on {node}"), "branch": branch, "parent_branch": null,
             "harness": "codex", "permission_mode": null, "effort": null,
-            "target_node_id": self.node_id(node).await, "plan_mode": false, "prompt": prompt,
+            "target_node_id": self.node_id(node).await, "prompt": prompt,
             "depends_on": [],
         });
         let b = self

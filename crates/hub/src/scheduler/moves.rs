@@ -24,7 +24,7 @@ use turnout_protocol::{
     events::NoticeLevel,
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        Block, BlockKind, BlockStatus, IsolationTier, Node, NodeStatus, PermissionMode, Project,
+        Block, BlockStatus, IsolationTier, Node, NodeStatus, PermissionMode, Project,
         SessionEventType, SessionPayload,
     },
     now_ms,
@@ -67,9 +67,9 @@ struct Plan {
 
 /// A chat that reconciles a branch is about that branch.
 fn may_leave(b: &Block, branch: &str) -> ApiResult<()> {
-    if b.kind == BlockKind::Merge && branch != b.branch {
+    if b.reconciling && branch != b.branch {
         return Err(ApiErr::Conflict(format!(
-            "this chat reconciles {}, so it has to stay on that branch",
+            "this chat is finishing a merge into {}, so it stays on that branch",
             b.branch
         )));
     }

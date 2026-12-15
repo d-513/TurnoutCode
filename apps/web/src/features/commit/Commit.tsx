@@ -4,7 +4,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { BranchLane, CommitOutcome, CommitSuggestion, FileDiff, PendingCommit, Project, ProjectId, UnfinishedKind, UnfinishedOp } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { cancelCommit, commitBranch, notify, useApp } from "../../store/app";
+import { cancelCommit, commitBranch, createBlock, notify, useApp } from "../../store/app";
+import { navigate } from "../../lib/router";
+import { splitRequest } from "./split";
 import { harnessLabel } from "../../lib/format";
 import { Button, cx, Modal, Spinner, toneText } from "../../components/ui";
 import { TextArea } from "../../components/form";
@@ -69,6 +71,8 @@ export function CommitForm({
   canPush,
   beforeCommit,
   onDone,
+  lane,
+  onLeave,
   autoFocus,
   className,
   style,
@@ -92,13 +96,17 @@ export function CommitForm({
   /** Runs first; throwing stops the commit and says why. */
   beforeCommit?: () => Promise<void>;
   onDone?: (res: CommitOutcome) => void;
+  /** The branch as the timeline has it: offers to split the work into several commits. */
+  lane?: BranchLane;
+  /** A chat was started for the split. */
+  onLeave?: () => void;
   autoFocus?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
   const [wanted, setWanted] = useState(autoSuggest);
   const s = useSuggestion(projectId, branch, wanted ? version : null);
-  const [busy, setBusy] = useState<"commit" | "push" | null>(null);
+  const [busy, setBusy] = useState<"commit" | "push" | "split" | null>(null);
   // The user's own words are never replaced, not even by a suggestion that arrives later.
   const typed = useRef(message.trim() !== "");
   useEffect(() => {
@@ -125,6 +133,20 @@ export function CommitForm({
       onDone?.(res);
     } catch {
       // Said by `commitBranch`.
+    }
+    setBusy(null);
+  };
+
+  const groups = !unfinished && lane ? (s.data?.groups ?? []) : [];
+  const split = async () => {
+    if (!lane || busy) return;
+    setBusy("split");
+    try {
+      const b = await createBlock(projectId, splitRequest(lane, groups, s.data?.agent ?? null));
+      onLeave?.();
+      navigate({ name: "block", blockId: b.id, tab: "session" });
+    } catch (e) {
+      notify("error", `Not split: ${errorMessage(e)}`);
     }
     setBusy(null);
   };
@@ -183,7 +205,25 @@ export function CommitForm({
       {files?.length ? <FileList files={files} /> : null}
       {working ? <p className="text-xs text-muted">An agent is working on {branch}. The commit is made when its turn ends.</p> : null}
       {blocked ? <p className="text-xs text-muted">{blocked}</p> : null}
+      {groups.length >= 2 ? (
+        <p className="text-xs text-muted">
+          These look like {groups.length} things: {groups.map((g) => g.message).join("; ")}.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {groups.length >= 2 ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="mr-auto"
+            busy={busy === "split"}
+            disabled={!!busy || working}
+            title={working ? "An agent is working on this branch" : "An agent commits them one by one, without changing code"}
+            onClick={() => void split()}
+          >
+            Split into {groups.length} commits
+          </Button>
+        ) : null}
         {canPush ? (
           <Button size="sm" busy={busy === "push"} disabled={!text || !!blocked || !!busy} onClick={() => void submit(true)}>
             Commit and push{after}
@@ -266,6 +306,8 @@ export function CommitDialog({ project, lane, onClose }: { project: Project; lan
           working={agentAtWork(lane)}
           canPush={!!project.origin_url}
           onDone={onClose}
+          lane={lane}
+          onLeave={onClose}
         />
       </div>
     </Modal>

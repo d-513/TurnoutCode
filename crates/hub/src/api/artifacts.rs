@@ -48,7 +48,7 @@ const RUNS_APART: &str =
     "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads";
 
 fn raw(a: &Artifact, bytes: Vec<u8>, headers: &HeaderMap, csp: &str) -> Response {
-    let etag = format!("\"{}\"", a.hash.hex());
+    let etag = format!("\"{}\"", a.hash);
     let fresh = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())

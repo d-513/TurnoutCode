@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use turnout_protocol::{
     api::AnswerQuestion,
     ids::{BlockId, NodeId},
-    model::{Block, BlockKind, BlockStatus, SessionEventType, SessionPayload},
+    model::{Block, BlockStatus, SessionEventType, SessionPayload},
     now_ms,
     questions::{self, Answer, AnswerAction, AnswerValue, FieldInput, QuestionField},
     rpc::{HubRequest, HubResponse, Json, rpc_error_codes as codes},
@@ -127,11 +127,10 @@ impl Scheduler {
 
     /// A chat that waits after its turn is only for answers, not for review.
     pub(super) async fn gated(&self, b: &Block) -> ApiResult<bool> {
-        Ok(b.kind == BlockKind::Merge
-            || db::blocks::children_of(&self.state.db, b.id)
-                .await?
-                .iter()
-                .any(|d| d.require_approval))
+        Ok(db::blocks::children_of(&self.state.db, b.id)
+            .await?
+            .iter()
+            .any(|d| d.require_approval))
     }
 
     /// `BlockAction::Answer`.
@@ -192,7 +191,7 @@ impl Scheduler {
                 )
                 .await?;
                 if accepted {
-                    self.prompt(id, text, vec![]).await?;
+                    self.prompt(id, text, vec![], None).await?;
                 } else {
                     self.back_to_work(id).await?;
                 }
@@ -254,7 +253,8 @@ impl Scheduler {
             };
             self.append_event(id, answer).await?;
         }
-        Ok(())
+        // Credentials the agent asked for are closed the same way, but stay answerable.
+        self.stop_waiting_for_credentials(id).await
     }
 
     /// The user wrote a message instead of answering.

@@ -1,5 +1,5 @@
 //! `credentials` (values sealed, see `crate::credentials`), `credential_projects`,
-//! `credential_grants`.
+//! `credential_grants`, `credential_removals` (0026).
 
 use super::parse_col;
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
@@ -354,4 +354,66 @@ pub async fn uses(
             })
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// credential_removals
+// ---------------------------------------------------------------------------
+
+/// A credential to take out of a chat's folder on a node that was offline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub node_id: NodeId,
+    pub block_id: BlockId,
+    pub credential_id: CredentialId,
+}
+
+pub async fn queue_removal(
+    e: impl SqliteExecutor<'_>,
+    r: &Removal,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO credential_removals (node_id, block_id, credential_id, requested_at) \
+         VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+    )
+    .bind(r.node_id.to_string())
+    .bind(r.block_id.to_string())
+    .bind(r.credential_id.to_string())
+    .bind(now)
+    .execute(e)
+    .await?;
+    Ok(())
+}
+
+pub async fn removals(e: impl SqliteExecutor<'_>) -> Result<Vec<Removal>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT node_id, block_id, credential_id FROM credential_removals ORDER BY requested_at",
+    )
+    .fetch_all(e)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Removal {
+                node_id: parse_col("node_id", &r.try_get::<String, _>("node_id")?)?,
+                block_id: parse_col("block_id", &r.try_get::<String, _>("block_id")?)?,
+                credential_id: parse_col(
+                    "credential_id",
+                    &r.try_get::<String, _>("credential_id")?,
+                )?,
+            })
+        })
+        .collect()
+}
+
+pub async fn removal_done(e: impl SqliteExecutor<'_>, r: &Removal) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM credential_removals WHERE node_id = ? AND block_id = ? AND credential_id = ?",
+    )
+    .bind(r.node_id.to_string())
+    .bind(r.block_id.to_string())
+    .bind(r.credential_id.to_string())
+    .execute(e)
+    .await?;
+    Ok(())
 }

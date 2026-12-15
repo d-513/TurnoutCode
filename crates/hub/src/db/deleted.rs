@@ -118,8 +118,9 @@ pub async fn forget_branch(
         "DELETE FROM project_branches WHERE project_id = ?1 AND branch = ?2",
         "DELETE FROM branch_merges WHERE project_id = ?1 AND ?2 IN (head, base)",
         "DELETE FROM branch_checks WHERE project_id = ?1 AND branch = ?2",
-        "DELETE FROM merge_requests WHERE ?2 IN (head, base) \
-         AND block_id IN (SELECT id FROM blocks WHERE project_id = ?1)",
+        "DELETE FROM reconciles WHERE project_id = ?1 \
+         AND (branch = ?2 OR (kind = 'merge' AND source = ?2))",
+        "DELETE FROM branch_follows WHERE project_id = ?1 AND ?2 IN (branch, base)",
     ] {
         sqlx::query(q)
             .bind(p.to_string())
@@ -309,9 +310,9 @@ pub async fn open_merge(
     branch: &str,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT b.title FROM merge_requests r JOIN blocks b ON b.id = r.block_id \
-         WHERE b.project_id = ?1 AND ?2 IN (r.head, r.base) \
-         AND b.status NOT IN ('completed', 'failed', 'stopped', 'merged') LIMIT 1",
+        "SELECT b.title FROM reconciles r JOIN blocks b ON b.id = r.block_id \
+         WHERE r.project_id = ?1 AND (r.branch = ?2 OR (r.kind = 'merge' AND r.source = ?2)) \
+         LIMIT 1",
     )
     .bind(p.to_string())
     .bind(branch)

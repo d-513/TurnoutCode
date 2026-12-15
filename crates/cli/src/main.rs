@@ -27,7 +27,7 @@ use turnout_protocol::api::{
 };
 use turnout_protocol::ids::{BlockId, NodeId};
 use turnout_protocol::model::{
-    Block, BlockKind, HarnessKind, Node, Project, SessionEvent, SessionPayload,
+    Block, HarnessKind, Node, Project, SessionEvent, SessionPayload, StepKind,
 };
 use turnout_protocol::questions::{Answer, AnswerAction};
 
@@ -129,16 +129,16 @@ fn confirm(what: &str, yes: bool) -> anyhow::Result<()> {
 pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
     CreateBlockRequest {
         title: a.title.clone(),
-        kind: a.kind,
         branch: a.branch.clone(),
         parent_branch: a.parent_branch.clone(),
         harness: a.harness,
         permission_mode: a.permission_mode,
         effort: None,
         target_node_id: a.node,
-        plan_mode: a.plan,
         prompt: a.prompt.clone(),
         attachments: vec![],
+        step: a.step,
+        task: None,
         depends_on: a
             .depends_on
             .iter()
@@ -167,16 +167,21 @@ pub fn delete_branches_request(a: &DeleteBranchesArgs) -> DeleteBranchesRequest 
 pub fn merge_request(src: &Block, harness: Option<HarnessKind>) -> CreateBlockRequest {
     CreateBlockRequest {
         title: format!("Merge {}", src.branch),
-        kind: BlockKind::Merge,
         branch: src.branch.clone(),
         parent_branch: src.parent_branch.clone(),
         harness: harness.unwrap_or(src.harness),
         permission_mode: None,
         effort: None,
         target_node_id: None,
-        plan_mode: false,
-        prompt: None,
+        prompt: Some(format!(
+            "Merge `{}` into `{}`: fast-forward if clean, otherwise resolve the conflicts \
+             keeping the intent of both sides, then stop for approval.",
+            src.branch,
+            src.parent_branch.as_deref().unwrap_or("the default branch")
+        )),
         attachments: vec![],
+        step: Some(StepKind::Reconcile),
+        task: None,
         depends_on: vec![DependsOn {
             block_id: src.id,
             require_approval: false,
@@ -635,13 +640,12 @@ mod tests {
             "Add auth",
             "--branch",
             "feat/auth",
-            "--kind",
-            "plan",
             "--harness",
             "codex",
             "--permission-mode",
             "ask",
-            "--plan",
+            "--step",
+            "plan",
             "-p",
             "do it",
             "--depends-on",
@@ -653,16 +657,15 @@ mod tests {
             panic!()
         };
         let r = create_block_request(&a);
-        assert_eq!(r.kind, BlockKind::Plan);
+        assert_eq!(r.step, Some(StepKind::Plan));
         assert_eq!(r.harness, HarnessKind::Codex);
         assert_eq!(r.permission_mode, Some(PermissionMode::Ask));
-        assert!(r.plan_mode);
         assert_eq!(r.prompt.as_deref(), Some("do it"));
         assert_eq!(r.depends_on.len(), 2);
         assert!(!r.depends_on[0].require_approval);
         assert!(r.depends_on[1].require_approval && r.depends_on[1].block_id == dep2);
         let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(v["kind"], "plan");
+        assert_eq!(v["step"], "plan");
         assert_eq!(v["harness"], "codex");
 
         // defaults
@@ -679,10 +682,7 @@ mod tests {
             panic!()
         };
         let r = create_block_request(&a);
-        assert_eq!(
-            (r.kind, r.harness),
-            (BlockKind::Task, HarnessKind::ClaudeCode)
-        );
+        assert_eq!((r.step, r.harness), (None, HarnessKind::ClaudeCode));
         assert!(r.depends_on.is_empty() && r.permission_mode.is_none());
 
         assert!(args::parse_dep("x:approve").is_err());
@@ -752,22 +752,23 @@ mod tests {
             branch: "feat/x".into(),
             parent_branch: Some("main".into()),
             title: "t".into(),
-            kind: BlockKind::Task,
             status: BlockStatus::Completed,
             harness: HarnessKind::Gemini,
             permission_mode: PermissionMode::Auto,
             effort: None,
             target_node_id: None,
-            plan_mode: false,
             files_changed: 0,
             lines_added: 0,
             lines_deleted: 0,
             created_at: 0,
             updated_at: 0,
             work: None,
+            reconciling: false,
+            task: None,
+            reviewer: false,
         };
         let m = merge_request(&src, None);
-        assert_eq!(m.kind, BlockKind::Merge);
+        assert_eq!(m.step, Some(StepKind::Reconcile));
         assert_eq!(m.branch, "feat/x");
         assert_eq!(m.parent_branch.as_deref(), Some("main"));
         assert_eq!(m.harness, HarnessKind::Gemini);

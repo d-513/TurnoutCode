@@ -46,7 +46,7 @@ describe("commit button", () => {
     expect(await screen.findByText("app.ts")).toBeTruthy();
     expect(screen.getByText("2 files")).toBeTruthy();
     expect(screen.getByText("Writing a suggestion")).toBeTruthy();
-    s.give({ message: "Explain the app", agent: "claude_code" });
+    s.give({ message: "Explain the app", agent: "claude_code", groups: [] });
     const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(box.value).toBe("Explain the app"));
     expect(screen.getByText("Suggested by Claude Code")).toBeTruthy();
@@ -64,12 +64,33 @@ describe("commit button", () => {
     await userEvent.click(screen.getByRole("button", { name: "Commit" }));
     const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
     await userEvent.type(box, "Mine");
-    s.give({ message: "Update app.ts and README.md", agent: null });
+    s.give({ message: "Update app.ts and README.md", agent: null, groups: [] });
     expect(await screen.findByText("Suggested from the changed files")).toBeTruthy();
     expect(box.value).toBe("Mine");
     expect(screen.queryByRole("button", { name: "Commit and push" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Use the suggestion" }));
     expect(box.value).toBe("Update app.ts and README.md");
+  });
+
+  it("offers to split work that is clearly several things into commits made by an agent", async () => {
+    const groups = [
+      { message: "Explain the app", files: ["README.md"] },
+      { message: "Fix the counter", files: ["src/app.ts"] },
+    ];
+    const fetch = mockFetch({
+      "GET /projects/p1/code/diff": () => diff,
+      "POST /projects/p1/code/commit/suggest": () => ({ message: "Fix the counter and explain the app", agent: "codex", groups }),
+      "POST /projects/p1/blocks": (b) => block({ ...(b as object), id: "split-1" }),
+    });
+    render(<CommitButton project={project()} lane={lane({ branch: "feat/c", dirty })} />);
+    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Split into 2 commits" }));
+    await waitFor(() => expect(location.hash).toBe("#/blocks/split-1"));
+    const req = callBody(fetch, "POST /projects/p1/blocks") as { branch: string; harness: string; parent_branch: null; prompt: string; title: string };
+    expect(req).toMatchObject({ branch: "feat/c", harness: "codex", parent_branch: null, title: "Split into 2 commits" });
+    expect(req.prompt).toContain("1. Explain the app\n   Files: `README.md`");
+    expect(req.prompt).toContain("Don't change any code");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("waits for the agent's turn, says so, and can be called off", async () => {

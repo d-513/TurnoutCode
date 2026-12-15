@@ -90,7 +90,7 @@ describe("drafts", () => {
     changeDraft("b1", { text: "Build it" });
     attach("b1", ["plans/a.md", "uploads/x.png"]);
     attach("b1", ["uploads/x.png", "plans/b.md"]);
-    expect(drafts.get().b1).toEqual({ text: "Build it", quotes: [], attachments: ["plans/a.md", "uploads/x.png", "plans/b.md"], uploads: [] });
+    expect(drafts.get().b1).toEqual({ text: "Build it", quotes: [], step: null, attachments: ["plans/a.md", "uploads/x.png", "plans/b.md"], uploads: [] });
     dropDraft("b1");
     expect(drafts.get().b1).toBeUndefined();
   });

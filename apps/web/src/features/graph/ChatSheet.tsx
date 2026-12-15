@@ -2,12 +2,13 @@
 import { memo } from "react";
 import type { Block } from "../../bindings";
 import { isLive, SETTLED_W, type ChatLayout } from "../../lib/graph";
-import { harnessLabel, KIND_LABEL, STATUS_LABEL } from "../../lib/format";
+import { harnessLabel, STATUS_LABEL } from "../../lib/format";
 import { href } from "../../lib/router";
 import { cx } from "../../components/ui";
 import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
 import { IconCheck, IconRebase } from "../../components/icons";
+import { Rounds, roundWords } from "../tasks/Rounds";
 
 /** `45s`, `24m`, `2h 10m`, `3d 4h` */
 export function duration(ms: number): string {
@@ -53,6 +54,7 @@ export const ChatSheet = memo(function ChatSheet({
   const failed = b.status === "failed";
   const word = waiting ? "Needs you" : failed ? "Failed" : b.status === "planned" || b.status === "blocked" || b.status === "queued_for_lease" ? STATUS_LABEL[b.status] : null;
   const canSettle = !c.live && w >= 150;
+  const task = b.task;
   return (
     <div
       data-chat={c.index}
@@ -69,7 +71,7 @@ export const ChatSheet = memo(function ChatSheet({
     >
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
-        aria-label={`${b.title}, ${STATUS_LABEL[b.status]}`}
+        aria-label={`${b.title}, ${STATUS_LABEL[b.status]}${task ? `, task: ${roundWords(task)}` : ""}`}
         title={w < 260 ? b.title : undefined}
         data-testid="session"
         tabIndex={-1}
@@ -80,12 +82,9 @@ export const ChatSheet = memo(function ChatSheet({
           <StatusMark status={b.status} label={false} />
           {w >= 64 ? <span className="min-w-0 truncate font-medium text-fg">{b.title}</span> : null}
           {word && w >= 150 ? <span className={cx("shrink-0 text-2xs font-medium", waiting ? "text-warn" : failed ? "text-err" : "text-muted")}>{word}</span> : null}
-          {b.kind !== "chat" && w >= 220 ? (
-            <span data-testid="kind-tag" className="shrink-0 text-2xs text-faint">
-              {KIND_LABEL[b.kind]}
-            </span>
-          ) : null}
-          {!word && w >= 190 ? <span className="shrink-0 text-2xs text-faint tabular-nums">{duration(tookMs(b, now))}</span> : null}
+          {task && w >= 120 ? <Rounds task={task} /> : null}
+          {task && !word && w >= 230 ? <span className="shrink-0 text-2xs text-muted tabular-nums">{roundWords(task)}</span> : null}
+          {!task && !word && w >= 190 ? <span className="shrink-0 text-2xs text-faint tabular-nums">{duration(tookMs(b, now))}</span> : null}
           {w >= 300 ? <DiffCount block={b} /> : null}
           {w >= 360 ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-faint">

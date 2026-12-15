@@ -19,6 +19,7 @@ use crate::{
     db::branches::BranchRow,
     error::ApiResult,
     git::refs::{Fetched, name_clash},
+    history,
     state::AppState,
 };
 use futures::StreamExt;
@@ -28,11 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 use turnout_protocol::{
-    api::{BranchGraph, BranchLane, UncommittedInfo, UnfinishedKind, UnfinishedOp},
+    api::{
+        BranchGraph, BranchLane, FollowBase, LaneReconcile, UncommittedInfo, UnfinishedKind,
+        UnfinishedOp,
+    },
     cas::{CasManifest, UNFINISHED_REFS},
     events::{NoticeLevel, ServerEvent},
     ids::{NodeId, ProjectId},
-    model::{Block, IsolationTier, NodeStatus, PrState, Project, PullRequest},
+    model::{Block, IsolationTier, NodeStatus, PrState, Project, PullRequest, UndoReason},
     now_ms,
 };
 
@@ -134,11 +138,13 @@ pub async fn refresh(state: &AppState, project: &Project) -> anyhow::Result<Vec<
     }
     let fetched = repos.fetch_origin(project.id).await?;
     apply(state, project, &fetched).await?;
+    history::after_fetch(state, project.id, &fetched).await?;
     let mut updated = fetched.updated;
     // A folder on this computer: what it has is shown before asking its remote.
     match repos.fetch_folder_remote(project.id).await {
         Ok(Some(f)) => {
             apply(state, project, &f).await?;
+            history::after_fetch(state, project.id, &f).await?;
             updated.extend(f.updated);
         }
         Ok(None) => {}
@@ -188,6 +194,12 @@ async fn apply(state: &AppState, project: &Project, f: &Fetched) -> anyhow::Resu
                 && !blocks.iter().any(|b| b.branch == *branch)
                 && db::branches::get(&state.db, p, branch).await?.is_none();
             if untouched {
+                let at = history::BranchState {
+                    commit: last.clone(),
+                    manifest: None,
+                };
+                let by = Some("origin".to_owned());
+                history::keep(state, p, branch, &at, UndoReason::Deleted, by).await?;
                 state.repos.delete_branch(p, branch, last).await?;
             }
         }
@@ -257,6 +269,10 @@ pub async fn received(
     if after == *before {
         return Ok(());
     }
+    let node_name = db::nodes::get(&state.db, node)
+        .await?
+        .map_or_else(|| "a node".into(), |n| n.name);
+    history::replaced_by_node(state, p, &node_name, before, &after).await?;
     for branch in after.keys().filter(|b| !before.contains_key(*b)) {
         // Known ones (a chat on a new branch) already have their parent.
         if db::branches::get(&state.db, p, branch).await?.is_some()
@@ -400,6 +416,11 @@ pub async fn drop_finished(state: &AppState, p: ProjectId) -> anyhow::Result<()>
         let u = m.and_then(|(_, m)| m.unfinished);
         needed.extend(u.and_then(|u| u.kept).map(|k| k.commit));
     }
+    // Going back puts them back.
+    for json in db::undo::manifests(&state.db).await? {
+        let m: CasManifest = serde_json::from_str(&json)?;
+        needed.extend(m.unfinished.and_then(|u| u.kept).map(|k| k.commit));
+    }
     for commit in kept.into_keys().filter(|c| !needed.contains(c)) {
         let name = format!("{UNFINISHED_REFS}{commit}");
         state.repos.delete_ref(p, &name).await?;
@@ -488,12 +509,24 @@ async fn dirty(
 
 pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     let db = &state.db;
-    let blocks = db::blocks::list_for_project(db, p.id).await?;
+    // Turnout's reviewers are not the user's chats.
+    let mut blocks = db::blocks::list_for_project(db, p.id).await?;
+    blocks.retain(|b| !b.reviewer);
     let dependencies = db::blocks::deps_for_project(db, p.id).await?;
     let leases = db::leases::list_for_project(db, p.id).await?;
     let prs = db::prs::list_for_project(db, p.id).await?;
     let merges = db::merges::list_for_project(db, p.id).await?;
     let mut checks = db::checks::list_for_project(db, p.id).await?;
+    let mut reconciles: HashMap<String, _> = db::merges::reconciles_in(db, p.id)
+        .await?
+        .into_iter()
+        .map(|r| (r.branch.clone(), r))
+        .collect();
+    let mut follows: HashMap<String, _> = db::merges::follows_in(db, p.id)
+        .await?
+        .into_iter()
+        .map(|f| (f.branch.clone(), f))
+        .collect();
     let rows: HashMap<String, BranchRow> = db::branches::list_for_project(db, p.id)
         .await?
         .into_iter()
@@ -509,6 +542,12 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             HashMap::new()
         });
     let mut dirty = dirty(state, p.id, &tips).await?;
+    let mut rewritten = history::rewrites(state, p.id, &tips)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(project = %p.id, error = %e, "looking for rewritten history failed");
+            HashMap::new()
+        });
     let mut pending: HashMap<String, _> = db::commits::list_for_project(db, p.id)
         .await?
         .into_iter()
@@ -581,8 +620,27 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             .chain(created_at)
             .max()
             .unwrap_or(0);
-        let (behind_origin, ahead_origin) = counted.unwrap_or_default();
+        let origin_rewritten = rewritten.remove(&branch);
+        let (behind_origin, ahead_origin) = match origin_rewritten {
+            Some(_) => (0, 0),
+            None => counted.unwrap_or_default(),
+        };
+        let reconcile = reconciles.remove(&branch).map(|r| LaneReconcile {
+            block_id: r.block_id,
+            source: r.source_name(),
+            from: (r.kind == db::merges::Kind::Merge).then(|| r.source.clone()),
+            paths: r.paths,
+            approve: r.approve,
+            then: r.queue,
+            since: r.created_at,
+        });
+        let follow = follows.remove(&branch).map(|f| FollowBase {
+            base: f.base,
+            conflicts: f.conflicts,
+        });
         BranchLane {
+            reconcile,
+            follow,
             check: checks.remove(&branch),
             parent_branch: row
                 .and_then(|r| r.parent_branch.clone())
@@ -597,6 +655,7 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             ahead_origin,
             merged_into,
             on_origin,
+            origin_rewritten,
             on_hub,
             tip,
             pending_commit,

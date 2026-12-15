@@ -18,6 +18,7 @@
 //! | `scheduler`   | W2    | DAG + branch leases + `DaemonHandler` impl                      |
 //! | `crypto`      | W2    | harness profile encryption (ChaCha20-Poly1305)                  |
 //! | `gc`          | W2    | deletes unused blobs, tidies the mirrors                        |
+//! | `history`     | W2    | undo points, what origin had, push with lease                   |
 //! | `settings`    | W2    | effective global settings (config + `hub_settings` overrides)   |
 //! | `transport`   | W3    | iroh endpoint, handshake, `NodeRegistry`, blob/git streams      |
 //! | `git`         | W3    | `RepoStore`: bare repos, fetch/push origin, stateless-rpc       |
@@ -39,6 +40,7 @@ pub mod error;
 pub mod forge;
 pub mod gc;
 pub mod git;
+pub mod history;
 pub mod live;
 pub mod proxy;
 pub mod scheduler;

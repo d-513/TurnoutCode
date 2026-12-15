@@ -30,6 +30,8 @@ pub mod projects;
 pub mod prs;
 pub mod sessions;
 pub mod settings;
+pub mod tasks;
+pub mod undo;
 pub mod workspaces;
 
 use sqlx::{

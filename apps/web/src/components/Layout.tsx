@@ -65,7 +65,7 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "trial" ? route.projectId : fromBlock;
 }
 
 const COLLAPSE_KEY = "turnout.sidebar.collapsed";
@@ -474,7 +474,7 @@ function useProjectChats(projectId: string): Block[] {
     const byId = new Map<string, Block>();
     for (const lane of graph?.lanes ?? []) for (const b of lane.blocks) byId.set(b.id, b);
     for (const d of Object.values(details)) {
-      if (d.block.project_id === projectId && !byId.has(d.block.id)) byId.set(d.block.id, d.block);
+      if (d.block.project_id === projectId && !d.block.reviewer && !byId.has(d.block.id)) byId.set(d.block.id, d.block);
     }
     if (!byId.size) return EMPTY_BLOCKS;
     return [...byId.values()].sort((a, b) => ts(b) - ts(a));

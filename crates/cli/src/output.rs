@@ -321,7 +321,6 @@ pub fn blocks(bs: &[Block], now: i64) -> String {
         .map(|b| {
             vec![
                 b.id.to_string(),
-                b.kind.to_string(),
                 b.status.to_string(),
                 b.branch.clone(),
                 b.harness.to_string(),
@@ -336,7 +335,7 @@ pub fn blocks(bs: &[Block], now: i64) -> String {
         .collect::<Vec<_>>();
     table(
         &[
-            "ID", "KIND", "STATUS", "BRANCH", "HARNESS", "DIFF", "UPDATED", "TITLE",
+            "ID", "STATUS", "BRANCH", "HARNESS", "DIFF", "UPDATED", "TITLE",
         ],
         &rows,
     )
@@ -344,10 +343,9 @@ pub fn blocks(bs: &[Block], now: i64) -> String {
 
 pub fn block(b: &Block, now: i64) -> String {
     format!(
-        "id:         {}\ntitle:      {}\nkind:       {}\nstatus:     {}\nbranch:     {}{}\nharness:    {}\npermission: {}\nnode:       {}\nplan_mode:  {}\ndiff:       {} files, +{} -{}\ncreated:    {}\nupdated:    {}\n",
+        "id:         {}\ntitle:      {}\nstatus:     {}\nbranch:     {}{}\nharness:    {}\npermission: {}\nnode:       {}\ndiff:       {} files, +{} -{}\ncreated:    {}\nupdated:    {}\n",
         b.id,
         b.title,
-        b.kind,
         b.status,
         b.branch,
         b.parent_branch
@@ -359,7 +357,6 @@ pub fn block(b: &Block, now: i64) -> String {
         b.target_node_id
             .map(|n| n.to_string())
             .unwrap_or("-".into()),
-        b.plan_mode,
         b.files_changed,
         b.lines_added,
         b.lines_deleted,
@@ -417,11 +414,23 @@ pub fn block_detail(d: &BlockDetail, now: i64) -> String {
 
 pub fn event(e: &SessionEvent) -> String {
     let body = match &e.payload {
-        SessionPayload::UserPrompt { text, attachments } if attachments.is_empty() => {
-            format!("user> {text}")
+        SessionPayload::UserPrompt {
+            text,
+            attachments,
+            step,
+        } => {
+            let mut s = match step {
+                Some(k) => format!("user> /{k} {text}"),
+                None => format!("user> {text}"),
+            };
+            if !attachments.is_empty() {
+                s.push_str(&format!("\n      + {}", attachments.join(", ")));
+            }
+            s
         }
-        SessionPayload::UserPrompt { text, attachments } => {
-            format!("user> {text}\n      + {}", attachments.join(", "))
+        SessionPayload::Verdict { ok: true, .. } => "verdict: good".into(),
+        SessionPayload::Verdict { problems, .. } => {
+            format!("verdict: problems\n      - {}", problems.join("\n      - "))
         }
         SessionPayload::AgentMsg { text, harness } => format!("{harness}> {text}"),
         SessionPayload::ToolCall { title, status, .. } => format!("tool  {title} [{status}]"),
@@ -699,19 +708,20 @@ mod tests {
             branch: "feat/x".into(),
             parent_branch: Some("main".into()),
             title: "Add login".into(),
-            kind: BlockKind::Task,
             status: BlockStatus::Running,
             harness: HarnessKind::ClaudeCode,
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
             effort: None,
-            plan_mode: false,
             files_changed: 3,
             lines_added: 10,
             lines_deleted: 2,
             created_at: 1,
             updated_at: 1,
             work: None,
+            reconciling: false,
+            task: None,
+            reviewer: false,
         };
         let t = blocks(std::slice::from_ref(&b), 1);
         assert!(t.contains("running") && t.contains("3f +10 -2") && t.contains("Add login"));

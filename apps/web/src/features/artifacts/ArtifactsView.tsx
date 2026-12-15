@@ -249,7 +249,7 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
       {showTree ? tree : null}
       {showMain ? <section className="flex min-h-0 min-w-0 flex-1 flex-col">{main}</section> : null}
       {dragging ? (
-        <div className="pointer-events-none absolute inset-2 z-20 flex items-end justify-center rounded-lg shadow-[inset_0_0_0_2px_var(--color-fg)]">
+        <div className="pointer-events-none absolute inset-2 z-20 flex items-end justify-center rounded-lg outline-2 outline-fg -outline-offset-2">
           <p className="mb-6 rounded-md bg-overlay px-3 py-2 text-sm text-fg shadow-pop">
             Drop to upload into <span className="font-mono">{folder?.path ?? UPLOADS_DIR}/</span>
           </p>

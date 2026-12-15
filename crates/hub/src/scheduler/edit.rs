@@ -238,7 +238,7 @@ impl Scheduler {
     }
 
     /// The node that has the branch doesn't have it any more.
-    async fn take_back(&self, p: ProjectId, branch: &str) -> ApiResult<()> {
+    pub(super) async fn take_back(&self, p: ProjectId, branch: &str) -> ApiResult<()> {
         let _g = self.lock.lock().await;
         db::leases::fence(&self.state.db, p, branch, now_ms()).await?;
         self.emit_lease(p, branch).await;

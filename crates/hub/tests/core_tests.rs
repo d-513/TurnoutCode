@@ -21,17 +21,17 @@ use turnout_hub::{
 };
 use turnout_protocol::{
     PROTOCOL_VERSION,
-    api::{DependsOn, MoveChat},
+    api::{DependsOn, MoveChat, RewindRequest},
     artifacts::{ArtifactChange, ArtifactFiles},
     cas::{BlobHash, CasManifest},
     credentials::{OfferState, RequestOutcome},
     events::{LiveChunk, LivePart, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        ApprovalKind, ApprovalOption, Block, BlockKind, BlockStatus, Effort, HarnessKind,
+        ApprovalKind, ApprovalOption, Block, BlockStatus, Effort, HarnessKind,
         HarnessProfileSecret, IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState,
         ProviderCapability, ProviderKind, PullRequest, RunnerCapabilities, SessionEvent,
-        SessionEventType, SessionPayload, Workspace, WorkspaceKind,
+        SessionEventType, SessionPayload, StepKind, Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{
@@ -100,10 +100,13 @@ impl Dispatch for MockDispatch {
                 freed_bytes: 4096,
                 note: None,
             },
-            HubRequest::SuggestCommitMessage { harness, .. } => DaemonResponse::CommitMessage {
-                message: "Written by an agent".into(),
-                agent: *harness,
-            },
+            HubRequest::SuggestCommitMessage { harness, .. } => {
+                DaemonResponse::CommitMessage(turnout_protocol::api::CommitSuggestion {
+                    message: "Written by an agent".into(),
+                    agent: *harness,
+                    groups: vec![],
+                })
+            }
             HubRequest::EditBranch { .. } => match self.on_edit.lock().unwrap().take() {
                 Some(Err(code)) => {
                     return Err(RpcError {
@@ -361,16 +364,18 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
     NewBlock {
         project_id: project,
         title: format!("work on {branch}"),
-        kind: BlockKind::Task,
+        step: None,
         branch: branch.into(),
         parent_branch: None,
         harness: HarnessKind::ClaudeCode,
         permission_mode: None,
         effort: None,
         target_node_id: target,
-        plan_mode: false,
         prompt: Some("do it".into()),
         attachments: vec![],
+        task: None,
+        trial: None,
+        reviews: None,
         depends_on: deps,
         submit: true,
     }
@@ -476,6 +481,17 @@ impl Srv {
             .http
             .put(self.url(path))
             .bearer_auth(STATIC_TOKEN)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+    async fn put_json(&self, path: &str, body: Value) -> (u16, Value) {
+        let r = self
+            .http
+            .put(self.url(path))
+            .bearer_auth(STATIC_TOKEN)
+            .json(&body)
             .send()
             .await
             .unwrap();
@@ -1121,9 +1137,9 @@ async fn blocks_api_lifecycle() {
     let p = h.project().await;
     let create = |title: &str, branch: &str| {
         json!({
-            "title": title, "kind": "task", "branch": branch, "parent_branch": null,
+            "title": title, "branch": branch, "parent_branch": null,
             "harness": "claude_code", "permission_mode": null, "target_node_id": null,
-            "plan_mode": false, "prompt": "hello agent", "depends_on": []
+            "prompt": "hello agent", "depends_on": []
         })
     };
     // No nodes online: queued_for_lease.
@@ -1407,7 +1423,7 @@ async fn prs_and_pr_actions() {
         )
         .await;
     assert_eq!(st, 200);
-    assert_eq!(b["kind"], "task");
+    assert!(b["title"].is_string());
     let (st, _) = srv
         .post(
             &format!("/projects/{p}/prs/action"),
@@ -2305,7 +2321,20 @@ async fn offline_reconciliation_outcomes() {
         .unwrap();
     assert_eq!(snap.branch, branch);
     let m = h.block(merge_block_id).await;
-    assert_eq!(m.kind, BlockKind::Merge);
+    let asked =
+        db::events::latest_of_type(&h.state.db, merge_block_id, SessionEventType::UserPrompt)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(matches!(
+        asked.payload,
+        SessionPayload::UserPrompt {
+            step: Some(StepKind::Reconcile),
+            ..
+        }
+    ));
+    // A message with a step, not a merge in progress.
+    assert!(!h.block(merge_block_id).await.reconciling);
     assert_eq!(m.status, BlockStatus::Planned);
     assert_eq!(m.branch, "feat/new");
     assert_eq!(m.parent_branch.as_deref(), Some(branch.as_str()));
@@ -2325,15 +2354,12 @@ async fn offline_reconciliation_outcomes() {
         matches!(r, ReconcileOutcome::Quarantined { ref branch, .. } if branch == "feat/new-offline-dev-laptop-2")
     );
 
-    // Merge blocks park in needs_approval when they finish.
+    // A reminder to merge is a chat like any other: no approval gate after its turn.
     h.sched.run(merge_block_id).await.unwrap();
     let holder = h.block(merge_block_id).await.target_node_id.unwrap();
     h.status(holder, merge_block_id, BlockStatus::Completed)
         .await;
-    assert_eq!(
-        h.block(merge_block_id).await.status,
-        BlockStatus::NeedsApproval
-    );
+    assert_eq!(h.block(merge_block_id).await.status, BlockStatus::Completed);
 }
 
 #[tokio::test]
@@ -2371,7 +2397,10 @@ async fn cancel_releases_lease_and_notifies_node() {
 
     // A stopped chat goes on with the next message.
     h.mock.take();
-    h.sched.prompt(b.id, "go on".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b.id, "go on".into(), vec![], None)
+        .await
+        .unwrap();
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
     assert_eq!(h.mock.starts().len(), 1);
 }
@@ -2387,11 +2416,11 @@ async fn prompt_snapshot_rebase() {
 
     // Prompts on a running block wait for the end of its turn.
     h.sched
-        .prompt(b.id, "next step".into(), vec![])
+        .prompt(b.id, "next step".into(), vec![], None)
         .await
         .unwrap();
     h.sched
-        .prompt(b.id, "and this".into(), vec![])
+        .prompt(b.id, "and this".into(), vec![], None)
         .await
         .unwrap();
     assert!(h.mock.take().is_empty());
@@ -2417,7 +2446,7 @@ async fn prompt_snapshot_rebase() {
     h.status(node, b.id, BlockStatus::Completed).await;
     h.mock.take();
     h.sched
-        .prompt(b.id, "one more thing".into(), vec![])
+        .prompt(b.id, "one more thing".into(), vec![], None)
         .await
         .unwrap();
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
@@ -2441,74 +2470,62 @@ async fn prompt_snapshot_rebase() {
         )
         .await;
     assert_eq!(st, 200);
-    assert_eq!(r["kind"], "merge");
+    let rebase: BlockId = r["id"].as_str().unwrap().parse().unwrap();
+    let asked = db::events::latest_of_type(&h.state.db, rebase, SessionEventType::UserPrompt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        asked.payload,
+        SessionPayload::UserPrompt {
+            step: Some(StepKind::Reconcile),
+            ..
+        }
+    ));
+    // A message with a step, not a merge in progress.
+    assert!(!h.block(rebase).await.reconciling);
     assert_eq!(r["branch"], "feat/h");
     assert!(r["title"].as_str().unwrap().contains("origin/main"));
 }
 
 #[tokio::test]
-async fn plan_mode_explode_and_run_here() {
+async fn steps_go_with_their_message() {
     let h = harness().await;
     let node = h.runner("n").await;
     let p = h.project().await;
     let mut req = nb(p, "feat/plan", Some(node), vec![]);
-    req.kind = BlockKind::Plan;
-    let plan = h.sched.create_block(req).await.unwrap();
-    assert!(plan.plan_mode);
-    let out = SessionEvent {
-        id: SessionEventId::new(),
-        block_id: plan.id,
-        seq: 0,
-        event_type: SessionEventType::AgentMsg,
-        payload: SessionPayload::AgentMsg {
-            text: "Plan:\n- [ ] Add schema\n- [ ] Write API\n- [x] Tests\nDone.".into(),
-            harness: HarnessKind::ClaudeCode,
-        },
-        turn: h.turn(plan.id).await,
-        created_at: now_ms(),
-    };
+    req.step = Some(StepKind::Plan);
+    let b = h.sched.create_block(req).await.unwrap();
+    let starts = h.mock.starts();
+    assert_eq!(starts.last().unwrap().1.step, Some(StepKind::Plan));
+    h.status(node, b.id, BlockStatus::Completed).await;
+
+    // The step is for that message only: a plain reply is plain again.
     h.sched
-        .on_event(node, DaemonEvent::SessionEvent(Json(out)))
-        .await;
-    h.status(node, plan.id, BlockStatus::Completed).await;
-
-    h.sched.explode(plan.id).await.unwrap();
-    let blocks = db::blocks::list_for_branch(&h.state.db, p, "feat/plan")
+        .prompt(b.id, "sounds good".into(), vec![], None)
         .await
         .unwrap();
-    let items: Vec<&Block> = blocks.iter().filter(|b| b.id != plan.id).collect();
+    assert_eq!(h.mock.starts().last().unwrap().1.step, None);
+    h.status(node, b.id, BlockStatus::Completed).await;
+    let ev = h
+        .sched
+        .prompt(b.id, "build it".into(), vec![], Some(StepKind::Build))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ev.payload,
+        SessionPayload::UserPrompt {
+            step: Some(StepKind::Build),
+            ..
+        }
+    ));
     assert_eq!(
-        items.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
-        ["Add schema", "Write API", "Tests"]
+        h.mock.starts().last().unwrap().1.step,
+        Some(StepKind::Build)
     );
-    assert_eq!(items[0].status, BlockStatus::Planned);
-    assert_eq!(items[1].status, BlockStatus::Blocked);
-    assert_eq!(items[2].status, BlockStatus::Blocked);
-    let deps = db::blocks::parents_of(&h.state.db, items[2].id)
-        .await
-        .unwrap();
-    assert_eq!(deps[0].parent_block_id, items[1].id);
-
-    // Run the first; the chain proceeds automatically.
-    h.sched.run(items[0].id).await.unwrap();
-    h.status(node, items[0].id, BlockStatus::Completed).await;
-    assert_eq!(h.block(items[1].id).await.status, BlockStatus::Running);
-
-    // RunHere turns the plan block into an executing block.
-    let r = h.sched.run_here(plan.id).await.unwrap();
-    assert!(!r.plan_mode);
-    assert_eq!(r.status, BlockStatus::Running);
-
-    // Non-plan blocks can't explode.
-    assert!(h.sched.explode(items[0].id).await.is_err());
-}
-
-#[test]
-fn checklist_parsing_fallbacks() {
-    use turnout_hub::scheduler::ops::parse_checklist;
-    assert_eq!(parse_checklist("1. one\n2) two\nfoo"), ["one", "two"]);
-    assert_eq!(parse_checklist("* a\n- b"), ["a", "b"]);
-    assert!(parse_checklist("nothing here").is_empty());
+    // An ordinary chat doesn't wait for approval after its turn.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Completed);
 }
 
 #[tokio::test]
@@ -2825,10 +2842,51 @@ async fn push_commit(h: &H, p: ProjectId, branch: &str, from: &str, files: &[(&s
     git(&wt, &["push", "-q", "origin", branch]).await;
 }
 
+#[tokio::test]
+async fn a_stacked_branch_squashed_into_main_moves_its_children_there() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    for (name, from, file) in [
+        ("feat/a", "main", "a.txt"),
+        ("feat/b", "feat/a", "b.txt"),
+        ("feat/c", "feat/b", "c.txt"),
+    ] {
+        let (st, e) = s
+            .post(
+                &format!("/projects/{p}/branches"),
+                json!({"name": name, "from": from}),
+            )
+            .await;
+        assert_eq!(st, 200, "{e}");
+        push_commit(&h, p, name, from, &[(file, "x\n")]).await;
+    }
+    // feat/b (started from feat/a) goes into main in one commit, feat/a's work with it.
+    push_commit(&h, p, "main", "main", &[("a.txt", "x\n"), ("b.txt", "x\n")]).await;
+
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat/b")["merged_into"]["base"], "main");
+    assert_eq!(
+        lane(&g, "feat/c")["restack"]["onto"],
+        "main",
+        "{}",
+        lane(&g, "feat/c")
+    );
+    assert_eq!(lane(&g, "feat/c")["restack"]["parent"], "feat/b");
+}
+
 async fn api_project(s: &Srv) -> ProjectId {
     let (st, p) = s.post("/projects", json!({"name": "app"})).await;
     assert_eq!(st, 200, "{p}");
     p["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// What bringing `head` into `base` would do.
+async fn compare(s: &Srv, p: ProjectId, head: &str, base: &str) -> Value {
+    let url = format!("/projects/{p}/branches/merge/preview");
+    let (st, r) = s.post(&url, json!({"heads": [head], "base": base})).await;
+    assert_eq!(st, 200, "{r}");
+    r[0].clone()
 }
 
 fn lane<'a>(graph: &'a Value, branch: &str) -> &'a Value {
@@ -2851,12 +2909,11 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
     let chat = h.new_block(p, "feat", Some(node)).await;
     h.mock.take();
 
-    let (st, c) = s
-        .get(&format!(
-            "/projects/{p}/branches/compare?head=feat&base=main"
-        ))
-        .await;
+    let preview = format!("/projects/{p}/branches/merge/preview");
+    let one = json!({"heads": ["feat"], "base": "main"});
+    let (st, c) = s.post(&preview, one.clone()).await;
     assert_eq!(st, 200, "{c}");
+    let c = &c[0];
     assert_eq!(c["status"], "fast_forward");
     assert_eq!(c["commits"], json!(["work on feat"]));
     assert_eq!(
@@ -2871,7 +2928,7 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
     );
 
     // A working chat blocks the merge.
-    let req = json!({"head": "feat", "base": "main"});
+    let req = one.clone();
     let (st, e) = s
         .post(&format!("/projects/{p}/branches/merge"), req.clone())
         .await;
@@ -2890,11 +2947,8 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
         .commit_cas(node, p, lease.lease_epoch, manifest)
         .await
         .unwrap();
-    let (_, c) = s
-        .get(&format!(
-            "/projects/{p}/branches/compare?head=feat&base=main"
-        ))
-        .await;
+    let (_, c) = s.post(&preview, one).await;
+    let c = &c[0];
     assert_eq!(c["blocked"], Value::Null);
     assert_eq!(c["uncommitted"][0]["files"], json!(["wip.txt"]));
     assert_eq!(c["uncommitted"][0]["node_name"], "laptop");
@@ -2903,6 +2957,7 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
         .post(&format!("/projects/{p}/branches/merge"), req.clone())
         .await;
     assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
+    assert_eq!(r["merged"], json!(["feat"]));
     assert!(
         h.mock.take().iter().any(|(n, r)| *n == node
             && matches!(r, HubRequest::CommitBranch { branch, .. } if branch == "feat")),
@@ -2928,7 +2983,7 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
     let (_, r) = s
         .post(
             &format!("/projects/{p}/branches/merge"),
-            json!({"head": "feat", "base": "main", "message": "Ship it"}),
+            json!({"heads": ["feat"], "base": "main", "message": "Ship it"}),
         )
         .await;
     assert_eq!(r["outcome"], "merged", "{r}");
@@ -2945,77 +3000,336 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
 }
 
 #[tokio::test]
-async fn merge_conflicts_are_resolved_by_a_chat_and_approval_merges() {
+async fn conflicts_become_a_reconcile_step_in_a_chat_that_goes_on() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = conflicting(&h, &s).await;
+    let node = h.runner("laptop").await;
+    let before = h.state.repos.list_branches(p).await.unwrap();
+    let url = format!("/projects/{p}/branches/merge");
+
+    // Without anybody to finish it, nothing changes.
+    let (_, r) = s
+        .post(&url, json!({"heads": ["feat"], "base": "main"}))
+        .await;
+    assert_eq!(
+        (&r["outcome"], &r["stopped_at"], &r["conflicts"], &r["chat"]),
+        (
+            &json!("conflicts"),
+            &json!("feat"),
+            &json!(["a.txt"]),
+            &Value::Null
+        ),
+        "{r}"
+    );
+    assert_eq!(h.state.repos.list_branches(p).await.unwrap(), before);
+
+    // A chat that talks on `main` takes the step.
+    let talk = h.new_block(p, "main", Some(node)).await;
+    h.status(node, talk.id, BlockStatus::Completed).await;
+    h.mock.take();
+    let req = json!({"heads": ["feat"], "base": "main", "reconcile": {"chat": talk.id}});
+    let (st, r) = s.post(&url, req.clone()).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(
+        (&r["chat"]["id"], &r["chat"]["reconciling"]),
+        (&json!(talk.id), &json!(true))
+    );
+    let (_, spec) = h.mock.starts().pop().unwrap();
+    let begin = spec.merge.clone().unwrap();
+    assert_eq!(
+        (
+            begin.commit.as_str(),
+            begin.git_ref.as_str(),
+            begin.message.as_str()
+        ),
+        (
+            before["feat"].as_str(),
+            "refs/heads/feat",
+            "Merge feat into main"
+        )
+    );
+    assert_eq!(spec.step, Some(StepKind::Reconcile));
+    let prompt = texts(&spec)[0];
+    assert!(
+        prompt.contains("- a.txt\n") && prompt.contains("already started in your folder"),
+        "{prompt}"
+    );
+    let g = h.graph(&s, p).await;
+    let open = &lane(&g, "main")["reconcile"];
+    assert_eq!(
+        (&open["from"], &open["paths"]),
+        (&json!("feat"), &json!(["a.txt"]))
+    );
+    // Asking again is the same step; bringing in something else waits for it.
+    assert_eq!(s.post(&url, req).await.1["chat"]["id"], json!(talk.id));
+    push_commit(&h, p, "other", "main", &[("o.txt", "o\n")]).await;
+    let (st, e) = s
+        .post(&url, json!({"heads": ["other"], "base": "main"}))
+        .await;
+    assert!(
+        st == 409 && e["message"].as_str().unwrap().contains("feat"),
+        "{e}"
+    );
+    // It stays on its branch until then.
+    let (st, _) = s
+        .post(
+            &format!("/blocks/{}/actions", talk.id),
+            json!({"action": "move", "branch": "other", "new_from": null, "with_changes": false, "node_id": null}),
+        )
+        .await;
+    assert_eq!(st, 409);
+
+    // Turn over, nothing merged: the chat needs the user.
+    h.status(node, talk.id, BlockStatus::Completed).await;
+    h.until_status(talk.id, BlockStatus::NeedsApproval).await;
+    assert!(note(&h, talk.id).await.contains("doesn't contain feat"));
+    let reply = async || {
+        let (st, e) = s
+            .post(
+                &format!("/blocks/{}/prompt", talk.id),
+                json!({"text": "go on"}),
+            )
+            .await;
+        assert_eq!(st, 200, "{e}");
+        assert_eq!(h.block(talk.id).await.status, BlockStatus::Running);
+    };
+
+    // Merged, but with the markers in it.
+    reply().await;
+    let marked = "<<<<<<< HEAD\nmain\n=======\nfeat\n>>>>>>> feat\n";
+    agent_merges(&h, p, "main", "feat", marked).await;
+    h.status(node, talk.id, BlockStatus::Completed).await;
+    h.until_status(talk.id, BlockStatus::NeedsApproval).await;
+    assert!(
+        note(&h, talk.id)
+            .await
+            .starts_with("There are still conflict markers in a.txt")
+    );
+
+    // Resolved: the step is done, and the chat is a plain chat again.
+    reply().await;
+    agent_merges(&h, p, "main", "feat", "both\n").await;
+    h.status(node, talk.id, BlockStatus::Completed).await;
+    h.until_status(talk.id, BlockStatus::Completed).await;
+    assert!(!h.block(talk.id).await.reconciling);
+    assert_eq!(note(&h, talk.id).await, "Merged feat into main.");
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat")["merged_into"]["base"], "main");
+    assert_eq!(lane(&g, "main")["reconcile"], Value::Null);
+    h.mock.take();
+    s.post(
+        &format!("/blocks/{}/prompt", talk.id),
+        json!({"text": "thanks"}),
+    )
+    .await;
+    let (_, spec) = h.mock.starts().pop().unwrap();
+    assert_eq!((spec.step, spec.merge), (None, None));
+}
+
+#[tokio::test]
+async fn a_reconcile_step_waits_for_approval_when_asked_to() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = conflicting(&h, &s).await;
+    let node = h.runner("laptop").await;
+    let url = format!("/projects/{p}/branches/merge");
+    let with = json!({"harness": "codex", "approve": true});
+    let (_, r) = s
+        .post(
+            &url,
+            json!({"heads": ["feat"], "base": "main", "reconcile": with}),
+        )
+        .await;
+    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        (
+            &r["chat"]["branch"],
+            &r["chat"]["harness"],
+            &r["chat"]["title"]
+        ),
+        (
+            &json!("main"),
+            &json!("codex"),
+            &json!("Bring feat into main")
+        )
+    );
+    let (_, spec) = h.mock.starts().pop().unwrap();
+    assert!(texts(&spec)[0].contains("don't commit"));
+
+    // Approving what isn't there yet explains why and changes nothing.
+    h.status(node, chat, BlockStatus::Completed).await;
+    h.until_status(chat, BlockStatus::NeedsApproval).await;
+    let approve = json!({"action": "approve", "request_id": null, "choice": null});
+    let (st, e) = s
+        .post(&format!("/blocks/{chat}/actions"), approve.clone())
+        .await;
+    assert!(
+        st == 409
+            && e["message"]
+                .as_str()
+                .unwrap()
+                .contains("doesn't contain feat")
+    );
+
+    s.post(&format!("/blocks/{chat}/prompt"), json!({"text": "go on"}))
+        .await;
+    agent_merges(&h, p, "main", "feat", "both\n").await;
+    h.status(node, chat, BlockStatus::Completed).await;
+    h.until_status(chat, BlockStatus::NeedsApproval).await;
+    assert!(note(&h, chat).await.starts_with("Resolved. Approve"));
+    assert!(h.block(chat).await.reconciling);
+    // Meanwhile nothing takes main elsewhere: its folder is half-way through the merge.
+    push_commit(&h, p, "other", "main", &[("o.txt", "o\n")]).await;
+    let (st, e) = s
+        .post(&url, json!({"heads": ["main"], "base": "other"}))
+        .await;
+    assert_eq!(st, 409, "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("in the middle of bringing in feat")
+    );
+    let (st, b) = s.post(&format!("/blocks/{chat}/actions"), approve).await;
+    assert_eq!((st, &b["status"]), (200, &json!("completed")), "{b}");
+    assert!(!h.block(chat).await.reconciling);
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat")["merged_into"]["base"], "main");
+}
+
+#[tokio::test]
+async fn several_branches_go_fewest_conflicts_first_and_stop_at_a_conflict() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    let base = [("a.txt", "base\n"), ("b.txt", "base\n")];
+    push_commit(&h, p, "main", "main", &base).await;
+    push_commit(&h, p, "clean", "main", &[("c.txt", "c\n")]).await;
+    push_commit(
+        &h,
+        p,
+        "two",
+        "main",
+        &[("a.txt", "two\n"), ("b.txt", "two\n")],
+    )
+    .await;
+    push_commit(&h, p, "one", "main", &[("a.txt", "one\n")]).await;
+    let moved = [("a.txt", "main\n"), ("b.txt", "main\n")];
+    push_commit(&h, p, "main", "main", &moved).await;
+    let heads = json!(["two", "one", "clean"]);
+
+    let preview = format!("/projects/{p}/branches/merge/preview");
+    let (_, all) = s
+        .post(&preview, json!({"heads": heads, "base": "main"}))
+        .await;
+    let order: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["head"].clone())
+        .collect();
+    assert_eq!(order, ["clean", "one", "two"]);
+    assert_eq!(all[2]["conflicts"], json!(["a.txt", "b.txt"]));
+
+    let url = format!("/projects/{p}/branches/merge");
+    let req = json!({"heads": heads, "base": "main", "reconcile": {}});
+    let (_, r) = s.post(&url, req).await;
+    assert_eq!(
+        (&r["merged"], &r["stopped_at"], &r["remaining"]),
+        (&json!(["clean"]), &json!("one"), &json!(["two"])),
+        "{r}"
+    );
+    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
+    let bare = h.state.repos.bare_path(p);
+    assert_eq!(git(&bare, &["show", "main:c.txt"]).await, "c");
+    assert_eq!(
+        lane(&h.graph(&s, p).await, "main")["reconcile"]["then"],
+        json!(["two"])
+    );
+
+    // Once `one` is in, `two` follows, and conflicts in the same chat.
+    agent_merges(&h, p, "main", "one", "one and main\n").await;
+    h.status(node, chat, BlockStatus::Completed).await;
+    h.until("the next branch is brought in", async || {
+        let g = h.graph(&s, p).await;
+        lane(&g, "main")["reconcile"]["source"] == "two"
+    })
+    .await;
+    assert!(h.block(chat).await.reconciling);
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "one")["merged_into"]["base"], "main");
+    assert_eq!(lane(&g, "main")["reconcile"]["then"], json!([]));
+    let (_, spec) = h.mock.starts().pop().unwrap();
+    assert_eq!(spec.merge.unwrap().git_ref, "refs/heads/two");
+}
+
+#[tokio::test]
+async fn keep_up_to_date_brings_the_base_in_when_idle_and_only_conflicts_need_you() {
     let h = harness().await;
     let s = h.serve().await;
     let p = api_project(&s).await;
     let node = h.runner("laptop").await;
     push_commit(&h, p, "main", "main", &[("a.txt", "base\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("f.txt", "f\n")]).await;
+    let url = format!("/projects/{p}/branches/follow");
+    let (st, _) = s
+        .put_json(&url, json!({"branch": "feat", "base": "main"}))
+        .await;
+    assert_eq!(st, 204);
+    let g = h.graph(&s, p).await;
+    assert_eq!(
+        lane(&g, "feat")["follow"],
+        json!({"base": "main", "conflicts": []})
+    );
+    let repos = &h.state.repos;
+    let contains = async |b: &str| {
+        let (main, tip) = (repos.tip(p, "main"), repos.tip(p, b));
+        let (main, tip) = (main.await.unwrap().unwrap(), tip.await.unwrap().unwrap());
+        repos.is_ancestor(p, &main, &tip).await.unwrap()
+    };
+
+    // Idle: its own commit goes on top of main's, and the old tip is an undo point.
+    push_commit(&h, p, "main", "main", &[("b.txt", "b\n")]).await;
+    h.sched.follow_bases().await.unwrap();
+    assert!(contains("feat").await);
+    let bare = h.state.repos.bare_path(p);
+    assert_eq!(
+        git(&bare, &["log", "-1", "--format=%s", "feat"]).await,
+        "work on feat"
+    );
+    let (_, undo) = s
+        .get(&format!("/projects/{p}/branches/undo?branch=feat"))
+        .await;
+    assert_eq!(undo.as_array().unwrap().len(), 1, "{undo}");
+
+    // Not while a chat works there.
+    let chat = h.new_block(p, "feat", Some(node)).await;
+    push_commit(&h, p, "main", "main", &[("c.txt", "c\n")]).await;
+    h.sched.follow_bases().await.unwrap();
+    assert!(!contains("feat").await);
+    h.status(node, chat.id, BlockStatus::Completed).await;
+    h.sched.follow_bases().await.unwrap();
+    assert!(contains("feat").await);
+
+    // Conflicts: nothing changes, the lane says so, and it isn't tried again for the same main.
     push_commit(&h, p, "feat", "main", &[("a.txt", "feat\n")]).await;
     push_commit(&h, p, "main", "main", &[("a.txt", "main\n")]).await;
-    let before = h.state.repos.list_branches(p).await.unwrap();
+    let tip = repos.tip(p, "feat").await.unwrap();
+    h.sched.follow_bases().await.unwrap();
+    assert_eq!(repos.tip(p, "feat").await.unwrap(), tip);
+    let g = h.graph(&s, p).await;
+    assert_eq!(lane(&g, "feat")["follow"]["conflicts"], json!(["a.txt"]));
+    h.mock.take();
+    h.sched.follow_bases().await.unwrap();
+    assert!(h.mock.take().is_empty());
 
-    let url = format!("/projects/{p}/branches/merge");
-    let (_, r) = s.post(&url, json!({"head": "feat", "base": "main"})).await;
-    assert_eq!(r["outcome"], "conflicts");
-    assert_eq!(r["conflicts"], json!(["a.txt"]));
-    assert_eq!(r["chat"], Value::Null);
-    assert_eq!(h.state.repos.list_branches(p).await.unwrap(), before);
-
-    let (_, r) = s
-        .post(
-            &url,
-            json!({"head": "feat", "base": "main", "resolve_with_agent": true}),
-        )
-        .await;
-    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
-    assert_eq!(r["chat"]["branch"], "feat");
-    let starts = h.mock.starts();
-    // The node begins the merge, the agent ends it.
-    let begin = starts[0].1.merge.clone().unwrap();
-    assert_eq!(begin.commit, before["main"]);
-    assert_eq!(begin.git_ref, "refs/heads/main");
-    assert_eq!(begin.message, "Merge main into feat");
-    let prompt = texts(&starts[0].1)[0];
-    assert!(
-        prompt.contains("- a.txt\n") && prompt.contains("already started in your folder"),
-        "{prompt}"
-    );
-    h.status(node, chat, BlockStatus::Completed).await;
-    assert_eq!(h.block(chat).await.status, BlockStatus::NeedsApproval);
-
-    // Agent didn't actually resolve it: approving explains that and changes nothing.
-    let approve = json!({"action": "approve", "request_id": null, "choice": null});
-    let (st, e) = s
-        .post(&format!("/blocks/{chat}/actions"), approve.clone())
-        .await;
-    assert_eq!(st, 409, "{e}");
-    assert!(e["message"].as_str().unwrap().contains("a.txt"));
-    assert_eq!(h.block(chat).await.status, BlockStatus::NeedsApproval);
-
-    // Replying instead of approving continues the chat.
     let (st, _) = s
-        .post(&format!("/blocks/{chat}/prompt"), json!({"text": "do it"}))
+        .put_json(&url, json!({"branch": "feat", "base": null}))
         .await;
-    assert_eq!(st, 200);
-    assert_eq!(texts(&h.mock.starts()[0].1), ["do it"]);
-
-    // Now the branch contains main, with the conflict resolved.
-    let dir = tempfile::tempdir().unwrap();
-    let bare = h.state.repos.bare_path(p).display().to_string();
-    git(dir.path(), &["clone", "-q", "-b", "feat", &bare, "wt"]).await;
-    let wt = dir.path().join("wt");
-    git(
-        &wt,
-        &["merge", "-q", "-s", "ours", "--no-edit", "origin/main"],
-    )
-    .await;
-    git(&wt, &["push", "-q", "origin", "feat"]).await;
-    h.status(node, chat, BlockStatus::Completed).await;
-    let (st, b) = s.post(&format!("/blocks/{chat}/actions"), approve).await;
-    assert_eq!((st, &b["status"]), (200, &json!("merged")), "{b}");
-    let heads = h.state.repos.list_branches(p).await.unwrap();
-    assert_eq!(heads["main"], heads["feat"]);
+    assert_eq!(st, 204);
+    assert_eq!(lane(&h.graph(&s, p).await, "feat")["follow"], Value::Null);
 }
 
 #[tokio::test]
@@ -3076,7 +3390,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
         .patch(
             "/agent-access/claude_code",
             json!({
-                "env": {"ANTHROPIC_API_KEY": "sk-secret", "OTHER": "x"},
+                "env": {"ANTHROPIC_BASE_URL": "sk-secret", "OTHER": "x"},
                 "files": {".claude/settings.json": "{\"hidden\":1}"},
                 "mcp_servers": {"fs": {"command": "mcp-fs", "env": {"T": "mcp-secret"}}},
                 "instructions": "Be brief"
@@ -3084,7 +3398,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
         )
         .await;
     assert_eq!(st, 200, "{a}");
-    assert_eq!(a["env"], json!(["ANTHROPIC_API_KEY", "OTHER"]));
+    assert_eq!(a["env"], json!(["ANTHROPIC_BASE_URL", "OTHER"]));
     assert_eq!(a["files"], json!([".claude/settings.json"]));
     assert_eq!(a["mcp_servers"], json!(["fs"]));
     assert_eq!(a["instructions"], "Be brief");
@@ -3096,7 +3410,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
     let (_, a) = s
         .patch("/agent-access/claude_code", json!({"env": {"OTHER": null}}))
         .await;
-    assert_eq!(a["env"], json!(["ANTHROPIC_API_KEY"]));
+    assert_eq!(a["env"], json!(["ANTHROPIC_BASE_URL"]));
     assert_eq!(a["files"], json!([".claude/settings.json"]));
     let id = db::harness::binding_for(&h.state.db, HarnessKind::ClaudeCode)
         .await
@@ -3108,7 +3422,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
         .unwrap();
     let key = crypto::SecretKey::from_hex(&"ab".repeat(32)).unwrap();
     let secret = crypto::decrypt_profile(&key, id, &blob).unwrap();
-    assert_eq!(secret.env["ANTHROPIC_API_KEY"], "sk-secret");
+    assert_eq!(secret.env["ANTHROPIC_BASE_URL"], "sk-secret");
 
     for bad in [
         json!({"env": {"1BAD-NAME": "x"}}),
@@ -3126,7 +3440,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
     assert_eq!((st, &e["masked"]), (200, &json!(true)), "{e}");
     let text = e["content"].as_str().unwrap();
     assert!(text.contains("mcp-fs") && !text.contains("mcp-secret"));
-    let (_, e) = s.get(&entry("kind=variable&name=ANTHROPIC_API_KEY")).await;
+    let (_, e) = s.get(&entry("kind=variable&name=ANTHROPIC_BASE_URL")).await;
     assert_eq!(e["content"], Value::Null);
     assert_eq!(s.get(&entry("kind=file&name=nope")).await.0, 404);
 
@@ -3292,7 +3606,7 @@ async fn graph_has_every_branch_of_a_folder_and_of_its_remote() {
     let (st, r) = s
         .post(
             &format!("/projects/{p}/branches/merge"),
-            json!({"head": "brand/new", "base": "main"}),
+            json!({"heads": ["brand/new"], "base": "main"}),
         )
         .await;
     assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
@@ -3500,121 +3814,6 @@ async fn note(h: &H, id: BlockId) -> String {
 }
 
 #[tokio::test]
-async fn auto_finish_merges_once_the_agent_really_resolved_it() {
-    let h = harness().await;
-    let s = h.serve().await;
-    let p = conflicting(&h, &s).await;
-    let node = h.runner("laptop").await;
-    let url = format!("/projects/{p}/branches/merge");
-    let req = json!({"head": "feat", "base": "main", "resolve_with_agent": true,
-                     "harness": "codex", "auto_finish": true});
-    let (st, r) = s.post(&url, req.clone()).await;
-    assert_eq!(st, 200, "{r}");
-    assert_eq!(r["chat"]["harness"], "codex");
-    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
-
-    // Asking again returns the chat that is on it.
-    let (st, again) = s.post(&url, req).await;
-    assert_eq!(
-        (st, &again["chat"]["id"]),
-        (200, &r["chat"]["id"]),
-        "{again}"
-    );
-    assert_eq!(again["conflicts"], json!(["a.txt"]));
-
-    // Turn over, nothing merged.
-    let main = h.state.repos.list_branches(p).await.unwrap()["main"].clone();
-    h.status(node, chat, BlockStatus::Completed).await;
-    h.until_status(chat, BlockStatus::NeedsApproval).await;
-    assert!(
-        note(&h, chat)
-            .await
-            .contains("doesn't contain the latest main")
-    );
-
-    // Merged, but with the markers in it.
-    let reply = async || {
-        let body = json!({"text": "go on"});
-        let (st, e) = s.post(&format!("/blocks/{chat}/prompt"), body).await;
-        assert_eq!(st, 200, "{e}");
-        assert_eq!(h.block(chat).await.status, BlockStatus::Running);
-    };
-    reply().await;
-    let marked = "<<<<<<< HEAD\nfeat\n=======\nmain\n>>>>>>> main\n";
-    agent_merges(&h, p, "feat", "main", marked).await;
-    h.status(node, chat, BlockStatus::Completed).await;
-    h.until_status(chat, BlockStatus::NeedsApproval).await;
-    assert!(
-        note(&h, chat)
-            .await
-            .starts_with("there are still conflict markers in a.txt")
-    );
-    assert_eq!(h.state.repos.list_branches(p).await.unwrap()["main"], main);
-
-    // Resolved.
-    reply().await;
-    push_commit(&h, p, "feat", "main", &[("a.txt", "both\n")]).await;
-    h.status(node, chat, BlockStatus::Completed).await;
-    h.until_status(chat, BlockStatus::Merged).await;
-    let heads = h.state.repos.list_branches(p).await.unwrap();
-    assert_eq!(heads["main"], heads["feat"]);
-    assert_eq!(
-        lane(&h.graph(&s, p).await, "feat")["merged_into"]["base"],
-        "main"
-    );
-}
-
-#[tokio::test]
-async fn auto_finish_asks_again_when_the_base_moved_but_not_forever() {
-    let h = harness().await;
-    let s = h.serve().await;
-    let p = conflicting(&h, &s).await;
-    let node = h.runner("laptop").await;
-    let (_, r) = s
-        .post(
-            &format!("/projects/{p}/branches/merge"),
-            json!({"head": "feat", "base": "main", "resolve_with_agent": true, "auto_finish": true}),
-        )
-        .await;
-    let chat: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
-    h.mock.take();
-    for round in 0..3 {
-        agent_merges(&h, p, "feat", "main", &format!("resolved {round}\n")).await;
-        push_commit(
-            &h,
-            p,
-            "main",
-            "main",
-            &[("a.txt", &format!("moved {round}\n"))],
-        )
-        .await;
-        h.status(node, chat, BlockStatus::Completed).await;
-        if round < 2 {
-            h.until("the agent is asked again", async || {
-                let sent = h.mock.starts();
-                sent.iter()
-                    .any(|(_, s)| texts(s).concat().contains("`main` got new commits"))
-            })
-            .await;
-            assert_eq!(h.block(chat).await.status, BlockStatus::Running);
-        }
-    }
-    h.until_status(chat, BlockStatus::NeedsApproval).await;
-    assert!(note(&h, chat).await.contains("keeps changing"));
-
-    // Moved, but without a new conflict: just merged.
-    s.post(&format!("/blocks/{chat}/prompt"), json!({"text": "again"}))
-        .await;
-    agent_merges(&h, p, "feat", "main", "final\n").await;
-    push_commit(&h, p, "main", "main", &[("other.txt", "x\n")]).await;
-    h.status(node, chat, BlockStatus::Completed).await;
-    h.until_status(chat, BlockStatus::Merged).await;
-    let bare = h.state.repos.bare_path(p);
-    assert_eq!(git(&bare, &["show", "main:a.txt"]).await, "final");
-    assert_eq!(git(&bare, &["show", "main:other.txt"]).await, "x");
-}
-
-#[tokio::test]
 async fn pull_fast_forwards_merges_or_asks_an_agent() {
     let h = harness().await;
     let s = h.serve().await;
@@ -3682,7 +3881,7 @@ async fn pull_fast_forwards_merges_or_asks_an_agent() {
         (&json!("conflicts"), &Value::Null)
     );
     h.mock.take();
-    let (_, r) = pull(json!({"resolve_with_agent": true, "auto_finish": true})).await;
+    let (_, r) = pull(json!({"reconcile": {}})).await;
     let id: BlockId = r["chat"]["id"].as_str().unwrap().parse().unwrap();
     let starts = h.mock.starts();
     let begin = starts[0].1.merge.clone().unwrap();
@@ -3690,7 +3889,7 @@ async fn pull_fast_forwards_merges_or_asks_an_agent() {
         (begin.git_ref.as_str(), begin.name.as_str()),
         ("refs/remotes/origin/main", "origin/main")
     );
-    let (_, again) = pull(json!({"resolve_with_agent": true})).await;
+    let (_, again) = pull(json!({"reconcile": {}})).await;
     assert_eq!(again["chat"]["id"], r["chat"]["id"]);
     agent_merges(&h, p, "main", "refs/remotes/origin/main", "both\n").await;
     h.status(node, id, BlockStatus::Completed).await;
@@ -4385,7 +4584,7 @@ async fn retry_sends_the_last_prompt_again() {
     let b = h.new_block(p, "feat/retry", Some(node)).await;
     h.status(node, b.id, BlockStatus::Failed).await;
     h.sched
-        .prompt(b.id, "and that".into(), vec![])
+        .prompt(b.id, "and that".into(), vec![], None)
         .await
         .unwrap();
     h.status(node, b.id, BlockStatus::Failed).await;
@@ -4471,7 +4670,10 @@ async fn idle_chat_moves_to_another_node_and_keeps_its_story() {
     assert_eq!(sent.len(), 2, "nothing starts before the user writes");
     assert_eq!(h.lease(p, "feat/x").await.holder_node_id, None);
 
-    h.sched.prompt(b.id, "Fix it".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b.id, "Fix it".into(), vec![], None)
+        .await
+        .unwrap();
     let (node, spec) = h.mock.starts().pop().unwrap();
     assert_eq!((node, texts(&spec)), (n2, vec!["Fix it"]));
     let claude = HarnessKind::ClaudeCode;
@@ -4586,7 +4788,10 @@ async fn new_branch_can_take_the_uncommitted_changes_along() {
     assert_eq!(h.lease(p, "feat/x").await.holder_node_id, Some(n1));
 
     h.mock.take();
-    h.sched.prompt(b.id, "go".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b.id, "go".into(), vec![], None)
+        .await
+        .unwrap();
     let (_, spec) = h.mock.starts().pop().unwrap();
     let snap = spec.restore_snapshot.expect("the changes");
     assert_eq!(
@@ -4974,9 +5179,7 @@ async fn the_hub_does_not_merge_into_an_open_branch_until_it_is_unlocked() {
         .await
         .unwrap();
     closed(&h, n1, b.id, "feat/y").await;
-    let compare = format!("/projects/{p}/branches/compare?base=main&head=feat/y");
-    let (st, r) = srv.get(&compare).await;
-    assert_eq!(st, 200, "{r}");
+    let r = compare(&srv, p, "feat/y", "main").await;
     assert!(r.to_string().contains(&b.title), "{r}");
 
     // The way out for the user if a chat never lets go.
@@ -4987,7 +5190,7 @@ async fn the_hub_does_not_merge_into_an_open_branch_until_it_is_unlocked() {
         )
         .await;
     assert_eq!((st, &l["active_count"]), (200, &json!(0)), "{l}");
-    let (_, r) = srv.get(&compare).await;
+    let r = compare(&srv, p, "feat/y", "main").await;
     assert!(!r.to_string().contains(&b.title), "{r}");
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
 }
@@ -5161,11 +5364,10 @@ async fn editing_holds_the_branch_like_a_chat() {
     assert!(e.message.contains("editing feat/x"), "{}", e.message);
     for (head, base) in [("feat/x", "main"), ("main", "feat/x")] {
         h.status(n1, other.id, BlockStatus::Completed).await;
-        let url = format!("/projects/{p}/branches/compare?head={head}&base={base}");
-        let (_, c) = s.get(&url).await;
+        let c = compare(&s, p, head, base).await;
         let why = c["blocked"].as_str().unwrap();
         assert!(why.contains("You are editing feat/x") || why.contains("working on feat/x"));
-        let req = json!({"head": head, "base": base});
+        let req = json!({"heads": [head], "base": base});
         let (st, _) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
         assert_eq!(st, 409);
     }
@@ -5499,7 +5701,7 @@ async fn committing_by_hand() {
     ed.saved(&id, json!([ed.write("a.txt", "three\n").await]))
         .await;
     ed.close(&id).await;
-    let req = json!({"head": "feat", "base": "main"});
+    let req = json!({"heads": ["feat"], "base": "main"});
     let (st, r) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
     assert_eq!((st, &r["outcome"]), (200, &json!("merged")), "{r}");
     assert_eq!(git(&bare, &["show", "main:a.txt"]).await.trim(), "three");
@@ -5583,7 +5785,10 @@ async fn suggesting_a_commit_message() {
     // No node has the branch: made from what the Hub has.
     let (st, m) = s.post(&url, req.clone()).await;
     assert_eq!(st, 200, "{m}");
-    assert_eq!(m, json!({"message": "Update a.txt", "agent": null}));
+    assert_eq!(
+        m,
+        json!({"message": "Update a.txt", "agent": null, "groups": []})
+    );
 
     // The node that has it asks the agent of the branch's latest chat.
     let n = h.runner("laptop").await;
@@ -5596,7 +5801,7 @@ async fn suggesting_a_commit_message() {
     assert_eq!(st, 200, "{m}");
     assert_eq!(
         m,
-        json!({"message": "Written by an agent", "agent": "codex"})
+        json!({"message": "Written by an agent", "agent": "codex", "groups": []})
     );
     assert!(matches!(&h.mock.take()[..],
         [(to, HubRequest::SuggestCommitMessage { branch, harness: Some(HarnessKind::Codex), .. })]
@@ -5715,7 +5920,10 @@ async fn deleting_a_folder_keeps_the_branch_and_its_work() {
 
     // The same node starts from what the Hub has.
     h.mock.take();
-    h.sched.prompt(b.id, "go on".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b.id, "go on".into(), vec![], None)
+        .await
+        .unwrap();
     let starts = h.mock.starts();
     assert_eq!(starts.len(), 1);
     let restored = starts[0].1.restore_snapshot.as_ref().unwrap();
@@ -5788,18 +5996,21 @@ async fn deletions_are_refused_for_a_reason() {
 
     // Being merged: not before that is decided.
     h.mock.on_delete.lock().unwrap().clear();
-    db::merges::save_request(
+    db::merges::save(
         &h.state.db,
-        &db::merges::MergeRequest {
+        &db::merges::Reconcile {
             block_id: b.id,
-            head: "main".into(),
-            base: "feat/x".into(),
-            message: None,
-            pull: false,
-            auto_finish: false,
-            theirs: Some(tip),
+            event_id: None,
+            project_id: p,
+            branch: "feat/x".into(),
+            kind: db::merges::Kind::Merge,
+            source: "main".into(),
+            theirs: tip,
             paths: vec![],
-            retries: 0,
+            message: "Merge main into feat/x".into(),
+            approve: false,
+            queue: vec![],
+            created_at: now_ms(),
         },
     )
     .await
@@ -5875,7 +6086,20 @@ async fn a_deleted_branch_is_gone_and_stays_gone() {
         0
     );
     assert_eq!(h.state.vault.missing(all).await.len(), 0);
+    // Not while the branch can be brought back.
     let none = std::time::Duration::ZERO;
+    assert_eq!(
+        turnout_hub::gc::sweep_vault(&h.state, none).await.unwrap(),
+        0
+    );
+    let points = db::undo::list(db, p, "feat/x").await.unwrap();
+    assert_eq!(
+        points[0].reason,
+        turnout_protocol::model::UndoReason::Deleted
+    );
+    for u in points {
+        db::undo::delete(db, &u.id).await.unwrap();
+    }
     assert_eq!(
         turnout_hub::gc::sweep_vault(&h.state, none).await.unwrap(),
         3
@@ -5896,10 +6120,7 @@ async fn a_deleted_branch_is_gone_and_stays_gone() {
     let story = h.story(b.id).await;
     let said = h.turn(b.id).await.unwrap();
     for err in [
-        h.sched
-            .rewind(b.id, said, Some("no".into()), vec![])
-            .await
-            .err(),
+        h.sched.rewind(b.id, back(said, Some("no"))).await.err(),
         h.sched.rebase(b.id).await.err(),
         h.sched.move_chat(b.id, to_node(n)).await.err(),
         h.sched
@@ -6177,8 +6398,7 @@ async fn an_unfinished_merge_is_shown_kept_and_handed_on() {
     assert_eq!(shown().await, want);
 
     // It is not merged anywhere before that is sorted out.
-    let cmp = format!("/projects/{p}/branches/compare?head=feat&base=main");
-    let (_, c) = s.get(&cmp).await;
+    let c = compare(&s, p, "feat", "main").await;
     assert_eq!(
         c["blocked"],
         "A merge of main is not finished on feat (conflicts in a.txt). Finish or abort it first."
@@ -6201,13 +6421,13 @@ async fn an_unfinished_merge_is_shown_kept_and_handed_on() {
     let now = kept(&h, p).await;
     assert!(now.len() == 1 && now[0] != commit, "only the latest one");
     // All that is missing is the commit, which the node can make.
-    assert_eq!(s.get(&cmp).await.1["blocked"], Value::Null);
+    assert_eq!(compare(&s, p, "feat", "main").await["blocked"], Value::Null);
 
     // The next node gets all of it.
     h.sched.move_chat(b.id, to_node(n2)).await.unwrap();
     h.mock.take();
     h.sched
-        .prompt(b.id, "Finish it".into(), vec![])
+        .prompt(b.id, "Finish it".into(), vec![], None)
         .await
         .unwrap();
     let (node, spec) = h.mock.starts().pop().unwrap();
@@ -6219,6 +6439,17 @@ async fn an_unfinished_merge_is_shown_kept_and_handed_on() {
     git(&f.wt, &["commit", "-qm", "merged"]).await;
     git(&f.wt, &["push", "-q", "turnout", "feat"]).await;
     assert_eq!(shown().await, Value::Null);
+    f.sync(&h, n2, p).await;
+    // Only for going back to "Finish it" with its files.
+    let mut remembered = Vec::new();
+    for json in db::undo::manifests(&h.state.db).await.unwrap() {
+        let m: turnout_protocol::cas::CasManifest = serde_json::from_str(&json).unwrap();
+        remembered.extend(m.unfinished.and_then(|u| u.kept).map(|k| k.commit));
+    }
+    assert_eq!(kept(&h, p).await, remembered);
+    db::undo::forget_messages_before(&h.state.db, i64::MAX)
+        .await
+        .unwrap();
     f.sync(&h, n2, p).await;
     assert!(kept(&h, p).await.is_empty());
 }
@@ -6252,7 +6483,7 @@ async fn a_rebase_stays_where_it_is() {
     };
     refused(h.sched.move_chat(b.id, copy).await.unwrap_err()).await;
 
-    let merge = json!({"head": "feat", "base": "main"});
+    let merge = json!({"heads": ["feat"], "base": "main"});
     let url = format!("/projects/{p}/branches/merge");
     let (st, e) = s.post(&url, merge.clone()).await;
     assert_eq!(
@@ -6388,7 +6619,10 @@ async fn another_agent_takes_the_next_message() {
     // Looking around leaves no trace.
     assert_eq!(pick(&s, b, "codex").await.1["harness"], "codex");
     assert_eq!(pick(&s, b, "claude_code").await.0, 200);
-    h.sched.prompt(b, "more".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "more".into(), vec![], None)
+        .await
+        .unwrap();
     assert_eq!(h.story(b).await, ["do it", "claude_code: done", "more"]);
     h.answers(n, b, CLAUDE, "more done").await;
     h.status(n, b, BlockStatus::Completed).await;
@@ -6403,7 +6637,10 @@ async fn another_agent_takes_the_next_message() {
     );
     pick(&s, b, "codex").await;
     h.mock.take();
-    h.sched.prompt(b, "check it".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "check it".into(), vec![], None)
+        .await
+        .unwrap();
     assert_eq!(
         h.story(b).await[3..],
         ["claude_code: more done", "check it", "claude_code>codex"]
@@ -6425,7 +6662,10 @@ async fn another_agent_takes_the_next_message() {
 
     // Back to the first one, whose session only misses the last turn.
     pick(&s, b, "claude_code").await;
-    h.sched.prompt(b, "ship it".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "ship it".into(), vec![], None)
+        .await
+        .unwrap();
     let spec = h.mock.starts().pop().unwrap().1;
     let known: Vec<_> = db::events::prompts_after(&h.state.db, b, 0)
         .await
@@ -6459,7 +6699,11 @@ async fn another_agent_waits_for_the_end_of_the_turn() {
     let first = h.turn(b).await;
     assert_eq!(pick(&s, b, "codex").await.0, 200, "also while it works");
     h.mock.take();
-    let six = h.sched.prompt(b, "now you".into(), vec![]).await.unwrap();
+    let six = h
+        .sched
+        .prompt(b, "now you".into(), vec![], None)
+        .await
+        .unwrap();
     assert_eq!(six.turn, Some(six.id));
     assert!(h.mock.take().is_empty());
     let works = h.block(b).await;
@@ -6509,13 +6753,19 @@ async fn messages_wait_also_for_an_agent_that_fails() {
     let b = h.new_block(p, "feat/a", Some(n)).await.id;
     h.answers(n, b, CLAUDE, "ok").await;
     h.status(n, b, BlockStatus::Completed).await;
-    h.sched.prompt(b, "two".into(), vec![]).await.unwrap();
-    h.sched.prompt(b, "three".into(), vec![]).await.unwrap();
+    h.sched.prompt(b, "two".into(), vec![], None).await.unwrap();
+    h.sched
+        .prompt(b, "three".into(), vec![], None)
+        .await
+        .unwrap();
     h.mock.take();
     h.status(n, b, BlockStatus::Failed).await;
     assert_eq!(texts(&h.mock.starts()[0].1), ["two", "three"]);
     // Stopped by the user: nothing goes on by itself.
-    h.sched.prompt(b, "four".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "four".into(), vec![], None)
+        .await
+        .unwrap();
     h.answers(n, b, CLAUDE, "well").await;
     h.mock.take();
     assert_eq!(h.sched.cancel(b).await.unwrap().work, None);
@@ -6550,7 +6800,10 @@ async fn going_back_stops_the_agent_and_removes_the_rest() {
     let one = h.turn(b).await;
     h.answers(n, b, CLAUDE, "first").await;
     h.status(n, b, BlockStatus::Completed).await;
-    h.sched.prompt(b, "wrong".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "wrong".into(), vec![], None)
+        .await
+        .unwrap();
     let two = h.turn(b).await;
     h.answers(n, b, CLAUDE, "oh no").await;
     let ask = SessionPayload::ApprovalReq {
@@ -6660,7 +6913,10 @@ async fn going_back_stops_the_agent_and_removes_the_rest() {
     assert!(h.events(b).await.is_empty());
     assert_eq!(h.lease(p, "feat/a").await.active_count, 0);
     pick(&s, b, "codex").await;
-    h.sched.prompt(b, "fresh".into(), vec![]).await.unwrap();
+    h.sched
+        .prompt(b, "fresh".into(), vec![], None)
+        .await
+        .unwrap();
     assert_eq!(h.story(b).await, ["fresh"], "nobody to take over from");
     let e = &h.events(b).await[0];
     assert!(e.seq > last_seq + 1);
@@ -6678,7 +6934,7 @@ async fn going_back_over_another_agent_and_a_move() {
     h.answers(n, b, CLAUDE, "first").await;
     h.status(n, b, BlockStatus::Completed).await;
     pick(&s, b, "codex").await;
-    h.sched.prompt(b, "two".into(), vec![]).await.unwrap();
+    h.sched.prompt(b, "two".into(), vec![], None).await.unwrap();
     let two = h.turn(b).await.unwrap();
     h.answers(n, b, CODEX, "second").await;
     h.status(n, b, BlockStatus::Completed).await;
@@ -6689,11 +6945,7 @@ async fn going_back_over_another_agent_and_a_move() {
     h.sched.move_chat(b, to).await.unwrap();
     h.mock.take();
 
-    let r = h
-        .sched
-        .rewind(b, two, Some("2".into()), vec![])
-        .await
-        .unwrap();
+    let r = h.sched.rewind(b, back(two, Some("2"))).await.unwrap();
     assert_eq!((r.branch.as_str(), r.harness), ("feat/x", CODEX));
     // It is still somewhere else, with another agent than the one that answered.
     assert_eq!(
@@ -6726,10 +6978,7 @@ async fn going_back_over_another_agent_and_a_move() {
 
     // The same message again, for the first agent: no handoff is left.
     pick(&s, b, "claude_code").await;
-    h.sched
-        .rewind(b, last, Some("II".into()), vec![])
-        .await
-        .unwrap();
+    h.sched.rewind(b, back(last, Some("II"))).await.unwrap();
     assert_eq!(
         h.story(b).await,
         ["do it", "claude_code: first", "moved", "II"]
@@ -6753,11 +7002,7 @@ async fn going_back_waits_for_editing_by_hand() {
     let id = ed.open().await;
     h.mock.take();
     let said = h.turn(b).await.unwrap();
-    let r = h
-        .sched
-        .rewind(b, said, Some("2".into()), vec![])
-        .await
-        .unwrap();
+    let r = h.sched.rewind(b, back(said, Some("2"))).await.unwrap();
     assert_eq!(r.status, BlockStatus::QueuedForLease);
     assert!(h.mock.starts().is_empty());
     ed.close(&id).await;
@@ -6774,7 +7019,12 @@ async fn taking_back_a_waiting_message_leaves_the_agent_alone() {
     let b = h.new_block(p, "feat/a", Some(n)).await.id;
     let first = h.turn(b).await;
     pick(&s, b, "codex").await;
-    let waits = h.sched.prompt(b, "wait".into(), vec![]).await.unwrap().id;
+    let waits = h
+        .sched
+        .prompt(b, "wait".into(), vec![], None)
+        .await
+        .unwrap()
+        .id;
     h.answers(n, b, CLAUDE, "half").await;
     let chunk = LiveChunk {
         block_id: b,
@@ -6786,21 +7036,22 @@ async fn taking_back_a_waiting_message_leaves_the_agent_alone() {
     let live = DaemonEvent::Live { chunk, turn: first };
     h.sched.on_event(n, live).await;
     h.mock.take();
-    let r = h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    let r = h.sched.rewind(b, back(waits, None)).await.unwrap();
     assert_eq!(r.status, BlockStatus::Running);
     assert_eq!(h.story(b).await, ["do it", "claude_code: half"]);
     // Changed instead.
-    let waits = h.sched.prompt(b, "wiat".into(), vec![]).await.unwrap().id;
-    let r = h
+    let waits = h
         .sched
-        .rewind(b, waits, Some("wait".into()), vec![])
+        .prompt(b, "wiat".into(), vec![], None)
         .await
-        .unwrap();
+        .unwrap()
+        .id;
+    let r = h.sched.rewind(b, back(waits, Some("wait"))).await.unwrap();
     assert_eq!(r.work.map(|w| w.turn), first);
     let story = ["do it", "claude_code: half", "wait"];
     assert_eq!(h.story(b).await, story);
     let waits = h.events(b).await.pop().unwrap().id;
-    h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    h.sched.rewind(b, back(waits, None)).await.unwrap();
     assert!(h.mock.take().is_empty());
     assert_eq!(h.state.live.of(b).len(), 1);
     h.answers(n, b, CLAUDE, "the rest").await;
@@ -6814,9 +7065,14 @@ async fn taking_back_a_waiting_message_leaves_the_agent_alone() {
 
     // A queued chat that has nothing left to say doesn't run.
     h.sched.node_disconnected(n).await;
-    let waits = h.sched.prompt(b, "later".into(), vec![]).await.unwrap().id;
+    let waits = h
+        .sched
+        .prompt(b, "later".into(), vec![], None)
+        .await
+        .unwrap()
+        .id;
     assert_eq!(h.block(b).await.status, BlockStatus::QueuedForLease);
-    let r = h.sched.rewind(b, waits, None, vec![]).await.unwrap();
+    let r = h.sched.rewind(b, back(waits, None)).await.unwrap();
     assert_eq!(r.status, BlockStatus::Completed);
 }
 
@@ -6884,6 +7140,17 @@ async fn chats_share_a_branch_and_its_files() {
     h.status(n, a.id, BlockStatus::Completed).await;
     assert_eq!(h.lease(p, "feat/y").await.active_count, 1);
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+}
+
+/// Go back to `event`, saying `text` instead.
+fn back(event: SessionEventId, text: Option<&str>) -> RewindRequest {
+    RewindRequest {
+        event_id: event,
+        text: text.map(str::to_owned),
+        attachments: vec![],
+        restore_files: false,
+        step: None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -7091,6 +7358,58 @@ async fn asking_for_a_credential_waits_for_the_user() {
         panic!()
     };
     assert!(!setup.credentials.iter().any(|d| d.name == "GitHub"));
+}
+
+#[tokio::test]
+async fn a_credential_request_outlives_the_turn_that_waited_for_it() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    credential(
+        &srv,
+        json!({"name": "GitHub", "tool": "gh", "policy": "ask", "computers": true,
+               "sandboxes": true, "projects": null, "check": null,
+               "env": {"GH_TOKEN": "ghp_ask"}}),
+    )
+    .await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    let ask = DaemonRequest::RequestCredential {
+        block_id: b.id,
+        name: "GitHub".into(),
+        reason: "push the fix".into(),
+    };
+    let HubResponse::Requested(RequestOutcome::Asked(request)) =
+        h.sched.on_request(node, ask).await.unwrap()
+    else {
+        panic!()
+    };
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Completed);
+    let notes = |events: &[SessionEvent]| -> Vec<Value> {
+        events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                SessionPayload::ToolCall { raw, .. } if raw["turnout"] == "credential" => {
+                    Some(raw.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let events = db::events::conversation(&h.state.db, b.id).await.unwrap();
+    let found = notes(&events);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["request_id"], request.to_string());
+
+    // Still answerable: it goes with the next message.
+    let (st, v) = srv
+        .post(
+            &format!("/blocks/{}/credential-requests/{request}", b.id),
+            json!({"allow": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
 }
 
 #[tokio::test]
@@ -7369,7 +7688,7 @@ async fn late_answers_to_ask_go_as_the_next_message() {
     assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
     h.mock.take();
     h.sched
-        .prompt(b.id, "Never mind, use files".into(), vec![])
+        .prompt(b.id, "Never mind, use files".into(), vec![], None)
         .await
         .unwrap();
     assert!(h.mock.take().iter().any(|(_, r)| matches!(
@@ -7475,10 +7794,8 @@ async fn artifacts_the_user_writes_moves_and_deletes() {
     assert_eq!(headers["content-type"], "text/markdown; charset=utf-8");
     assert_eq!(headers["content-security-policy"], "sandbox");
     assert_eq!(headers["x-content-type-options"], "nosniff");
-    assert_eq!(
-        headers["etag"],
-        format!("\"{}\"", &first["blake3:".len()..])
-    );
+    // The same as the artifact's hash, so it can be sent back as `base`.
+    assert_eq!(headers["etag"], format!("\"{first}\""));
     // Never without a login.
     assert_eq!(srv.raw(&file("plans/login.md"), false).await.0, 401);
 
@@ -7720,7 +8037,7 @@ async fn attachments_are_files_of_the_artifacts() {
     h.status(node, b.id, BlockStatus::Completed).await;
     let e = h
         .sched
-        .prompt(b.id, "and this".into(), vec!["nope.md".into()])
+        .prompt(b.id, "and this".into(), vec!["nope.md".into()], None)
         .await
         .unwrap_err();
     assert!(
@@ -7800,4 +8117,663 @@ async fn bring_in_rebases_own_work_merges_once_asked_and_remembers() {
     s.post(&format!("/projects/{p}/sync"), json!({})).await;
     let g = h.graph(&s, p).await;
     assert_eq!(lane(&g, "main")["incoming"]["way"], "merge", "{g}");
+}
+
+// ---------------------------------------------------------------------------
+// Tasks and Try N×
+// ---------------------------------------------------------------------------
+
+use turnout_protocol::{
+    model::CheckState,
+    tasks::{Task, TaskAction, TaskSpec, TaskState, TrialState},
+};
+
+fn task_nb(p: ProjectId, branch: &str, node: NodeId, review: bool, limit: u32) -> NewBlock {
+    let mut req = nb(p, branch, Some(node), vec![]);
+    req.prompt = Some("Build this. Login with passkeys".into());
+    req.task = Some(TaskSpec {
+        goal: "Login with passkeys".into(),
+        review,
+        limit,
+    });
+    req
+}
+
+fn check(state: CheckState, output: &str) -> SessionPayload {
+    SessionPayload::Check {
+        check_id: format!("check-{}", uuid::Uuid::now_v7()),
+        command: "make test".into(),
+        state,
+        exit_code: (state != CheckState::Passed).then_some(1),
+        duration_ms: 10,
+        output: output.into(),
+        commit: "abc".into(),
+        snapshot: None,
+    }
+}
+
+impl H {
+    async fn task(&self, b: BlockId) -> Task {
+        self.block(b).await.task.expect("a task")
+    }
+
+    /// Turnout moves tasks on in the background.
+    async fn task_until(&self, b: BlockId, done: impl Fn(&Task) -> bool) -> Task {
+        for _ in 0..1000 {
+            let t = self.task(b).await;
+            if done(&t) {
+                return t;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{:#?}", self.task(b).await)
+    }
+
+    async fn status_until(&self, b: BlockId, status: BlockStatus) {
+        for _ in 0..1000 {
+            if self.block(b).await.status == status {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{b} is {:?}, not {status:?}", self.block(b).await.status)
+    }
+
+    /// The agent was given the next round.
+    async fn at_work(&self, b: BlockId) {
+        let db = &self.state.db;
+        for _ in 0..1000 {
+            let block = self.block(b).await;
+            let round = block
+                .task
+                .as_ref()
+                .and_then(|t| t.rounds.last())
+                .map(|r| r.message);
+            let seq = match round {
+                Some(m) => db::events::get(db, b, m).await.unwrap().map(|e| e.seq),
+                None => None,
+            };
+            let delivered = db::blocks::delivered(db, b).await.unwrap();
+            if block.status == BlockStatus::Running
+                && block.work.as_ref().map(|w| w.turn) == round
+                && db::leases::get_hold(db, b).await.unwrap().is_some()
+                && seq.is_some_and(|s| s <= delivered)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{b} is not at work: {:?}", self.block(b).await.status)
+    }
+
+    /// The agent's turn ends and the node reports its check.
+    async fn round_ends(&self, node: NodeId, b: BlockId, checked: Option<SessionPayload>) {
+        self.at_work(b).await;
+        let turn = self.turn(b).await;
+        self.status(node, b, BlockStatus::Completed).await;
+        match checked {
+            Some(c) => self.reports(node, b, c, turn).await,
+            None => {
+                let ev = DaemonEvent::CheckSkipped {
+                    block_id: b,
+                    passed: false,
+                };
+                self.sched.on_event(node, ev).await;
+            }
+        }
+    }
+
+    async fn reviewer(&self, b: BlockId, round: usize) -> Block {
+        let t = self
+            .task_until(b, |t| {
+                t.rounds
+                    .get(round - 1)
+                    .is_some_and(|r| r.reviewer_block.is_some())
+            })
+            .await;
+        self.block(t.rounds[round - 1].reviewer_block.unwrap())
+            .await
+    }
+
+    async fn verdict(&self, node: NodeId, reviewer: BlockId, ok: bool, problems: &[&str]) {
+        let turn = self.turn(reviewer).await;
+        let v = SessionPayload::Verdict {
+            ok,
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+            pick: None,
+        };
+        self.reports(node, reviewer, v, turn).await;
+        self.status(node, reviewer, BlockStatus::Completed).await;
+    }
+}
+
+#[tokio::test]
+async fn a_task_goes_round_by_round_until_check_and_reviewer_agree() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h
+        .sched
+        .create_block(task_nb(p, "feat/passkeys", node, true, 3))
+        .await
+        .unwrap();
+    let t = h.task(b.id).await;
+    assert_eq!((t.round, t.state, t.limit), (1, TaskState::Working, 3));
+    assert!(!t.rounds[0].automatic);
+    let first = &h.events(b.id).await[0];
+    assert!(
+        matches!(
+            &first.payload,
+            SessionPayload::UserPrompt {
+                step: Some(StepKind::Build),
+                ..
+            }
+        ),
+        "a task is a build step"
+    );
+
+    // Round 1: the check fails. The chat stays at work while Turnout checks.
+    let turn = h.turn(b.id).await;
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    assert_eq!(h.task(b.id).await.state, TaskState::Checking);
+    h.reports(
+        node,
+        b.id,
+        check(CheckState::Failed, "FAILED: login (0.2s)"),
+        turn,
+    )
+    .await;
+    let t = h.task_until(b.id, |t| t.round == 2).await;
+    h.at_work(b.id).await;
+    assert_eq!(t.state, TaskState::Working);
+    assert_eq!(t.rounds[0].check, Some(CheckState::Failed));
+    assert!(t.rounds[1].automatic);
+    let said = h.story(b.id).await;
+    assert!(
+        said.last()
+            .unwrap()
+            .starts_with("Round 2 of 3. Turnout's check `make test` failed"),
+        "{said:?}"
+    );
+    let mut given = vec![];
+    for _ in 0..1000 {
+        given.extend(h.mock.starts());
+        if given.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        texts(&given[1].1)[0].starts_with("Round 2 of 3"),
+        "{given:?}"
+    );
+
+    // Round 2: green. Committed (nothing to commit here), then another agent reviews.
+    h.round_ends(node, b.id, Some(check(CheckState::Passed, "ok")))
+        .await;
+    let r = h.reviewer(b.id, 2).await;
+    assert!(r.reviewer, "hidden from the user's chats");
+    assert_eq!(r.branch, b.branch, "on the same folder");
+    assert_eq!(r.target_node_id, Some(node));
+    assert_eq!(
+        r.harness,
+        HarnessKind::Codex,
+        "another agent than the worker"
+    );
+    let asked = h.events(r.id).await;
+    let SessionPayload::UserPrompt { text, step, .. } = &asked[0].payload else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(*step, Some(StepKind::Review));
+    assert!(text.contains("Goal: Login with passkeys") && text.contains("check passed"));
+    assert!(!text.contains("Build this"), "not the conversation");
+    assert_eq!(h.task(b.id).await.state, TaskState::Reviewing);
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+
+    // Its problems go back word for word.
+    h.verdict(node, r.id, false, &["No test for a lost passkey."])
+        .await;
+    let t = h.task_until(b.id, |t| t.round == 3).await;
+    h.at_work(b.id).await;
+    assert_eq!(t.rounds[1].verdict, Some(false));
+    let said = h.story(b.id).await;
+    let last = said.last().unwrap();
+    assert!(
+        last.contains("A reviewer (Codex) found these problems:\n\n1. No test for a lost passkey."),
+        "{last}"
+    );
+
+    // Round 3: unchanged since the last pass counts as passed; the reviewer agrees.
+    h.at_work(b.id).await;
+    h.status(node, b.id, BlockStatus::Completed).await;
+    let ev = DaemonEvent::CheckSkipped {
+        block_id: b.id,
+        passed: true,
+    };
+    h.sched.on_event(node, ev).await;
+    let r2 = h.reviewer(b.id, 3).await;
+    assert_ne!(r2.id, r.id, "a fresh session each time");
+    h.verdict(node, r2.id, true, &[]).await;
+    let t = h.task_until(b.id, |t| t.state == TaskState::Done).await;
+    assert_eq!(t.rounds[2].check, Some(CheckState::Passed));
+    h.status_until(b.id, BlockStatus::Completed).await;
+    let report = t.report.expect("a report");
+    assert_eq!(report, "plans/login-with-passkeys.report.md");
+    let (_, bytes) = turnout_hub::artifacts::read(&h.state, p, &report)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(
+        text.contains("Done in 3 rounds on branch `feat/passkeys`"),
+        "{text}"
+    );
+    assert!(text.contains("- No test for a lost passkey."), "{text}");
+}
+
+#[tokio::test]
+async fn a_task_needs_you_at_its_limit_or_when_stuck() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+
+    // The limit.
+    let b = h
+        .sched
+        .create_block(task_nb(p, "feat/a", node, false, 2))
+        .await
+        .unwrap();
+    h.round_ends(node, b.id, Some(check(CheckState::Failed, "error: one")))
+        .await;
+    h.task_until(b.id, |t| t.round == 2).await;
+    h.at_work(b.id).await;
+    h.round_ends(node, b.id, Some(check(CheckState::Failed, "error: two")))
+        .await;
+    let t = h.task_until(b.id, |t| t.state == TaskState::NeedsYou).await;
+    assert_eq!(
+        t.why.as_deref(),
+        Some("2 rounds, and the check still fails.")
+    );
+    assert!(t.open[0].contains("error: two"), "{:?}", t.open);
+    h.status_until(b.id, BlockStatus::NeedsApproval).await;
+    // A message of the user is another round.
+    h.sched
+        .prompt(b.id, "Try the other library".into(), vec![], None)
+        .await
+        .unwrap();
+    let t = h.task(b.id).await;
+    assert_eq!((t.round, t.limit, t.state), (3, 3, TaskState::Working));
+    assert!(!t.rounds[2].automatic);
+
+    // The same failure twice.
+    let c = h
+        .sched
+        .create_block(task_nb(p, "feat/b", node, false, 5))
+        .await
+        .unwrap();
+    h.round_ends(
+        node,
+        c.id,
+        Some(check(CheckState::Failed, "FAILED x (1.2s)")),
+    )
+    .await;
+    h.task_until(c.id, |t| t.round == 2).await;
+    h.at_work(c.id).await;
+    h.round_ends(
+        node,
+        c.id,
+        Some(check(CheckState::Failed, "FAILED x (3.4s)")),
+    )
+    .await;
+    let t = h.task_until(c.id, |t| t.state == TaskState::NeedsYou).await;
+    assert_eq!(
+        t.why.as_deref(),
+        Some("The check failed the same way twice.")
+    );
+    // One more round, then accepted as it is.
+    let after = h
+        .sched
+        .task_action(c.id, TaskAction::Continue)
+        .await
+        .unwrap();
+    assert_ne!(after.status, BlockStatus::NeedsApproval);
+    assert_eq!(h.task(c.id).await.round, 3);
+    assert!(h.story(c.id).await.last().unwrap().contains("Still open:"));
+    h.round_ends(
+        node,
+        c.id,
+        Some(check(CheckState::Failed, "FAILED x (0.1s)")),
+    )
+    .await;
+    h.task_until(c.id, |t| t.state == TaskState::NeedsYou).await;
+    h.sched.task_action(c.id, TaskAction::Finish).await.unwrap();
+    assert_eq!(h.task(c.id).await.state, TaskState::Done);
+
+    // The same problem of a reviewer twice.
+    let d = h
+        .sched
+        .create_block(task_nb(p, "feat/c", node, true, 5))
+        .await
+        .unwrap();
+    h.round_ends(node, d.id, None).await;
+    let r = h.reviewer(d.id, 1).await;
+    h.verdict(node, r.id, false, &["Missing docs"]).await;
+    h.task_until(d.id, |t| t.round == 2).await;
+    h.at_work(d.id).await;
+    h.round_ends(node, d.id, None).await;
+    let r = h.reviewer(d.id, 2).await;
+    h.verdict(node, r.id, false, &["missing  docs."]).await;
+    let t = h.task_until(d.id, |t| t.state == TaskState::NeedsYou).await;
+    assert_eq!(
+        t.why.as_deref(),
+        Some("The reviewer found the same problem again.")
+    );
+    assert_eq!(t.has_check, Some(false));
+    assert_eq!(t.open, ["missing  docs."]);
+
+    // A task needs a branch of its own.
+    let e = h
+        .sched
+        .create_block(task_nb(p, "feat/a", node, false, 2))
+        .await;
+    assert!(e.is_err());
+}
+
+#[tokio::test]
+async fn try_three_times_compare_and_keep_one() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
+    h.state.repos.init_bare(p, None).await.unwrap();
+    h.state
+        .repos
+        .ensure_initial_commit(p, "main")
+        .await
+        .unwrap();
+    let chat = turnout_protocol::api::CreateBlockRequest {
+        title: "Passkeys".into(),
+        branch: "feat/pk".into(),
+        parent_branch: None,
+        harness: HarnessKind::ClaudeCode,
+        permission_mode: None,
+        effort: None,
+        target_node_id: Some(node),
+        prompt: Some("Build this. Passkeys".into()),
+        attachments: vec![],
+        step: Some(StepKind::Build),
+        task: Some(TaskSpec {
+            goal: "Passkeys".into(),
+            review: false,
+            limit: 3,
+        }),
+        depends_on: vec![],
+    };
+    let agents = vec![
+        HarnessKind::ClaudeCode,
+        HarnessKind::Codex,
+        HarnessKind::ClaudeCode,
+    ];
+    let view = h.sched.create_trial(&project, chat, agents).await.unwrap();
+    let branches: Vec<&str> = view.tries.iter().map(|b| b.branch.as_str()).collect();
+    assert_eq!(branches, ["feat/pk-1", "feat/pk-2", "feat/pk-3"]);
+    assert_eq!(view.tries[1].harness, HarnessKind::Codex);
+    let part = view.tries[2].task.as_ref().unwrap().trial.clone().unwrap();
+    assert_eq!((part.index, part.of), (3, 3));
+
+    for b in &view.tries {
+        h.round_ends(node, b.id, None).await;
+        h.task_until(b.id, |t| t.state == TaskState::Done).await;
+    }
+    let id = view.trial.id;
+    let mut compared = None;
+    for _ in 0..1000 {
+        let v = h.sched.trial_view(id).await.unwrap();
+        if v.trial.reviewer_block.is_some() {
+            compared = Some(v);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let v = compared.expect("a reviewer compares");
+    assert_eq!(v.trial.state, TrialState::Comparing);
+    let r = h.block(v.trial.reviewer_block.unwrap()).await;
+    assert!(r.reviewer);
+    let SessionPayload::UserPrompt { text, .. } = &h.events(r.id).await[0].payload else {
+        panic!()
+    };
+    assert!(
+        text.contains("`feat/pk-1`, `feat/pk-2`, `feat/pk-3`"),
+        "{text}"
+    );
+    let turn = h.turn(r.id).await;
+    h.answers(node, r.id, r.harness, "The second one: it has tests.")
+        .await;
+    let v = SessionPayload::Verdict {
+        ok: true,
+        problems: vec![],
+        pick: Some("feat/pk-2".into()),
+    };
+    h.reports(node, r.id, v, turn).await;
+    h.status(node, r.id, BlockStatus::Completed).await;
+    let mut done = None;
+    for _ in 0..1000 {
+        let v = h.sched.trial_view(id).await.unwrap();
+        if v.trial.state == TrialState::Compared {
+            done = Some(v);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let v = done.expect("compared");
+    assert_eq!(v.trial.pick, Some(view.tries[1].id));
+    assert_eq!(
+        v.trial.reason.as_deref(),
+        Some("The second one: it has tests.")
+    );
+
+    let kept = h.sched.keep_try(id, view.tries[1].id).await.unwrap();
+    assert_eq!(kept.trial.state, TrialState::Kept);
+    let mut gone: Vec<&str> = kept
+        .deleted
+        .deleted
+        .iter()
+        .map(|d| d.branch.as_str())
+        .collect();
+    gone.sort();
+    assert_eq!(
+        gone,
+        ["feat/pk-1", "feat/pk-3"],
+        "{:?}",
+        kept.deleted.refused
+    );
+    assert!(h.sched.keep_try(id, view.tries[0].id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_task_branch_keeps_up_with_its_base_only_once_the_task_is_over() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "base\n")]).await;
+    let b = h
+        .sched
+        .create_block(task_nb(p, "feat/passkeys", node, true, 3))
+        .await
+        .unwrap();
+    // The node pushed the branch it made.
+    git(
+        &h.state.repos.bare_path(p),
+        &["branch", "feat/passkeys", "main"],
+    )
+    .await;
+    h.sched
+        .follow_base(p, "feat/passkeys", Some("main"))
+        .await
+        .unwrap();
+    push_commit(&h, p, "main", "main", &[("b.txt", "b\n")]).await;
+    let repos = &h.state.repos;
+    let contains = async || {
+        let (main, tip) = (repos.tip(p, "main"), repos.tip(p, "feat/passkeys"));
+        let (main, tip) = (main.await.unwrap().unwrap(), tip.await.unwrap().unwrap());
+        repos.is_ancestor(p, &main, &tip).await.unwrap()
+    };
+
+    // The worker's turn is over and the check runs: the chat looks done, the task isn't.
+    let turn = h.turn(b.id).await;
+    h.status(node, b.id, BlockStatus::Completed).await;
+    assert_eq!(h.task(b.id).await.state, TaskState::Checking);
+    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Completed, now_ms())
+        .await
+        .unwrap();
+    h.sched.follow_bases().await.unwrap();
+    assert!(!contains().await, "a task's branch waits");
+    let url = format!("/projects/{p}/branches/merge");
+    let (st, e) = s
+        .post(&url, json!({"heads": ["main"], "base": "feat/passkeys"}))
+        .await;
+    assert_eq!(st, 409, "{e}");
+    assert!(e["message"].as_str().unwrap().contains("The task"), "{e}");
+
+    // Green, the round is committed and the reviewer agrees: the task is over.
+    db::blocks::set_status(&h.state.db, b.id, BlockStatus::Running, now_ms())
+        .await
+        .unwrap();
+    h.reports(node, b.id, check(CheckState::Passed, "ok"), turn)
+        .await;
+    let r = h.reviewer(b.id, 1).await;
+    h.sched.follow_bases().await.unwrap();
+    assert!(!contains().await, "nor while the reviewer works");
+    h.verdict(node, r.id, true, &[]).await;
+    h.task_until(b.id, |t| t.state == TaskState::Done).await;
+    h.status_until(b.id, BlockStatus::Completed).await;
+    h.sched.follow_bases().await.unwrap();
+    assert!(contains().await, "then it keeps up");
+}
+
+#[tokio::test]
+async fn a_node_that_was_offline_still_loses_a_removed_credential() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let c = credential(
+        &srv,
+        json!({"name": "HF", "tool": "hf", "policy": "auto", "computers": true,
+               "sandboxes": true, "projects": null, "check": null,
+               "env": {"HF_TOKEN": "hf_x123456"}}),
+    )
+    .await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    let req = DaemonRequest::ChatSetup {
+        block_id: b.id,
+        harness: HarnessKind::ClaudeCode,
+    };
+    h.sched.on_request(node, req).await.unwrap();
+    h.mock.take();
+    h.mock.fail.lock().unwrap().insert(node);
+    let (st, _) = srv
+        .post(
+            &format!(
+                "/credentials/{}/remove-everywhere",
+                c["id"].as_str().unwrap()
+            ),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        db::credentials::removals(&h.state.db).await.unwrap().len(),
+        1
+    );
+    // Still unreachable: kept.
+    h.sched.tick().await.unwrap();
+    assert_eq!(
+        db::credentials::removals(&h.state.db).await.unwrap().len(),
+        1
+    );
+    h.mock.fail.lock().unwrap().clear();
+    h.mock.take();
+    h.sched.tick().await.unwrap();
+    assert!(
+        db::credentials::removals(&h.state.db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let took = h.mock.take().into_iter().any(|(n, r)| {
+        n == node
+            && matches!(r, HubRequest::Credentials { block_id, take, .. } if block_id == b.id && take.len() == 1)
+    });
+    assert!(took);
+}
+
+#[tokio::test]
+async fn asking_again_after_the_agent_stopped_waiting_is_a_new_request() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    credential(
+        &srv,
+        json!({"name": "GitHub", "tool": "gh", "policy": "ask", "computers": true,
+               "sandboxes": true, "projects": null, "check": null,
+               "env": {"GH_TOKEN": "ghp_again1"}}),
+    )
+    .await;
+    let b = h.new_block(p, "feat/x", Some(node)).await;
+    let ask = || DaemonRequest::RequestCredential {
+        block_id: b.id,
+        name: "GitHub".into(),
+        reason: "push".into(),
+    };
+    let HubResponse::Requested(RequestOutcome::Asked(first)) =
+        h.sched.on_request(node, ask()).await.unwrap()
+    else {
+        panic!()
+    };
+    // The turn ends without an answer.
+    h.status(node, b.id, BlockStatus::Completed).await;
+    let (st, _) = srv
+        .post(
+            &format!("/blocks/{}/prompt", b.id),
+            json!({"text": "go on"}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let HubResponse::Requested(RequestOutcome::Asked(second)) =
+        h.sched.on_request(node, ask()).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(first, second);
+    assert_eq!(h.block(b.id).await.status, BlockStatus::NeedsApproval);
+    let events = db::events::conversation(&h.state.db, b.id).await.unwrap();
+    let asks = events
+        .iter()
+        .filter(|e| matches!(e.payload, SessionPayload::CredentialReq { .. }))
+        .count();
+    assert_eq!(asks, 2);
+}
+
+#[tokio::test]
+async fn logins_are_refused_as_agent_variables() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (st, v) = srv
+        .patch(
+            "/agent-access/claude_code",
+            json!({"env": {"ANTHROPIC_API_KEY": "sk-ant-x"}}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    assert!(v.to_string().contains("Settings → Credentials"), "{v}");
+    let (st, _) = srv
+        .patch(
+            "/agent-access/claude_code",
+            json!({"env": {"MY_SETTING": "1"}}),
+        )
+        .await;
+    assert_eq!(st, 200);
 }

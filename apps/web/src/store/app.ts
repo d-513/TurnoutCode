@@ -1,6 +1,8 @@
 // App store singleton + async actions (API calls that update the store). OWNER: W5.
 import type {
+  RewriteChoice,
   BlockAction,
+  TaskAction,
   BlockId,
   CommitRequest,
   CreateBlockRequest,
@@ -16,6 +18,7 @@ import type {
   ServerEvent,
   SessionEvent,
   SessionEventId,
+  StepKind,
   UpdateBlockRequest,
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
@@ -181,12 +184,18 @@ export async function deleteProject(id: ProjectId) {
   });
 }
 
-/** Merge `req.head` into `req.base` on the Hub; the graph is refreshed when something changed. */
+/** Bring `req.heads` into `req.base` on the Hub, one after the other; the graph is refreshed. */
 export async function mergeBranches(projectId: ProjectId, req: MergeBranchesRequest) {
   const res = await api.mergeBranches(projectId, req);
   if (res.chat) handleServerEvent({ type: "block_upserted", block: res.chat });
-  if (res.outcome !== "conflicts") await loadGraph(projectId).catch(() => {});
+  if (res.merged.length || res.chat) await loadGraph(projectId).catch(() => {});
   return res;
+}
+
+/** Keep `branch` up to date with `base` by itself, or stop (`base` null). */
+export async function followBase(projectId: ProjectId, branch: string, base: string | null) {
+  await api.followBase(projectId, { branch, base });
+  await loadGraph(projectId).catch(() => {});
 }
 
 /** Create a branch without starting a chat on it. */
@@ -217,7 +226,21 @@ export async function syncProject(projectId: ProjectId) {
 }
 export async function pushBranch(projectId: ProjectId, branch: string) {
   const res = await guarded(api.pushBranch(projectId, branch), `Push ${branch}`);
-  notify("info", `Pushed ${branch} to origin`);
+  const replaced = res.replaced ? `, replacing ${res.replaced} commit${res.replaced === 1 ? "" : "s"} there (Go back to… brings them back)` : "";
+  notify("info", `Pushed ${branch} to origin${replaced}`);
+  await loadGraph(projectId).catch(() => {});
+  return res;
+}
+
+export async function goBack(projectId: ProjectId, branch: string, point: string) {
+  const res = await guarded(api.goBack(projectId, { branch, point }), `Go back on ${branch}`);
+  notify("info", `${branch} is back where it was`);
+  await loadGraph(projectId).catch(() => {});
+  return res;
+}
+
+export async function resolveRewrite(projectId: ProjectId, branch: string, choice: RewriteChoice) {
+  const res = await guarded(api.resolveRewrite(projectId, { branch, choice, harness: null }), branch);
   await loadGraph(projectId).catch(() => {});
   return res;
 }
@@ -323,14 +346,21 @@ async function fetchEvents(id: BlockId, fresh: boolean) {
   set((s) => ({ ...s, events: { ...s.events, [id]: mergeEvents(s.events[id]?.filter((e) => !stale.has(e)), all) } }));
 }
 
-export async function sendPrompt(id: BlockId, text: string, attachments: string[]) {
-  const ev = await guarded(api.prompt(id, text, attachments), "Send prompt");
+export async function sendPrompt(id: BlockId, text: string, attachments: string[], step: StepKind | null = null) {
+  const ev = await guarded(api.prompt(id, text, attachments, step), "Send prompt");
   handleServerEvent({ type: "session_event_appended", event: ev });
   return ev;
 }
 
 export async function blockAction(id: BlockId, action: BlockAction) {
   const block = await guarded(api.blockAction(id, action), `Action ${action.action}`);
+  handleServerEvent({ type: "block_upserted", block });
+  return block;
+}
+
+/** What to do about a task that needs you. */
+export async function taskAction(id: BlockId, action: TaskAction) {
+  const block = await guarded(api.taskAction(id, action), "Task");
   handleServerEvent({ type: "block_upserted", block });
   return block;
 }
@@ -343,8 +373,9 @@ export async function updateBlock(id: BlockId, change: UpdateBlockRequest, label
 }
 
 /** Back to an earlier message of the user: without it (`said: null`) or with another text and attachments. */
-export async function rewind(id: BlockId, to: SessionEventId, said: { text: string; attachments: string[] } | null) {
-  const block = await guarded(api.rewind(id, said ? { event_id: to, ...said } : { event_id: to, text: null }), said === null ? "Delete message" : "Edit message");
+export async function rewind(id: BlockId, to: SessionEventId, said: { text: string; attachments: string[]; step?: StepKind | null } | null, restoreFiles = false) {
+  const req = said ? { event_id: to, ...said, restore_files: restoreFiles } : { event_id: to, text: null, restore_files: restoreFiles };
+  const block = await guarded(api.rewind(id, req), said === null ? "Delete message" : "Edit message");
   handleServerEvent({ type: "block_upserted", block });
   await loadEvents(id, true).catch(() => {});
 }

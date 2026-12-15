@@ -14,8 +14,8 @@ use turnout_protocol::{
     events::{LivePart, NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        BlockKind, BlockStatus, BranchLease, CheckState, HarnessKind, IsolationTier, Node,
-        NodeStatus, SessionPayload,
+        BlockStatus, BranchLease, CheckState, HarnessKind, IsolationTier, Node, NodeStatus,
+        SessionPayload, StepKind,
     },
     now_ms,
     rpc::{
@@ -279,6 +279,17 @@ impl Scheduler {
                             }
                         }
                         branches::changed(&self.state, p);
+                        if let SessionPayload::Check { output, .. } = &ev.payload {
+                            let checked = super::tasks::Checked::Ran {
+                                state: *state,
+                                command: command.clone(),
+                                output: output.clone(),
+                            };
+                            self.task_checked(b.id, checked);
+                        }
+                    }
+                    SessionPayload::Verdict { ok, problems, pick } => {
+                        self.verdict(b.id, *ok, problems, pick.as_deref()).await?
                     }
                     _ => {}
                 }
@@ -338,6 +349,15 @@ impl Scheduler {
                 db::workspaces::delete_slot_conflict(&mut *tx, &w).await?;
                 db::workspaces::upsert(&mut *tx, &w).await?;
                 tx.commit().await?;
+            }
+            DaemonEvent::CheckSkipped { block_id, passed } => {
+                if self.owns_block(node_id, block_id).await? {
+                    let checked = match passed {
+                        true => super::tasks::Checked::Unchanged,
+                        false => super::tasks::Checked::None,
+                    };
+                    self.task_checked(block_id, checked);
+                }
             }
             DaemonEvent::OriginMoved { project_id } => {
                 // Only for projects it has folders of; the fetch itself is harmless.
@@ -459,13 +479,12 @@ impl Scheduler {
                     self.release_hold(bid).await?;
                     if parked {
                         None // already parked at an approval gate
-                    } else if b.kind == BlockKind::Merge
-                        && db::merges::request_for(db, bid)
-                            .await?
-                            .is_some_and(|r| r.auto_finish)
-                    {
-                        // Stays `running` until the merge is done or needs the user.
+                    } else if b.reconciling {
+                        // Stays `running` until its Reconcile step is settled.
                         finish = true;
+                        Some(BlockStatus::Running)
+                    } else if self.task_turn_ended(&b).await? {
+                        // Turnout checks, and maybe reviews: the task goes on by itself.
                         Some(BlockStatus::Running)
                     } else {
                         // Also when a question of `ask` is still open: its answer goes on.
@@ -480,6 +499,9 @@ impl Scheduler {
                 }
                 BlockStatus::Failed | BlockStatus::Merged => {
                     self.release_all(bid).await?;
+                    if status == BlockStatus::Failed {
+                        self.task_interrupted(bid, "The agent failed.").await?;
+                    }
                     Some(status)
                 }
                 // Scheduler-owned states are never set by daemons.
@@ -503,6 +525,9 @@ impl Scheduler {
                 .await?
                 .map_or_else(|| "A chat".into(), |b| b.title);
             self.notice(NoticeLevel::Error, format!("\"{title}\" stopped: {d}"));
+        }
+        if changed && b_reviewer(db, bid).await? {
+            self.reviewer_ended(bid).await?;
         }
         if finish {
             // Asks the node that is waiting for this very event to be handled.
@@ -870,14 +895,13 @@ impl Scheduler {
             .create_block(NewBlock {
                 project_id,
                 title: format!("Agent-Managed Merge: {q} -> {branch}"),
-                kind: BlockKind::Merge,
+                step: Some(StepKind::Reconcile),
                 branch: branch.to_owned(),
                 parent_branch: Some(q.clone()),
                 harness,
                 permission_mode: None,
                 effort: None,
                 target_node_id: None,
-                plan_mode: false,
                 prompt: Some(format!(
                     "Offline work from node `{}` (base epoch {base_epoch}, seq {base_seq}, head \
                      {head_commit}) was quarantined into `{q}` because `{branch}` was force-unlocked. \
@@ -886,6 +910,9 @@ impl Scheduler {
                     node.name
                 )),
                 attachments: vec![],
+                task: None,
+                trial: None,
+                reviews: None,
                 depends_on: vec![],
                 submit: false,
             })
@@ -937,4 +964,11 @@ impl Scheduler {
         branches::changed(&self.state, l.project_id);
         Ok(())
     }
+}
+
+/// A reviewer chat whose turn just ended or failed.
+async fn b_reviewer(db: &sqlx::SqlitePool, bid: BlockId) -> ApiResult<bool> {
+    Ok(db::blocks::get(db, bid).await?.is_some_and(|b| {
+        b.reviewer && matches!(b.status, BlockStatus::Completed | BlockStatus::Failed)
+    }))
 }

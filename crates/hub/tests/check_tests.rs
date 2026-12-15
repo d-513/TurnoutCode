@@ -54,9 +54,9 @@ async fn checks(log: std::path::PathBuf) {
     let laptop = node(&hub, "laptop").await;
 
     let req = json!({
-        "title": "t", "kind": "chat", "branch": "main", "parent_branch": null,
+        "title": "t", "branch": "main", "parent_branch": null,
         "harness": "codex", "permission_mode": null, "effort": null,
-        "target_node_id": null, "plan_mode": false, "prompt": "hi", "depends_on": [],
+        "target_node_id": null, "prompt": "hi", "depends_on": [],
     });
     let b = hub.post(&format!("/projects/{p}/blocks"), req).await;
     let b = b["id"].as_str().unwrap().to_owned();

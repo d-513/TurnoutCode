@@ -15,8 +15,8 @@ beforeEach(() => {
 });
 
 function mount(start: Route = { name: "project", projectId: "p1" }, p2Chats: Block[] = []) {
-  const a = block({ id: "c-a", branch: "main", kind: "chat", title: "Fix flaky test", updated_at: 20 });
-  const b = block({ id: "c-b", branch: "feat/x", kind: "chat", title: "Add JWT", updated_at: 10 });
+  const a = block({ id: "c-a", branch: "main", title: "Fix flaky test", updated_at: 20 });
+  const b = block({ id: "c-b", branch: "feat/x", title: "Add JWT", updated_at: 10 });
   appStore.set((s) => ({
     ...s,
     projects: [project(), project({ id: "p2", name: "web" })],

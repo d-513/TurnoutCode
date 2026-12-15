@@ -27,7 +27,7 @@ use crate::{
     ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockStatus, Effort, HarnessKind, IsolationTier, NodeCapabilities, NodeStatus,
-        PermissionMode, Project, ProviderKind, SessionEvent, Workspace,
+        PermissionMode, Project, ProviderKind, SessionEvent, StepKind, Workspace,
     },
     questions::Answer,
 };
@@ -241,6 +241,12 @@ pub enum DaemonEvent {
     OriginMoved {
         project_id: ProjectId,
     },
+    /// The check that a chat waited for after its turn did not run: the repo has none
+    /// (`passed: false`), or it passed before and nothing changed since (`passed: true`).
+    CheckSkipped {
+        block_id: BlockId,
+        passed: bool,
+    },
     /// Provider role: lifecycle of a child node it manages.
     ChildNodeStatus {
         child_node_id: NodeId,
@@ -431,6 +437,9 @@ pub struct StartBlockSpec {
     pub again: bool,
     /// What the agent is working on from now on, see [`Turn`].
     pub turn: Turn,
+    /// The step of what the agent is given now (the last message), or `reconcile` for a chat that
+    /// is there to finish a merge, whatever its later messages are.
+    pub step: Option<StepKind>,
     /// The merge this chat is there to finish. Started before the agent is, unless it already is
     /// or has been.
     pub merge: Option<StartMerge>,
@@ -544,6 +553,16 @@ pub enum HubRequest {
         lease_epoch: i64,
         edits: Json<Vec<FileEdit>>,
     },
+    /// Put the branch's (idle) folder back to `manifest`: the branch at `manifest.base_commit`
+    /// (the Hub has it already), with exactly that uncommitted work. What the folder had goes to
+    /// the side like when a branch leaves; the Hub keeps it as an undo point. Answered with
+    /// `Snapshotted` once the Hub has the new snapshot. `NOT_FOUND`: there is no folder here.
+    ResetBranch {
+        project_id: ProjectId,
+        branch: String,
+        lease_epoch: i64,
+        manifest: CasManifest,
+    },
     /// Which compute providers work on this node, and why the others don't.
     ProviderDiagnostics,
     /// Known agent config files in this node's home directory (no contents).
@@ -652,10 +671,7 @@ pub enum DaemonResponse {
         commit: String,
     },
     /// `agent`: who wrote it; `None` = made from the changed files.
-    CommitMessage {
-        message: String,
-        agent: Option<HarnessKind>,
-    },
+    CommitMessage(crate::api::CommitSuggestion),
     /// `stale`: files that are not what the edits started from; then nothing was changed.
     Edited {
         stale: Vec<String>,

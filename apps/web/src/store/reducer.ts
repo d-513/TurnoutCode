@@ -147,7 +147,8 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
         ...s,
         // A check goes on after the turn (`lib/live.ts`).
         live: working || !s.live[b.id]?.length ? s.live : { ...s.live, [b.id]: s.live[b.id].filter((l) => l.part === "check") },
-        graphs: graph ? { ...s.graphs, [b.project_id]: upsertBlockInGraph(graph, b) } : s.graphs,
+        // Turnout's reviewers are no chats of the user's: only their own page shows them.
+        graphs: graph && !b.reviewer ? { ...s.graphs, [b.project_id]: upsertBlockInGraph(graph, b) } : s.graphs,
         details: detail ? { ...s.details, [b.id]: { ...detail, block: b } } : s.details,
       };
     }

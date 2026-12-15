@@ -104,8 +104,9 @@ async fn relay() {
 
     // The node has begun the merge before the agent gets to see the folder.
     let a = node(&t.hub, "a").await;
-    let req = json!({"head": "feat", "base": "main", "resolve_with_agent": true,
-                     "harness": "codex", "auto_finish": false});
+    // `main` into `feat`: the Reconcile step is in a chat on `feat`.
+    let req = json!({"heads": ["main"], "base": "feat",
+                     "reconcile": {"harness": "codex", "approve": true}});
     let r = t.hub.post(&t.url("branches/merge"), req).await;
     t.chat = r["chat"]["id"].as_str().unwrap().to_owned();
     t.agent_failed().await;
@@ -188,9 +189,21 @@ async fn relay() {
     assert_eq!(parents, tips.replace('\n', " "));
     assert_eq!(t.unfinished().await, Value::Null);
     assert_eq!(t.status("a").await, "");
+    // Committed by hand, the Reconcile step is done too, without an approval.
+    for _ in 0..100 {
+        if !t.hub.get(&format!("/blocks/{}", t.chat)).await["block"]["reconciling"]
+            .as_bool()
+            .unwrap()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let chat = t.hub.get(&format!("/blocks/{}", t.chat)).await;
+    assert_eq!(chat["block"]["reconciling"], false, "{chat}");
 
     // `main` takes it without a conflict.
-    let req = json!({"head": "feat", "base": "main"});
+    let req = json!({"heads": ["feat"], "base": "main"});
     let r = t.hub.post(&t.url("branches/merge"), req).await;
     assert_eq!(r["outcome"], "merged", "{r}");
     assert_eq!(git(&bare, &["show", "main:three"]).await, "both");

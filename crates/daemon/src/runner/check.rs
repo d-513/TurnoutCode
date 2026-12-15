@@ -15,6 +15,7 @@ use turnout_protocol::{
     events::LivePart,
     ids::{BlockId, ProjectId},
     model::{CheckState, SessionPayload},
+    rpc::DaemonEvent,
 };
 
 /// How long a check may take.
@@ -395,6 +396,19 @@ impl Runner {
         self.cache.meta_delete_like(RUNNING).await
     }
 
+    /// The Hub moves tasks on after a check, so it hears when there is none.
+    async fn skipped(&self, chats: &[BlockId], passed: bool) -> anyhow::Result<()> {
+        for c in chats {
+            self.link
+                .emit(DaemonEvent::CheckSkipped {
+                    block_id: *c,
+                    passed,
+                })
+                .await;
+        }
+        Ok(())
+    }
+
     async fn check(
         &self,
         project: ProjectId,
@@ -407,13 +421,15 @@ impl Runner {
             Some(b) if b.branch == branch => Some(b.workspace),
             _ => self.workspaces.get(project, branch).await?,
         };
-        let Some(ws) = ws else { return Ok(()) };
+        let Some(ws) = ws else {
+            return self.skipped(chats, false).await;
+        };
         // A broken file is reported when the agent starts.
         let Ok(cfg) = workspace::load_repo_config(&ws.path).await else {
-            return Ok(());
+            return self.skipped(chats, false).await;
         };
         let Some(command) = cfg.check_cmd.filter(|c| !c.trim().is_empty()) else {
-            return Ok(());
+            return self.skipped(chats, false).await;
         };
         let commit = git::head_commit(&ws.path).await.unwrap_or_default();
         let seq = match self.cas.sync_now(project, branch, &ws.path).await {
@@ -430,7 +446,7 @@ impl Runner {
         let checked = format!("{CHECKED}{project}:{branch}");
         let this_time = format!("{command}\n{commit}\n{seq:?}\n{dirty}");
         if seq.is_some() && self.cache.meta_get(&checked).await?.as_deref() == Some(&this_time) {
-            return Ok(());
+            return self.skipped(chats, true).await;
         }
 
         let mut told = Vec::new();

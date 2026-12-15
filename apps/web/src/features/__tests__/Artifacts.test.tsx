@@ -8,6 +8,7 @@ import { parseRoute, useRoute } from "../../lib/router";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { block, graph, lane, project } from "../../test/fixtures";
 import { ArtifactsView } from "../artifacts/ArtifactsView";
+import { buildHref } from "../artifacts/dialogs";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { resetArtifacts } from "../artifacts/data";
 import { kindOf } from "../artifacts/files";
@@ -170,7 +171,8 @@ describe("plans", () => {
     const h = mount("plans/login.md");
     expect(await screen.findByRole("heading", { name: "Login" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("1 of 3 steps done");
-    expect(screen.getByRole("link", { name: "Build this" }).getAttribute("href")).toBe("#/projects/p1/new?attach=plans%2Flogin.md");
+    expect(screen.getByRole("link", { name: "Build this" }).getAttribute("href")).toBe("#/projects/p1/new?branch=feat%2Flogin&attach=plans%2Flogin.md&step=build");
+    expect(buildHref("p1", { path: "plans/x.md", branch: null })).toBe("#/projects/p1/new?attach=plans%2Fx.md&step=build");
     expect(screen.getByText(/by/).textContent).toContain("Fix login");
 
     const box = screen.getByRole("checkbox", { name: "Step 2" });

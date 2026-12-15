@@ -84,7 +84,7 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
           onCreate: (branch) => request({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
         }}
         // A chat that reconciles a branch has no business on another one.
-        disabled={merged || b.kind === "merge" || busy === "node"}
+        disabled={merged || b.reconciling || busy === "node"}
         busy={busy === "branch"}
       />
       <Picker

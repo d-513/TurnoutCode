@@ -988,6 +988,7 @@ mod tests {
             payload: SessionPayload::UserPrompt {
                 text: "hi".into(),
                 attachments: vec![],
+                step: None,
             },
             turn: None,
             created_at: 1,

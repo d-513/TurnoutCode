@@ -19,7 +19,7 @@ use turnout_hub::{
 use turnout_protocol::{
     api::{BranchUsage, DeleteBranchesRequest, DeleteBranchesResponse, DeleteWhat},
     ids::ProjectId,
-    model::{BlockKind, BlockStatus, HarnessKind, Project},
+    model::{BlockStatus, HarnessKind, Project},
     now_ms,
 };
 
@@ -179,16 +179,18 @@ impl World {
             .create_block(NewBlock {
                 project_id: self.project.id,
                 title: "work".into(),
-                kind: BlockKind::Chat,
+                step: None,
                 branch: branch.into(),
                 parent_branch: Some("main".into()),
                 harness: self.harness().await,
                 permission_mode: None,
                 effort: None,
                 target_node_id: None,
-                plan_mode: false,
                 prompt: Some("go".into()),
                 attachments: vec![],
+                task: None,
+                trial: None,
+                reviews: None,
                 depends_on: vec![],
                 submit: true,
             })
@@ -362,14 +364,38 @@ async fn run() {
         r.refused[0].reason.contains("a merge is not finished"),
         "{r:?}"
     );
+    // Apart from those that undo points can put back (`both` rewrote the branch).
     let kept = async || {
+        let mut undo = std::collections::HashSet::new();
+        for json in db::undo::manifests(&w.state.db).await.unwrap() {
+            let m: turnout_protocol::cas::CasManifest = serde_json::from_str(&json).unwrap();
+            undo.extend(m.unfinished.and_then(|u| u.kept).map(|k| k.commit));
+        }
         let refs = w.state.repos.list_refs(p, "refs/turnout/unfinished/");
-        refs.await.unwrap().len()
+        let refs = refs.await.unwrap();
+        assert!(
+            undo.iter().all(|c| refs.contains_key(c)),
+            "{undo:?} {refs:?}"
+        );
+        refs.into_keys()
+            .filter(|c| !undo.contains(c))
+            .collect::<Vec<_>>()
     };
-    assert_eq!(kept().await, 1);
+    let snapshot = db::leases::latest_snapshot(&w.state.db, p, "feat/m").await;
+    let now = snapshot
+        .unwrap()
+        .unwrap()
+        .1
+        .unfinished
+        .unwrap()
+        .kept
+        .unwrap();
+    let refs = w.state.repos.list_refs(p, "refs/turnout/unfinished/");
+    assert!(refs.await.unwrap().contains_key(&now.commit));
+    assert!(kept().await.iter().all(|c| *c == now.commit));
     let r = w.delete("feat/m", DeleteWhat::Branch, true).await;
     assert!(r.refused.is_empty() && !dir.exists(), "{r:?}");
-    assert_eq!(kept().await, 0);
+    assert_eq!(kept().await, Vec::<String>::new());
 
     // ---- a node that is offline ----
     let dir = w.chat("feat/y").await;

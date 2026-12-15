@@ -4,8 +4,8 @@
 //! * `incoming`: commits that came in on `origin/<branch>`, by whom, and how "Bring in" takes them:
 //!   rebase when the branch's own commits were never published and contain no merge, merge
 //!   otherwise, or always merge once the user chose that for the project ([`bring_in`]).
-//! * `merged_into` for branches whose changes are in their base as other commits (squash or rebase
-//!   merges, any host, with or without a pull request).
+//! * `merged_into` for branches whose changes are in their base, or else in the default branch, as
+//!   other commits (squash or rebase merges, any host, with or without a pull request).
 //! * `restack`: the branch was started from a parent that went into another branch that way, so
 //!   its own commits can move there (`git rebase --onto`, see `scheduler/collab.rs`).
 //!
@@ -106,7 +106,8 @@ pub async fn annotate(
         let (Some(ours), Some(theirs)) = (hub_tip(l), origin.get(&l.branch)) else {
             continue;
         };
-        if l.behind_origin <= 0 {
+        // A rewritten lane has its own choices (`origin_rewritten`).
+        if l.behind_origin <= 0 || l.origin_rewritten.is_some() {
             continue;
         }
         match repos.incoming(p.id, &ours, theirs).await {
@@ -153,20 +154,27 @@ pub async fn annotate(
             continue;
         }
         let Some(tip) = hub_tip(l) else { continue };
-        let base = base_of(l);
-        for base_tip in tips_of(&base) {
-            match repos.already_in(p.id, &tip, &base_tip).await {
-                Ok(Some((commit, merged_at))) => {
-                    l.merged_into = Some(BranchMerge {
-                        head: l.branch.clone(),
-                        base: base.clone(),
-                        commit,
-                        merged_at,
-                    });
-                    break;
+        // Its parent, then the default branch: a stacked branch is often squashed straight into
+        // main, and the branches started from it then move onto main.
+        let mut bases = vec![base_of(l)];
+        if bases[0] != p.default_branch {
+            bases.push(p.default_branch.clone());
+        }
+        'found: for base in bases {
+            for base_tip in tips_of(&base) {
+                match repos.already_in(p.id, &tip, &base_tip).await {
+                    Ok(Some((commit, merged_at))) => {
+                        l.merged_into = Some(BranchMerge {
+                            head: l.branch.clone(),
+                            base,
+                            commit,
+                            merged_at,
+                        });
+                        break 'found;
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn("looking for a squash merge", &l.branch, e),
                 }
-                Ok(None) => {}
-                Err(e) => warn("looking for a squash merge", &l.branch, e),
             }
         }
     }

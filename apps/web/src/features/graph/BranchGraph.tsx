@@ -174,6 +174,68 @@ export function BranchGraph({
     zoomTo(l.spanStart, l.spanEnd);
   };
 
+  // Dragging a branch's end onto another branch brings it in there (the same dialog as Bring together).
+  // A mouse drags at once; a finger holds still for a moment first, so that swiping still scrolls.
+  const [carry, setCarry] = useState<Carry | null>(null);
+  const carrying = useRef<{ from: number; x0: number; id: number; x: number; y: number; moved: boolean; held: boolean; timer?: number } | null>(null);
+  /** The click that ends a drag isn't one on the button it started from. */
+  const carried = useRef(false);
+  const laneAt = (x: number, y: number) => {
+    const hit = hitTest(layout, x, y);
+    return hit && hit.lane !== carrying.current?.from && !isDeleted(layout.lanes[hit.lane].lane) ? hit.lane : null;
+  };
+  const drop = () => {
+    const c = carrying.current;
+    if (c?.timer) clearTimeout(c.timer);
+    carrying.current = null;
+    setCarry(null);
+  };
+  const endDrag = (lane: number, x0: number) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return;
+      const touch = e.pointerType !== "mouse";
+      const c = { from: lane, x0, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, held: !touch, timer: undefined as number | undefined };
+      carrying.current = c;
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      if (touch) {
+        const [x, y] = toCanvas(e);
+        c.timer = window.setTimeout(() => {
+          c.held = c.moved = true;
+          navigator.vibrate?.(10);
+          setCarry({ from: lane, x0, x, y, over: null, touch: true });
+        }, LONG_PRESS_MS);
+      }
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      const c = carrying.current;
+      if (!c || c.id !== e.pointerId) return;
+      const far = Math.hypot(e.clientX - c.x, e.clientY - c.y) >= 6;
+      if (!c.held) {
+        if (far) drop(); // a swipe, not a hold
+        return;
+      }
+      if (!c.moved && !far) return;
+      c.moved = true;
+      const [x, y] = toCanvas(e);
+      setCarry({ from: c.from, x0: c.x0, x, y, over: laneAt(x, y), touch: e.pointerType !== "mouse" });
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
+      const c = carrying.current;
+      if (!c || c.id !== e.pointerId) return;
+      drop();
+      if (!c.moved) return;
+      carried.current = true;
+      setTimeout(() => (carried.current = false));
+      const over = laneAt(...toCanvas(e));
+      if (over !== null) actions.merge([layout.lanes[c.from].lane.branch], layout.lanes[over].lane.branch);
+    },
+    onPointerCancel: drop,
+    onClickCapture: (e: React.MouseEvent) => {
+      if (carried.current) e.stopPropagation();
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
+
   // --- keyboard -----------------------------------------------------------------------------
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
   useEffect(() => {
@@ -273,7 +335,7 @@ export function BranchGraph({
   // Far out, names stand at the end of the line: behind the +, or on a phone above the rail just before it.
   const behind = layout.width - layout.nowX - TIP_X - 48;
   const terminus = behind > 90 ? { x: layout.nowX + TIP_X + 44, width: behind, above: false } : { x: layout.nowX + TIP_X - 8 - TERMINUS_W, width: TERMINUS_W, above: true };
-  const lit = hover?.lane ?? cursorHit?.lane ?? null;
+  const lit = carry ? carry.over : (hover?.lane ?? cursorHit?.lane ?? null);
   const on = (c: number) => cursorHit?.chat === c;
 
   return (
@@ -385,11 +447,26 @@ export function BranchGraph({
                     coarse={coarse}
                     active={composing === l.lane.branch}
                     target={actions.mergeTarget(l.lane)}
-                    onMerge={actions.merge}
+                    onMerge={(head, base) => actions.merge([head], base)}
+                    drag={endDrag(l.index, layout.nowX + TIP_X)}
                     onClick={() => (composing === l.lane.branch ? setComposer(null) : newChat(l.lane.branch))}
                   />
                 ) : null,
               )}
+
+              {drawn.map((l) =>
+                l.state === "idle" && !isDeleted(l.lane) && !l.lane.merged_into ? (
+                  <EndHandle
+                    key={l.lane.branch}
+                    lane={l}
+                    coarse={coarse}
+                    drag={endDrag(l.index, l.spanEnd)}
+                    onOpen={() => actions.merge([l.lane.branch], actions.mergeTarget(l.lane) ?? project.default_branch)}
+                  />
+                ) : null,
+              )}
+
+              {carry ? <Carried layout={layout} carry={carry} /> : null}
 
               {anchor ? (
                 <div data-no-pan className="absolute z-30" style={{ left: composerX, top: anchor.top, width: composerW, height: COMPOSER_H }}>
@@ -504,6 +581,7 @@ function Tip({
   target,
   onMerge,
   onClick,
+  drag,
 }: {
   lane: LaneLayout;
   x: number;
@@ -515,6 +593,8 @@ function Tip({
   target: string | null;
   onMerge: (head: string, base: string) => void;
   onClick: () => void;
+  /** Pointer handlers that carry this end onto another branch. */
+  drag: EndDrag;
 }) {
   const { lane } = l;
   const dirty = !!lane.dirty?.files;
@@ -525,10 +605,11 @@ function Tip({
       <button
         type="button"
         aria-label={`New chat on ${lane.branch}`}
-        title={`New chat on ${lane.branch}`}
+        title={`New chat on ${lane.branch}. Drag onto another branch to bring it in there${coarse ? " (hold first)" : ""}.`}
         aria-expanded={active}
         onClick={onClick}
-        className={cx("grid shrink-0 place-items-center rounded-md", coarse ? "size-10" : "size-7")}
+        {...drag}
+        className={cx("grid shrink-0 touch-none place-items-center rounded-md select-none", coarse ? "size-10" : "size-7")}
         style={{ color }}
       >
         <span
@@ -551,5 +632,65 @@ function Tip({
         </IconButton>
       ) : null}
     </div>
+  );
+}
+
+/** The end of a branch on its way to another one: a line from where it was to the pointer, and the
+ *  branch it would go into, named where a finger doesn't hide it. */
+function Carried({ layout, carry }: { layout: { lanes: LaneLayout[] }; carry: Carry }) {
+  const from = layout.lanes[carry.from];
+  const over = carry.over === null ? null : layout.lanes[carry.over];
+  const y1 = over ? over.railY : carry.y;
+  const left = Math.min(carry.x0, carry.x) - 6;
+  const top = Math.min(from.railY, y1) - 6;
+  const color = laneColor(from);
+  return (
+    <>
+      <svg
+        aria-hidden
+        className="pointer-events-none absolute z-30 overflow-visible"
+        style={{ left, top, width: Math.abs(carry.x - carry.x0) + 12, height: Math.abs(y1 - from.railY) + 12 }}
+      >
+        <line x1={carry.x0 - left} y1={from.railY - top} x2={carry.x - left} y2={y1 - top} stroke={color} strokeWidth={2} strokeDasharray="4 4" />
+        {over ? <rect x={carry.x - left - 5} y={y1 - top - 5} width={10} height={10} fill={laneColor(over)} /> : null}
+      </svg>
+      <div
+        role="status"
+        className="pointer-events-none absolute z-40 rounded-md bg-overlay px-2 py-1 text-xs whitespace-nowrap text-fg shadow-pop"
+        style={{ left: carry.x + 12, top: y1 - (carry.touch ? 64 : 34) }}
+      >
+        {over ? (
+          <>
+            Bring <span className="font-mono">{from.lane.branch}</span> into <span className="font-mono">{over.lane.branch}</span>
+          </>
+        ) : (
+          <span className="text-muted">Drop on a branch</span>
+        )}
+      </div>
+    </>
+  );
+}
+
+type Carry = { from: number; x0: number; x: number; y: number; over: number | null; touch: boolean };
+/** Pointer handlers that carry a branch's end onto another branch. */
+type EndDrag = Partial<Pick<React.DOMAttributes<HTMLElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onClickCapture" | "onContextMenu">>;
+const LONG_PRESS_MS = 400;
+
+/** The end of a branch that isn't worked on now: drag it onto another branch, or click to bring it into `target`. */
+function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse: boolean; drag: EndDrag; onOpen: () => void }) {
+  const size = coarse ? 32 : 16;
+  return (
+    <button
+      type="button"
+      data-no-pan
+      aria-label={`Bring ${l.lane.branch} into another branch`}
+      title={`Bring ${l.lane.branch} into another branch: drag this end onto it${coarse ? " (hold first)" : ""}, or click`}
+      onClick={onOpen}
+      {...drag}
+      className="group/end absolute z-20 grid cursor-grab touch-none place-items-center select-none"
+      style={{ left: l.spanEnd - size / 2, top: l.railY - size / 2, width: size, height: size }}
+    >
+      <span className="size-2 border-2 bg-bg opacity-0 transition-opacity group-hover/end:opacity-100 group-focus-visible/end:opacity-100" style={{ borderColor: laneColor(l) }} />
+    </button>
   );
 }

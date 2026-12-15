@@ -1,6 +1,7 @@
 // The Artifacts page's dialogs: naming, deleting, uploading, and sending a file to a chat.
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
-import type { Block, ProjectId } from "../../bindings";
+import type { Artifact, Block, ProjectId } from "../../bindings";
+import { href } from "../../lib/router";
 import { errorMessage } from "../../api/client";
 import { relativeTime } from "../../lib/format";
 import { notify, useApp } from "../../store/app";
@@ -204,5 +205,6 @@ export function SendToChat({ projectId, path, onClose }: { projectId: ProjectId;
   );
 }
 
-/** `#/projects/:id/new?attach=…`: a new chat with the file in its first message. */
-export const buildHref = (projectId: ProjectId, path: string) => `#/projects/${encodeURIComponent(projectId)}/new?attach=${encodeURIComponent(path)}`;
+/** A new Build chat with the plan in its first message, on the branch the plan was written on (else the default). */
+export const buildHref = (projectId: ProjectId, plan: Pick<Artifact, "path" | "branch">) =>
+  href({ name: "new-chat", projectId, branch: plan.branch ?? undefined, attach: [plan.path], step: "build" });

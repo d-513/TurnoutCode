@@ -1,6 +1,8 @@
 # Credentials: logins that agents can ask for
 
-Plan, 15 December 2026, rewritten after your answers to the "Connections" plan of 14 December. Nothing here is built. Continues
+Plan, 15 December 2026, rewritten after your answers to the "Connections" plan of 14 December. Built 15 December 2026: steps 1–5 (store and Settings → Credentials, presets with Use my login and checks, delivery at start and on request with a
+card, the Git credential helper in sandboxes, where-is-it, Remove everywhere, masking); agents' logins live here too. Step 6, the placeholder proxy,
+is still a plan. Known gaps: offline nodes learn of a removal only when the chat leaves; a value split across two live chunks is only masked once finished. Continues
 [Environments.md](Environments.md), which already decided: no dotfiles in sandboxes.
 
 ## Short version

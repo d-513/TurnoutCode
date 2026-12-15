@@ -198,6 +198,17 @@ pub async fn update(
 ) -> ApiResult<Json<AgentAccess>> {
     let req = body(req)?;
     let harness: HarnessKind = parse_id(&harness, "agent")?;
+    for (k, v) in &req.env {
+        if v.is_some()
+            && let Some(p) = turnout_protocol::credentials::login_variable(k)
+        {
+            return Err(ApiErr::BadRequest(format!(
+                "{k} is a login: add it as a credential (Settings → Credentials, {}). Agents' \
+                 logins live there, so every chat that may have it gets it, and nowhere else.",
+                p.label
+            )));
+        }
+    }
     Ok(Json(apply(&state, harness, req).await?))
 }
 

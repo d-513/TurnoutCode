@@ -1,20 +1,21 @@
 // Everything you can do with a branch, in one place: the same menu opens from its name on the
 // timeline and from the All branches panel. Also hosts the dialogs those actions open.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { BranchGraph, BranchLane, DeleteWhat, Node, PrAction, Project } from "../../bindings";
+import type { BranchGraph, BranchLane, DeleteWhat, Node, PrAction, Project, RewriteChoice } from "../../bindings";
 import { isDeleted, isMerged } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
 import { prWords } from "../../lib/forge";
 import { navigate } from "../../lib/router";
-import { cancelCommit, forceUnlock, prAction, pushBranch } from "../../store/app";
+import { cancelCommit, followBase, forceUnlock, prAction, pushBranch, resolveRewrite } from "../../store/app";
 import { Button, Modal, type MenuItem } from "../../components/ui";
-import { IconArrowDown, IconArrowUp, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
+import { IconArrowDown, IconArrowUp, IconBack, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
 import { availablePrActions, prCandidate } from "../projects/PrActions";
 import { agentAtWork, canCommit, CommitDialog } from "../commit/Commit";
 import { branchOptions } from "./ChatComposer";
 import { CleanUpDialog } from "./CleanUpDialog";
 import { CreateBranchDialog } from "./CreateBranchDialog";
-import { MergeDialog } from "./MergeDialog";
+import { GoBackDialog } from "./GoBackDialog";
+import { BringTogetherDialog } from "./BringTogether";
 import { BringInDialog, incomingText } from "./BringIn";
 import { RestackDialog } from "./Restack";
 
@@ -26,7 +27,8 @@ export interface BranchActions {
   /** Branch it would be merged into, or null when there is nothing to merge. */
   mergeTarget: (lane: BranchLane) => string | null;
   canPush: (lane: BranchLane) => boolean;
-  merge: (head: string, base: string) => void;
+  /** Bring branches into `base` (opens the dialog). */
+  merge: (heads: string[], base: string) => void;
   create: (from?: string) => void;
   /** Bring in what others added on origin. */
   pull: (lane: BranchLane) => void;
@@ -37,7 +39,15 @@ export interface BranchActions {
   cleanUp: (what: DeleteWhat, branch?: string) => void;
 }
 
-type Open = { kind: "commit"; lane: BranchLane } | { kind: "merge"; head: string; base: string } | { kind: "create"; from: string } | { kind: "pull"; lane: BranchLane } | { kind: "restack"; lane: BranchLane } | { kind: "unlock"; lane: BranchLane } | { kind: "cleanup"; what: DeleteWhat; branch?: string };
+type Open =
+  | { kind: "goBack"; branch: string }
+  | { kind: "commit"; lane: BranchLane }
+  | { kind: "merge"; heads: string[]; base: string }
+  | { kind: "create"; from: string }
+  | { kind: "pull"; lane: BranchLane }
+  | { kind: "restack"; lane: BranchLane }
+  | { kind: "unlock"; lane: BranchLane }
+  | { kind: "cleanup"; what: DeleteWhat; branch?: string };
 
 export function useBranchActions({
   project,
@@ -62,10 +72,12 @@ export function useBranchActions({
   const { names, actions } = useMemo(() => actionsFor(project, graph, setOpen, (b) => newChat.current(b)), [project, graph]);
 
   const dialogs =
-    open?.kind === "commit" ? (
+    open?.kind === "goBack" ? (
+      <GoBackDialog project={project} branch={open.branch} onClose={close} />
+    ) : open?.kind === "commit" ? (
       <CommitDialog project={project} lane={graph.lanes.find((l) => l.branch === open.lane.branch) ?? open.lane} onClose={close} />
     ) : open?.kind === "merge" ? (
-      <MergeDialog project={project} head={open.head} base={open.base} branches={names} onClose={close} />
+      <BringTogetherDialog project={project} heads={open.heads} base={open.base} branches={names} onClose={close} />
     ) : open?.kind === "create" ? (
       <CreateBranchDialog project={project} from={open.from} options={branchOptions(names, graph.lanes)} onClose={close} onCreated={(l) => onCreated(l.branch)} />
     ) : open?.kind === "pull" ? (
@@ -95,9 +107,10 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     return p && p !== l.branch && names.includes(p) ? p : project.default_branch;
   };
   const mergeTarget = (l: BranchLane) => (isDefault(l) || !inRepo(l) || isMerged(l) ? null : targetOf(l));
-  const canPush = (l: BranchLane) => !!project.origin_url && !!inRepo(l) && !onlyOnOrigin(l) && l.behind_origin <= 0 && (!l.on_origin || l.ahead_origin > 0);
+  const canPush = (l: BranchLane) =>
+    !!project.origin_url && !!inRepo(l) && !onlyOnOrigin(l) && !l.origin_rewritten && l.behind_origin <= 0 && (!l.on_origin || l.ahead_origin > 0);
   const push = (l: BranchLane) => void pushBranch(project.id, l.branch).catch(() => {});
-  const merge = (head: string, base: string) => setOpen({ kind: "merge", head, base });
+  const merge = (heads: string[], base: string) => setOpen({ kind: "merge", heads, base });
   const pull = (lane: BranchLane) => setOpen({ kind: "pull", lane });
   const restack = (lane: BranchLane) => setOpen({ kind: "restack", lane });
   const cleanUp = (what: DeleteWhat, branch?: string) => setOpen({ kind: "cleanup", what, branch });
@@ -136,15 +149,34 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     }
     if (inRepo(l)) {
       out.push("separator");
-      if (isDefault(l)) {
-        const other = names.find((b) => b !== l.branch);
-        out.push({ label: "Merge a branch into this…", icon: <IconMerge size={size} />, disabled: !other, onSelect: () => merge(other!, l.branch) });
-      } else {
+      if (!isDefault(l)) {
         if (l.restack) out.push({ label: `Move onto ${l.restack.onto}…`, icon: <IconBranch size={size} />, onSelect: () => restack(l) });
-        if (!isMerged(l)) out.push({ label: `Merge into ${target}…`, icon: <IconMerge size={size} />, onSelect: () => merge(l.branch, target) });
-        out.push({ label: `Update from ${target}…`, icon: <IconArrowDown size={size} />, onSelect: () => merge(target, l.branch) });
+        if (!isMerged(l)) out.push({ label: `Merge into ${target}…`, icon: <IconMerge size={size} />, onSelect: () => merge([l.branch], target) });
+        out.push({ label: `Bring in ${target}…`, icon: <IconArrowDown size={size} />, onSelect: () => merge([target], l.branch) });
       }
-      if (project.origin_url && !onlyOnOrigin(l)) {
+      out.push({ label: "Bring together…", icon: <IconMerge size={size} />, disabled: names.length < 2, onSelect: () => merge([], l.branch) });
+      if (!isDefault(l)) {
+        const base = l.follow?.base ?? target;
+        const keep = (on: boolean) => void followBase(project.id, l.branch, on ? base : null).catch(() => {});
+        out.push(
+          l.follow
+            ? { label: `Stop keeping up with ${base}`, icon: <IconArrowDown size={size} />, onSelect: () => keep(false) }
+            : { label: `Keep up to date with ${base}`, icon: <IconArrowDown size={size} />, onSelect: () => keep(true) },
+        );
+      }
+      if (project.origin_url && !onlyOnOrigin(l) && l.origin_rewritten) {
+        const r = l.origin_rewritten;
+        const resolve = (choice: RewriteChoice) => void resolveRewrite(project.id, l.branch, choice).catch(() => {});
+        const mine = `${r.mine} commit${r.mine === 1 ? "" : "s"}`;
+        if (r.mine > 0) {
+          out.push({ label: `Take origin's, put my ${mine} on top`, icon: <IconArrowDown size={size} />, onSelect: () => resolve("replay") });
+          out.push({ label: "Take origin's (keep mine aside)", icon: <IconArrowDown size={size} />, onSelect: () => resolve("take_theirs") });
+        } else {
+          // Nothing of its own to put on top: replaying is taking origin's, kept as an undo point.
+          out.push({ label: "Take origin's", icon: <IconArrowDown size={size} />, onSelect: () => resolve("replay") });
+        }
+        out.push({ label: "Keep mine (replace origin's)", icon: <IconArrowUp size={size} />, onSelect: () => resolve("keep_mine") });
+      } else if (project.origin_url && !onlyOnOrigin(l)) {
         const diverged = l.behind_origin > 0;
         if (diverged) out.push({ label: `Bring in ${incomingText(l)}…`, icon: <IconArrowDown size={size} />, onSelect: () => pull(l) });
         out.push({
@@ -174,6 +206,7 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     if (here || l.lease?.holder_node_id) out.push("separator");
     if (l.lease?.holder_node_id) out.push({ label: "Force unlock…", icon: <IconUnlock size={size} />, onSelect: () => setOpen({ kind: "unlock", lane: l }) });
     if (here) {
+      out.push({ label: "Go back to…", icon: <IconBack size={size} />, onSelect: () => setOpen({ kind: "goBack", branch: l.branch }) });
       out.push({ label: "Free disk space…", icon: <IconFolder size={size} />, onSelect: () => cleanUp("folders", l.branch) });
       if (!isDefault(l)) out.push({ label: "Delete branch…", icon: <IconTrash size={size} />, danger: true, onSelect: () => cleanUp("branch", l.branch) });
     }

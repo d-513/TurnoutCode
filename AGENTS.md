@@ -39,7 +39,7 @@ models via ACP), machines, and devices (desktop ↔ mobile PWA) without losing s
 * **Node daemon** (`crates/daemon`, bin `turnoutd`): `runner` role (workspaces, Git/CAS
   sync, ACP harnesses, PTYs, tunnels) + `provider` role (`ComputeProvider` for
   Incus/Proxmox/Firecracker). Always dials **out** to the Hub over iroh.
-* **Block**: the one unit of work (`chat | task | plan | merge`).
+* **Block**: the one unit of work, a chat; steps (`plan | build | review | reconcile`) are per message.
 * **Two-layer sync**: committed history via Git over iroh (`turnout` remote); dirty working
   tree via BLAKE3 CAS manifests (`seq`, `base_commit`, `files`, `deleted`, `env_files`).
 * **Scheduler**: Layer 1 DAG (`block_dependencies`), Layer 2 `(project, branch)` leases with
@@ -78,7 +78,7 @@ TurnoutCode/
 ├── brand/                     # the logo: mark.svg is the source, `make icons` makes every icon file from it (README.md)
 ├── docs/Environments.md       # PROPOSAL (not built): dependencies, dotfiles, Nix; what `.turnout.toml` does today
 ├── docs/Turnout_MCP.md        # older PLAN: subagents, merge/push cards. Built since: the tool server, `status`, `open_branch`, `close_branch`, `switch_branch`, `move_to_node`
-├── docs/{Git,Artifacts,Credentials,Modes}.md  # PLANS (not built): doors to origin, artifacts, logins for CLIs in sandboxes, tasks + reviewer
+├── docs/{Git,Artifacts,Credentials,Modes}.md  # plans, mostly built now: each says at the top what is built
 ├── migrations/
 │   ├── hub/0001_init.sql            # blueprint §9 schema verbatim (minus PRAGMAs)
 │   ├── hub/0002_foundation_aux.sql  # join_tokens, api_sessions, workspaces, github_sync_state, harness_profile_bindings, indexes
@@ -100,6 +100,11 @@ TurnoutCode/
 │   ├── hub/0018_commit.sql          # pending_commits: "commit after this turn"
 │   ├── hub/0019_credentials.sql     # credentials (sealed values, names only), credential_projects, credential_grants
 │   ├── hub/0021_collab.sql          # project_bring_in: rebase or merge when bringing in origin's commits
+│   ├── hub/0022_steps.sql           # first message of old plan/merge chats gets that step; drops blocks.kind and plan_mode
+│   ├── hub/0023_undo.sql            # undo_points (old tips + snapshot, 30 days), message_states (tip + snapshot when a message was sent)
+│   ├── hub/0024_tasks.sql           # tasks (JSON per chat), trials (Try N×), reviews (hidden reviewer chats)
+│   ├── hub/0025_reconcile.sql       # reconciles (Reconcile steps: one per receiving branch, queue, approve; replaces merge_requests), branch_follows
+│   ├── hub/0026_credential_removals.sql # credentials taken back while a chat's node was offline; resent each tick once it is back
 │   ├── daemon/0003_artifacts.sql    # what each node last had of the artifacts from the Hub
 │   ├── daemon/0002_agent_memory.sql # what each agent's session was given
 │   └── daemon/0001_local_cache.sql  # <state_dir>/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
@@ -123,7 +128,7 @@ TurnoutCode/
 │   │   └── tests/{core_tests,integration_tests,editing_tests,unfinished_tests,cleanup_tests}.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`tests/real/mod.rs`)
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
 │   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
-│   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,stream,switch,tools,tunnels}.rs,
+│   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,readonly,stream,switch,tools,tunnels}.rs,
 │   │       provider/{mod,incus,proxmox,firecracker}.rs
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
 │   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect,links,titlebar,scale}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
@@ -153,7 +158,7 @@ while sizes are missing; `force` only for branches whose losses the user accepte
 without actions. **Unfinished merges**: `UnfinishedNote.tsx`, prompt in `finishMerge.ts`.
 Everything a branch can do lives in `branchActions.tsx::useBranchActions`, shared by timeline and `BranchPanel.tsx`
 (virtualised): add new branch actions there. Uncommitted work is always shown with `components/status.tsx::Uncommitted`; amber means
-uncommitted or needs you and is never a rail colour. Agent merge/pull UI is shared in `Reconcile.tsx`. `?branch=` on the project and new-chat
+uncommitted or needs you and is never a rail colour. `BringTogether.tsx` is the merge dialog; `Reconcile.tsx` holds the shared Reconcile options. `?branch=` on the project and new-chat
 routes selects a branch. Chats start through one component, `ChatComposer.tsx` (`chatRequest` builds the body; choices remembered in
 localStorage `turnout.composer.v1`; the node defaults to this computer, `lib/localNode.ts`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
 **Pixels** (DESIGN.md "The Pixel Rule"): lines are `border`/`outline`, never `ring-*`, an inset box-shadow or a 1px box; place things by layout, not
@@ -217,7 +222,7 @@ BlockView header has Settle/Reopen. `requestNewChat(projectId)` navigates to the
 |---|---|
 | `make setup` | `env` + `doctor` + `install` + `db` (first run) |
 | `make env` | create `.env` from `.env.example` with random secrets (no-op if present) |
-| `make doctor` | verify cargo, rustc, git, sqlite3, node, pnpm, sqlx; warns if desktop libs are missing |
+| `make doctor` | verify cargo, rustc, git, sqlite3, node, pnpm, sqlx, `ld.lld` (Linux), cargo-nextest; warns if desktop libs are missing |
 | `make doctor-desktop` | Linux: fail if the desktop's native libs are missing (prerequisite of `build-desktop` / `dev-desktop`) |
 | `make db` / `make db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!` macros) |
 | `make icons` | regenerate every logo/icon file (desktop, web, PWA) from `brand/mark.svg` |
@@ -228,7 +233,7 @@ BlockView header has Settle/Reopen. `requestNewChat(projectId)` navigates to the
 | `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
 | `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | run one component (`dev-desktop` shows the Vite UI, so it needs `make dev`) |
 | `make cli ARGS="status"` | run the `turnout` CLI |
-| `make test` | `cargo test` + `vitest run` |
+| `make test` | Rust tests with cargo-nextest (`make test-rust T=<filter>` for some; from nixpkgs if not installed) + `vitest run` |
 | `make lint` | `cargo fmt --check` + `clippy --all-targets -D warnings` + `tsc` + bindings freshness |
 | `make fmt` / `make clean` / `make clean-dev` | format / remove build artifacts / wipe `.dev/` |
 | `make sqlx-prepare` | refresh `.sqlx/` offline cache (commit it) |
@@ -242,6 +247,12 @@ Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,
 GTK 3, WebKitGTK 4.1, libsoup 3 and the dlopen'ed tray library; a new native dependency goes there and in the
 Makefile's `DESKTOP_LIBS`. macOS needs no shell.
 
+**Build speed** (keep it): dev builds have line tables only and no debug info for dependencies (`Cargo.toml` profiles); Linux links
+with lld (`.cargo/config.toml`); tests run with nextest, every test in its own process and all binaries at once (`.config/nextest.toml`;
+the tests with a real node need their own process). Cargo commands in the Makefile never use `-p`: features are unified per selection, so
+`cargo run -p x` after `cargo build` compiles half the dependencies again. Name the target (`--bin`, `--example`), or `--workspace` with the
+desktop app.
+
 Tooling notes: tools come from the host (Nix-managed). If something is missing, use
 `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` (tauri-cli) is **not**
 installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out of Phase 2 scope.
@@ -251,7 +262,7 @@ installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out o
 | Module | Contract |
 |---|---|
 | `ids` | UUIDv7 newtypes `ProjectId, NodeId, BlockId, SessionEventId, HarnessProfileId, OpId` (serde = UUID string) |
-| `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`): `IsolationTier, NodeStatus, BlockKind, BlockStatus, PermissionMode, HarnessKind, SessionEventType, PrState, CiStatus, WorkspaceKind, ProviderKind, VisualWeight`; row structs `Project, Node(+NodeCapabilities), BranchLease, CasSnapshotMeta, Block, BlockDependency, SessionEvent(+SessionPayload), GithubPr, HarnessProfileMeta, HarnessProfileSecret, Workspace`. All `*_at` = Unix **ms** (`now_ms()`). |
+| `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`): `IsolationTier, NodeStatus, BlockStatus, StepKind, PermissionMode, HarnessKind, SessionEventType, PrState, CiStatus, WorkspaceKind, ProviderKind, VisualWeight`; row structs `Project, Node(+NodeCapabilities), BranchLease, CasSnapshotMeta, Block, BlockDependency, SessionEvent(+SessionPayload), GithubPr, HarnessProfileMeta, HarnessProfileSecret, Workspace`. All `*_at` = Unix **ms** (`now_ms()`). |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (blueprint §4 JSON shape) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`) |
 | `ports` | `port_offset(slot) = 10000 + slot*100`, `port_env(slot)` → `PORT, API_PORT, DB_PORT, TURNOUT_PORT_OFFSET` |
@@ -260,10 +271,19 @@ installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out o
 | `rpc` | iroh: `ALPN=b"turnout/rpc/1"`; every bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp`); control channel `DaemonToHub`/`HubToDaemon` with `Hello/Welcome`, `req_id` request/response, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse`, `StartBlockSpec`, `RpcError` + `rpc_error_codes` (e.g. `stale_epoch`). `Json<T>` wraps serde_json/internally-tagged types inside postcard. |
 | `framing` | `write_frame`/`read_frame`: u32 BE length + postcard, max 16 MiB |
 
-Merging (`hub/src/scheduler/merge.rs`, `git::RepoStore`): `GET/POST /projects/{id}/branches/{compare,merge,push}`. The Hub merges in
-its bare mirror (fast-forward or merge commit); idle uncommitted work is committed first (`HubRequest::CommitBranch`), running chats
-and offline nodes block with a reason. Conflicts change nothing; `resolve_with_agent` starts a `merge` chat on `head` that ends in
-`needs_approval`, and approving it finishes the merge (refused while it still conflicts). Nothing reaches `origin` without `push`.
+Merging (`hub/src/scheduler/merge.rs`): `POST …/branches/merge/preview {heads, base}` → `BranchCompare[]` in the order they go (fewest conflicts first);
+`POST …/branches/merge {heads[], base, message, reconcile: ReconcileWith{chat, harness, approve}}` merges one after the other in the Hub's mirror
+(idle uncommitted work is committed first, `HubRequest::CommitBranch`; running chats and offline nodes block with a reason) and stops at the first
+conflict, which becomes a Reconcile step (`StepKind::Reconcile` message) in a chat on the receiving branch, existing (`chat`) or new; the rest follow when
+it is done (`MergeBranchesResponse.merged/stopped_at/remaining`). A step is a row in `reconciles` (`Block.reconciling`, `BranchLane.reconcile`); it is
+finished when the other side is in the branch and no markers are left, which `settle()` checks at turn end, on Approve (only with `approve`: then the agent
+doesn't commit), on the tick and after `code/commit`; then the chat goes on as a plain chat. Nothing merges through a branch mid-step (`merge_blocker`). Nor through a branch whose task is still going (working, checking,
+reviewing), so keep up to date waits for it; round commits don't go through `merge_blocker`.
+Keep up to date: `PUT …/branches/follow {branch, base|null}` → `branch_follows`; `follow_bases` every 10 s brings a moved base into an idle branch (rebase
+where Bring in would, else merge); conflicts → `BranchLane.follow.conflicts` (Needs you). Nothing reaches `origin` without `push`. UI: `BringTogether.tsx`
+(dialog; virtualised lists, Add branches = search + tick boxes; every branch end can be dragged onto another lane, the Tip at Now and
+`EndHandle` on branches that ended earlier, by mouse at once or by touch after a 400 ms hold, with the target named while dragging), `Reconcile.tsx` (`ReconcileOptions`, `AgentStarted`), `Rails` draws an unfinished merge as a dotted
+`pending-merge` line.
 Branches (`hub/src/branches.rs`, `git/refs.rs`): the graph has a lane for every Hub branch and every `refs/remotes/origin/*`; the Hub's copy of an
 origin-only branch is made on demand (`RepoStore::ensure_local`). `refresh` fetches on project open (background, ≤ every 30 s), `POST …/sync` and
 the poll (also without a GitHub token); `changed` emits `BranchesChanged` (coalesced, 1 s): call it whenever branches or uncommitted work change.
@@ -272,11 +292,10 @@ Origin of a local-folder project = the folder's branches + those only its own re
 Branches made in a worktree (`daemon/src/runner/publish.rs`) are pushed to `refs/turnout/incoming/<node>/<branch>`; `branches::received` creates or
 fast-forwards, never overwrites, never touches one held by another node (the default branch: only from computers, not sandboxes). A worktree that an agent switched pushes only its
 own branch; the other HEAD is kept in `refs/turnout/worktree/<branch>`, and `return_to_branch` switches back at the next session start if clean.
-`POST …/branches/pull` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`). `auto_finish`: after the
-turn the Hub checks (base tip included, no markers left) and merges; a moved base re-prompts at most `MAX_RETRIES`, else `needs_approval` + note.
+`POST …/branches/pull {branch, way, reconcile}` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`).
 Sandboxes are not trusted (agents are root there and can speak as their node), so the Hub enforces: `blocks.sandbox_only` chats are only placed in
 sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
-own side refs (`transport/git_stream.rs::sandbox_may_push`); only logins its chats use (`FetchHarnessProfile`). New node-facing requests need the
+own side refs (`transport/git_stream.rs::sandbox_may_push`); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
 same thought.
 Live text (streaming): `daemon/src/runner/stream.rs` (pure, tested) turns ACP updates into `LiveChunk`s (text, thoughts, tool input while it is being
 written, tool output) and, once something is finished, session events. Chunks skip outbox and databases (`DaemonEvent::Live` → `hub/src/live.rs`, in
@@ -338,7 +357,7 @@ Approvals: `SessionPayload::ApprovalReq.options` are `ApprovalOption {id, name, 
 Actions without a choice (`approve`/`reject` from the CLI) take the option of the fitting kind (`scheduler/ops.rs::resolve`).
 Effort (`model::Effort`, `Block.effort`, `None` = the agent's default): set through the agent's ACP config option of category `thought_level`
 (`runner/acp.rs::{effort_option, nearest_effort}`; a missing step becomes the nearest one, with a note in the chat). Steps per agent for the UI:
-`lib/format.ts::EFFORTS`. `AgentConfig` (access, plan mode, effort) is applied to live sessions before each turn; `ConfigureBlock` changes effort mid-turn.
+`lib/format.ts::EFFORTS`. `AgentConfig` (access, step, effort) is applied to live sessions before each turn; `ConfigureBlock` changes effort mid-turn.
 Code browser (`hub/src/code.rs`, `api/code.rs`): `GET /projects/{id}/code/{files,file,commits,diff}` and `POST …/code/refresh` (asks the
 branch's node to sync, waits ≤20 s). `local` = the Hub's branch tip with the latest snapshot laid over it; snapshot entries that were committed
 since are dropped. `origin` = `refs/remotes/origin/*`. Env files are listed, their contents are never returned.
@@ -349,7 +368,7 @@ failure or when the command changes; the agent starts even if it fails. Output, 
 `ToolCall` events with `raw.turnout` (`SessionEmitter::note`), never `AgentMsg` (the Hub reads an `AgentMsg` as "prompt answered").
 Retry after `failed` or `stopped` (by the user) resends the last prompt (`Scheduler::replay`).
 Workspaces: sandboxes keep one clone per branch, `<code_root>/<repo>-turnout/<slug>`. If `<repo>` there is another project's or the user's own folder, the project's
-folders are called `<repo>-<end of its id>` (`WorkspaceManager::dir_name`); what is in the way of a checkout is moved aside, never deleted. Commits sync without a file change (the watcher also watches
+folders are called `<repo>-<end of its id>` (`WorkspaceManager::dir_name`); what is in the way of a checkout is moved aside, never deleted. `WorkspaceManager::ensure` keeps a branch's recorded folder while that branch is checked out there (renames keep their folder). Commits sync without a file change (the watcher also watches
 the git dir's `logs/`); a rewritten branch is pushed to the Hub with `--force-with-lease`.
 Child processes (`daemon/src/child_env.rs`): agents, terminals and setup never inherit `TURNOUT_*` or anything else defined in Turnout's `.env`
 that is Turnout's own (`GITHUB_TOKEN`, `DATABASE_URL`, `RUST_LOG`). A new kind of child process must do the same.
@@ -374,7 +393,7 @@ Block lifecycle (daemon `runner/acp.rs`): each prompt turn → `running`; turn e
 `completed` (Hub releases the hold, lease stays sticky on the node). `POST /blocks/{id}/prompt` on a completed
 block re-submits it; `Runner::start_block` reuses the block's idle ACP session if alive. The daemon never emits
 `UserPrompt` events (the Hub records them). A failed agent leaves its reason in the chat as an `agent_msg`. Chats that were working when
-the daemon died are reported `failed` on its next start (`local_cache::take_interrupted`). Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
+the daemon died are reported `failed` on its next start (`local_cache::take_interrupted`). They also get a note in the chat. Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`);
 daemon anchor checkouts keep a detached HEAD so all branches live in `<repo>-turnout/<slug>` worktrees.
 Desktop seam (`crates/daemon/src/lib.rs`): `smart_attach(cfg) -> Attach::{External, InProcess(DaemonHandle)}`.
 Daemon paths (`config.rs`, XDG on every OS): `config_dir()` = `~/.config/turnout` (`settings.json`), `state_dir()` = `~/.local/state/turnout`
@@ -415,7 +434,7 @@ Previews (`hub/src/proxy.rs`; the UI has no Preview tab for now, the addresses w
 With nothing listening, browsers get a page that says which port to use and keeps retrying.
 
 Artifacts (`hub/src/artifacts.rs`, daemon `runner/artifacts.rs`, contract `protocol/src/artifacts.rs`): one synced folder per project, current state only,
-never in Git. Routes: `GET /projects/{id}/artifacts`; `GET|PUT|DELETE …/artifacts/file?path[&base]` (raw bytes, ETag, `CSP: sandbox` except PDFs; stale `PUT` →
+never in Git. Routes: `GET /projects/{id}/artifacts`; `GET|PUT|DELETE …/artifacts/file?path[&base]` (raw bytes, ETag = `"<Artifact.hash>"`, `CSP: sandbox` except PDFs; stale `PUT` →
 409 `stale`); `POST …/artifacts/move`; `POST …/artifacts/view` → token `{project}.{expires}.{mac}` (BLAKE3 keyed from `TURNOUT_SECRET_KEY`, 4–8 h); public
 `GET /artifacts/view/{token}/{*path}` (sandbox CSP without same-origin, `no-referrer`). Per file: same → nothing; `base` current → accepted; stale edit → the Hub
 keeps its version and stores the other at `conflict_path` (" 2"…, never overwrites); stale delete → newer stays; edit of something deleted → edit wins.
@@ -441,12 +460,14 @@ check is news in catch-up. UI `blocks/CheckRun.tsx` (Send to agent = quote), `gr
 Commit (`hub/src/scheduler/commit.rs`, UI `features/commit/Commit.tsx`): `POST …/code/commit {branch,message,push}` → `CommitOutcome` (`committed` | `queued`);
 while an agent works there it waits in `pending_commits` (`BranchLane.pending_commit`, `DELETE …/code/commit?branch=` cancels) and `schedule()` runs it first
 once the branch is free. `POST …/code/commit/suggest` → `HubRequest::SuggestCommitMessage` to the holder (one-shot ACP in `runner/oneshot.rs`: empty temp folder,
-no MCP, permissions refused, quickest model, 20 s), else `protocol::commit_message::fallback`. Typed text is never overwritten. Keep one-shot code out of `acp.rs`.
+no MCP, permissions refused, quickest model, 20 s), else `protocol::commit_message::fallback`. Typed text is never overwritten. Keep one-shot code out of `acp.rs`. The suggestion may name `groups` (`CommitSuggestion.groups`, parsed from a `Groups:`
+section by `oneshot.rs::parse_suggestion`, at least 2, only changed files); the commit dialog then offers *Split into N commits*, a chat on the branch
+(`features/commit/split.ts::splitRequest`) that commits them one by one without changing code.
 Working with others (`hub/src/collab.rs`, `git/collab.rs`, `scheduler/collab.rs`, `db/collab.rs`, daemon `runner/{follow,rename}.rs`, `protocol/src/collab.rs`):
 before `StartBlock` the Hub fetches (≤ every 30 s, waits ≤ 15 s) and fast-forwards a clean branch. `BranchLane.incoming` = origin's new commits with authors;
 "Bring in" (`POST …/branches/pull`, `way`) rebases in the mirror (merge-tree per commit) when the own commits are on no origin ref and have no merge, else merges
 (conflicts → `merge_or_resolve`); another choice is remembered in `project_bring_in`. Nodes follow a rewritten Hub branch only if theirs is what they last
-pushed and clean. `merged_into` also covers squash/rebase merges. `BranchLane.restack` + `POST …/branches/restack` (`rebase --onto`). `git branch -m` in a
+pushed and clean. `merged_into` also covers squash/rebase merges (checks the parent, then the default branch). `BranchLane.restack` + `POST …/branches/restack` (`rebase --onto`). `git branch -m` in a
 folder → `DaemonRequest::RenameBranch` renames every row in `db/collab.rs::NAMED` (not PR rows). Nodes push new tags (`BranchGraph.tags`); `MeasureFolders` →
 `Folders(FolderInfo{bytes, stashes})`. Origin is fetched in the background (`workspace.rs::link_origin`, own process group); whatever moves or deletes a folder
 stops the fetches under it first (`WorkspaceManager::{remove, stop_fetches}`, `heal_checkout`).
@@ -461,7 +482,41 @@ rules; daemon `runner/credentials.rs`, `logins.rs` (Use my login, checks), `mask
 `FetchHarnessProfile`). Agents use the `credentials` / `request_credential` tools; ask → `credential_req` card (`blocks/CredentialRequest.tsx`) →
 `POST /blocks/{id}/credential-requests/{r}` → `HubRequest::Credentials`. Sandboxes only get credentials allowed in sandboxes, for their own chats' projects.
 Values handed out are masked in `HubLink::emit`. Agents' logins are credentials with an agent preset (always auto); `adopt_agent_logins` moves them out of
-harness profiles at Hub start. Use my login starts on ask. Any new place that hands a credential out must go through `credentials::allowed`.
+harness profiles at Hub start. Use my login starts on ask. Any new place that hands a credential out must go through `credentials::allowed`. Turn end, stop and move close open requests with a note (`stop_waiting_for_credentials`, from `close_questions`); they stay answerable and an
+answer goes with the next message (the card turns quiet, `stopped`). Removals that can't be delivered wait in `credential_removals`
+(`Scheduler::finish_credential_removals`, each tick). Live text holds back an end that could start a value (`mask.rs`), so values split across pieces never
+show. A request the agent stopped waiting for is replaced by a new one when it asks again (`timeline.ts`: `replaced`). Agent variables refuse logins
+(`credentials::login_variable`): they belong in Credentials.
+
+Steps (`model::StepKind`, daemon `runner/steps.rs`, web `lib/steps.ts`, `blocks/StepPicker.tsx`): one per message (`UserPrompt.step`, `step` on
+prompt/create/rewind requests); a plain chat has none. `StartBlockSpec.step` = the last message's step, or `reconcile` for a chat with a reconcile message
+(see Merging; `Block.reconciling`). Plan and Review run in the agent's plan
+mode; Claude's `ExitPlanMode` in a Plan step is saved to `plans/<slug>.md` and answered "keep planning"; Build keeps the chat's access and answers `ask` and ACP
+questions itself ("decide, record under *Decisions*"); Turnout's `verdict(ok, problems[])` tool records `SessionPayload::Verdict` (review steps only). The live-session path of `Runner::start_block` must refresh `BlockState.step` (`ask`/`verdict` read it). The
+picker puts the step's instruction into the text (editable); Build attaches the latest plan; `/plan` `/build` `/review` typed work too; `?step=build`.
+Undo points (`hub/src/history.rs`, `scheduler/undo.rs`, `db/undo.rs`, `git/history.rs`, `api/history.rs`; tests `history_tests.rs`): every move of a branch
+other than forward keeps the old tip at `refs/turnout/undo/<branch>/<ms>` plus the snapshot if it was taken on that tip (30 days; `gc.rs` and `drop_finished`
+keep what they refer to). `GET|POST /projects/{id}/branches/undo` lists and goes back (`HubRequest::ResetBranch` on the holder, else the Hub; refused like a
+merge). Anything new that moves a branch backwards must call `history::keep` (collab's rebase and restack do: "Before a rebase"). Origin:
+`refs/turnout/seen/<branch>` = what both had last; `BranchLane.origin_rewritten` replaces ahead/behind and `incoming`; `POST …/branches/rewritten
+{choice: replay|take_theirs|keep_mine}`; replay = `RepoStore::replay` (one function, shared with collab), conflicts → reconcile chat told to `git rebase
+--onto`. Push (`history::push`) uses force-with-lease against `seen` only when rewritten here and origin == seen; never `--force`. Rewind:
+`RewindRequest.restore_files` puts the branch back to the message's `message_states` row (`GET /blocks/{id}/rewind?event_id=` previews what that undoes).
+Daemon `cas_sync::restore` of an empty snapshot resets to the Hub's tip; `cas_sync::reset` handles `ResetBranch`. UI `graph/GoBackDialog.tsx`.
+
+Tasks (`protocol/src/tasks.rs`, Hub `scheduler/tasks.rs` + `db/tasks.rs` + `api/tasks.rs`, UI `features/tasks/{Task,TrialView}.tsx`, pure `lib/tasks.ts`):
+`CreateBlockRequest.task {goal, review, limit}` makes a Build chat on a new branch that Turnout keeps at work round by round. After each turn the node's check
+(`SessionPayload::Check`, or `DaemonEvent::CheckSkipped`) decides. Red: an automatic round message. Green: a commit "Round N: goal", then a reviewer if
+`review`, else done. The limit or the same failure/problem twice → `NeedsYou` (`why`, `open`); `POST /blocks/{id}/task {continue|finish}`, and a user message
+also starts a round. Done writes `plans/<plan>.report.md`. While checking or reviewing, the worker stays `running` without a hold. The reviewer is a hidden
+chat (`Block.reviewer`, table `reviews`, not in graphs or the sidebar) on the same branch, step Review, another installed and logged-in agent if any
+(`reviewer_for`); it gets goal, plan, check and diff but not the conversation, answers with `verdict`, and its problems go back word for word. Try N×
+(`POST /projects/{id}/trials`, `GET /trials/{id}`, `POST /trials/{id}/keep`, UI `#/projects/:id/tries/:trial`): N tasks on `<branch>-n`; a hidden reviewer
+compares them (`verdict.pick`); keep deletes the others through `cleanup` (`force`). `resume_tasks` runs at Hub start.
+Reviewers are read-only by permission: Review steps run in plan mode, the daemon refuses edit/delete/move permission requests during them
+(`acp.rs::refusal`), and `runner/readonly.rs` notes a reviewer's folder at turn start and puts it back at turn end (reset, clean, re-apply the snapshot;
+ignored files stay) with a note. Reviewer turns don't run the check (`BlockState.reviewer`). Timeline and chat header show rounds with
+`features/tasks/Rounds.tsx`.
 
 **Change policy:** change whatever needs changing (see the rule at the top). After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run
@@ -531,6 +586,16 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Tasks, reviewer, Try N×, Reconcile as a step**: Task = Build with goal, check, reviewer and a round limit, a commit per green round, report artifact;
+  a hidden reviewer of another agent; Try N× with a compare view; Reconcile steps in any chat, Bring together… for several branches (preview, fewest
+  conflicts first, drag a branch onto another), keep up to date with a base. A QA pass ran everything from today live (two nodes, scripted agent,
+  Chromium) and fixed renamed branches, lost steps on live sessions, silent restarts and pixel breaks. **Not tested:** real agent accounts, sandboxes,
+  the desktop window, a phone; reviewers are read-only by instruction only.
+
+* **Credentials, steps, undo**: one encrypted credential store (presets, Use my login on ask, per-chat private folder, request card, masking; agents'
+  logins moved into it); Plan · Build · Review as steps on a plain chat (old kinds and plan mode removed); undo points with Go back to…, push with lease,
+  rewritten history on origin, rewind that also puts files back. **Not tested:** any of this live with real agents; screenshots of the new cards and dialogs.
 
 * **Check after every turn, commit button, working with others, crisp pixels**: `check_cmd` runs after each turn and its result is on the chat and the
   lane; Commit with a suggested message (or after this turn); fetch before a chat, "N new commits" with rebase or merge, restack, squash detection, renames,

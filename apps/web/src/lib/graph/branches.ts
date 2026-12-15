@@ -24,8 +24,14 @@ export const isDeleted = (l: BranchLane) => l.on_hub === false && !l.on_origin &
 const LIVE = new Set<Block["status"]>(["running", "queued_for_lease", "needs_approval"]);
 export const isLive = (b: Block) => LIVE.has(b.status);
 
-/** The chat that is merging something into this branch right now, if any. */
-export const reconciling = (lane: BranchLane): Block | undefined => lane.blocks.find((b) => b.kind === "merge" && isLive(b));
+/** A merge into this branch that isn't finished: what comes in, the chat whose Reconcile step finishes it, and
+ *  whether that waits for the user (the chat asks, or nobody works on it). */
+export function reconciling(lane: BranchLane): { source: string; chat: Block | undefined; needsYou: boolean } | null {
+  const r = lane.reconcile;
+  if (!r) return null;
+  const chat = lane.blocks.find((b) => b.id === r.block_id);
+  return { source: r.source, chat, needsYou: !chat || chat.status === "needs_approval" || !isLive(chat) };
+}
 
 /** Newest sign of life. */
 export function lastActivity(lane: BranchLane): number {

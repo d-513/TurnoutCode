@@ -17,6 +17,14 @@ SQLX        ?= sqlx
 # pkg-config modules the Tauri desktop app needs on Linux (provided by flake.nix).
 DESKTOP_LIBS := glib-2.0 gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0 dbus-1
 
+# Cargo commands never name a package with -p: features of shared dependencies are unified per
+# selection, so `cargo run -p x` after `cargo build` compiles a second copy of half the dependencies.
+# Default members: name the target (--bin, --example). With the desktop app: --workspace.
+
+# Tests run with nextest: every test in its own process, all binaries at once (4x faster than
+# `cargo test`, and the tests with a real node must be alone in their process anyway).
+NEXTEST := $(if $(shell command -v cargo-nextest),$(CARGO),nix shell nixpkgs\#cargo-nextest -c $(CARGO)) nextest run
+
 # sqlx compile-time macros need an absolute path (rustc's cwd differs per crate).
 DATABASE_URL := sqlite:$(ROOT)/.dev/hub/hub.db
 export DATABASE_URL
@@ -48,6 +56,11 @@ doctor: ## Verify required tools are installed
 	  if command -v $$t >/dev/null 2>&1; then printf "  ok   %-8s %s\n" $$t "$$($$t --version 2>&1 | head -1)"; \
 	  else printf "  MISSING %s\n" $$t; ok=0; fi; done; \
 	  [ $$ok = 1 ] || { echo "install missing tools (prefer: nix shell nixpkgs#<pkg>)"; exit 1; }
+	@if [ "$$(uname -s)" = Linux ]; then command -v ld.lld >/dev/null 2>&1 && echo "  ok   ld.lld" || \
+	  { echo "  MISSING ld.lld, the linker in .cargo/config.toml (nix shell nixpkgs#lld)"; exit 1; }; fi
+	@command -v cargo-nextest >/dev/null 2>&1 && echo "  ok   cargo-nextest" || \
+	  { command -v nix >/dev/null 2>&1 && echo "  ok   cargo-nextest (from nixpkgs when make test runs)" || \
+	  echo "  MISSING cargo-nextest, the test runner (cargo install cargo-nextest --locked)"; }
 	@$(MAKE) --no-print-directory -s doctor-desktop 2>/dev/null || echo "  (only affects the desktop app)"
 
 .PHONY: doctor-desktop
@@ -84,7 +97,7 @@ sqlx-prepare: db ## Refresh .sqlx offline query cache (commit it)
 
 .PHONY: bindings
 bindings: ## Regenerate apps/web/src/bindings.ts from crates/protocol (specta)
-	$(CARGO) run -q -p turnout-protocol --example export_bindings
+	$(CARGO) run -q --example export_bindings
 
 .PHONY: icons
 icons: ## Regenerate every logo and icon file from brand/mark.svg
@@ -128,21 +141,23 @@ dev: db ## Run Hub (:7878) + Vite dev server (:5173) together
 
 .PHONY: app
 app: doctor-desktop db build-web ## Run everything as a user would: Hub + desktop app, no Vite
-	$(CARGO) build -p turnout-hub -p turnout-daemon -p turnout-desktop
-	@$(MAKE) -j2 --no-print-directory dev-hub app-window
+	$(CARGO) build --workspace
+	@$(MAKE) -j2 --no-print-directory app-hub app-window
 
-.PHONY: app-window
+.PHONY: app-hub app-window
+app-hub:
+	./target/debug/turnout-hub
 app-window:
-	$(CARGO) run -p turnout-desktop
+	./target/debug/turnout-desktop
 
 .PHONY: dev-hub
 dev-hub: db ## Run turnout-hub against .dev/hub
-	$(CARGO) run -p turnout-hub
+	$(CARGO) run --bin turnout-hub
 
 .PHONY: dev-daemon
 dev-daemon: ## Run turnoutd (TURNOUT_HOME=.dev/daemon) dialing the dev Hub
 	@mkdir -p .dev/daemon .dev/code
-	$(CARGO) run -p turnout-daemon --bin turnoutd
+	$(CARGO) run --bin turnoutd
 
 .PHONY: dev-web
 dev-web: ## Run Vite dev server (proxies /api -> Hub)
@@ -150,12 +165,12 @@ dev-web: ## Run Vite dev server (proxies /api -> Hub)
 
 .PHONY: dev-desktop
 dev-desktop: doctor-desktop ## Run the desktop app on the Vite dev server (start `make dev` first)
-	$(CARGO) build -p turnout-daemon  # installed into new sandboxes
-	TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} $(CARGO) run -p turnout-desktop
+	$(CARGO) build --workspace  # with turnoutd, which is installed into new sandboxes
+	TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} ./target/debug/turnout-desktop
 
 .PHONY: cli
 cli: ## Run the turnout CLI: make cli ARGS="status"
-	$(CARGO) run -q -p turnout-cli -- $(ARGS)
+	$(CARGO) run -q --bin turnout -- $(ARGS)
 
 # ---------------------------------------------------------------------------
 # Quality
@@ -165,8 +180,8 @@ cli: ## Run the turnout CLI: make cli ARGS="status"
 test: test-rust test-web ## Run all tests
 
 .PHONY: test-rust
-test-rust: db ## cargo test (default members)
-	$(CARGO) test
+test-rust: db ## Rust tests with nextest (default members); one test: make test-rust T=<filter>
+	@$(NEXTEST) $(T)
 
 .PHONY: test-web
 test-web: ## vitest (apps/web)

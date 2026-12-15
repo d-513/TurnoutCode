@@ -14,7 +14,7 @@ use turnout_cas::unfinished;
 use turnout_protocol::{
     cas::Unfinished,
     ids::{BlockId, ProjectId},
-    model::BlockKind,
+    model::StepKind,
     rpc::{DaemonRequest, HubResponse, StartBlockSpec},
 };
 
@@ -193,8 +193,8 @@ impl Runner {
             return Ok(format!("You are on {branch} already, in {}", dir.display()));
         }
         anyhow::ensure!(
-            b.kind != BlockKind::Merge,
-            "this chat reconciles {}, so it has to stay on that branch",
+            b.step != Some(StepKind::Reconcile),
+            "this chat is finishing a merge into {}, so it stays on that branch",
             b.branch
         );
         if let Some(why) = cant_leave(&dir, &b.branch).await {
@@ -368,7 +368,7 @@ impl Runner {
                 }
             }
         }
-        if b.kind == BlockKind::Merge || !self.acp.can_move(id) {
+        if b.step == Some(StepKind::Reconcile) || !self.acp.can_move(id) {
             let what = format!("The folder of {} is on {on}", b.branch);
             let why = "This chat can't follow there. Ask the agent to switch back, or start a \
                        chat on that branch.";

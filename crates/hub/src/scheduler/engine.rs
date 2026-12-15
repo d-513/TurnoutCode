@@ -4,6 +4,7 @@ use super::{DISPATCH_BACKOFF_MS, Scheduler, conversation::message};
 use crate::{
     db::{self, leases::LeaseHold},
     error::{ApiErr, ApiResult},
+    history,
 };
 use std::collections::HashMap;
 use turnout_protocol::{
@@ -12,8 +13,8 @@ use turnout_protocol::{
     events::NoticeLevel,
     ids::{BlockId, NodeId, ProjectId},
     model::{
-        Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionEventType,
-        SessionPayload, Work, Workspace, WorkspaceKind,
+        Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionEvent,
+        SessionEventType, SessionPayload, StepKind, Work, Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{HubRequest, RpcError, StartBlockSpec, rpc_error_codes},
@@ -296,6 +297,7 @@ impl Scheduler {
         let delivered = db::blocks::delivered(db, b.id).await?;
         let retry = self.replay.lock().unwrap().remove(&b.id);
         spec.prompts = self.undelivered(b.id).await?;
+        history::remember_messages(&self.state, b, &spec.prompts).await?;
         spec.turn = last.as_ref().map(|e| e.id);
         if let Some(last) = last {
             db::blocks::set_delivered(db, b.id, last.seq).await?;
@@ -449,7 +451,19 @@ impl Scheduler {
             .into_iter()
             .map(|l| l.branch)
             .collect();
+        let step = if block.reconciling {
+            Some(StepKind::Reconcile)
+        } else {
+            match db::events::latest_of_type(db, block.id, SessionEventType::UserPrompt).await? {
+                Some(SessionEvent {
+                    payload: SessionPayload::UserPrompt { step, .. },
+                    ..
+                }) => step,
+                _ => None,
+            }
+        };
         Ok(StartBlockSpec {
+            step,
             merge: self.merge_to_start(&block).await?,
             open_branches,
             block,

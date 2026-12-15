@@ -1,9 +1,10 @@
-//! Deletes blobs of the vault that no snapshot or artifact needs any more, and has Git tidy the mirrors.
+//! Deletes blobs of the vault that no snapshot, artifact or undo point needs any more, forgets
+//! undo points after 30 days, and has Git tidy the mirrors.
 //!
 //! The vault belongs to all projects at once, so deleting a project or a branch just drops its
 //! snapshots and asks for a round ([`soon`]).
 
-use crate::{branches, db, state::AppState};
+use crate::{branches, db, history, state::AppState};
 use std::{collections::HashSet, time::Duration};
 use turnout_cas::store::GRACE;
 use turnout_protocol::{cas::CasManifest, ids::ProjectId};
@@ -13,7 +14,9 @@ const EVERY: Duration = Duration::from_secs(6 * 3600);
 /// Delete what nothing refers to and is older than `grace`. Returns the bytes freed.
 pub async fn sweep_vault(state: &AppState, grace: Duration) -> anyhow::Result<u64> {
     let mut keep = HashSet::new();
-    for json in db::leases::manifests(&state.db).await? {
+    let snapshots = db::leases::manifests(&state.db).await?;
+    let kept = db::undo::manifests(&state.db).await?;
+    for json in snapshots.into_iter().chain(kept) {
         let m: CasManifest = serde_json::from_str(&json)?;
         keep.extend(m.blob_hashes().into_iter().cloned());
     }
@@ -24,6 +27,10 @@ pub async fn sweep_vault(state: &AppState, grace: Duration) -> anyhow::Result<u6
 }
 
 async fn round(state: &AppState) {
+    // Before the sweep: what only expired undo points kept goes in this round.
+    if let Err(e) = history::expire(state).await {
+        tracing::warn!(error = %e, "forgetting old undo points failed");
+    }
     match sweep_vault(state, GRACE).await {
         Ok(0) => {}
         Ok(bytes) => tracing::info!(bytes, "deleted old blobs"),

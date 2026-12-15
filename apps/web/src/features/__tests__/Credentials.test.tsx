@@ -6,6 +6,7 @@ import { BlockView } from "../blocks/BlockView";
 import { SettingsView } from "../settings/SettingsView";
 import { setToken } from "../../api/client";
 import { handleServerEvent, resetAppStore } from "../../store/app";
+import { buildTimeline, waitingForUser } from "../../lib/timeline";
 import { block, callBody, event, mockFetch, node, pick, project, work } from "../../test/fixtures";
 
 beforeEach(() => {
@@ -143,5 +144,41 @@ describe("A chat asks for a credential", () => {
     handleServerEvent({ type: "session_event_appended", event: event("b1", 3, { type: "credential_res", request_id: "g1", allowed: true }) });
     expect(await screen.findByText("Given")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Give it to this chat" })).toBeNull();
+  });
+  it("stops asking once the agent stopped waiting, and still takes an answer for the next message", async () => {
+    const b = block({ id: "b1", status: "completed", title: "Release" });
+    const fetch = mockFetch({
+      "GET /blocks/b1": () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [] }),
+      "GET /blocks/b1/events": () => [
+        event("b1", 1, { type: "user_prompt", text: "Ship it", attachments: [] }),
+        event("b1", 2, { type: "credential_req", request_id: "g1", credential_id: "c1", name: "GitHub", tool: "gh", reason: "push the release tag" }),
+        event("b1", 3, {
+          type: "tool_call",
+          tool_call_id: "turnout-credential-g1",
+          title: "The agent stopped waiting for “GitHub”",
+          status: "completed",
+          raw: { turnout: "credential", request_id: "g1", output: "" },
+        }),
+      ],
+      "GET /projects": () => [project()],
+      "GET /nodes": () => [],
+      "POST /blocks/b1/credential-requests/g1": () => b,
+    });
+    render(<BlockView blockId="b1" tab="session" />);
+    expect(await screen.findByText(/the agent stopped waiting/)).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByText("The agent stopped waiting for “GitHub”")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Give it with the next message" }));
+    expect(callBody(fetch, "POST /blocks/b1/credential-requests/g1")).toEqual({ allow: true });
+  });
+
+  it("replaces a request the agent stopped waiting for when it asks again", () => {
+    const req = (seq: number, id: string) =>
+      event("b1", seq, { type: "credential_req", request_id: id, credential_id: "c1", name: "GitHub", tool: "gh", reason: "push" });
+    const stopped = event("b1", 3, { type: "tool_call", tool_call_id: "turnout-credential-g1", title: "The agent stopped waiting", status: "completed", raw: { turnout: "credential", request_id: "g1" } });
+    const items = buildTimeline([event("b1", 1, { type: "user_prompt", text: "Ship it", attachments: [] }), req(2, "g1"), stopped, req(4, "g2")]);
+    const asks = items.filter((i) => i.kind === "credential");
+    expect(asks.map((i) => (i as { replaced?: boolean }).replaced ?? false)).toEqual([true, false]);
+    expect(waitingForUser(items)).toHaveLength(1);
   });
 });

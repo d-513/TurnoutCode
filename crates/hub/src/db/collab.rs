@@ -19,6 +19,11 @@ const NAMED: &[(&str, &str)] = &[
     ("branch_merges", "head"),
     ("branch_merges", "base"),
     ("folder_removals", "branch"),
+    ("undo_points", "branch"),
+    ("message_states", "branch"),
+    ("reconciles", "branch"),
+    ("branch_follows", "branch"),
+    ("branch_follows", "base"),
 ];
 
 /// Call `from` `to` everywhere. A branch that came from origin gets a row of its own, since
@@ -39,18 +44,14 @@ pub async fn rename_branch(
             .execute(&mut *tx)
             .await?;
     }
-    for column in ["head", "base"] {
-        let sql = format!(
-            "UPDATE merge_requests SET {column} = ? WHERE {column} = ? \
-             AND block_id IN (SELECT id FROM blocks WHERE project_id = ?)"
-        );
-        sqlx::query(&sql)
-            .bind(to)
-            .bind(from)
-            .bind(p.to_string())
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(
+        "UPDATE reconciles SET source = ? WHERE project_id = ? AND kind = 'merge' AND source = ?",
+    )
+    .bind(to)
+    .bind(p.to_string())
+    .bind(from)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO project_branches (project_id, branch, parent_branch, created_at) \
          VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",

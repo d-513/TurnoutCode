@@ -14,9 +14,11 @@ mod code;
 mod credentials;
 mod git_hosts;
 pub mod harness;
+mod history;
 mod nodes;
 pub(crate) mod projects;
 mod settings;
+mod tasks;
 
 use crate::{
     auth,
@@ -52,7 +54,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
                 .patch(projects::update)
                 .delete(projects::delete),
         )
-        .route(routes::PROJECT_COMPARE, get(projects::compare))
+        .route(routes::PROJECT_MERGE_PREVIEW, post(projects::merge_preview))
+        .route(routes::PROJECT_FOLLOW, put(projects::follow))
         .route(routes::PROJECT_MERGE, post(projects::merge))
         .route(routes::PROJECT_BRANCHES, post(projects::create_branch))
         .route(routes::PROJECT_BRANCH_USAGE, get(projects::branch_usage))
@@ -63,6 +66,11 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECT_PULL, post(projects::pull))
         .route(routes::PROJECT_RESTACK, post(projects::restack))
         .route(routes::PROJECT_PUSH, post(projects::push))
+        .route(
+            routes::PROJECT_UNDO,
+            get(history::undo_points).post(history::go_back),
+        )
+        .route(routes::PROJECT_REWRITTEN, post(history::resolve_rewrite))
         .route(routes::PROJECT_CODE_FILES, get(code::files))
         .route(routes::PROJECT_CODE_FILE, get(code::file))
         .route(routes::PROJECT_CODE_COMMITS, get(code::commits))
@@ -108,9 +116,16 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK, get(blocks::detail).patch(blocks::update))
         .route(routes::BLOCK_ACTIONS, post(blocks::action))
         .route(routes::BLOCK_PROMPT, post(blocks::prompt))
-        .route(routes::BLOCK_REWIND, post(blocks::rewind))
+        .route(
+            routes::BLOCK_REWIND,
+            get(blocks::rewind_preview).post(blocks::rewind),
+        )
         .route(routes::BLOCK_PIN, put(blocks::pin).delete(blocks::unpin))
         .route(routes::BLOCK_EVENTS, get(blocks::events))
+        .route(routes::BLOCK_TASK, post(tasks::action))
+        .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
+        .route(routes::TRIAL, get(tasks::get))
+        .route(routes::TRIAL_KEEP, post(tasks::keep))
         .route(routes::NODES, get(nodes::list))
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
         .route(routes::NODE_PROVISION, post(nodes::provision))

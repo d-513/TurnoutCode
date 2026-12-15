@@ -210,7 +210,7 @@ function Row({
             <span className="ml-auto shrink-0 text-2xs text-faint tabular-nums">{relativeTime(lastActivity(l))}</span>
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 pl-5 text-2xs text-faint">
-            {merging ? <span className="shrink-0 text-info">Reconciling</span> : isMerged(l) ? <span className="shrink-0 text-muted">Merged{l.merged_into ? ` into ${l.merged_into.base}` : ""}</span> : where ? <span className="shrink-0 text-muted">{where}</span> : null}
+            {merging ? <span className={cx("shrink-0", merging.needsYou ? "text-warn" : "text-muted")}>{merging.needsYou ? "Merge needs you" : "Reconciling"}</span> : isMerged(l) ? <span className="shrink-0 text-muted">Merged{l.merged_into ? ` into ${l.merged_into.base}` : ""}</span> : where ? <span className="shrink-0 text-muted">{where}</span> : null}
             <span className="min-w-0 truncate">{l.tip?.subject || (l.blocks.length ? `${l.blocks.length} chat${l.blocks.length === 1 ? "" : "s"}` : "No commits yet")}</span>
           </div>
         </div>

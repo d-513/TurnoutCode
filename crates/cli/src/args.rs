@@ -3,7 +3,7 @@
 use clap::{Args, Parser, Subcommand};
 use std::collections::BTreeMap;
 use turnout_protocol::ids::{BlockId, NodeId, ProjectId};
-use turnout_protocol::model::{BlockKind, HarnessKind, PermissionMode};
+use turnout_protocol::model::{HarnessKind, PermissionMode, StepKind};
 use turnout_protocol::questions::{AnswerValue, FieldInput, QuestionField};
 
 #[derive(Debug, Parser)]
@@ -229,8 +229,6 @@ pub struct CreateBlockArgs {
     pub title: String,
     #[arg(long)]
     pub branch: String,
-    #[arg(long, default_value = "task")]
-    pub kind: BlockKind,
     #[arg(long, default_value = "claude_code")]
     pub harness: HarnessKind,
     #[arg(long)]
@@ -240,9 +238,9 @@ pub struct CreateBlockArgs {
     /// Target node (default: scheduler picks).
     #[arg(long)]
     pub node: Option<NodeId>,
-    /// Plan Mode.
+    /// The step the initial prompt starts: plan, build or review.
     #[arg(long)]
-    pub plan: bool,
+    pub step: Option<StepKind>,
     /// Initial prompt.
     #[arg(long, short = 'p')]
     pub prompt: Option<String>,

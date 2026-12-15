@@ -1,7 +1,8 @@
 // The conversation, drawn as one track (`.track` in index.css): prompts are stops, agent text runs alongside,
 // tool calls are ticks, approvals hold the line. OWNER: W5 (Team B — session workspace).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ApprovalKind, BlockId, HarnessKind, ProjectId, SessionEventId } from "../../bindings";
+import type { ApprovalKind, BlockId, HarnessKind, ProjectId, Round, SessionEventId, StepKind, Task } from "../../bindings";
+import { STEP_LABEL, STEPS } from "../../lib/steps";
 import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
 import { splitInlineCode, splitMessage, toolOutput, type ItemOf, type TimelineItem } from "../../lib/timeline";
@@ -17,6 +18,8 @@ import { SelectionQuote } from "./SelectionQuote";
 import { quote } from "./drafts";
 import { Chips, openArtifact } from "./Attachments";
 import { Wrote } from "./Wrote";
+import { RoundLabel } from "../tasks/Task";
+import { roundOf } from "../../lib/tasks";
 import { CheckRun } from "./CheckRun";
 import { CredentialRequest } from "./CredentialRequest";
 
@@ -35,6 +38,7 @@ export function EventStream({
   revising,
   onRevise,
   tail,
+  task,
 }: {
   projectId: ProjectId;
   blockId: BlockId;
@@ -58,6 +62,8 @@ export function EventStream({
   onRevise: (r: Revising | null) => void;
   /** Rendered after the last item (session-level gates). */
   tail?: ReactNode;
+  /** The chat is a task: its messages start rounds. */
+  task?: Task | null;
 }) {
   const view = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -125,6 +131,8 @@ export function EventStream({
       projectId={projectId}
       blockId={blockId}
       {...r}
+      round={task ? roundOf(task, r.it.id) : undefined}
+      limit={task?.limit ?? 0}
       running={running && r.it.kind === "tool"}
       pin={pinOf.get(r.it.id)}
       readOnly={readOnly}
@@ -198,13 +206,17 @@ type Placed = {
   logo: boolean;
   /** Its name too: where another one spoke before. */
   named: boolean;
+  /** Part of a step: from a message that starts one up to the next message. */
+  step: StepKind | null;
 };
 
 function layout(items: TimelineItem[]): Placed[] {
   let who: HarnessKind | null = null;
   let fresh = true;
+  let step: StepKind | null = null;
   return items.map((it, i) => {
-    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false };
+    if (it.kind === "user") step = it.payload.step ?? null;
+    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false, step };
     if (it.kind === "user") fresh = true;
     else if (it.kind === "handoff") {
       who = it.payload.to;
@@ -230,6 +242,9 @@ function gap(it: TimelineItem, prev: TimelineItem | undefined): string {
 
 type RowProps = Placed & {
   projectId: ProjectId;
+  /** The round of a task this message starts. */
+  round: Round | undefined;
+  limit: number;
   blockId: BlockId;
   running: boolean;
   /** The pinned event in this message. */
@@ -243,13 +258,13 @@ type RowProps = Placed & {
 } & Omit<Cut, "waits">;
 
 /** Memoised: while text streams in, only its own row is drawn again. */
-const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, running, pin, readOnly, waitingFor, revise, more, working, onRevise, onDone }: RowProps) {
+const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, running, pin, readOnly, waitingFor, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
   const [hover, setHover] = useState(false);
   const message = it.kind === "user" || it.kind === "agent";
   const cut = { more, working, waits: !!waitingFor };
   if (!message) {
     return (
-      <li data-id={it.id} className={gap}>
+      <li data-id={it.id} data-step={step ?? undefined} className={gap}>
         <Item projectId={projectId} blockId={blockId} it={it} running={running} readOnly={readOnly} />
       </li>
     );
@@ -258,6 +273,7 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, runnin
     <li
       data-id={it.id}
       data-cut={revise}
+      data-step={step ?? undefined}
       className={cx("msg", gap)}
       onPointerEnter={(e) => {
         if (e.pointerType === "mouse") setHover(true);
@@ -285,7 +301,8 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, runnin
         </>
       ) : (
         <>
-          <UserMessage projectId={projectId} blockId={blockId} it={it} waits={!!waitingFor} />
+          {round ? <RoundLabel round={round} limit={limit} /> : null}
+          <UserMessage projectId={projectId} blockId={blockId} it={it} waits={!!waitingFor} bare={!!round} turnout={round?.automatic} />
           {revise === "delete" ? (
             <ConfirmDelete blockId={blockId} it={it} cut={cut} onDone={onDone} />
           ) : waitingFor ? (
@@ -306,20 +323,36 @@ export function Mark({ children, className }: { children?: ReactNode; className?
     </span>
   );
 }
-const Stop = ({ className }: { className: string }) => <span className={cx("size-[7px] outline-4 outline-bg", className)} />;
+export const Stop = ({ className }: { className: string }) => <span className={cx("size-[7px] outline-4 outline-bg", className)} />;
 
 const OPEN = "bg-bg border border-fg";
 
-function UserMessage({ projectId, blockId, it, waits }: { projectId: ProjectId; blockId: BlockId; it: ItemOf<"user">; waits: boolean }) {
+function UserMessage({
+  projectId,
+  blockId,
+  it,
+  waits,
+  bare,
+  turnout,
+}: {
+  projectId: ProjectId;
+  blockId: BlockId;
+  it: ItemOf<"user">;
+  waits: boolean;
+  /** Its round says what it is. */
+  bare?: boolean;
+  /** Written by Turnout for a task. */
+  turnout?: boolean;
+}) {
   const files = it.payload.attachments;
   return (
     <div className="msg-sent relative rounded-md bg-raised px-3.5 py-2.5">
       <Mark className="-left-8">
         <Stop className={waits ? OPEN : "bg-fg"} />
       </Mark>
-      <span className="sr-only">You: </span>
+      <span className="sr-only">{turnout ? "Turnout: " : "You: "}</span>
       <time className="float-right ml-4 text-xs leading-6 text-faint select-none">{relativeTime(it.at)}</time>
-      <MessageText text={it.payload.text} />
+      {it.payload.step ? <StepText step={it.payload.step} text={it.payload.text} bare={bare} /> : <MessageText text={it.payload.text} />}
       {files.length ? <Chips projectId={projectId} paths={files} onOpen={(p) => openArtifact(blockId, p)} className={it.payload.text ? "mt-2" : "pt-0.5"} /> : null}
     </div>
   );
@@ -359,7 +392,54 @@ function Item({
       );
     case "question":
       return <Question blockId={blockId} it={it} />;
+    case "verdict":
+      return <Verdict it={it} />;
   }
+}
+
+/** A message that starts a step: its name, the prepared instruction quietly, then what the user added. */
+function StepText({ step, text, bare }: { step: StepKind; text: string; bare?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const instruction = STEPS.find((s) => s.kind === step)?.instruction;
+  const own = instruction && text.startsWith(instruction) ? text.slice(instruction.length).replace(/^\n+/, "") : null;
+  return (
+    <>
+      {bare ? null : <p className="text-xs leading-6 font-medium text-fg">{STEP_LABEL[step]}</p>}
+      {own === null ? (
+        <MessageText text={text} />
+      ) : (
+        <>
+          <Button variant="ghost" size="xs" className="-ml-1.5 text-faint" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide the instruction" : "Instruction"}
+          </Button>
+          {open ? <p className="mb-2 text-[13px] leading-5 text-muted">{instruction}</p> : null}
+          {own ? <MessageText text={own} /> : null}
+        </>
+      )}
+    </>
+  );
+}
+
+/** The end of a review step. */
+function Verdict({ it }: { it: ItemOf<"verdict"> }) {
+  const { ok, problems } = it.payload;
+  return (
+    <div className="text-sm leading-6">
+      <Mark>
+        <Stop className={ok ? "bg-ok" : "bg-err"} />
+      </Mark>
+      <p className="font-medium text-fg">{ok ? "Review: good" : `Review: ${problems.length === 1 ? "1 problem" : `${problems.length} problems`}`}</p>
+      {problems.length ? (
+        <ol className="mt-1 list-decimal space-y-1 pl-5 text-muted">
+          {problems.map((p, i) => (
+            <li key={i} className="wrap-anywhere">
+              {p}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  );
 }
 
 /** The open end of the track, and how long this turn has taken. */

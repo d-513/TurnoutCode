@@ -36,7 +36,9 @@ mod merge;
 mod moves;
 pub mod ops;
 mod questions;
+mod tasks;
 mod transcript;
+mod undo;
 
 pub(crate) use merge::refusal;
 
@@ -110,8 +112,10 @@ pub struct Scheduler {
     merge_lock: Arc<Mutex<()>>,
     /// See [`edit`].
     writing: Arc<std::sync::Mutex<edit::Writing>>,
-    /// Merge chats whose merge the Hub is finishing right now.
+    /// Chats whose Reconcile step the Hub is settling right now ([`merge`]).
     finishing: Arc<std::sync::Mutex<HashSet<BlockId>>>,
+    /// When branches kept up to date with another were last looked at (ms).
+    last_follow: Arc<std::sync::Mutex<Option<i64>>>,
     /// Chats being moved ([`moves`]): their agent is being stopped, which is no outcome.
     moving: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// Chats that are going back to an earlier message ([`conversation`]).
@@ -122,6 +126,8 @@ pub struct Scheduler {
     removal_tries: Arc<std::sync::Mutex<HashMap<crate::db::deleted::Removal, i64>>>,
     /// See [`crate::artifacts`].
     pub(crate) artifacts: Arc<crate::artifacts::Artifacts>,
+    /// Tasks and Tries that Turnout is moving on right now ([`tasks`]).
+    advancing: Arc<std::sync::Mutex<HashSet<tasks::Busy>>>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -134,6 +140,8 @@ const DELETE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const DISPATCH_BACKOFF_MS: i64 = 5_000;
 /// Background tick period.
 const TICK: Duration = Duration::from_secs(2);
+/// How often branches kept up to date with another are looked at.
+const FOLLOW_EVERY_MS: i64 = 10_000;
 /// `online` nodes silent for longer than this (and not connected) are marked `offline`.
 const NODE_STALE_MS: i64 = 120_000;
 
@@ -154,11 +162,13 @@ impl Scheduler {
             merge_lock: Default::default(),
             writing: Default::default(),
             finishing: Default::default(),
+            last_follow: Default::default(),
             moving: Default::default(),
             rewinding: Default::default(),
             deleting: Default::default(),
             removal_tries: Default::default(),
             artifacts: Default::default(),
+            advancing: Default::default(),
         }
     }
 
@@ -277,6 +287,25 @@ impl Scheduler {
         self.finish_removals()
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.finish_credential_removals()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.notice_finished_steps()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let due = {
+            let mut last = self.last_follow.lock().unwrap();
+            let due = last.is_none_or(|t| now - t >= FOLLOW_EVERY_MS);
+            if due {
+                *last = Some(now);
+            }
+            due
+        };
+        if due {
+            self.follow_bases()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
         self.schedule().await.map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
     }
@@ -330,6 +359,9 @@ pub async fn spawn_background(state: AppState) {
 pub async fn run_background(sched: Arc<Scheduler>) {
     if let Err(e) = sched.resume_merges().await {
         tracing::warn!(error = %e, "resuming merges failed");
+    }
+    if let Err(e) = sched.resume_tasks().await {
+        tracing::warn!(error = %e, "resuming tasks failed");
     }
     if let Err(e) = sched.resume_deletions().await {
         tracing::warn!(error = %e, "resuming deletions failed");

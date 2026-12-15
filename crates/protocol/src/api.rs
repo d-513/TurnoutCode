@@ -19,14 +19,18 @@
 //! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a chat is running) |
 //! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (pull request sync + `git fetch origin` now) |
 //! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename)    |
-//! | GET    | `/projects/{project_id}/branches/compare` | `?head&base`      | `BranchCompare` (merge preview) |
-//! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` |
+//! | POST   | `/projects/{project_id}/branches/merge/preview` | `MergePreviewRequest` | `Vec<BranchCompare>` (in the order they would go) |
+//! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` (one or several branches into one) |
+//! | PUT    | `/projects/{project_id}/branches/follow` | `FollowBaseRequest` | – (204; keep a branch up to date with another) |
 //! | GET    | `/projects/{project_id}/code/files`   | `?branch&version\|commit` | `CodeTree` (every file + uncommitted work) |
 //! | GET    | `/projects/{project_id}/code/file`    | `… &path`            | `CodeFile`            |
 //! | GET    | `/projects/{project_id}/code/commits` | `?branch&version&skip&limit` | `Vec<CommitInfo>` (newest first) |
 //! | GET    | `/projects/{project_id}/code/diff`    | `?branch` (uncommitted) or `?commit` | `CodeDiff` |
 //! | POST   | `/projects/{project_id}/code/refresh` | `RefreshCodeRequest` | `CodeTree` (asks the node to sync first) |
-//! | POST   | `/projects/{project_id}/branches/push` | `PushBranchRequest`  | `PushBranchResponse` (to `origin`) |
+//! | POST   | `/projects/{project_id}/branches/push` | `PushBranchRequest`  | `PushBranchResponse` (to `origin`; with lease after a rewrite here) |
+//! | GET    | `/projects/{project_id}/branches/undo` | `?branch`            | `Vec<UndoPoint>` (newest first) |
+//! | POST   | `/projects/{project_id}/branches/undo` | `GoBackRequest`      | `Vec<UndoPoint>` (going back is an undo point too) |
+//! | POST   | `/projects/{project_id}/branches/rewritten` | `ResolveRewriteRequest` | `ResolveRewriteResponse` |
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
 //! | POST   | `/projects/{project_id}/blocks`        | `CreateBlockRequest` | `Block`                 |
@@ -39,6 +43,7 @@
 //! | POST   | `/blocks/{block_id}/prompt`            | `PromptRequest`      | `SessionEvent`          |
 //! | GET    | `/blocks/{block_id}/events`            | `?after_seq`         | `Vec<SessionEvent>`     |
 //! | POST   | `/blocks/{block_id}/rewind`            | `RewindRequest`      | `Block` (edit or delete from an earlier message on) |
+//! | GET    | `/blocks/{block_id}/rewind`            | `?event_id`          | `RewindPreview` (what putting the files back undoes) |
 //! | PUT/DELETE | `/blocks/{block_id}/pins/{event_id}` | –                  | `Vec<SessionEventId>` (all pins of the chat) |
 //! | POST   | `/projects/{project_id}/code/edit`     | `OpenEditRequest`    | `EditSession` (409 while a chat works there) |
 //! | POST   | `/projects/{project_id}/code/edit/{session_id}` | `SaveFilesRequest` | `SaveFilesResponse` (no changes = keep it open) |
@@ -88,6 +93,14 @@
 //! | POST   | `/credentials/{credential_id}/check`   | `CheckCredentialRequest` | `CredentialCheck` |
 //! | POST   | `/credentials/{credential_id}/remove-everywhere` | –          | `Credential`            |
 //! | POST   | `/blocks/{block_id}/credential-requests/{request_id}` | `AnswerCredentialRequest` | `Block` |
+//! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
+//! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
+//! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
+//! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
+//! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
+//! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
+//! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
+//! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //!
 //! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
@@ -100,9 +113,9 @@ use crate::{
     events::LiveItem,
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockDependency, BlockKind, BranchLease, CheckState, Effort, ForgeKind, HarnessKind,
+        Block, BlockDependency, BranchLease, CheckState, Effort, ForgeKind, HarnessKind,
         HarnessProfileSecret, Node, PermissionMode, ProviderKind, PullRequest, SessionEvent,
-        Workspace,
+        StepKind, UndoReason, Workspace,
     },
     questions::Answer,
 };
@@ -146,9 +159,11 @@ pub mod routes {
     pub const GIT_HOSTS: &str = "/git-hosts";
     pub const GIT_HOST: &str = "/git-hosts/{host_id}";
     pub const GIT_HOST_CHECK: &str = "/git-hosts/{host_id}/check";
-    /// `GET ?head=&base=`: preview of merging `head` into `base`.
-    pub const PROJECT_COMPARE: &str = "/projects/{project_id}/branches/compare";
+    /// `POST`: preview of bringing branches into one.
+    pub const PROJECT_MERGE_PREVIEW: &str = "/projects/{project_id}/branches/merge/preview";
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
+    /// `PUT`: keep a branch up to date with another, or stop.
+    pub const PROJECT_FOLLOW: &str = "/projects/{project_id}/branches/follow";
     /// `POST`: create a branch without starting a chat.
     pub const PROJECT_BRANCHES: &str = "/projects/{project_id}/branches";
     /// `POST`: bring `origin/<branch>` into the branch.
@@ -189,6 +204,10 @@ pub mod routes {
     /// `PUT` / `DELETE`: pin or unpin one message.
     pub const BLOCK_PIN: &str = "/blocks/{block_id}/pins/{event_id}";
     pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
+    /// `GET ?branch`: undo points of a branch, newest first. `POST`: go back to one.
+    pub const PROJECT_UNDO: &str = "/projects/{project_id}/branches/undo";
+    /// `POST`: what to do about history that was rewritten on origin.
+    pub const PROJECT_REWRITTEN: &str = "/projects/{project_id}/branches/rewritten";
     /// `GET`: every compute provider and why it can('t) be used on this node.
     pub const NODE_PROVIDERS: &str = "/nodes/{node_id}/providers";
     /// `GET`: known agent config files found on a node (paths and sizes only).
@@ -206,6 +225,11 @@ pub mod routes {
         "/blocks/{block_id}/credential-requests/{request_id}";
     /// `PATCH`: add/remove single entries of one agent's access.
     pub const AGENT_ACCESS_HARNESS: &str = "/agent-access/{harness}";
+    /// `POST`: what to do about a task that needs the user.
+    pub const BLOCK_TASK: &str = "/blocks/{block_id}/task";
+    pub const PROJECT_TRIALS: &str = "/projects/{project_id}/trials";
+    pub const TRIAL: &str = "/trials/{trial_id}";
+    pub const TRIAL_KEEP: &str = "/trials/{trial_id}/keep";
     pub const WS: &str = "/ws";
 }
 
@@ -266,7 +290,6 @@ pub struct CreateProjectRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CreateBlockRequest {
     pub title: String,
-    pub kind: BlockKind,
     pub branch: String,
     /// Branch to fork `branch` from if it does not exist yet (default: project default branch).
     pub parent_branch: Option<String>,
@@ -277,12 +300,17 @@ pub struct CreateBlockRequest {
     pub effort: Option<Effort>,
     /// `None` = let the scheduler pick.
     pub target_node_id: Option<NodeId>,
-    pub plan_mode: bool,
     /// Initial user prompt (becomes `session_events` seq 1).
     pub prompt: Option<String>,
     /// Paths in the project's artifacts that go with `prompt`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The step `prompt` starts.
+    #[serde(default)]
+    pub step: Option<StepKind>,
+    /// Make it a task: `prompt` is a Build step, on a new branch.
+    #[serde(default)]
+    pub task: Option<crate::tasks::TaskSpec>,
     /// DAG parents (`block_dependencies`).
     pub depends_on: Vec<DependsOn>,
 }
@@ -347,10 +375,6 @@ pub enum BlockAction {
     },
     /// Answer a question of the agent ([`crate::model::SessionPayload::Question`]).
     Answer(AnswerQuestion),
-    /// Plan Mode: execute the checklist in this block.
-    RunHere,
-    /// Plan Mode: create linked `planned`/`blocked` blocks from the checklist.
-    ExplodeToGraph,
     /// Force a Git + CAS snapshot on the running node.
     Snapshot,
     /// Create an Agent-Managed Rebase block onto `origin/<default>`.
@@ -378,6 +402,9 @@ pub struct PromptRequest {
     /// Paths in the project's artifacts, sent along with the message.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The step this message starts (`None`: a plain message).
+    #[serde(default)]
+    pub step: Option<StepKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -405,6 +432,39 @@ pub struct RewindRequest {
     /// With `text`: what goes along with it (paths in the project's artifacts).
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// With `text`: the step it starts.
+    #[serde(default)]
+    pub step: Option<StepKind>,
+    /// Also put the branch's files back as they were when the message was given to the agent
+    /// (see [`RewindPreview`]).
+    #[serde(default)]
+    pub restore_files: bool,
+}
+
+/// `GET /blocks/{block_id}/rewind?event_id=`: what putting the files back would also undo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct RewindPreview {
+    /// Why the files can't be put back, if they can't.
+    pub unavailable: Option<String>,
+    /// Other chats whose work on the branch since then would be undone too.
+    pub others: Vec<OtherChanges>,
+    /// Commits on the branch since then (all of them, this chat's too).
+    pub commits: u32,
+    /// The branch has uncommitted changes now.
+    pub uncommitted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct OtherChanges {
+    pub block_id: BlockId,
+    pub title: String,
+    /// Messages it was given since then.
+    pub changes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct RewindQuery {
+    pub event_id: SessionEventId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -505,6 +565,9 @@ pub struct BranchLane {
     /// `origin/<branch>` exists (if not, pushing publishes the branch).
     #[serde(default)]
     pub on_origin: bool,
+    /// origin's history was rewritten: `behind_origin` and `ahead_origin` are 0 then.
+    #[serde(default)]
+    pub origin_rewritten: Option<OriginRewrite>,
     /// The Hub has the branch itself. `false` (with `on_origin`): only `origin` has it; the
     /// Hub's copy is created when something starts on it.
     #[serde(default)]
@@ -529,6 +592,49 @@ pub struct BranchLane {
     /// How the repo's check went the last time it ran on this branch.
     #[serde(default)]
     pub check: Option<BranchCheck>,
+    /// Something is being brought into this branch and conflicted: a chat finishes it.
+    #[serde(default)]
+    pub reconcile: Option<LaneReconcile>,
+    /// Kept up to date with another branch by itself.
+    #[serde(default)]
+    pub follow: Option<FollowBase>,
+}
+
+/// A merge into a branch that is not finished: its folder is in the middle of it, and a Reconcile
+/// step in a chat there finishes it (or the user does, by hand).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LaneReconcile {
+    pub block_id: BlockId,
+    /// What comes in: a branch, or `origin/<branch>`.
+    pub source: String,
+    /// The lane it comes from (`None` for origin).
+    pub from: Option<String>,
+    /// Files that conflicted.
+    pub paths: Vec<String>,
+    /// Waits for the user's approval once resolved.
+    pub approve: bool,
+    /// Branches brought in after this one.
+    pub then: Vec<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub since: i64,
+}
+
+/// "Keep up to date with `base`": when the branch is idle and `base` moved, the Hub brings it in
+/// (rebase or merge, like "Bring in").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct FollowBase {
+    pub base: String,
+    /// It couldn't, because these files conflict: that needs the user.
+    pub conflicts: Vec<String>,
+}
+
+/// `PUT /projects/{project_id}/branches/follow`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct FollowBaseRequest {
+    pub branch: String,
+    /// `None`: stop.
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// The repo's check on a branch (`branch_checks`).
@@ -575,11 +681,22 @@ pub struct PullBranchRequest {
     #[serde(default)]
     pub way: Option<crate::collab::BringIn>,
     #[serde(default)]
-    pub resolve_with_agent: bool,
+    pub reconcile: Option<ReconcileWith>,
+}
+
+/// Who finishes a merge that conflicts: a Reconcile step in a chat on the branch that receives.
+/// Its folder is put in the middle of the merge; the agent (or the user) finishes it there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ReconcileWith {
+    /// An existing chat on that branch. `None`: a new one.
+    #[serde(default)]
+    pub chat: Option<BlockId>,
+    /// Agent of a new chat (default: the one last used on the branch).
     #[serde(default)]
     pub harness: Option<HarnessKind>,
+    /// Wait for the user's approval before the merge is committed.
     #[serde(default)]
-    pub auto_finish: bool,
+    pub approve: bool,
 }
 
 /// A merge performed by the Hub (`POST …/branches/merge`).
@@ -632,7 +749,7 @@ pub struct UncommittedWork {
     pub node_online: bool,
 }
 
-/// `GET /projects/{project_id}/branches/compare?head=&base=`.
+/// What bringing `head` into `base` would do. One per branch of `POST …/branches/merge/preview`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct BranchCompare {
     pub head: String,
@@ -651,40 +768,50 @@ pub struct BranchCompare {
     pub blocked: Option<String>,
 }
 
-/// `POST /projects/{project_id}/branches/merge`.
+/// `POST /projects/{project_id}/branches/merge/preview`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct MergeBranchesRequest {
-    pub head: String,
+pub struct MergePreviewRequest {
+    pub heads: Vec<String>,
     pub base: String,
-    /// Merge commit message (default `Merge <head> into <base>`).
-    #[serde(default)]
-    pub message: Option<String>,
-    /// On conflicts: start a chat on `head` that resolves them. Approving it merges.
-    #[serde(default)]
-    pub resolve_with_agent: bool,
-    /// Agent for that chat (default: the one last used on `head`).
-    #[serde(default)]
-    pub harness: Option<HarnessKind>,
-    /// Finish the merge by itself once the agent resolved everything, without approval.
-    #[serde(default)]
-    pub auto_finish: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+/// `POST /projects/{project_id}/branches/merge`: bring one or several branches into `base`, one
+/// after the other, fewest conflicts first. It stops at the first that conflicts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct MergeBranchesRequest {
+    pub heads: Vec<String>,
+    pub base: String,
+    /// Merge commit message (default `Merge <head> into <base>`); only with one branch.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// On conflicts: a Reconcile step finishes the merge on `base`. `None`: nothing changes.
+    #[serde(default)]
+    pub reconcile: Option<ReconcileWith>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeOutcome {
     Merged,
+    #[default]
     UpToDate,
     Conflicts,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct MergeBranchesResponse {
+    /// `merged` if anything came in and nothing stopped it, `conflicts` if something did.
     pub outcome: MergeOutcome,
-    /// New tip of `base` (`merged`).
+    /// New tip of the branch that received.
     pub commit: Option<String>,
+    /// What came in, in order.
+    pub merged: Vec<String>,
+    /// What conflicted, and in which files. Nothing of it came in yet.
+    pub stopped_at: Option<String>,
     pub conflicts: Vec<String>,
-    /// The chat resolving the conflicts (`conflicts` + `resolve_with_agent`).
+    /// Not tried yet: they follow once `stopped_at` is finished (with a Reconcile step).
+    pub remaining: Vec<String>,
+    /// The chat whose Reconcile step finishes it.
     pub chat: Option<Block>,
 }
 
@@ -697,6 +824,91 @@ pub struct PushBranchRequest {
 pub struct PushBranchResponse {
     pub branch: String,
     pub commit: String,
+    /// Commits on origin that the push replaced: the branch was rewritten in Turnout and origin
+    /// still had exactly what the Hub last saw there (pushed with lease). An undo point keeps them.
+    pub replaced: u32,
+}
+
+/// Where a branch was before it moved other than forward. Kept for [`UNDO_DAYS`] days.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct UndoPoint {
+    pub id: String,
+    pub branch: String,
+    /// When it moved away from here.
+    #[specta(type = specta_typescript::Number)]
+    pub at: i64,
+    /// Its latest commit then.
+    pub commit: CommitInfo,
+    pub reason: UndoReason,
+    /// The chat or node that moved it, if one did.
+    pub by: Option<String>,
+    /// Commits going back brings back.
+    pub brings_back: u32,
+    /// Commits on the branch now that going back takes off it (another undo point keeps them).
+    pub drops: u32,
+    /// Uncommitted files it had, which going back puts back.
+    pub files: u32,
+}
+
+pub const UNDO_DAYS: u32 = 30;
+
+/// `POST /projects/{project_id}/branches/undo`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GoBackRequest {
+    pub branch: String,
+    /// [`UndoPoint::id`].
+    pub point: String,
+}
+
+/// The branch here and on origin are neither ahead nor behind of each other, because history was
+/// rewritten: on origin (it no longer has what both had, it was force-pushed), or here while origin
+/// got new commits, so that a push with lease would throw those away.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct OriginRewrite {
+    /// Rewritten here, not on origin.
+    pub here: bool,
+    /// Our commits that were never on origin: what "put my commits on top" replays.
+    pub mine: u32,
+    /// Commits on origin that the branch doesn't have.
+    pub theirs: u32,
+    /// Commits origin had when the Hub last looked and has no more.
+    pub dropped: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RewriteChoice {
+    /// Take origin's history and put the commits that were never on origin on top. Conflicts go
+    /// to an agent.
+    Replay,
+    /// Take origin's history. Ours is kept as an undo point and as `<branch>-before-<date>`.
+    TakeTheirs,
+    /// Keep ours: push with lease, which fails if origin moved again meanwhile.
+    KeepMine,
+}
+
+/// `POST /projects/{project_id}/branches/rewritten`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ResolveRewriteRequest {
+    pub branch: String,
+    pub choice: RewriteChoice,
+    /// Agent for conflicts of `replay` (default: the one last used on the branch).
+    #[serde(default)]
+    pub harness: Option<HarnessKind>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ResolveRewriteResponse {
+    pub outcome: MergeOutcome,
+    /// New tip of the branch.
+    pub commit: Option<String>,
+    pub conflicts: Vec<String>,
+    /// The chat that puts our commits on top by hand (`replay` with conflicts).
+    pub chat: Option<Block>,
+    /// `take_theirs`: the branch that keeps ours.
+    pub kept_on: Option<String>,
+    /// `keep_mine`: commits replaced on origin.
+    pub replaced: u32,
 }
 
 /// `GET /nodes/{node_id}/providers`: one entry per provider kind. Also an RPC payload.
@@ -1181,6 +1393,15 @@ pub struct CommitSuggestion {
     pub message: String,
     /// The agent that wrote it; `None`: made from the names of the changed files.
     pub agent: Option<HarnessKind>,
+    /// The changes are clearly several things: one commit each, in this order (empty otherwise).
+    pub groups: Vec<CommitGroup>,
+}
+
+/// One of several commits the uncommitted work should be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CommitGroup {
+    pub message: String,
+    pub files: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------

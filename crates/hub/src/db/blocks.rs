@@ -7,12 +7,15 @@ use turnout_protocol::{
     model::{Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, Work},
 };
 
-const COLS: &str = "id, project_id, branch, parent_branch, title, kind, status, harness, \
-                    permission_mode, target_node_id, plan_mode, files_changed, lines_added, \
+const COLS: &str = "id, project_id, branch, parent_branch, title, status, harness, \
+                    permission_mode, target_node_id, files_changed, lines_added, \
                     lines_deleted, created_at, updated_at, effort";
 /// Nobody works without a hold, so nothing has to be cleared when it goes.
 const WORK: &str = "CASE WHEN EXISTS(SELECT 1 FROM lease_holds h WHERE h.block_id = blocks.id) \
-                    THEN work END AS work";
+                    THEN work END AS work, \
+                    EXISTS(SELECT 1 FROM reconciles r WHERE r.block_id = blocks.id) AS reconciling, \
+                    (SELECT t.json FROM tasks t WHERE t.block_id = blocks.id) AS task, \
+                    EXISTS(SELECT 1 FROM reviews r WHERE r.block_id = blocks.id) AS reviewer";
 
 fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
     Ok(Block {
@@ -21,7 +24,6 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
         branch: r.try_get("branch")?,
         parent_branch: r.try_get("parent_branch")?,
         title: r.try_get("title")?,
-        kind: parse_col("kind", &r.try_get::<String, _>("kind")?)?,
         status: parse_col("status", &r.try_get::<String, _>("status")?)?,
         harness: parse_col("harness", &r.try_get::<String, _>("harness")?)?,
         permission_mode: parse_col(
@@ -29,7 +31,6 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
             &r.try_get::<String, _>("permission_mode")?,
         )?,
         target_node_id: parse_opt("target_node_id", r.try_get("target_node_id")?)?,
-        plan_mode: r.try_get("plan_mode")?,
         files_changed: r.try_get("files_changed")?,
         lines_added: r.try_get("lines_added")?,
         lines_deleted: r.try_get("lines_deleted")?,
@@ -40,6 +41,12 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
             .try_get::<Option<String>, _>("work")?
             .map(|w| json_col("work", &w))
             .transpose()?,
+        reconciling: r.try_get("reconciling")?,
+        task: r
+            .try_get::<Option<String>, _>("task")?
+            .map(|t| json_col("task", &t))
+            .transpose()?,
+        reviewer: r.try_get("reviewer")?,
     })
 }
 
@@ -56,19 +63,17 @@ fn dep_from_row(r: &SqliteRow) -> Result<BlockDependency, sqlx::Error> {
 
 pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::Error> {
     sqlx::query(&format!(
-        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ))
     .bind(b.id.to_string())
     .bind(b.project_id.to_string())
     .bind(&b.branch)
     .bind(&b.parent_branch)
     .bind(&b.title)
-    .bind(b.kind.as_str())
     .bind(b.status.as_str())
     .bind(b.harness.as_str())
     .bind(b.permission_mode.as_str())
     .bind(b.target_node_id.map(|n| n.to_string()))
-    .bind(b.plan_mode)
     .bind(b.files_changed)
     .bind(b.lines_added)
     .bind(b.lines_deleted)
@@ -83,19 +88,17 @@ pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::E
 /// Overwrite every mutable column of an existing block (read-modify-write helper).
 pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query(
-        "UPDATE blocks SET branch = ?, parent_branch = ?, title = ?, kind = ?, status = ?, \
-         harness = ?, permission_mode = ?, target_node_id = ?, plan_mode = ?, files_changed = ?, \
+        "UPDATE blocks SET branch = ?, parent_branch = ?, title = ?, status = ?, \
+         harness = ?, permission_mode = ?, target_node_id = ?, files_changed = ?, \
          lines_added = ?, lines_deleted = ?, updated_at = ?, effort = ? WHERE id = ?",
     )
     .bind(&b.branch)
     .bind(&b.parent_branch)
     .bind(&b.title)
-    .bind(b.kind.as_str())
     .bind(b.status.as_str())
     .bind(b.harness.as_str())
     .bind(b.permission_mode.as_str())
     .bind(b.target_node_id.map(|n| n.to_string()))
-    .bind(b.plan_mode)
     .bind(b.files_changed)
     .bind(b.lines_added)
     .bind(b.lines_deleted)

@@ -52,8 +52,8 @@ use turnout_protocol::{
     events::{LiveChunk, LivePart},
     ids::{BlockId, SessionEventId},
     model::{
-        ApprovalKind, ApprovalOption, BlockKind, BlockStatus, Effort, HarnessKind, PermissionMode,
-        SessionEvent, SessionPayload,
+        ApprovalKind, ApprovalOption, BlockStatus, Effort, HarnessKind, PermissionMode,
+        SessionEvent, SessionPayload, StepKind,
     },
     now_ms,
     questions::{Answer, AnswerAction},
@@ -422,6 +422,21 @@ fn auto_choice(req: &RequestPermissionRequest, mode: PermissionMode) -> Option<S
     })
 }
 
+/// The agent's own way to say no, if it offers one.
+fn refusal(req: &RequestPermissionRequest) -> Option<String> {
+    [
+        PermissionOptionKind::RejectOnce,
+        PermissionOptionKind::RejectAlways,
+    ]
+    .iter()
+    .find_map(|k| {
+        req.options
+            .iter()
+            .find(|o| o.kind == *k)
+            .map(|o| o.option_id.to_string())
+    })
+}
+
 fn approval_option(o: &PermissionOption) -> ApprovalOption {
     ApprovalOption {
         id: o.option_id.to_string(),
@@ -470,8 +485,16 @@ fn match_choice(req: &RequestPermissionRequest, choice: &str) -> Option<String> 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentConfig {
     pub permission_mode: PermissionMode,
-    pub plan_mode: bool,
+    /// The step of this turn ([`StepKind`]).
+    pub step: Option<StepKind>,
     pub effort: Option<Effort>,
+}
+
+impl AgentConfig {
+    /// Read-only: the agent's own plan mode, if it has one.
+    pub fn plan_mode(&self) -> bool {
+        matches!(self.step, Some(StepKind::Plan | StepKind::Review))
+    }
 }
 
 pub enum AcpCmd {
@@ -485,7 +508,6 @@ pub enum AcpCmd {
 #[derive(Clone)]
 pub struct AcpStart {
     pub block_id: BlockId,
-    pub block_kind: BlockKind,
     pub harness: HarnessKind,
     pub config: AgentConfig,
     pub cwd: PathBuf,
@@ -787,6 +809,19 @@ impl AcpManager {
             .collect()
     }
 
+    /// Record something in the chat as said by its agent's session here.
+    pub async fn emit(&self, block_id: BlockId, payload: SessionPayload) -> anyhow::Result<()> {
+        let emitter = {
+            let map = self.sessions.lock().unwrap();
+            let h = map
+                .get(&block_id)
+                .ok_or_else(|| anyhow::anyhow!("this chat has no agent here"))?;
+            h.emitter.clone()
+        };
+        emitter.emit(payload).await;
+        Ok(())
+    }
+
     /// Ask the user for the chat's agent (Turnout's `ask`). The question stays open after the
     /// agent stopped waiting: then the answer comes as the next message.
     pub async fn ask(&self, block_id: BlockId, asked: &questions::Asked) -> anyhow::Result<Asking> {
@@ -930,7 +965,7 @@ pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         if let Some(dir) = start.profile.as_ref().and_then(|p| p.dir.as_ref()) {
             cfg = cfg.arg(format!("--gemini_dir={}", dir.join(".gemini").display()));
         }
-        if start.config.permission_mode == PermissionMode::Bypass && !start.config.plan_mode {
+        if start.config.permission_mode == PermissionMode::Bypass && !start.config.plan_mode() {
             cfg = cfg.arg("--dangerously-skip-permissions");
         }
     }
@@ -1026,6 +1061,12 @@ async fn run_session(
     // Shared with the handler of permission requests.
     let mode = Arc::new(Mutex::new(start.config.permission_mode));
     let p_mode = mode.clone();
+    let step = Arc::new(Mutex::new(start.config.step));
+    let (p_step, q_step) = (step.clone(), step.clone());
+    // The agent was kept planning, which ends its turn as if it had been stopped.
+    let kept_planning = Arc::new(AtomicBool::new(false));
+    let p_kept = kept_planning.clone();
+    let p_artifacts = start.artifacts.clone();
 
     let n_state = state.clone();
     let n_emitter = emitter.clone();
@@ -1068,6 +1109,27 @@ async fn run_session(
                         None => RequestPermissionOutcome::Cancelled,
                     })
                 };
+                let step = *p_step.lock().unwrap();
+                if matches!(step, Some(StepKind::Plan | StepKind::Review))
+                    && let Some((plan, keep)) = super::steps::exit_plan(&req)
+                {
+                    if step == Some(StepKind::Plan)
+                        && !plan.is_empty()
+                        && let Some(dir) = &p_artifacts
+                        && let Err(e) = super::steps::save_plan(dir, &plan).await
+                    {
+                        tracing::warn!(error = %e, "saving the agent's plan failed");
+                    }
+                    p_kept.store(true, Ordering::SeqCst);
+                    return responder.respond(respond(Some(keep)));
+                }
+                // A review changes nothing, whatever the chat's access.
+                let tc = serde_json::to_value(&req.tool_call).unwrap_or_default();
+                if step == Some(StepKind::Review)
+                    && super::readonly::writes(tc.get("kind").and_then(|k| k.as_str()))
+                {
+                    return responder.respond(respond(refusal(&req)));
+                }
                 let mode = *p_mode.lock().unwrap();
                 if mode != PermissionMode::Ask {
                     return responder.respond(respond(auto_choice(&req, mode)));
@@ -1126,6 +1188,14 @@ async fn run_session(
                 };
                 let out = q_state.lock().unwrap().flush();
                 deliver(&q_emitter, out).await;
+                if *q_step.lock().unwrap() == Some(StepKind::Build) {
+                    let title = "Not asked: a build step decides itself";
+                    q_emitter
+                        .note("question", title, true, asked.message.clone())
+                        .await;
+                    let answer = Answer::closed(AnswerAction::Decline);
+                    return responder.respond(questions::response(&asked.fields, &answer));
+                }
                 let request_id = uuid::Uuid::now_v7().to_string();
                 let rx = questions.register(request_id.clone());
                 q_emitter
@@ -1366,8 +1436,9 @@ async fn run_session(
                 emitter.begin_turn(input.turn).await.map_err(internal)?;
                 if let Some(c) = config.take() {
                     *mode.lock().unwrap() = c.permission_mode;
+                    *step.lock().unwrap() = c.step;
                     if let Some(modes) = &mut modes
-                        && let Some(m) = preferred_modes(c.permission_mode, c.plan_mode)
+                        && let Some(m) = preferred_modes(c.permission_mode, c.plan_mode())
                             .iter()
                             .find_map(|w| {
                                 modes
@@ -1494,7 +1565,8 @@ async fn run_session(
                     if cmd_rx.is_empty() {
                         busy.store(false, Ordering::SeqCst);
                     }
-                    let status = if stop_reason == "cancelled" {
+                    let planned = kept_planning.swap(false, Ordering::SeqCst);
+                    let status = if stop_reason == "cancelled" && !planned {
                         BlockStatus::Failed
                     } else {
                         BlockStatus::Completed
@@ -1638,6 +1710,9 @@ mod tests {
         assert_eq!(match_choice(&req, "a2").as_deref(), Some("a2"));
         assert_eq!(match_choice(&req, "deny").as_deref(), Some("r1"));
         assert_eq!(match_choice(&req, "??"), None);
+        assert_eq!(refusal(&req).as_deref(), Some("r1"));
+        assert!(super::super::readonly::writes(Some("edit")));
+        assert!(!super::super::readonly::writes(Some("read")));
 
         let b = PermissionBroker::default();
         let mut rx = b.register("x".into());

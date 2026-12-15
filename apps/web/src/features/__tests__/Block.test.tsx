@@ -10,6 +10,7 @@ import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
 import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work } from "../../test/fixtures";
+import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -268,18 +269,41 @@ describe("BlockView", () => {
     expect(moveWarnings({ block: b, move: { branch: "x", new_from: "main", with_changes: true }, dirty })).toEqual([]);
   });
 
-  it("plan review offers Approve and continue / Split into branch steps", async () => {
-    const { fetch } = setup({ kind: "plan", plan_mode: true, status: "completed" });
+  it("Build after a plan attaches the plan and goes as a build step", async () => {
+    const { fetch } = setup({ status: "completed" });
+    const was = fetch.getMockImplementation()!;
+    const events = [
+      event("b1", 1, { type: "user_prompt", text: "Plan auth", attachments: [], step: "plan" }),
+      event("b1", 2, { type: "artifact", path: "plans/auth.md", deleted: false }),
+      event("b1", 3, { type: "agent_msg", text: "Plan written.", harness: "claude_code" }),
+    ];
+    fetch.mockImplementation(async (url, init) => (/\/events/.test(String(url)) ? new Response(JSON.stringify(events), { headers: { "Content-Type": "application/json" } }) : was(url, init)));
     render(<BlockView blockId="b1" tab="session" />);
-    expect(await screen.findByText("Plan ready for review")).toBeTruthy();
-    await userEvent.click(await screen.findByRole("button", { name: /Split into branch steps/ }));
-    expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual({ action: "explode_to_graph" });
-    expect(screen.getByRole("button", { name: /Approve and continue/ })).toBeTruthy();
+    expect(await screen.findByText("Plan written.")).toBeTruthy();
+    // The message that started the step carries its name.
+    expect(screen.getByText("Plan", { selector: "p" })).toBeTruthy();
+    await pick("Step", /^Build/);
+    await userEvent.type(screen.getByLabelText("Prompt"), "go{Enter}");
+    const build = STEPS.find((s) => s.kind === "build")!.instruction;
+    await waitFor(() => expect(callBody(fetch, "POST /blocks/b1/prompt")).toEqual({ text: `${build}\n\ngo`, attachments: ["plans/auth.md"], step: "build" }));
+  });
+
+  it("shows a review's verdict", async () => {
+    const { fetch } = setup({ status: "completed" });
+    const was = fetch.getMockImplementation()!;
+    const events = [
+      event("b1", 1, { type: "user_prompt", text: "Review it", attachments: [], step: "review" }),
+      event("b1", 2, { type: "verdict", ok: false, problems: ["No test for logout"] }),
+    ];
+    fetch.mockImplementation(async (url, init) => (/\/events/.test(String(url)) ? new Response(JSON.stringify(events), { headers: { "Content-Type": "application/json" } }) : was(url, init)));
+    render(<BlockView blockId="b1" tab="session" />);
+    expect(await screen.findByText("Review: 1 problem")).toBeTruthy();
+    expect(screen.getByText("No test for logout")).toBeTruthy();
   });
 
   it("session-level approval gate without a pending request", async () => {
     mockFetch({
-      "GET /blocks/b1": () => ({ block: block({ id: "b1", kind: "merge", status: "needs_approval" }), dependencies: [], live: [], pins: [] }),
+      "GET /blocks/b1": () => ({ block: block({ id: "b1", reconciling: true, status: "needs_approval" }), dependencies: [], live: [], pins: [] }),
       "GET /blocks/b1/events": () => [],
       "GET /projects": () => [],
       "GET /nodes": () => [],
@@ -463,7 +487,7 @@ describe("messages", () => {
 
     await menu("Add login", "Edit");
     await userEvent.type(screen.getByLabelText("Edit message"), " with OAuth{Enter}");
-    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: "Add login with OAuth", attachments: [] });
+    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: "Add login with OAuth", attachments: [], restore_files: false });
     await waitFor(() => expect(screen.queryByText("On it.")).toBeNull());
     expect(screen.queryByLabelText("Edit message")).toBeNull();
   });
@@ -474,7 +498,7 @@ describe("messages", () => {
     await menu("Add login", "Delete");
     expect(() => callBody(fetch, "POST /blocks/b1/rewind")).toThrow();
     await userEvent.click(within(screen.getByRole("group", { name: "Delete message" })).getByRole("button", { name: "Delete" }));
-    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: null });
+    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: null, restore_files: false });
   });
 
   it("pins a message, lists it and unpins it", async () => {

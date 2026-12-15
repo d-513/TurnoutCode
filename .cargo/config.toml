@@ -1,0 +1,7 @@
+# Link with lld: GNU ld spends most of an incremental build linking the big debug binaries.
+# Needs `ld.lld` on PATH (`make doctor` checks; `nix shell nixpkgs#lld`).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

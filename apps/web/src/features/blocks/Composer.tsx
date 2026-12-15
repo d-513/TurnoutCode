@@ -12,7 +12,9 @@ import { Button, cx, IconButton, Modal } from "../../components/ui";
 import { PromptArea } from "../../components/form";
 import { Picker } from "../../components/Popover";
 import { EffortMark, IconLock, IconX } from "../../components/icons";
-import { changeDraft, useDraft } from "./drafts";
+import { changeDraft, typeDraft, useDraft } from "./drafts";
+import { StepPicker } from "./StepPicker";
+import { latestPlan } from "../../lib/steps";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
 
 const PERMISSION: { mode: PermissionMode; label: string; hint: string }[] = [
@@ -39,7 +41,9 @@ export function Composer({
   onEditLast?: () => void;
 }) {
   const b = detail.block;
-  const { text, quotes, attachments, uploads } = useDraft(b.id);
+  const { text, quotes, attachments, uploads, step } = useDraft(b.id);
+  const events = useApp((s) => s.events[b.id]);
+  const plan = events ? latestPlan(events) : null;
   const [busy, setBusy] = useState<"send" | "stop" | "run" | null>(null);
   const [armed, setArmed] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -69,8 +73,8 @@ export function Composer({
   };
   const send = async () => {
     if (!canSend) return;
-    await sendPrompt(b.id, withQuotes(quotes, text.trim()), attachments);
-    changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [] });
+    await sendPrompt(b.id, withQuotes(quotes, text.trim()), attachments, step);
+    changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [], step: null });
   };
   const stop = () => doing("stop", () => blockAction(b.id, { action: "cancel" }));
   const submit = (e?: FormEvent) => {
@@ -145,7 +149,7 @@ export function Composer({
           <PromptArea
             ref={field}
             value={text}
-            onValue={(v) => changeDraft(b.id, { text: v })}
+            onValue={(v) => typeDraft(b.id, v)}
             onSubmit={() => void submit()}
             onKeyDown={onKeyDown}
             onBlur={() => setArmed(false)}
@@ -157,6 +161,7 @@ export function Composer({
           <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3 pt-1 pb-1.5" />
           <div className="flex items-end gap-1 px-2 pb-2">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 max-sm:gap-x-0">
+              {readOnly ? null : <StepPicker draftKey={b.id} plan={plan} />}
               {readOnly ? null : files.menu}
               <HowItWorks block={b} />
             </div>
@@ -236,11 +241,6 @@ function HowItWorks({ block: b }: { block: Block }) {
         options={PERMISSION.map((p) => ({ value: p.mode, label: p.label, hint: p.hint }))}
         onChange={(permission_mode) => void change("permission_mode", { permission_mode }, "Change access")}
       />
-      {b.plan_mode ? (
-        <span className="px-2 text-xs text-muted" title="The agent proposes a plan before changing code">
-          Plan first
-        </span>
-      ) : null}
     </>
   );
 }

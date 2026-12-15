@@ -27,12 +27,12 @@ use crate::{
 };
 use std::collections::HashSet;
 use turnout_protocol::{
-    api::{MoveChat, UpdateBlockRequest},
+    api::{MoveChat, RewindRequest, UpdateBlockRequest},
     events::ServerEvent,
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        Block, BlockKind, BlockStatus, HarnessKind, NodeStatus, SessionEvent, SessionEventType,
-        SessionPayload,
+        Block, BlockStatus, HarnessKind, NodeStatus, SessionEvent, SessionEventType,
+        SessionPayload, StepKind,
     },
     now_ms,
     rpc::{HubRequest, HubResponse, UserMessage},
@@ -40,7 +40,9 @@ use turnout_protocol::{
 
 pub(super) fn message(e: SessionEvent) -> Option<UserMessage> {
     match e.payload {
-        SessionPayload::UserPrompt { text, attachments } => Some(UserMessage {
+        SessionPayload::UserPrompt {
+            text, attachments, ..
+        } => Some(UserMessage {
             event_id: e.id,
             text,
             attachments,
@@ -93,6 +95,7 @@ impl Scheduler {
         id: BlockId,
         text: String,
         attachments: Vec<String>,
+        step: Option<StepKind>,
     ) -> ApiResult<SessionEvent> {
         let (text, attachments) = said(text, attachments)?;
         let (ev, idle) = {
@@ -116,8 +119,14 @@ impl Scheduler {
                     | BlockStatus::Stopped
                     | BlockStatus::NeedsApproval
             ) && db::leases::get_hold(&self.state.db, id).await?.is_none();
-            let said = SessionPayload::UserPrompt { text, attachments };
-            (self.append_event(id, said).await?, idle)
+            let said = SessionPayload::UserPrompt {
+                text,
+                attachments,
+                step,
+            };
+            let ev = self.append_event(id, said).await?;
+            self.task_message(id, ev.id).await?;
+            (ev, idle)
         };
         self.decline_questions(id).await?;
         if idle {
@@ -222,21 +231,22 @@ impl Scheduler {
     }
 
     /// `POST /blocks/{id}/rewind`: remove a message of the user and everything after it in the
-    /// conversation, and say `text` instead. Files stay as they are, and the chat stays where it is.
-    pub async fn rewind(
-        &self,
-        id: BlockId,
-        event: SessionEventId,
-        text: Option<String>,
-        attachments: Vec<String>,
-    ) -> ApiResult<Block> {
+    /// conversation, and say `text` instead. The chat stays where it is. Files stay as they are,
+    /// unless `restore_files`: then its branch goes back to where it was when the message went to
+    /// the agent ([`Self::put_files_back`]).
+    pub async fn rewind(&self, id: BlockId, req: RewindRequest) -> ApiResult<Block> {
         let db = &self.state.db;
-        let text = text.map(|t| said(t, attachments)).transpose()?;
+        let event = req.event_id;
+        let step = req.step;
+        let text = req
+            .text
+            .map(|t| said(t, req.attachments).map(|(t, a)| (t, a, step)))
+            .transpose()?;
         let b = self.block(id).await?;
         if b.status == BlockStatus::Merged {
             return Err(ApiErr::Conflict("block is merged".into()));
         }
-        if let Some((_, attached)) = &text {
+        if let Some((_, attached, _)) = &text {
             self.usable(b.project_id, &b.branch).await?;
             self.check_attached(b.project_id, attached).await?;
         }
@@ -258,6 +268,10 @@ impl Scheduler {
         if self.moving.lock().unwrap().contains(&id) {
             return Err(ApiErr::Conflict("this chat is just being moved".into()));
         }
+        let files = match req.restore_files {
+            true => Some(self.check_files_then(id, event).await?),
+            false => None,
+        };
 
         let stop = match db::leases::get_hold(db, id).await? {
             Some(h) if ev.seq <= db::blocks::delivered(db, id).await? => Some(h),
@@ -274,10 +288,17 @@ impl Scheduler {
             };
             self.best_effort(h.node_id, req).await;
         }
-        let cut = {
+        let cut = async {
+            if let Some(then) = files {
+                // Nothing of the chat may hold the branch while it moves.
+                self.release_all_locked(id).await?;
+                self.put_files_back(id, then).await?;
+            }
             let _g = self.lock.lock().await;
-            self.cut(id, &ev, stop.is_some(), text).await
-        };
+            self.cut(id, &ev, stop.is_some(), text).await?;
+            self.forget_removed_step(id).await
+        }
+        .await;
         drop((stopping, rewinding));
         self.backoff.lock().unwrap().remove(&id);
         if let Err(e) = cut {
@@ -293,13 +314,19 @@ impl Scheduler {
         self.block(id).await
     }
 
+    async fn release_all_locked(&self, id: BlockId) -> ApiResult<()> {
+        let _g = self.lock.lock().await;
+        self.release_all(id).await?;
+        Ok(())
+    }
+
     /// Caller holds the lock. `stopped`: an agent was working on what is removed.
     async fn cut(
         &self,
         id: BlockId,
         ev: &SessionEvent,
         stopped: bool,
-        text: Option<(String, Vec<String>)>,
+        text: Option<(String, Vec<String>, Option<StepKind>)>,
     ) -> ApiResult<()> {
         let db = &self.state.db;
         if db::events::get(db, id, ev.id).await?.is_none() {
@@ -356,9 +383,13 @@ impl Scheduler {
         }
         self.stay_where_it_is(&b, &removed).await?;
         let says = text.is_some();
-        if let Some((text, attachments)) = text {
-            self.append_event(id, SessionPayload::UserPrompt { text, attachments })
-                .await?;
+        if let Some((text, attachments, step)) = text {
+            let said = SessionPayload::UserPrompt {
+                text,
+                attachments,
+                step,
+            };
+            self.append_event(id, said).await?;
         }
         if !working && !matches!(b.status, BlockStatus::Planned | BlockStatus::Blocked) {
             b.status = if says {
@@ -367,9 +398,7 @@ impl Scheduler {
                 b.status
             } else if !self.undelivered(id).await?.is_empty() {
                 self.queued(id).await?
-            } else if b.kind == BlockKind::Merge
-                || !db::blocks::children_of(db, id).await?.is_empty()
-            {
+            } else if b.reconciling || !db::blocks::children_of(db, id).await?.is_empty() {
                 BlockStatus::Stopped // nothing was finished that others could build on
             } else {
                 BlockStatus::Completed

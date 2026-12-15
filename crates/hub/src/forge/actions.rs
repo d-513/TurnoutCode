@@ -52,7 +52,7 @@ pub async fn push_and_open_pr(
     body: &str,
     draft: bool,
 ) -> anyhow::Result<(PullRequest, Pull)> {
-    state.repos.push_origin(project_id, branch).await?;
+    crate::history::push(state, project_id, branch).await?;
     let pull = forge
         .create_pull(
             repo,

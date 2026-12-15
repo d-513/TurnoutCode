@@ -28,10 +28,10 @@ use std::{
 use tokio::sync::oneshot;
 use turnout_cas::unfinished::{self, Op};
 use turnout_protocol::{
-    api::FileStatus,
+    api::{CommitGroup, CommitSuggestion, FileStatus},
     commit_message,
     ids::BlockId,
-    model::{BlockKind, HarnessKind, PermissionMode},
+    model::{HarnessKind, PermissionMode},
 };
 
 /// Longest wait for an answer, start of the agent included.
@@ -173,6 +173,9 @@ pub fn commit_prompt(c: &Changes) -> String {
          language, mood and capitalisation as those commits. Only if the change needs explaining: \
          a blank line and a short body. Answer with the message alone: no quotes, no code block, \
          no remarks. Don't use any tools.\n\n\
+         Only if the changes are clearly several unrelated things that belong in separate commits: \
+         after the message, a line `Groups:` and then one line per commit, in the order to make \
+         them: `- <subject> :: <file>, <file>`, every changed file in one of them.\n\n\
          Changed files:\n{}\n\nDiff{cut}:\n{}\n",
         c.stat, c.diff
     )
@@ -210,20 +213,57 @@ pub fn parse_message(answer: &str) -> Option<String> {
     })
 }
 
-/// A message for what is uncommitted in `wt`: the agent's, else one made from the files. Returns
-/// who wrote it.
-pub async fn suggest_commit(
-    wt: &Path,
-    agent: Option<Asked>,
-) -> anyhow::Result<(String, Option<HarnessKind>)> {
+/// The message and, if the agent named several, the commits it should be. Groups name only files
+/// that changed, and there are at least two, or there are none.
+pub fn parse_suggestion(
+    answer: &str,
+    files: &[(String, FileStatus)],
+) -> Option<(String, Vec<CommitGroup>)> {
+    let mut lines = answer.lines();
+    let message: Vec<&str> = lines
+        .by_ref()
+        .take_while(|l| !l.trim().trim_matches('*').eq_ignore_ascii_case("groups:"))
+        .collect();
+    let message = parse_message(&message.join("\n"))?;
+    let known = |f: &str| files.iter().any(|(p, _)| p == f);
+    let groups: Vec<CommitGroup> = lines
+        .filter_map(|l| {
+            let l = l.trim().strip_prefix(['-', '*'])?.trim();
+            let (subject, paths) = l.split_once("::")?;
+            let files: Vec<String> = paths
+                .split(',')
+                .map(|p| p.trim().trim_matches('`').to_owned())
+                .filter(|p| known(p))
+                .collect();
+            let message = subject.trim().trim_matches('`').to_owned();
+            (!files.is_empty() && !message.is_empty()).then_some(CommitGroup { message, files })
+        })
+        .collect();
+    Some((message, if groups.len() >= 2 { groups } else { vec![] }))
+}
+
+/// A message for what is uncommitted in `wt`: the agent's, else one made from the files, with who
+/// wrote it.
+pub async fn suggest_commit(wt: &Path, agent: Option<Asked>) -> anyhow::Result<CommitSuggestion> {
     let c = changes(wt).await?;
+    let plain = |message: String| CommitSuggestion {
+        message,
+        agent: None,
+        groups: vec![],
+    };
     if let Some(m) = c.merging {
-        return Ok((m, None));
+        return Ok(plain(m));
     }
     if let Some(a) = agent.filter(|_| !c.files.is_empty()) {
         match tokio::time::timeout(LIMIT, ask(&a, commit_prompt(&c))).await {
-            Ok(Ok(answer)) => match parse_message(&answer) {
-                Some(m) => return Ok((m, Some(a.harness))),
+            Ok(Ok(answer)) => match parse_suggestion(&answer, &c.files) {
+                Some((message, groups)) => {
+                    return Ok(CommitSuggestion {
+                        message,
+                        agent: Some(a.harness),
+                        groups,
+                    });
+                }
                 None => {
                     tracing::warn!(harness = %a.harness.as_str(), "no commit message in the answer")
                 }
@@ -234,7 +274,7 @@ pub async fn suggest_commit(
             Err(_) => tracing::warn!(harness = %a.harness.as_str(), "no commit message in time"),
         }
     }
-    Ok((commit_message::fallback(&c.files, &c.subjects), None))
+    Ok(plain(commit_message::fallback(&c.files, &c.subjects)))
 }
 
 /// Ask once and return the answer's text. Not limited in time: the caller is.
@@ -244,11 +284,10 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
     tokio::fs::create_dir_all(&cwd).await?;
     let start = AcpStart {
         block_id: BlockId::new(),
-        block_kind: BlockKind::Chat,
         harness: a.harness,
         config: AgentConfig {
             permission_mode: PermissionMode::Ask,
-            plan_mode: false,
+            step: None,
             effort: None,
         },
         cwd: cwd.clone(),
@@ -627,9 +666,9 @@ mod tests {
         let r = repo(&["Add one"]);
         std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
         let (agent, asked) = scripted("Change the first file");
-        let (message, by) = suggest_commit(r.path(), Some(asked)).await.unwrap();
-        assert_eq!(message, "Change the first file");
-        assert_eq!(by, Some(HarnessKind::ClaudeCode));
+        let s = suggest_commit(r.path(), Some(asked)).await.unwrap();
+        assert_eq!(s.message, "Change the first file");
+        assert_eq!(s.agent, Some(HarnessKind::ClaudeCode));
         let log = std::fs::read_to_string(agent.path().join("log")).unwrap();
         assert!(log.contains(r#""tools":[]"#), "{log}");
         assert!(log.contains(r#""mcpServers":[]"#), "{log}");
@@ -643,16 +682,38 @@ mod tests {
         std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
         let (_agent, asked) = scripted("");
         let got = suggest_commit(r.path(), Some(asked)).await.unwrap();
-        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+        assert_eq!((got.message.as_str(), got.agent), ("Update f0.txt", None));
         let broken = Asked {
             harness: HarnessKind::Codex,
             profile: None,
             command: Some("sh -c 'exit 1'".into()),
         };
         let got = suggest_commit(r.path(), Some(broken)).await.unwrap();
-        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+        assert_eq!((got.message.as_str(), got.agent), ("Update f0.txt", None));
         let got = suggest_commit(r.path(), None).await.unwrap();
-        assert_eq!(got, ("Update f0.txt".to_owned(), None));
+        assert_eq!((got.message.as_str(), got.agent), ("Update f0.txt", None));
+    }
+
+    #[test]
+    fn several_things_become_groups() {
+        let files: Vec<(String, FileStatus)> = ["a.rs", "b.rs", "README.md"]
+            .iter()
+            .map(|p| (p.to_string(), FileStatus::Modified))
+            .collect();
+        let answer = "Fix the parser and document it\n\nGroups:\n\
+                      - Fix the parser :: a.rs, `b.rs`\n\
+                      - Document the parser :: README.md, gone.txt\n";
+        let (m, g) = parse_suggestion(answer, &files).unwrap();
+        assert_eq!(m, "Fix the parser and document it");
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].files, ["a.rs", "b.rs"]);
+        assert_eq!(g[1].message, "Document the parser");
+        assert_eq!(g[1].files, ["README.md"]);
+        // One group is no split.
+        let (_, g) = parse_suggestion("Fix it\nGroups:\n- Fix :: a.rs", &files).unwrap();
+        assert!(g.is_empty());
+        let (m, g) = parse_suggestion("Fix it", &files).unwrap();
+        assert_eq!((m.as_str(), g.len()), ("Fix it", 0));
     }
 
     #[tokio::test]
@@ -666,8 +727,8 @@ mod tests {
              && (git merge side >/dev/null 2>&1 || true)",
         );
         let (_agent, asked) = scripted("never asked");
-        let (message, by) = suggest_commit(d, Some(asked)).await.unwrap();
-        assert_eq!(message, "Merge branch 'side'");
-        assert_eq!(by, None);
+        let s = suggest_commit(d, Some(asked)).await.unwrap();
+        assert_eq!(s.message, "Merge branch 'side'");
+        assert_eq!(s.agent, None);
     }
 }

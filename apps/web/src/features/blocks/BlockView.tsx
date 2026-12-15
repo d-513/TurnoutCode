@@ -6,7 +6,7 @@ import type { Block, BlockAction, BlockDetail, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { blockAction, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
-import { harnessLabel, KIND_LABEL } from "../../lib/format";
+import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
 import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
@@ -23,11 +23,14 @@ import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
 import { MoveControls } from "./MoveControls";
 import type { Revising } from "./MessageActions";
-import { MergeDialog } from "../graph/MergeDialog";
+import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { attach as attachTo, quote } from "./drafts";
 import { CommitButton, useLane } from "../commit/Commit";
+import { TaskEnd } from "../tasks/Task";
+import { Rounds } from "../tasks/Rounds";
+import { taskState } from "../../lib/tasks";
 
 // xterm.js is heavy; load it only when the Terminal tab opens.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
@@ -99,7 +102,13 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
           <span className="shrink-0">
             <StatusDot status={b.status} showLabel />
           </span>
-          {b.kind !== "chat" ? <span className="shrink-0">{KIND_LABEL[b.kind]}</span> : null}
+          {b.task ? (
+            <span className="inline-flex shrink-0 items-center gap-2 text-fg">
+              <Rounds task={b.task} />
+              {b.task.state !== "needs_you" ? taskState(b.task) : null}
+            </span>
+          ) : null}
+          {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
           <MoveControls block={b} node={node} />
           <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
           <CommitButton project={project} lane={lane} />
@@ -146,7 +155,8 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 pins={detail.pins}
                 revising={revising}
                 onRevise={setRevising}
-                tail={gate ? <GateCard block={b} planReady={gate === "plan"} /> : null}
+                tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : null}
+                task={b.task}
               />
               <Composer detail={detail} working={working} writing={writing} onEditLast={mine ? editLast : undefined} />
             </>
@@ -218,45 +228,29 @@ function useAction(blockId: string) {
 }
 
 /** What the session itself waits for, apart from requests the agent made in the conversation. */
-function sessionGate(block: Block, hasPendingRequest: boolean): "plan" | "approval" | null {
-  if ((block.kind === "plan" || block.plan_mode) && (block.status === "completed" || block.status === "needs_approval")) return "plan";
-  return block.status === "needs_approval" && !hasPendingRequest ? "approval" : null;
+function sessionGate(block: Block, hasPendingRequest: boolean): boolean {
+  return block.status === "needs_approval" && !hasPendingRequest;
 }
 
-/** Session-level gates rendered at the end of the conversation: plan review and approval. */
-function GateCard({ block, planReady }: { block: Block; planReady: boolean }) {
+/** The approval a session waits for at the end of the conversation. */
+function GateCard({ block }: { block: Block }) {
   const { busy, run } = useAction(block.id);
-  const title = planReady
-    ? "Approve to have the agent carry out the plan here, or split its checklist into separate branch steps you can schedule independently."
-    : block.kind === "merge"
-      ? "The agent is done. Approving finishes the merge; if something is off, reply below instead."
-      : "This session is paused until you give the go-ahead.";
+  const title = block.reconciling
+    ? "The conflicts are resolved. Approving commits the merge; if something is off, reply below instead."
+    : "This session is paused until you give the go-ahead.";
 
   return (
     <Gate
-      label={planReady ? "Plan ready for review" : "Needs you"}
+      label="Needs you"
       title={title}
       actions={
         <>
-          {planReady ? (
-            <>
-              <Button variant="primary" busy={busy === "run_here"} onClick={() => run("run_here", { action: "run_here" })}>
-                Approve and continue
-              </Button>
-              <Button busy={busy === "explode"} onClick={() => run("explode", { action: "explode_to_graph" })}>
-                Split into branch steps
-              </Button>
-            </>
-          ) : (
-            <Button variant="primary" busy={busy === "approve"} onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}>
-              {block.kind === "merge" ? "Approve and merge" : "Approve and continue"}
-            </Button>
-          )}
-          {block.status === "needs_approval" ? (
-            <Button variant="ghost" busy={busy === "reject"} onClick={() => run("reject", { action: "reject", request_id: null })}>
-              Reject
-            </Button>
-          ) : null}
+          <Button variant="primary" busy={busy === "approve"} onClick={() => run("approve", { action: "approve", request_id: null, choice: null })}>
+            {block.reconciling ? "Approve and merge" : "Approve and continue"}
+          </Button>
+          <Button variant="ghost" busy={busy === "reject"} onClick={() => run("reject", { action: "reject", request_id: null })}>
+            Reject
+          </Button>
         </>
       }
     />
@@ -320,7 +314,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
       <Menu label="Session actions" items={items} />
 
       {merging && project && base ? (
-        <MergeDialog project={project} head={b.branch} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
+        <BringTogetherDialog project={project} heads={[b.branch]} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
       ) : null}
     </div>
   );

@@ -382,13 +382,12 @@ impl WorkspaceManager {
         let _guard = self.lock.lock().await;
         let existing = self.cache.workspace(project.id, branch).await?;
         let path = match &existing {
-            // Sandboxes from before clones were per branch: stay where the work is, but only
-            // for the branch that is really checked out there.
+            // Stay where the work is (a folder whose branch was renamed keeps its name), but only
+            // while that branch is really checked out there.
             Some(w)
-                if w.kind == WorkspaceKind::Clone
-                    && git(Path::new(&w.path), &["symbolic-ref", "--short", "HEAD"])
-                        .await
-                        .is_ok_and(|b| b == branch) =>
+                if git(Path::new(&w.path), &["symbolic-ref", "--short", "HEAD"])
+                    .await
+                    .is_ok_and(|b| b == branch) =>
             {
                 PathBuf::from(&w.path)
             }
@@ -1388,6 +1387,30 @@ pub(crate) mod tests {
         assert_ne!(b.path, old);
         assert_eq!(head(&a.path).await, "feat/a");
         assert_eq!(head(&b.path).await, "feat/b");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_branch_keeps_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr =
+            WorkspaceManager::new(tmp.path().join("code"), IsolationTier::Host, cache.clone());
+        let p = project("demo", &origin);
+        let x = mgr.ensure(&p, "feat/x", None, None, None).await.unwrap();
+        git(&x.path, &["branch", "-m", "feat/x", "feat/y"])
+            .await
+            .unwrap();
+        cache
+            .rename_branch(p.id, "feat/x", "feat/y", &[])
+            .await
+            .unwrap();
+
+        let y = mgr.ensure(&p, "feat/y", None, None, None).await.unwrap();
+        assert_eq!(y.path, x.path);
+        assert!(!y.created);
+        assert_eq!(y.slot_id, x.slot_id);
     }
 
     #[tokio::test]

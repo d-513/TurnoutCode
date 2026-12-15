@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Block, Node } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
-import { harnessLabel, KIND_LABEL, relativeTime } from "../../lib/format";
+import { harnessLabel, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
 import { PageHeader } from "../../components/Layout";
 import { AgentLogo } from "../../components/AgentLogo";
@@ -261,7 +261,6 @@ function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: N
                 <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10">
                   <StatusMark status={b.status} />
                   <span className="min-w-0 truncate text-fg">{b.title}</span>
-                  {b.kind !== "chat" ? <span className="shrink-0 text-2xs text-faint">{KIND_LABEL[b.kind]}</span> : null}
                   <span className="ml-auto hidden max-w-[40%] truncate font-mono text-2xs text-faint sm:inline">{b.branch}</span>
                 </a>
               </li>

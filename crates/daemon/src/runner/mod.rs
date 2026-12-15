@@ -2,7 +2,7 @@
 //!
 //! [`Runner`] ties the subsystems together and implements the runner half of
 //! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
-//! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`,
+//! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`, `ResetBranch`,
 //! `PtyResize`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
@@ -22,8 +22,10 @@ pub mod profile;
 pub mod pty;
 pub mod publish;
 pub mod questions;
+pub(crate) mod readonly;
 mod reconcile;
 mod rename;
+mod steps;
 pub mod stream;
 mod switch;
 pub mod tools;
@@ -49,7 +51,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
     ids::{BlockId, ProjectId},
-    model::{BlockKind, HarnessKind, IsolationTier, PermissionMode, Project, SessionPayload},
+    model::{HarnessKind, IsolationTier, PermissionMode, Project, SessionPayload, StepKind},
     rpc::{
         DaemonEvent, DaemonRequest, DaemonResponse, HubRequest, HubResponse, RpcResult,
         StartBlockSpec, StreamHeader, rpc_error_codes as codes,
@@ -62,10 +64,13 @@ use workspace::{WorkspaceInfo, WorkspaceManager};
 pub struct BlockState {
     pub project: Project,
     pub branch: String,
-    pub kind: BlockKind,
+    /// The step of its current turn; `reconcile` for a chat that finishes a merge.
+    pub step: Option<StepKind>,
     pub workspace: WorkspaceInfo,
     pub lease_epoch: i64,
     pub acp: AcpStart,
+    /// Turnout's reviewer of a task: changes nothing, and its turns don't run the check.
+    pub reviewer: bool,
 }
 
 pub struct Runner {
@@ -99,6 +104,8 @@ pub struct Runner {
     sizes: Arc<cleanup::Sizes>,
     /// The repo's check, per branch ([`check`]).
     checks: check::Checks,
+    /// Folders as reviewers found them ([`readonly`]).
+    reviewing: Mutex<HashMap<BlockId, (PathBuf, readonly::Before)>>,
 }
 
 /// A lock for each key.
@@ -190,6 +197,7 @@ impl Runner {
             strays: Default::default(),
             sizes: Default::default(),
             checks: Default::default(),
+            reviewing: Default::default(),
         });
         let _ = handle.send(Arc::downgrade(&runner));
         let weak = Arc::downgrade(&runner);
@@ -210,8 +218,14 @@ impl Runner {
         // Agents die with the daemon. Without this their chats would say "running" forever,
         // and keep their branches from being merged.
         for id in runner.cache.take_interrupted().await? {
-            SessionEmitter::new(id, runner.link.clone(), runner.cache.clone())
-                .await?
+            let why =
+                "The node restarted while the agent was working. Retry sends the message again.";
+            let emitter =
+                SessionEmitter::new(id, runner.link.clone(), runner.cache.clone()).await?;
+            emitter
+                .note("stopped", "The agent stopped", false, why.into())
+                .await;
+            emitter
                 .status(
                     turnout_protocol::model::BlockStatus::Failed,
                     Some("the node restarted while the agent was working".into()),
@@ -279,6 +293,7 @@ impl Runner {
         tokio::spawn(Self::after_turn_loop(this.clone(), after));
         while let Some(t) = rx.recv().await {
             let Some(this) = this.upgrade() else { break };
+            this.put_back(t.block_id).await;
             if let Err(e) = this.close_all(t.block_id).await {
                 tracing::warn!(block = %t.block_id, error = %e, "closing branches failed");
             }
@@ -344,10 +359,29 @@ impl Runner {
                 tracing::warn!(block = %t.block_id, error = %e, "publishing branches failed");
             }
             // Not after the user stopped it: that work is unfinished.
-            if t.stop_reason != "cancelled" {
+            if t.stop_reason != "cancelled" && !b.reviewer {
                 this.want_check(t.block_id);
             }
             this.start_checks((!t.more).then_some(t.block_id));
+        }
+    }
+
+    /// A reviewer changes nothing: what it changed anyway is undone, with a note in its chat.
+    async fn put_back(&self, id: BlockId) {
+        let Some((dir, before)) = self.reviewing.lock().unwrap().remove(&id) else {
+            return;
+        };
+        let what = match readonly::put_back(&dir, &self.cas.store, &before).await {
+            Ok(Some(w)) => w,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(block = %id, error = %e, "putting back what a reviewer changed failed");
+                format!("Putting it back failed: {e:#}")
+            }
+        };
+        if let Ok(em) = SessionEmitter::new(id, self.link.clone(), self.cache.clone()).await {
+            let title = "A reviewer changes nothing: Turnout put the folder back";
+            em.note("readonly", title, false, what).await;
         }
     }
 
@@ -448,6 +482,19 @@ impl Runner {
         }
         let ws = self.prepare(&spec).await?;
         self.restore_open(&spec).await?;
+        if block.reviewer {
+            match readonly::note(&ws.path, &self.cas.store).await {
+                Ok(b) => {
+                    self.reviewing
+                        .lock()
+                        .unwrap()
+                        .insert(block.id, (ws.path.clone(), b));
+                }
+                Err(e) => {
+                    tracing::warn!(block = %block.id, error = %e, "noting the folder for a reviewer failed")
+                }
+            }
+        }
         let attached: Vec<String> = spec
             .prompts
             .iter()
@@ -508,7 +555,7 @@ impl Runner {
         self.follow_branches(spec.project.id, &ws.path).await;
         let config = AgentConfig {
             permission_mode: block.permission_mode,
-            plan_mode: block.plan_mode || block.kind == BlockKind::Plan,
+            step: spec.step,
             effort: block.effort,
         };
         self.configure(block.id, config);
@@ -567,6 +614,7 @@ impl Runner {
                 if let Some(b) = self.blocks.lock().unwrap().get_mut(&block.id) {
                     b.lease_epoch = spec.lease_epoch;
                     b.workspace = ws.clone();
+                    b.step = spec.step;
                 }
                 if !input.messages.is_empty() || !self.acp.is_busy(block.id) {
                     self.acp.prompt(block.id, input)?;
@@ -579,7 +627,6 @@ impl Runner {
         self.acp.stop_and_wait(block.id).await;
         let acp_start = AcpStart {
             block_id: block.id,
-            block_kind: block.kind,
             harness: block.harness,
             config,
             cwd: ws.path.clone(),
@@ -598,10 +645,11 @@ impl Runner {
             BlockState {
                 project: spec.project.clone(),
                 branch: block.branch.clone(),
-                kind: block.kind,
+                step: spec.step,
                 workspace: ws,
                 lease_epoch: spec.lease_epoch,
                 acp: acp_start.clone(),
+                reviewer: block.reviewer,
             },
         );
         if let Some((cmd, key)) = self.pending_setup(&acp_start.cwd, &emitter).await? {
@@ -790,7 +838,7 @@ impl Runner {
         if let Some(b) = self.blocks.lock().unwrap().get_mut(&id) {
             // `agy` is told on its command line never to ask, so only a new process asks again.
             let unguarded =
-                |c: AgentConfig| c.permission_mode == PermissionMode::Bypass && !c.plan_mode;
+                |c: AgentConfig| c.permission_mode == PermissionMode::Bypass && !c.plan_mode();
             let outdated = b.acp.harness == HarnessKind::Antigravity
                 && unguarded(b.acp.config) != unguarded(config);
             if outdated && self.acp.is_busy(id) {
@@ -1075,11 +1123,11 @@ impl Runner {
                         command: None,
                     });
                 }
-                let (message, agent) = oneshot::suggest_commit(&wt, asked)
+                let s = oneshot::suggest_commit(&wt, asked)
                     .await
                     .map_err(internal)?;
                 drop(login_folder);
-                Ok(DaemonResponse::CommitMessage { message, agent })
+                Ok(DaemonResponse::CommitMessage(s))
             }
             HubRequest::EditBranch {
                 project_id,
@@ -1091,6 +1139,48 @@ impl Runner {
                     .edit_branch(project_id, &branch, lease_epoch, edits.0)
                     .await?;
                 Ok(DaemonResponse::Edited { stale })
+            }
+            HubRequest::ResetBranch {
+                project_id,
+                branch,
+                lease_epoch,
+                manifest,
+            } => {
+                if let Some(l) = self
+                    .cache
+                    .lease(project_id, &branch)
+                    .await
+                    .map_err(internal)?
+                    && l.lease_epoch != lease_epoch
+                {
+                    return Err(rpc_err(
+                        codes::STALE_EPOCH,
+                        format!("local epoch {} != {lease_epoch}", l.lease_epoch),
+                    ));
+                }
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                if self.is_branch_busy(project_id, &branch) {
+                    return Err(rpc_err(codes::UNSUPPORTED, "a chat is working on it"));
+                }
+                if let Some(why) = switch::cant_leave(&wt, &branch).await {
+                    return Err(rpc_err(codes::UNFINISHED, why));
+                }
+                workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
+                    .await
+                    .map_err(internal)?;
+                self.cas
+                    .reset(project_id, &wt, &manifest)
+                    .await
+                    .map_err(internal)?;
+                let out = self
+                    .cas
+                    .sync_now(project_id, &branch, &wt)
+                    .await
+                    .map_err(map_sync_err)?;
+                Ok(DaemonResponse::Snapshotted { seq: out.seq() })
             }
             HubRequest::ConfigureBlock {
                 block_id,
@@ -1323,6 +1413,12 @@ impl Runner {
     /// Turnout's `ask` tool: the answer, or after [`questions::ASK_WAIT`] the request to end the
     /// turn (the answer then comes as the next message).
     pub async fn ask(&self, id: BlockId, args: &serde_json::Value) -> anyhow::Result<String> {
+        if self
+            .block(id)
+            .is_some_and(|b| b.step == Some(StepKind::Build))
+        {
+            return Ok(steps::DECIDE_YOURSELF.into());
+        }
         let asked = questions::from_ask(args).map_err(|e| anyhow::anyhow!(e))?;
         let mut asking = self.acp.ask(id, &asked).await?;
         match tokio::time::timeout(questions::ASK_WAIT, &mut asking.rx).await {
@@ -1330,6 +1426,18 @@ impl Runner {
             Ok(Err(_)) => anyhow::bail!("the chat was stopped"),
             Err(_) => Ok(questions::ASK_GAVE_UP.into()),
         }
+    }
+
+    /// Turnout's `verdict`: the result of a review step.
+    pub async fn verdict(&self, id: BlockId, args: &serde_json::Value) -> anyhow::Result<String> {
+        let b = self.working(id)?;
+        anyhow::ensure!(
+            b.step == Some(StepKind::Review),
+            "there is no review going on in this chat"
+        );
+        let verdict = steps::verdict(args).map_err(|e| anyhow::anyhow!(e))?;
+        self.acp.emit(id, verdict).await?;
+        Ok("Recorded. End your turn now.".into())
     }
 
     pub fn status(&self) -> serde_json::Value {

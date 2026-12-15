@@ -110,6 +110,8 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
   const dirty = !!l.lane.dirty?.files;
   const tip = nowX + TIP_X;
   const intoY = l.mergeTo === null ? null : Y(lanes[l.mergeTo].railY);
+  // Being brought into another branch, and that isn't finished: the line goes there but stays open.
+  const into = lanes.find((o) => o.lane.reconcile?.from === l.lane.branch);
   const stop = snap(chatH < 14 ? 4 : 6, r);
   const marks: Record<MarkKind, string> = { plain: "", warn: "", err: "", settled: "" };
   const h = Math.min(10, chatH);
@@ -146,6 +148,8 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
     looseTo: open ? nowX : l.spanEnd + forkW / 2,
     fork: l.parent === null ? "" : railCurve(l.spanStart - forkW, Y(lanes[l.parent].railY), l.spanStart, y),
     merge: intoY === null ? "" : railCurve(l.spanEnd, y, l.spanEnd + forkW, intoY),
+    /** Not finished yet: from the end of this branch towards the one it is being brought into. */
+    pending: !into ? "" : open ? railCurve(nowX - forkW, y, nowX, Y(into.railY)) : railCurve(l.spanEnd, y, l.spanEnd + forkW, Y(into.railY)),
     /** Corner of the stop where it comes back. */
     mergeX: snap(l.spanEnd + forkW - stop / 2, r),
     mergeY: snap((intoY ?? 0) - stop / 2, r),
@@ -194,6 +198,7 @@ const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean
           <rect x={p.mergeX} y={p.mergeY} width={stop} height={stop} fill={color} />
         </>
       ) : null}
+      {p.pending ? <path data-testid="pending-merge" d={p.pending} {...line} strokeDasharray="2 4" /> : null}
       {open ? <line x1={nowX} x2={nowX + TIP_X} y1={y} y2={y} {...line} {...(dirty ? loose : {})} /> : null}
       {dirty ? <line data-testid="uncommitted-tip" x1={p.loose} x2={p.looseTo} y1={y} y2={y} {...line} {...loose} /> : null}
       {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} strokeDasharray={undefined} /> : null}

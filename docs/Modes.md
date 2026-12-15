@@ -1,7 +1,8 @@
 # A plain chat, with steps when you want them
 
-Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Nothing here is built, except plans as artifacts (being
-built in this round, see below).
+Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Built 15 December 2026: questions (1), the check after a turn (2), the commit button (3, without "split into commits"), steps instead of
+kinds with Plan, Build and Review on `plans/*.md` (4). Decided: Build keeps the access the user set; plans always go to `plans/`. Also built: tasks with rounds and a limit (5), the reviewer (6), Bring together and keep up to date with Reconcile as a step (7), Try N× (8).
+Also built: reviewers read-only by permission, task rounds on the timeline, "Split into N commits".
 
 ## Short version
 **The plain chat is the default and stays exactly as it is**: you write, the agent answers and changes code, with the access you chose. No kind to

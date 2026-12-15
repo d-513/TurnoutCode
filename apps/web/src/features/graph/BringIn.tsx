@@ -8,7 +8,7 @@ import { pullBranch, pushBranch } from "../../store/app";
 import { Button, ErrorLine, Modal } from "../../components/ui";
 import { RadioCards } from "../../components/form";
 import { IconCheckCircle } from "../../components/icons";
-import { AgentOptions, AgentStarted, count, Note, Ref, useAgentChoice } from "./Reconcile";
+import { AgentStarted, count, Note, ReconcileOptions, Ref, reconcileWith, useReconcileChoice } from "./Reconcile";
 
 /** "Anna", "Anna and Ben", "Anna and 3 others". */
 export function authorsText(authors: string[]): string {
@@ -31,7 +31,7 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
   const branch = lane.branch;
   const incoming = lane.incoming;
   const [way, setWay] = useState<BringIn | null>(incoming?.way ?? null);
-  const [choice, setChoice] = useAgentChoice(project.id, branch);
+  const [choice, setChoice] = useReconcileChoice(project.id, branch);
   const [conflicts, setConflicts] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,9 +44,8 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
     try {
       const r = await pullBranch(project.id, {
         branch,
-        resolve_with_agent: withAgent,
+        reconcile: withAgent ? reconcileWith(choice) : null,
         ...(way && way !== incoming?.way ? { way } : {}),
-        ...(withAgent ? { harness: choice.harness, auto_finish: choice.autoFinish } : {}),
       });
       if (r.outcome === "conflicts" && !r.chat) setConflicts(r.conflicts);
       else setRes(r);
@@ -61,11 +60,11 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
     return (
       <AgentStarted
         chat={res.chat}
-        autoFinish={choice.autoFinish}
+        step={{ approve: choice.approve, then: [] }}
         onClose={onClose}
         what={
           <>
-            It is combining <Ref>{branch}</Ref> with the new commits on origin.
+            A Reconcile step in &ldquo;{res.chat.title}&rdquo; combines <Ref>{branch}</Ref> with the new commits on origin.
           </>
         }
       />
@@ -123,7 +122,7 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => void go(!!conflicts)}>
-            {conflicts ? "Let an agent combine them" : "Bring in"}
+            {conflicts ? "Reconcile them" : "Bring in"}
           </Button>
         </>
       }
@@ -132,7 +131,7 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
       {conflicts ? (
         <div className="flex flex-col gap-4">
           <Note>
-            Both sides changed the same lines in {count(conflicts.length, "file")}. Nothing has changed yet. An agent can merge them and work out how they fit together.
+            Both sides changed the same lines in {count(conflicts.length, "file")}. Nothing has changed yet. A Reconcile step in a chat on <Ref>{branch}</Ref> finishes the merge.
           </Note>
           <ul className="max-h-40 overflow-y-auto rounded-lg bg-field px-3 py-1.5 font-mono text-xs leading-6 text-fg outline -outline-offset-1 outline-line">
             {conflicts.map((f) => (
@@ -141,7 +140,7 @@ export function BringInDialog({ project, lane, onClose }: { project: Project; la
               </li>
             ))}
           </ul>
-          <AgentOptions choice={choice} onChange={setChoice} />
+          <ReconcileOptions projectId={project.id} branch={branch} choice={choice} onChange={setChoice} />
         </div>
       ) : (
         <div className="flex flex-col gap-4 text-sm leading-relaxed text-muted">

@@ -248,7 +248,11 @@ impl Scheduler {
                 store::delivered(&self.state, &c).await?,
             ));
         }
-        if let Some(g) = current.filter(|g| g.state == GrantState::Asked) {
+        // Still waited for: the same request. One nobody waits for any more (an earlier turn
+        // ended) gives way to a new one, which replaces its card.
+        if let Some(g) = current.filter(|g| g.state == GrantState::Asked)
+            && !self.stopped_waiting(block_id, g.id).await?
+        {
             return Ok(RequestOutcome::Asked(g.id));
         }
         let id = db::credentials::set_grant(
@@ -345,6 +349,65 @@ impl Scheduler {
             }
         }
         self.block(block_id).await
+    }
+
+    /// Whether the chat was told that nobody waits for `request` any more.
+    async fn stopped_waiting(&self, block: BlockId, request: GrantId) -> ApiResult<bool> {
+        let id = format!("turnout-credential-{request}");
+        Ok(
+            db::events::list_of_type(&self.state.db, block, SessionEventType::ToolCall)
+                .await?
+                .into_iter()
+                .any(|e| matches!(e.payload, SessionPayload::ToolCall { tool_call_id, .. } if tool_call_id == id)),
+        )
+    }
+
+    /// The agent's turn ended, or it was stopped or moved, before the user answered: nobody waits
+    /// for that answer any more, which a note on each open request says (once). The request stays
+    /// open; an answer given later goes to the agent with the next message.
+    pub(super) async fn stop_waiting_for_credentials(&self, id: BlockId) -> ApiResult<()> {
+        let db = &self.state.db;
+        let open: Vec<GrantId> = db::credentials::grants_of_block(db, id)
+            .await?
+            .into_iter()
+            .filter(|g| g.state == GrantState::Asked)
+            .map(|g| g.id)
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let noted: Vec<String> = db::events::list_of_type(db, id, SessionEventType::ToolCall)
+            .await?
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                SessionPayload::ToolCall { tool_call_id, .. } => Some(tool_call_id),
+                _ => None,
+            })
+            .collect();
+        for e in db::events::list_of_type(db, id, SessionEventType::CredentialReq).await? {
+            let SessionPayload::CredentialReq {
+                request_id, name, ..
+            } = e.payload
+            else {
+                continue;
+            };
+            let tool_call_id = format!("turnout-credential-{request_id}");
+            if !open.contains(&request_id) || noted.contains(&tool_call_id) {
+                continue;
+            }
+            let note = SessionPayload::ToolCall {
+                tool_call_id,
+                title: format!("The agent stopped waiting for \u{201c}{name}\u{201d}"),
+                status: "completed".into(),
+                raw: serde_json::json!({
+                    "turnout": "credential",
+                    "request_id": request_id,
+                    "output": "Giving it now hands it to this chat with the next message.",
+                }),
+            };
+            self.append_event(id, note).await?;
+        }
+        Ok(())
     }
 
     /// Back to running once nothing waits for the user any more.
@@ -454,11 +517,53 @@ impl Scheduler {
         let req = HubRequest::Credentials {
             block_id,
             give,
-            take,
+            take: take.clone(),
             answered,
         };
         if let Err(e) = self.dispatch.request(node, req).await {
             tracing::info!(%block_id, %node, error = %e.message, "credential update not delivered");
+            // What was taken back must leave the node's folder once it is back.
+            for credential_id in take {
+                let r = db::credentials::Removal {
+                    node_id: node,
+                    block_id,
+                    credential_id,
+                };
+                if let Err(e) = db::credentials::queue_removal(&self.state.db, &r, now_ms()).await {
+                    tracing::warn!(error = %e, "can't remember a credential to take back");
+                }
+            }
         }
+    }
+
+    /// Take credentials out of chat folders on nodes that were offline when they were taken back
+    /// (each tick, for nodes that are connected).
+    pub(super) async fn finish_credential_removals(&self) -> ApiResult<()> {
+        let db = &self.state.db;
+        for r in db::credentials::removals(db).await? {
+            let up = db::nodes::get(db, r.node_id).await?.is_some_and(|n| {
+                matches!(
+                    n.status,
+                    turnout_protocol::model::NodeStatus::Online
+                        | turnout_protocol::model::NodeStatus::Draining
+                )
+            });
+            if !up {
+                continue;
+            }
+            let req = HubRequest::Credentials {
+                block_id: r.block_id,
+                give: Vec::new(),
+                take: vec![r.credential_id],
+                answered: None,
+            };
+            match self.dispatch.request(r.node_id, req).await {
+                Ok(_) => db::credentials::removal_done(db, &r).await?,
+                Err(e) => {
+                    tracing::info!(node = %r.node_id, error = %e.message, "credential still not taken back")
+                }
+            }
+        }
+        Ok(())
     }
 }

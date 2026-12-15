@@ -71,6 +71,10 @@ impl Scheduler {
         self.commit_held(p, branch, &message, For::User).await?;
         let commit = self.committed(p, branch, before).await?;
         drop(_merging);
+        // A merge that a Reconcile step was waiting for may be finished by this.
+        if let Err(e) = self.notice_finished_steps().await {
+            tracing::warn!(error = %e, "noticing finished steps");
+        }
         let push_error = match req.push {
             true => self.push(p, branch).await.err().map(|e| e.to_string()),
             false => None,
@@ -218,9 +222,7 @@ impl Scheduler {
                 },
             };
             match tokio::time::timeout(SUGGEST_TIMEOUT, self.dispatch.request(n.id, req)).await {
-                Ok(Ok(DaemonResponse::CommitMessage { message, agent })) => {
-                    return Ok(CommitSuggestion { message, agent });
-                }
+                Ok(Ok(DaemonResponse::CommitMessage(s))) => return Ok(s),
                 Ok(Ok(_)) => {
                     tracing::warn!(node = %n.name, "unexpected answer to a commit message")
                 }
@@ -264,6 +266,7 @@ impl Scheduler {
         Ok(CommitSuggestion {
             message: commit_message::fallback(&files, &subjects),
             agent: None,
+            groups: vec![],
         })
     }
 }

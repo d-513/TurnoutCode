@@ -1,14 +1,17 @@
 // Tiny hash router (works under the Hub static server and Tauri without rewrites). OWNER: W5.
 import { useSyncExternalStore } from "react";
+import { STEPS, type UserStep } from "./steps";
 
 export type Route =
   | { name: "projects" }
   | { name: "project"; projectId: string; branch?: string }
   /** `attach`: artifacts to put into the new chat's message, taken out of the address once they are there. */
-  | { name: "new-chat"; projectId: string; branch?: string; attach?: string[] }
+  | { name: "new-chat"; projectId: string; branch?: string; attach?: string[]; step?: UserStep }
   | ({ name: "code"; projectId: string } & CodeLocation)
   /** `path`: a file or folder of the project's artifacts. */
   | { name: "artifacts"; projectId: string; path?: string }
+  /** The attempts of a Try, compared. */
+  | { name: "trial"; projectId: string; trialId: string }
   /** `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
   | { name: "block"; blockId: string; tab: BlockTab; artifact?: string; attach?: string[] }
   | { name: "nodes" }
@@ -46,7 +49,8 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "projects" && parts[1] && parts[2] === "new") {
     const q = new URLSearchParams(search);
     const branch = q.get("branch");
-    return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}), ...attachments(q) };
+    const step = STEPS.find((s) => s.kind === q.get("step"))?.kind;
+    return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}), ...attachments(q), ...(step ? { step } : {}) };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "code") {
     const q = new URLSearchParams(search);
@@ -60,6 +64,7 @@ export function parseRoute(full: string): Route {
       path: q.get("path") ?? undefined,
     };
   }
+  if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
     const path = new URLSearchParams(search).get("path");
     return { name: "artifacts", projectId: parts[1], ...(path ? { path } : {}) };
@@ -90,11 +95,13 @@ export function href(r: Route): string {
     case "project":
       return `#/projects/${e(r.projectId)}${r.branch ? `?branch=${e(r.branch)}` : ""}`;
     case "new-chat":
-      return `#/projects/${e(r.projectId)}/new${search([["branch", r.branch], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
+      return `#/projects/${e(r.projectId)}/new${search([["branch", r.branch], ...(r.attach ?? []).map((a) => ["attach", a] as const), ["step", r.step]])}`;
     case "code":
       return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
     case "artifacts":
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
+    case "trial":
+      return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":
       return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":

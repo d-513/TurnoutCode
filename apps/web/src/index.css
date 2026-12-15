@@ -762,6 +762,12 @@ input:-webkit-autofill:is(:hover, :focus) {
   .track > li:first-child::before {
     top: 0.75rem;
   }
+  /* A step is a stretch of the track drawn in ink, from its message to the next one. */
+  .track > li[data-step]::before {
+    left: 6px;
+    width: 3px;
+    background: var(--color-fg);
+  }
   .track > li:last-child::before {
     bottom: auto;
     height: calc(var(--gap, 1rem) + 0.75rem);

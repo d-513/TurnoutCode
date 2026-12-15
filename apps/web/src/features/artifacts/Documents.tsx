@@ -278,7 +278,7 @@ function DocumentView({ text, plan = false }: { text: string; plan?: boolean }) 
     <>
       {plan && !e.editing ? (
         <>
-          <ButtonLink size="sm" variant="primary" href={buildHref(projectId, artifact.path)}>
+          <ButtonLink size="sm" variant="primary" href={buildHref(projectId, artifact)}>
             Build this
           </ButtonLink>
           <Button size="sm" onClick={() => setSending(true)}>

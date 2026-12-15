@@ -33,6 +33,7 @@ pub mod model;
 pub mod ports;
 pub mod questions;
 pub mod rpc;
+pub mod tasks;
 
 /// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -57,7 +58,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::SessionEventId>()
         .register_mut::<ids::HarnessProfileId>()
         .register_mut::<ids::CredentialId>()
-        .register_mut::<ids::GrantId>();
+        .register_mut::<ids::GrantId>()
+        .register_mut::<ids::TrialId>();
     // model
     t.register_mut::<model::Project>()
         .register_mut::<model::Node>()
@@ -95,6 +97,15 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<credentials::AnswerCredentialRequest>()
         .register_mut::<model::CredentialPolicy>()
         .register_mut::<model::GrantState>();
+
+    t.register_mut::<tasks::TaskSpec>()
+        .register_mut::<tasks::Task>()
+        .register_mut::<tasks::TaskAction>()
+        .register_mut::<tasks::Trial>()
+        .register_mut::<tasks::CreateTrialRequest>()
+        .register_mut::<tasks::TrialView>()
+        .register_mut::<tasks::KeepTryRequest>()
+        .register_mut::<tasks::KeepTryResponse>();
 
     t.register_mut::<cas::CasManifest>()
         .register_mut::<config::RepoConfig>();
@@ -134,9 +145,19 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::AgentSyncReport>()
         .register_mut::<api::AgentEntryContent>()
         .register_mut::<api::MergeBranchesRequest>()
+        .register_mut::<api::MergePreviewRequest>()
+        .register_mut::<api::FollowBaseRequest>()
         .register_mut::<api::MergeBranchesResponse>()
         .register_mut::<api::PushBranchRequest>()
         .register_mut::<api::PushBranchResponse>()
+        .register_mut::<api::UndoPoint>()
+        .register_mut::<api::GoBackRequest>()
+        .register_mut::<api::OriginRewrite>()
+        .register_mut::<api::RewriteChoice>()
+        .register_mut::<api::ResolveRewriteRequest>()
+        .register_mut::<api::ResolveRewriteResponse>()
+        .register_mut::<api::RewindPreview>()
+        .register_mut::<api::OtherChanges>()
         .register_mut::<api::CodeVersion>()
         .register_mut::<api::CodeTree>()
         .register_mut::<api::CodeFile>()
@@ -154,6 +175,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::PendingCommit>()
         .register_mut::<api::SuggestCommitRequest>()
         .register_mut::<api::CommitSuggestion>()
+        .register_mut::<api::CommitGroup>()
         .register_mut::<api::BranchUsage>()
         .register_mut::<api::DeleteBranchesRequest>()
         .register_mut::<api::DeleteBranchesResponse>()

@@ -17,7 +17,7 @@ use crate::{
     branches, code, db,
     db::deleted::Removal,
     error::{ApiErr, ApiResult},
-    gc,
+    gc, history,
 };
 use futures::StreamExt;
 use std::{
@@ -32,7 +32,7 @@ use turnout_protocol::{
     },
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
-    model::{Node, NodeStatus, PrState, Project},
+    model::{Node, NodeStatus, PrState, Project, UndoReason},
     now_ms,
     rpc::{DaemonResponse, DeleteFolder, HubRequest},
 };
@@ -119,7 +119,7 @@ impl Scheduler {
     // ---- usage ---------------------------------------------------------------------------
 
     /// Why `branch` can't be deleted now, whatever the user says.
-    async fn in_the_way(&self, p: &Project, branch: &str) -> ApiResult<Option<String>> {
+    pub(super) async fn in_the_way(&self, p: &Project, branch: &str) -> ApiResult<Option<String>> {
         if let Some(b) = self.active_chat(p.id, branch, None).await? {
             return Ok(Some(format!("\"{}\" is working on it", b.title)));
         }
@@ -534,6 +534,9 @@ impl Scheduler {
             .and_then(|b| b.parent_branch)
             .filter(|parent| parent != branch)
             .unwrap_or_else(|| p.default_branch.clone());
+        if let Some(at) = history::current(&self.state, p.id, branch).await? {
+            history::keep(&self.state, p.id, branch, &at, UndoReason::Deleted, None).await?;
+        }
         let changed = {
             let _g = self.lock.lock().await;
             let mut tx = db::begin_write(db).await?;

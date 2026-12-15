@@ -1,11 +1,12 @@
 // Going back to an earlier message: write it anew, or take it out. Both drop what came after, so that is dimmed
 // (`.track > li[data-cut]` in index.css) while the user decides.
 import { useLayoutEffect, useState, type ReactNode } from "react";
-import type { BlockId, ProjectId } from "../../bindings";
+import type { BlockId, ProjectId, RewindPreview, SessionEventId } from "../../bindings";
+import { api } from "../../api/client";
 import { rewind } from "../../store/app";
 import type { ItemOf } from "../../lib/timeline";
 import { Button } from "../../components/ui";
-import { PromptArea } from "../../components/form";
+import { Checkbox, PromptArea } from "../../components/form";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
 import { changeDraft, dropDraft, useDraft, type DraftKey } from "./drafts";
 
@@ -18,14 +19,55 @@ export type Cut = {
   waits: boolean;
 };
 
-const consequence = ({ more, working, waits }: Cut, what: string) =>
-  `${more ? what : ""}${waits ? `${more ? "None of it has" : "It hasn't"} been sent yet.` : `${working ? "The agent stops. " : ""}Files stay as they are.`}`;
+const consequence = ({ more, working, waits }: Cut, what: string, files: boolean) =>
+  `${more ? what : ""}${waits ? `${more ? "None of it has" : "It hasn't"} been sent yet.` : `${working ? "The agent stops. " : ""}${files ? "" : "Files stay as they are."}`}`;
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What putting the files back would also undo, in words. */
+export function undoes(p: RewindPreview): string {
+  if (p.unavailable) return p.unavailable;
+  const parts: string[] = [];
+  if (p.commits) parts.push(`takes off ${plural(p.commits, "commit")}`);
+  if (p.uncommitted) parts.push("drops uncommitted changes");
+  for (const o of p.others) parts.push(`also undoes ${plural(o.changes, "change")} by ${o.title}`);
+  if (!parts.length) return "The files are already as they were.";
+  const s = `${parts.join(", ")}. Go back to… on the branch brings it all back.`;
+  return s[0].toUpperCase() + s.slice(1);
+}
+
+/** "Also put the files back as they were", with what that undoes once ticked. Off by default. */
+function RestoreFiles({ blockId, event, on, onChange }: { blockId: BlockId; event: SessionEventId; on: boolean; onChange: (on: boolean) => void }) {
+  const [preview, setPreview] = useState<RewindPreview | null>(null);
+  const toggle = (v: boolean) => {
+    onChange(v);
+    if (v && !preview)
+      api.rewindPreview(blockId, event).then(
+        (p) => {
+          setPreview(p);
+          if (p.unavailable) onChange(false);
+        },
+        () => onChange(false),
+      );
+  };
+  return (
+    <Checkbox
+      className="px-3.5 pt-1"
+      label="Also put the files back as they were"
+      description={preview ? undoes(preview) : undefined}
+      checked={on}
+      disabled={!!preview?.unavailable}
+      onValue={toggle}
+    />
+  );
+}
 
 export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId: ProjectId; blockId: BlockId; it: ItemOf<"user">; cut: Cut; onDone: () => void }) {
   const key: DraftKey = `edit:${it.id}`;
   const { text, attachments, uploads } = useDraft(key);
   const files = useAttach(projectId, key);
   const [busy, setBusy] = useState(false);
+  const [restore, setRestore] = useState(false);
   // Before the first paint, so the text is there when the field takes the focus.
   useLayoutEffect(() => {
     changeDraft(key, { text: it.payload.text, attachments: it.payload.attachments });
@@ -35,7 +77,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
   const send = async () => {
     if (!ready || busy) return;
     setBusy(true);
-    await rewind(blockId, it.id, { text: text.trim(), attachments }).then(onDone, () => setBusy(false));
+    await rewind(blockId, it.id, { text: text.trim(), attachments, ...(it.payload.step ? { step: it.payload.step } : {}) }, restore).then(onDone, () => setBusy(false));
   };
   return (
     <>
@@ -57,8 +99,9 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
           className="px-3.5 pt-2.5 pb-1 leading-6!"
         />
         <DraftAttachments projectId={projectId} draftKey={key} onOpen={(p) => openArtifact(blockId, p)} className="px-3 pt-1 pb-1" />
+        {cut.waits ? null : <RestoreFiles blockId={blockId} event={it.id} on={restore} onChange={setRestore} />}
         <Decide
-          note={consequence(cut, "Everything after this message goes. ")}
+          note={consequence(cut, "Everything after this message goes. ", restore)}
           actions={
             <>
               {files.menu}
@@ -80,6 +123,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
 
 export function ConfirmDelete({ blockId, it, cut, onDone }: { blockId: BlockId; it: ItemOf<"user">; cut: Cut; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [restore, setRestore] = useState(false);
   return (
     <div
       role="group"
@@ -89,8 +133,9 @@ export function ConfirmDelete({ blockId, it, cut, onDone }: { blockId: BlockId; 
         if (e.key === "Escape") onDone();
       }}
     >
+      {cut.waits ? null : <RestoreFiles blockId={blockId} event={it.id} on={restore} onChange={setRestore} />}
       <Decide
-        note={`${cut.more ? "Delete this message and everything after it?" : "Delete this message?"} ${consequence(cut, "")}`}
+        note={`${cut.more ? "Delete this message and everything after it?" : "Delete this message?"} ${consequence(cut, "", restore)}`}
         actions={
           <>
             <Button size="sm" variant="ghost" onClick={onDone}>
@@ -103,7 +148,7 @@ export function ConfirmDelete({ blockId, it, cut, onDone }: { blockId: BlockId; 
               busy={busy}
               onClick={() => {
                 setBusy(true);
-                void rewind(blockId, it.id, null).then(onDone, () => setBusy(false));
+                void rewind(blockId, it.id, null, restore).then(onDone, () => setBusy(false));
               }}
             >
               Delete

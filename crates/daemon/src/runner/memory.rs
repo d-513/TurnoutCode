@@ -276,7 +276,7 @@ mod tests {
     use turnout_protocol::{
         PROTOCOL_VERSION,
         framing::{read_frame, write_frame},
-        model::{BlockKind, BlockStatus, IsolationTier, PermissionMode, SessionPayload},
+        model::{BlockStatus, IsolationTier, PermissionMode, SessionPayload},
         rpc::{
             DaemonEvent, DaemonResponse, DaemonToHub, Hello, HubRequest, HubToDaemon, RpcResult,
             StreamHeader, Welcome, rpc_error_codes,
@@ -433,11 +433,10 @@ mod tests {
             let agent = self.file("agent.sh");
             let start = AcpStart {
                 block_id: self.id,
-                block_kind: BlockKind::Chat,
                 harness: HarnessKind::ClaudeCode,
                 config: AgentConfig {
                     permission_mode: PermissionMode::Auto,
-                    plan_mode: false,
+                    step: None,
                     effort: None,
                 },
                 cwd: self.dir.path().into(),

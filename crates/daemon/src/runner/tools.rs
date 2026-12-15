@@ -264,6 +264,20 @@ fn definitions() -> Value {
             },
         },
         {
+            "name": "verdict",
+            "description": "Only in a review step, which Turnout's message says: your verdict on the changes, as your last call. ok when nothing needs to change; otherwise the problems, each one specific enough to fix without asking you.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ok": {"type": "boolean", "description": "Good as it is"},
+                    "problems": {"type": "array", "items": {"type": "string"}, "description": "What has to change; empty when ok"},
+                    "pick": {"type": "string", "description": "Only when Turnout asks you to compare branches: the one you recommend"},
+                },
+                "required": ["ok"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "move_to_node",
             "description": "Go on on another node (see `status`). Branch, commits and uncommitted changes come along. You are stopped here right after the answer and continue there, so make it your last call and don't leave commands running.",
             "inputSchema": {
@@ -294,6 +308,7 @@ async fn call(r: &Runner, chat: BlockId, name: &str, args: &Value) -> anyhow::Re
         }
         "close_branch" => r.close_branch(chat, &need("branch")?).await,
         "ask" => r.ask(chat, args).await,
+        "verdict" => r.verdict(chat, args).await,
         "move_to_node" => r.move_to_node(chat, need("node")?).await,
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
@@ -348,7 +363,8 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 9);
+        assert!(names.contains(&"verdict"));
         assert!(names.contains(&"ask"));
         let other = s.grant(BlockId::new(), false);
         let v: Value = ask(&other.token, "tools/list")
@@ -360,7 +376,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            7,
+            8,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

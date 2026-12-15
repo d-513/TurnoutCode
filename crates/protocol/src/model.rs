@@ -18,11 +18,11 @@ pub struct ParseEnumError {
 }
 
 macro_rules! string_enum {
-    ($(#[$m:meta])* $name:ident { $($variant:ident = $s:literal),+ $(,)? }) => {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $variant:ident = $s:literal),+ $(,)? }) => {
         $(#[$m])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
         #[serde(rename_all = "snake_case")]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[$vm])* $variant),+ }
 
         impl $name {
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
@@ -49,6 +49,28 @@ macro_rules! string_enum {
 }
 
 string_enum!(
+    /// `undo_points.reason`: what moved a branch other than forward.
+    UndoReason {
+        /// A node replaced it: a rebase, an amend or a reset in its folder.
+        Rewritten = "rewritten",
+        /// "Go back to…"
+        WentBack = "went_back",
+        /// Going back to an earlier message, with its files.
+        Rewound = "rewound",
+        Deleted = "deleted",
+        /// origin's branch was rewritten, and what it had before was nowhere else.
+        RewrittenOnOrigin = "rewritten_on_origin",
+        /// "Take theirs" after origin was rewritten.
+        TookTheirs = "took_theirs",
+        /// "Take theirs, put my commits on top".
+        Replayed = "replayed",
+        /// A push with lease replaced these commits on origin.
+        ReplacedOnOrigin = "replaced_on_origin",
+        /// Commits brought in by a rebase, or the branch restacked onto where its parent went.
+        Rebased = "rebased",
+    }
+);
+string_enum!(
     /// `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`.
     IsolationTier { Host = "host", Sandboxed = "sandboxed" }
 );
@@ -57,8 +79,15 @@ string_enum!(
     NodeStatus { Provisioning = "provisioning", Online = "online", Offline = "offline", Destroying = "destroying", Draining = "draining" }
 );
 string_enum!(
-    /// `blocks.kind`
-    BlockKind { Chat = "chat", Task = "task", Plan = "plan", Merge = "merge" }
+    /// What a message asks of the agent beyond a plain answer: a step of the chat, for this message
+    /// only (`UserPrompt::step`). A plain chat has none.
+    ///
+    /// * `plan`: read-only, may ask the user and wait; ends with a plan in the artifacts' `plans/`.
+    /// * `build`: carries out a plan and ticks its points; never waits for the user.
+    /// * `review`: judges the changes, changes nothing; answers with Turnout's `verdict` tool.
+    /// * `reconcile`: finishes a merge of the Hub ([`crate::rpc::StartMerge`]); a chat with such a
+    ///   message stays on its branch and waits for the user after each turn.
+    StepKind { Plan = "plan", Build = "build", Review = "review", Reconcile = "reconcile" }
 );
 string_enum!(
     /// `blocks.status`. `stopped` = by the user.
@@ -118,6 +147,7 @@ string_enum!(
         Question = "question",
         Answer = "answer",
         Artifact = "artifact",
+        Verdict = "verdict",
         Check = "check",
         CredentialReq = "credential_req",
         CredentialRes = "credential_res",
@@ -285,12 +315,10 @@ pub struct Block {
     pub branch: String,
     pub parent_branch: Option<String>,
     pub title: String,
-    pub kind: BlockKind,
     pub status: BlockStatus,
     pub harness: HarnessKind,
     pub permission_mode: PermissionMode,
     pub target_node_id: Option<NodeId>,
-    pub plan_mode: bool,
     /// `None` = the agent's default.
     pub effort: Option<Effort>,
     #[specta(type = specta_typescript::Number)]
@@ -305,6 +333,14 @@ pub struct Block {
     pub updated_at: i64,
     /// `None`: no agent is at work.
     pub work: Option<Work>,
+    /// A Reconcile step of the chat is not finished: its branch is in the middle of a merge that
+    /// the chat finishes. It stays on its branch until then.
+    pub reconciling: bool,
+    /// The chat is a task ([`crate::tasks`]).
+    pub task: Option<crate::tasks::Task>,
+    /// Turnout started it to review a task or compare the attempts of a Try: not one of the
+    /// user's chats, so not listed with them.
+    pub reviewer: bool,
 }
 
 /// What an agent is doing in a chat right now. Messages of the user after `turn` wait until it is
@@ -335,6 +371,8 @@ pub enum SessionPayload {
         text: String,
         /// Paths in the project's artifacts ([`crate::artifacts`]).
         attachments: Vec<String>,
+        /// The step this message starts; `None`: a plain message.
+        step: Option<StepKind>,
     },
     AgentMsg {
         text: String,
@@ -411,6 +449,14 @@ pub enum SessionPayload {
         path: String,
         deleted: bool,
     },
+    /// The result of a review step: the agent called Turnout's `verdict` tool.
+    Verdict {
+        ok: bool,
+        /// Each one specific enough to fix. Empty when `ok`.
+        problems: Vec<String>,
+        /// Comparing the attempts of a Try: the branch it recommends.
+        pick: Option<String>,
+    },
     /// The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
     /// Reported when it starts (`running`) and again, with the same `check_id`, when it ends.
     /// While it runs, its output comes as live text (`LivePart::Check`, id = `check_id`).
@@ -468,6 +514,7 @@ impl SessionPayload {
             SessionPayload::Question { .. } => SessionEventType::Question,
             SessionPayload::Answer { .. } => SessionEventType::Answer,
             SessionPayload::Artifact { .. } => SessionEventType::Artifact,
+            SessionPayload::Verdict { .. } => SessionEventType::Verdict,
             SessionPayload::CredentialReq { .. } => SessionEventType::CredentialReq,
             SessionPayload::CredentialRes { .. } => SessionEventType::CredentialRes,
             SessionPayload::Check { .. } => SessionEventType::Check,
@@ -570,7 +617,7 @@ mod tests {
                 format!("\"{}\"", s.as_str())
             );
         }
-        assert!("nope".parse::<BlockKind>().is_err());
+        assert!("nope".parse::<StepKind>().is_err());
     }
 
     #[test]
@@ -578,6 +625,7 @@ mod tests {
         let p = SessionPayload::UserPrompt {
             text: "hi".into(),
             attachments: vec![],
+            step: Some(StepKind::Plan),
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], p.event_type().as_str());

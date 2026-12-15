@@ -13,9 +13,9 @@ use turnout_protocol::{
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
-        ApprovalKind, Block, BlockDependency, BlockKind, BlockStatus, BranchLease, Effort,
-        HarnessKind, IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project,
-        SessionEvent, SessionEventType, SessionPayload,
+        ApprovalKind, Block, BlockDependency, BlockStatus, BranchLease, Effort, HarnessKind,
+        IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
+        SessionEventType, SessionPayload, StepKind,
     },
     now_ms,
     rpc::{DaemonResponse, HubRequest, ProviderOp},
@@ -30,17 +30,23 @@ pub const JOIN_TOKEN_PREFIX: &str = "tj";
 pub struct NewBlock {
     pub project_id: ProjectId,
     pub title: String,
-    pub kind: BlockKind,
     pub branch: String,
     pub parent_branch: Option<String>,
     pub harness: HarnessKind,
     pub permission_mode: Option<PermissionMode>,
     pub effort: Option<Effort>,
     pub target_node_id: Option<NodeId>,
-    pub plan_mode: bool,
     pub prompt: Option<String>,
     /// Paths in the project's artifacts that go with `prompt`.
     pub attachments: Vec<String>,
+    /// The step `prompt` starts.
+    pub step: Option<StepKind>,
+    /// Make it a task ([`super::tasks`]): on a new branch, `prompt` a Build step.
+    pub task: Option<turnout_protocol::tasks::TaskSpec>,
+    /// One attempt of a Try (with `task`).
+    pub trial: Option<turnout_protocol::tasks::TrialPart>,
+    /// A reviewer Turnout starts: hidden from the user's chats.
+    pub reviews: Option<db::tasks::Reviews>,
     pub depends_on: Vec<DependsOn>,
     /// `true`: submit to the scheduler immediately; `false`: leave `planned`
     /// (or `blocked` if it has unsatisfied parents) until `BlockAction::Run`.
@@ -87,50 +93,6 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Extract checklist items from Plan Mode output. Prefers `- [ ]` checkboxes, then numbered
-/// lists, then plain bullets.
-pub fn parse_checklist(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let checkbox: Vec<String> = lines
-        .iter()
-        .filter_map(|l| {
-            let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* "))?;
-            let rest = l
-                .strip_prefix("[ ]")
-                .or_else(|| l.strip_prefix("[x]"))
-                .or_else(|| l.strip_prefix("[X]"))?;
-            Some(rest.trim().to_owned())
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !checkbox.is_empty() {
-        return checkbox;
-    }
-    let numbered: Vec<String> = lines
-        .iter()
-        .filter_map(|l| {
-            let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
-            if digits == 0 {
-                return None;
-            }
-            let rest = l[digits..]
-                .strip_prefix(". ")
-                .or_else(|| l[digits..].strip_prefix(") "))?;
-            Some(rest.trim().to_owned())
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !numbered.is_empty() {
-        return numbered;
-    }
-    lines
-        .iter()
-        .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
 impl Scheduler {
     pub(super) async fn block(&self, id: BlockId) -> ApiResult<Block> {
         db::blocks::get(&self.state.db, id)
@@ -174,6 +136,11 @@ impl Scheduler {
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", nb.project_id)))?;
         self.check_attached(project.id, &nb.attachments).await?;
+        let task = Self::task_spec(&nb)?;
+        let step = match task {
+            Some(_) => Some(StepKind::Build),
+            None => nb.step,
+        };
         let target = match nb.target_node_id {
             Some(t) => Some(
                 db::nodes::get(db, t)
@@ -246,18 +213,22 @@ impl Scheduler {
             parent_branch: parent_branch.clone(),
             created_at: now,
         });
+        if task.is_some() && new_branch.is_none() {
+            return Err(ApiErr::Conflict(format!(
+                "A task works on a branch of its own, and {} exists already. Choose a new one.",
+                nb.branch
+            )));
+        }
         let block = Block {
             id: BlockId::new(),
             project_id: nb.project_id,
             branch: nb.branch.clone(),
             parent_branch,
             title: truncate(title, 200),
-            kind: nb.kind,
             status: BlockStatus::Planned,
             harness: nb.harness,
             permission_mode,
             target_node_id: nb.target_node_id,
-            plan_mode: nb.plan_mode || nb.kind == BlockKind::Plan,
             effort: nb.effort,
             files_changed: 0,
             lines_added: 0,
@@ -265,9 +236,15 @@ impl Scheduler {
             created_at: now,
             updated_at: now,
             work: None,
+            reconciling: false,
+            task: None,
+            reviewer: false,
         };
         let mut tx = db::begin_write(db).await?;
         db::blocks::insert(&mut *tx, &block).await?;
+        if let Some(of) = nb.reviews {
+            db::tasks::insert_review(&mut *tx, block.id, of).await?;
+        }
         db::blocks::set_sandbox_only(&mut *tx, block.id, sandbox_only).await?;
         if let Some(b) = &new_branch {
             db::branches::insert(&mut *tx, project.id, b).await?;
@@ -293,8 +270,16 @@ impl Scheduler {
         let first = nb.prompt.clone().unwrap_or_default();
         if !first.trim().is_empty() || !nb.attachments.is_empty() {
             let (text, attachments) = super::conversation::said(first, nb.attachments.clone())?;
-            self.append_event(block.id, SessionPayload::UserPrompt { text, attachments })
-                .await?;
+            let said = SessionPayload::UserPrompt {
+                text,
+                attachments,
+                step,
+            };
+            let ev = self.append_event(block.id, said).await?;
+            if let Some(spec) = task {
+                self.begin_task(block.id, spec, nb.trial.clone(), ev.id)
+                    .await?;
+            }
         }
         if nb.submit {
             self.submit(block.id).await
@@ -414,6 +399,7 @@ impl Scheduler {
             self.close_questions(id, false, super::questions::GONE)
                 .await?;
             db::blocks::set_status(&self.state.db, id, BlockStatus::Stopped, now_ms()).await?;
+            self.task_interrupted(id, "You stopped it.").await?;
             self.emit_block(id).await;
             hold
         };
@@ -422,6 +408,7 @@ impl Scheduler {
                 .await;
             self.emit_lease(h.project_id, &h.branch).await;
         }
+        self.reviewer_ended(id).await?;
         self.schedule().await?;
         self.block(id).await
     }
@@ -540,7 +527,7 @@ impl Scheduler {
             )));
         }
         let finished = match approve {
-            true => self.finish_merge_request(&b).await?,
+            true => self.approve_reconcile(&b).await?,
             false => None,
         };
         {
@@ -619,78 +606,6 @@ impl Scheduler {
         Ok(())
     }
 
-    /// `BlockAction::RunHere`: execute a Plan Mode checklist inside the plan block itself.
-    pub async fn run_here(&self, id: BlockId) -> ApiResult<Block> {
-        let b = self.block(id).await?;
-        if !(b.plan_mode || b.kind == BlockKind::Plan) {
-            return Err(ApiErr::BadRequest("not a Plan Mode block".into()));
-        }
-        self.usable(b.project_id, &b.branch).await?;
-        let mut nb = b.clone();
-        nb.plan_mode = false;
-        nb.updated_at = now_ms();
-        db::blocks::save(&self.state.db, &nb).await?;
-        self.emit_block(id).await;
-        let text = "Execute the plan checklist above in this block, step by step.".to_string();
-        self.prompt(id, text, vec![]).await?;
-        if b.status == BlockStatus::Planned {
-            self.submit(id).await?;
-        }
-        self.block(id).await
-    }
-
-    /// `BlockAction::ExplodeToGraph`: one `task` block per checklist item, chained
-    /// (`plan -> item1 -> item2 ...`). The first item is `planned` (click Run), the rest
-    /// `blocked` and run automatically as predecessors complete.
-    pub async fn explode(&self, id: BlockId) -> ApiResult<Block> {
-        let b = self.block(id).await?;
-        if !(b.plan_mode || b.kind == BlockKind::Plan) {
-            return Err(ApiErr::BadRequest("not a Plan Mode block".into()));
-        }
-        self.usable(b.project_id, &b.branch).await?;
-        let msgs = db::events::list_of_type(&self.state.db, id, SessionEventType::AgentMsg).await?;
-        let text: String = msgs
-            .iter()
-            .filter_map(|e| match &e.payload {
-                SessionPayload::AgentMsg { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let items = parse_checklist(&text);
-        if items.is_empty() {
-            return Err(ApiErr::BadRequest(
-                "plan output contains no checklist items".into(),
-            ));
-        }
-        let mut prev = id;
-        for item in items {
-            let child = self
-                .create_block(NewBlock {
-                    project_id: b.project_id,
-                    title: truncate(&item, 120),
-                    kind: BlockKind::Task,
-                    branch: b.branch.clone(),
-                    parent_branch: b.parent_branch.clone(),
-                    harness: b.harness,
-                    permission_mode: Some(b.permission_mode),
-                    effort: b.effort,
-                    target_node_id: b.target_node_id,
-                    plan_mode: false,
-                    prompt: Some(format!("{item}\n\n(Step of plan: {})", b.title)),
-                    attachments: vec![],
-                    depends_on: vec![DependsOn {
-                        block_id: prev,
-                        require_approval: false,
-                    }],
-                    submit: false,
-                })
-                .await?;
-            prev = child.id;
-        }
-        self.block(id).await
-    }
-
     /// `BlockAction::Rebase`: Agent-Managed Rebase block onto `origin/<default>`.
     pub async fn rebase(&self, id: BlockId) -> ApiResult<Block> {
         let b = self.block(id).await?;
@@ -702,14 +617,13 @@ impl Scheduler {
         self.create_block(NewBlock {
             project_id: b.project_id,
             title: format!("Agent-Managed Rebase: {} onto {onto}", b.branch),
-            kind: BlockKind::Merge,
+            step: Some(StepKind::Reconcile),
             branch: b.branch.clone(),
             parent_branch: Some(project.default_branch.clone()),
             harness: b.harness,
             permission_mode: None,
             effort: b.effort,
             target_node_id: b.target_node_id,
-            plan_mode: false,
             prompt: Some(format!(
                 "Snapshot dirty files, rebase `{}` onto `{onto}`, resolve any conflicts preserving \
                  the intent of both sides, restore dirty files, run the repo check_cmd, then stop \
@@ -717,6 +631,9 @@ impl Scheduler {
                 b.branch
             )),
             attachments: vec![],
+            task: None,
+            trial: None,
+            reviews: None,
             depends_on: vec![],
             submit: true,
         })

@@ -147,7 +147,9 @@ impl HubLink {
     /// Ship an event to the Hub. Heartbeats and live text are sent only when online; everything else
     /// is persisted in the outbox first (delivered now or replayed after reconnect).
     pub async fn emit(&self, mut ev: DaemonEvent) {
-        self.inner.masker.mask(&mut ev);
+        if !self.inner.masker.mask(&mut ev) {
+            return;
+        }
         if matches!(ev, DaemonEvent::Heartbeat { .. } | DaemonEvent::Live { .. }) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;

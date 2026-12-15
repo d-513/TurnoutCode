@@ -1,6 +1,8 @@
 # Git that works the way agents (and you) expect
 
-Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Not built, except where it says so. "Tested" means I ran
+Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Built since (15 December 2026): Git hosts (GitHub, GitLab, Gitea/Forgejo; `origin` is the real upstream), fetch before a chat, new commits on the lane
+with rebase or merge, restack, squash detection, renames, tags, undo points and Go back, push with lease, rewritten history on origin, rewind with files.
+See AGENTS.md §5. Not built: anything else below. "Tested" means I ran
 the command in a copy of the folder layout Turnout makes; the rest is read from the code.
 
 ## Short version

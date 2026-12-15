@@ -1,5 +1,5 @@
 // Presentation helpers shared across features. OWNER: W5.
-import type { BlockKind, BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
+import type { BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
 
 export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] = [
   { kind: "claude_code", label: "Claude Code", local: false },
@@ -35,7 +35,6 @@ export function effortOptions(h: HarnessKind, current?: Effort | null): { value:
   return [{ value: "", label: "Default effort", hint: `What ${harnessLabel(h)} is set to` }, ...steps.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))];
 }
 
-export const KIND_LABEL: Record<BlockKind, string> = { chat: "Chat", task: "Task", plan: "Plan", merge: "Merge" };
 
 export const STATUS_LABEL: Record<BlockStatus, string> = {
   planned: "Planned",

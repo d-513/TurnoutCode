@@ -16,10 +16,14 @@ export type TimelineItem = Base &
     | { kind: "handoff"; payload: P<"handoff"> }
     | { kind: "moved"; payload: P<"moved"> }
     | { kind: "approval"; payload: P<"approval_req">; resolution: P<"approval_res"> | null }
-    | { kind: "credential"; payload: P<"credential_req">; resolution: P<"credential_res"> | null }
+    /** `stopped`: the agent no longer waits for the answer (its turn ended); an answer goes with the next message. */
+    /** `replaced`: the agent asked for the same credential again later; the newer request is the one to answer. */
+  | { kind: "credential"; payload: P<"credential_req">; resolution: P<"credential_res"> | null; stopped: boolean; replaced?: boolean }
     /** Files of the artifacts the agent wrote or deleted one after the other in a turn, each once. */
     | { kind: "artifact"; payload: P<"artifact">; files: P<"artifact">[] }
     | { kind: "question"; payload: P<"question">; answer: P<"answer"> | null }
+    /** The result of a review step. */
+    | { kind: "verdict"; payload: P<"verdict"> }
     /** The repo's check after a turn: its start and its end are one item. `live`: what it printed so far. */
     | { kind: "check"; payload: P<"check">; live?: string }
   );
@@ -65,6 +69,13 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
         break;
       }
       case "tool_call": {
+        // The Hub's note that the agent stopped waiting for a credential belongs to its request.
+        const waited = asks.get(stoppedWaitingFor(p.raw) ?? "");
+        if (waited !== undefined) {
+          const prev = items[waited] as ItemOf<"credential">;
+          items[waited] = { ...prev, ids: [...prev.ids, ev.id], rev: ev.seq, stopped: true };
+          break;
+        }
         const i = tools.get(p.tool_call_id);
         if (i !== undefined) {
           const prev = items[i] as ItemOf<"tool">;
@@ -100,8 +111,13 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
         break;
       }
       case "credential_req":
+        // Asked again in a later turn: the open request before it is replaced by this one.
+        for (const [, i] of asks) {
+          const prev = items[i] as ItemOf<"credential">;
+          if (prev.payload.credential_id === p.credential_id && !prev.resolution && prev.stopped && !prev.replaced) items[i] = { ...prev, rev: ev.seq, replaced: true };
+        }
         asks.set(p.request_id, items.length);
-        items.push({ kind: "credential", ...base, payload: p, resolution: pendingAnswers.get(p.request_id) ?? null });
+        items.push({ kind: "credential", ...base, payload: p, resolution: pendingAnswers.get(p.request_id) ?? null, stopped: false });
         break;
       case "credential_res": {
         const i = asks.get(p.request_id);
@@ -130,6 +146,9 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
         } else pendingRes.set(p.request_id, p);
         break;
       }
+      case "verdict":
+        items.push({ kind: "verdict", ...base, payload: p });
+        break;
       case "question":
         questions.set(p.request_id, items.length);
         items.push({ kind: "question", ...base, payload: p, answer: early.get(p.request_id) ?? null });
@@ -234,11 +253,17 @@ export function toolOutput(raw: unknown): string | null {
   return out || null;
 }
 
+/** `raw` of the Hub's note "the agent stopped waiting for a credential": that request's id. */
+function stoppedWaitingFor(raw: unknown): string | null {
+  const r = raw as { turnout?: unknown; request_id?: unknown } | null;
+  return r?.turnout === "credential" && typeof r.request_id === "string" ? r.request_id : null;
+}
+
 /** Requests, credential requests and questions of the agent that wait for the user. */
 export function waitingForUser(items: TimelineItem[]) {
   return items.filter(
     (i): i is ItemOf<"approval"> | ItemOf<"question"> | ItemOf<"credential"> =>
-      ((i.kind === "approval" || i.kind === "credential") && !i.resolution) || (i.kind === "question" && !i.answer),
+      (i.kind === "approval" && !i.resolution) || (i.kind === "credential" && !i.resolution && !i.stopped) || (i.kind === "question" && !i.answer),
   );
 }
 

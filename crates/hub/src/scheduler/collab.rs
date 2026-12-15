@@ -18,6 +18,7 @@ use crate::{
     db::branches::BranchRow,
     error::{ApiErr, ApiResult},
     git::collab::Replayed,
+    history,
 };
 use std::time::Duration;
 use turnout_protocol::{
@@ -25,7 +26,7 @@ use turnout_protocol::{
     collab::{BringIn, RestackRequest},
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId},
-    model::{BlockKind, HarnessKind, Project},
+    model::{HarnessKind, Project, UndoReason},
     now_ms,
     rpc::{HubRequest, StartBlockSpec},
 };
@@ -126,7 +127,12 @@ impl Scheduler {
         if *new == head {
             return Ok(replayed);
         }
-        repos.move_branch(p.id, branch, &head, new).await?;
+        let was = history::BranchState {
+            commit: head.clone(),
+            manifest: None,
+        };
+        history::keep(&self.state, p.id, branch, &was, UndoReason::Rebased, None).await?;
+        repos.move_branch(p.id, branch, Some(&head), new).await?;
         // Its folder follows: it has nothing the Hub doesn't, since leftovers were committed.
         if let Some((node, _, true)) = self.worktree(p.id, branch).await?.node {
             self.best_effort(
@@ -186,9 +192,7 @@ impl Scheduler {
         // An agent is merging origin in already: that goes on.
         if asked.or(default) != Some(BringIn::Rebase)
             || !found.can_rebase
-            || db::merges::open_request(db, p.id, branch, branch, true)
-                .await?
-                .is_some()
+            || db::merges::into(db, p.id, branch).await?.is_some()
         {
             return Ok(false);
         }
@@ -247,9 +251,7 @@ impl Scheduler {
         };
         let mut res = MergeBranchesResponse {
             outcome: MergeOutcome::Merged,
-            commit: None,
-            conflicts: vec![],
-            chat: None,
+            ..Default::default()
         };
         let replayed = {
             let _merging = self.merge_lock.lock().await;
@@ -306,7 +308,6 @@ impl Scheduler {
             .create_block(NewBlock {
                 project_id: p.id,
                 title: format!("Move {branch} onto {onto}"),
-                kind: BlockKind::Chat,
                 branch: branch.to_owned(),
                 parent_branch: last.as_ref().and_then(|b| b.parent_branch.clone()),
                 harness: harness
@@ -315,9 +316,12 @@ impl Scheduler {
                 permission_mode: last.as_ref().map(|b| b.permission_mode),
                 effort: None,
                 target_node_id: None,
-                plan_mode: false,
                 prompt: Some(prompt),
                 attachments: vec![],
+                step: None,
+                task: None,
+                trial: None,
+                reviews: None,
                 depends_on: vec![],
                 submit: false,
             })
@@ -385,6 +389,14 @@ impl Scheduler {
         let _merging = self.merge_lock.lock().await;
         let _g = self.lock.lock().await;
         repos.rename_branch(p, from, to).await?;
+        // Its undo points go with it.
+        let undo = format!("{}{from}/", crate::git::history::UNDO_REFS);
+        for (at, sha) in repos.list_refs(p, &undo).await? {
+            let at: i64 = at.parse().unwrap_or_default();
+            let new = crate::git::history::undo_ref(to, at);
+            repos.set_ref(p, &new, &sha).await?;
+            repos.delete_ref(p, &format!("{undo}{at}")).await?;
+        }
         let mut tx = db::begin_write(db).await?;
         db::branches::delete(&mut *tx, p, to).await?;
         sqlx::query("DELETE FROM branch_leases WHERE project_id = ? AND branch = ?")

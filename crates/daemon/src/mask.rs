@@ -1,19 +1,68 @@
 //! Hides the values of credentials on this node in everything that leaves it for a chat: session
 //! events and live text ([`crate::hub_client::HubLink::emit`]).
 
-use std::sync::{Arc, RwLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 use turnout_protocol::{
-    credentials::mask_known, events::utf16_len, model::SessionPayload, rpc::DaemonEvent,
+    credentials::mask_known, events::utf16_len, ids::BlockId, model::SessionPayload,
+    rpc::DaemonEvent,
 };
 
 /// Every value handed to a chat here since the daemon started. Never shrinks: a value that was
 /// taken back may still be in an agent's memory.
 #[derive(Clone, Default)]
-pub struct Masker(Arc<RwLock<Vec<String>>>);
+pub struct Masker(Arc<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    secrets: RwLock<Vec<String>>,
+    /// Per live text: where its next piece should start, and the end held back because it could
+    /// be the beginning of a value.
+    streams: Mutex<HashMap<(BlockId, String, String), Stream>>,
+}
+
+#[derive(Default)]
+struct Stream {
+    /// `at` the next piece should have, in the agent's text.
+    next: u32,
+    held: String,
+}
+
+/// Live texts followed at most; more means the oldest ones ended long ago.
+const MAX_STREAMS: usize = 512;
+
+/// Same length in UTF-16, so offsets of what follows stay right.
+fn hide(text: &str, secrets: &[String]) -> String {
+    let mut out = text.to_owned();
+    for s in secrets {
+        if out.contains(s.as_str()) {
+            out = out.replace(s.as_str(), &"•".repeat(utf16_len(s) as usize));
+        }
+    }
+    out
+}
+
+/// The longest end of `text` that is the beginning (not all) of a value.
+fn open_end(text: &str, secrets: &[String]) -> usize {
+    let mut best = 0;
+    for s in secrets {
+        for (i, _) in text
+            .char_indices()
+            .rev()
+            .take(s.chars().count().saturating_sub(1))
+        {
+            let end = &text[i..];
+            if end.len() < s.len() && s.starts_with(end) {
+                best = best.max(end.len());
+            }
+        }
+    }
+    best
+}
 
 impl Masker {
     pub fn add(&self, secrets: impl IntoIterator<Item = String>) {
-        let mut all = self.0.write().unwrap();
+        let mut all = self.0.secrets.write().unwrap();
         for s in secrets {
             // JSON escapes some characters: hide both spellings.
             let escaped = serde_json::to_string(&s).unwrap_or_default();
@@ -26,32 +75,55 @@ impl Masker {
         }
     }
 
-    pub fn mask(&self, ev: &mut DaemonEvent) {
-        let all = self.0.read().unwrap();
+    /// Hide known values in `ev`. `false`: nothing of it may be sent now (a live piece that is all
+    /// held back).
+    pub fn mask(&self, ev: &mut DaemonEvent) -> bool {
+        let all = self.0.secrets.read().unwrap();
         if all.is_empty() {
-            return;
+            return true;
         }
         match ev {
             DaemonEvent::SessionEvent(e) => {
                 let Ok(json) = serde_json::to_string(&e.0.payload) else {
-                    return;
+                    return true;
                 };
                 if let Some(masked) = mask_known(&json, &all)
                     && let Ok(p) = serde_json::from_str::<SessionPayload>(&masked)
                 {
                     e.0.payload = p;
                 }
+                true
             }
-            // Same length, so the offsets of the pieces that follow stay right. A value split
-            // between two pieces is only hidden in the finished event.
+            // A value can be split between two pieces: the end of a piece that could be its
+            // beginning waits for the next piece. Without one, the finished event has the text.
             DaemonEvent::Live { chunk, .. } => {
-                let mut text = chunk.text.clone();
-                for s in all.iter().filter(|s| chunk.text.contains(s.as_str())) {
-                    text = text.replace(s.as_str(), &"•".repeat(utf16_len(s) as usize));
+                let key = (
+                    chunk.block_id,
+                    chunk.id.clone(),
+                    format!("{:?}", chunk.part),
+                );
+                let mut streams = self.0.streams.lock().unwrap();
+                if streams.len() > MAX_STREAMS && !streams.contains_key(&key) {
+                    streams.clear();
                 }
-                chunk.text = text;
+                let st = streams.entry(key).or_default();
+                let held = if chunk.at == st.next && !st.held.is_empty() {
+                    std::mem::take(&mut st.held)
+                } else {
+                    st.held.clear();
+                    String::new()
+                };
+                let at = chunk.at - utf16_len(&held);
+                st.next = chunk.at + utf16_len(&chunk.text);
+                let whole = format!("{held}{}", chunk.text);
+                let open = open_end(&whole, &all);
+                let (send, keep) = whole.split_at(whole.len() - open);
+                st.held = keep.to_owned();
+                chunk.at = at;
+                chunk.text = hide(send, &all);
+                !chunk.text.is_empty()
             }
-            _ => {}
+            _ => true,
         }
     }
 }
@@ -62,7 +134,6 @@ mod tests {
     use turnout_protocol::{
         agent_setup::MASK,
         events::{LiveChunk, LivePart},
-        ids::BlockId,
         model::{HarnessKind, SessionEvent},
         rpc::Json,
     };
@@ -110,5 +181,37 @@ mod tests {
             unreachable!()
         };
         assert_eq!(chunk.text, "x ••••••••••• y");
+    }
+
+    #[test]
+    fn a_value_split_between_live_pieces_is_never_shown() {
+        let m = Masker::default();
+        m.add(["ghp_secretvalue".to_owned()]);
+        let block = BlockId::new();
+        let piece = |at: u32, text: &str| DaemonEvent::Live {
+            chunk: LiveChunk {
+                block_id: block,
+                id: "a".into(),
+                part: LivePart::Text,
+                at,
+                text: text.into(),
+            },
+            turn: None,
+        };
+        let mut sent = String::new();
+        let mut at_next = 0;
+        for (at, text) in [(0, "token: ghp_sec"), (14, "retva"), (19, "lue, done")] {
+            let mut ev = piece(at, text);
+            if m.mask(&mut ev) {
+                let DaemonEvent::Live { chunk, .. } = ev else {
+                    unreachable!()
+                };
+                assert_eq!(chunk.at, at_next, "pieces stay contiguous");
+                at_next = chunk.at + utf16_len(&chunk.text);
+                sent.push_str(&chunk.text);
+                assert!(!sent.contains("ghp_sec"), "{sent}");
+            }
+        }
+        assert_eq!(sent, format!("token: {}, done", "•".repeat(15)));
     }
 }

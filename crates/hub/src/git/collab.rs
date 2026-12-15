@@ -55,11 +55,6 @@ impl RepoStore {
         self.collab.lock().expect("collab memo")
     }
 
-    async fn count(&self, p: ProjectId, args: &[&str]) -> anyhow::Result<u32> {
-        let args = [&["rev-list", "--count"][..], args].concat();
-        Ok(self.git(p, &args).await?.parse()?)
-    }
-
     /// Commits of `theirs` that `ours` doesn't have, and what bringing them in may do. `None`:
     /// there are none.
     pub async fn incoming(
@@ -86,7 +81,8 @@ impl RepoStore {
         // Depends on every branch of origin, so it is not remembered. Rewriting what somebody may
         // have fetched would leave them with copies.
         if found.can_rebase {
-            found.can_rebase = self.count(p, &[ours, "--not", "--remotes"]).await? == found.own;
+            let unpublished = [ours, "--not", theirs, "--remotes"];
+            found.can_rebase = self.count(p, &unpublished).await? == found.own;
         }
         Ok(Some(found))
     }
@@ -384,17 +380,19 @@ impl RepoStore {
             .collect())
     }
 
-    /// Move `branch` from `from` to `to`, which need not be a fast-forward.
+    /// Move `branch` from `from` to `to`, which need not be a fast-forward; `None`: create it.
+    /// Whoever moves a branch other than forward keeps an undo point first (`history::keep`).
     pub async fn move_branch(
         &self,
         p: ProjectId,
         branch: &str,
-        from: &str,
+        from: Option<&str>,
         to: &str,
     ) -> anyhow::Result<()> {
         super::check_branch(branch)?;
         let r = format!("refs/heads/{branch}");
-        self.git(p, &["update-ref", "-m", "turnout: rebase", &r, to, from])
+        let from = from.unwrap_or("0000000000000000000000000000000000000000");
+        self.git(p, &["update-ref", "-m", "turnout: move", &r, to, from])
             .await
             .map(drop)
     }
@@ -598,7 +596,10 @@ mod tests {
         assert!(w.store.is_ancestor(w.p, &theirs, &new).await.unwrap());
         // Nothing moved yet: the caller does that.
         assert_eq!(w.tip("refs/heads/feat").await, ours);
-        w.store.move_branch(w.p, "feat", &ours, &new).await.unwrap();
+        w.store
+            .move_branch(w.p, "feat", Some(&ours), &new)
+            .await
+            .unwrap();
         assert_eq!(w.tip("refs/heads/feat").await, new);
 
         // Once one of its commits is on origin (another branch), it is merged instead.

@@ -101,7 +101,7 @@ export function FolderTree({
       aria-label="Files"
       onKeyDown={onKey}
       {...dropProps("")}
-      className={cx("min-h-full pb-6", over === "" && "bg-fg/[0.03] shadow-[inset_0_0_0_1px_var(--color-line-strong)]")}
+      className={cx("min-h-full pb-6", over === "" && "bg-fg/[0.03] outline outline-line-strong -outline-offset-1")}
     >
       {rows.map((r) => (
         <TreeRow key={r.path} row={r} projectId={projectId} selected={r.path === selected} over={!!r.folder && over === r.path} onToggle={onToggle} onSelectFolder={onSelectFolder} drop={dropProps(r.folder ? r.path : dirName(r.path))} menu={menuFor(r)} />
@@ -182,7 +182,7 @@ function TreeRow({
       className={cx(
         "group/row relative flex items-center",
         selected ? "bg-fg/[0.07]" : "hover:bg-fg/[0.04]",
-        over && "bg-fg/[0.07] shadow-[inset_0_0_0_1px_var(--color-fg)]",
+        over && "bg-fg/[0.07] outline outline-fg -outline-offset-1",
       )}
     >
       {label}

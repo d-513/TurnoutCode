@@ -63,9 +63,9 @@ impl T {
     /// Start a chat and wait for its agent to fail, which needs the folder first.
     async fn chat(&self) {
         let req = json!({
-            "title": "t", "kind": "task", "branch": "main", "parent_branch": null,
+            "title": "t", "branch": "main", "parent_branch": null,
             "harness": "codex", "permission_mode": null, "effort": null,
-            "target_node_id": null, "plan_mode": false, "prompt": "hi", "depends_on": [],
+            "target_node_id": null, "prompt": "hi", "depends_on": [],
         });
         let url = format!("/projects/{}/blocks", self.p);
         let b = self.hub.post(&url, req).await;

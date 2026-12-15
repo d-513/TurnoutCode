@@ -8,6 +8,7 @@ import { appStore, resetAppStore } from "../../store/app";
 import { isSettled, settleChat } from "../../store/settled";
 import { NewChatView } from "../graph/NewChatView";
 import { block, callBody, graph, lane, mockFetch, pick, node, pr, project } from "../../test/fixtures";
+import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -20,10 +21,10 @@ const lease = { project_id: "p1", branch: "feat/a", holder_node_id: "n-laptop", 
 const recent = (o: Parameters<typeof block>[0]) => block({ created_at: Date.now() - 60_000, updated_at: Date.now() - 30_000, ...o });
 
 function sample() {
-  const chat = recent({ branch: "main", kind: "chat", files_changed: 0, title: "Quick question" });
-  const plan = recent({ branch: "feat/a", kind: "plan", files_changed: 0, title: "Plan auth", status: "completed", created_at: Date.now() - 3 * 3_600_000 });
-  const big = recent({ branch: "feat/a", kind: "task", files_changed: 9, lines_added: 400, title: "Implement auth", status: "running" });
-  const merge = recent({ branch: "feat/a-offline-laptop", kind: "merge", files_changed: 1, title: "offline work" });
+  const chat = recent({ branch: "main", files_changed: 0, title: "Quick question" });
+  const plan = recent({ branch: "feat/a", files_changed: 0, title: "Plan auth", status: "completed", created_at: Date.now() - 3 * 3_600_000 });
+  const big = recent({ branch: "feat/a", files_changed: 9, lines_added: 400, title: "Implement auth", status: "running" });
+  const merge = recent({ branch: "feat/a-offline-laptop", reconciling: true, files_changed: 1, title: "offline work" });
   const g = graph(
     [
       lane({ branch: "main", blocks: [chat] }),
@@ -115,7 +116,7 @@ describe("BranchGraph", () => {
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
     expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({
       title: "Add rate limiting",
-      kind: "chat",
+      step: null,
       branch: "feat/rl",
       parent_branch: "main",
       harness: "claude_code",
@@ -207,21 +208,31 @@ describe("BranchGraph", () => {
     expect(screen.getByRole("form", { name: "New chat on feat/a" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Prompt"), "Fix the login bug{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
-    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ kind: "chat", branch: "feat/a", parent_branch: null, prompt: "Fix the login bug" });
+    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: null, branch: "feat/a", parent_branch: null, prompt: "Fix the login bug" });
   });
 
-  it.each([
-    ["Plan", { kind: "plan", plan_mode: true }],
-    ["Task", { kind: "task", plan_mode: false }],
-  ])("the %s mode starts a session of that kind", async (mode, expected) => {
+  it("a step goes with the first message, its instruction in the text", async () => {
     const fetch = mountProject();
     await screen.findByRole("button", { name: "All branches (3)" });
     await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
-    await userEvent.click(screen.getByRole("button", { name: "More options" }));
-    await pick("Mode", new RegExp(`^${mode}`));
+    await pick("Step", /^Plan/);
+    const plan = STEPS.find((s) => s.kind === "plan")!.instruction;
+    expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe(`${plan}\n\n`);
     await userEvent.type(screen.getByLabelText("Prompt"), "Add audit log{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
-    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ ...expected, branch: "feat/a", prompt: "Add audit log" });
+    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: "plan", branch: "feat/a", prompt: `${plan}\n\nAdd audit log` });
+  });
+
+  it("typing /build chooses the Build step", async () => {
+    const fetch = mountProject();
+    await screen.findByRole("button", { name: "All branches (3)" });
+    await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
+    await userEvent.type(screen.getByLabelText("Prompt"), "/build ");
+    expect(screen.getByRole("button", { name: /^Step: / }).textContent).toContain("Build");
+    await userEvent.type(screen.getByLabelText("Prompt"), "the login{Enter}");
+    await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
+    const build = STEPS.find((s) => s.kind === "build")!.instruction;
+    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: "build", prompt: `${build}\n\nthe login` });
   });
 
   it("creates a branch without a prompt and selects it on the timeline", async () => {
@@ -272,7 +283,7 @@ describe("BranchGraph", () => {
     await userEvent.click(note.getByRole("button", { name: "Let an agent finish it" }));
     await waitFor(() => expect(location.hash).toBe("#/blocks/fin-1"));
     const body = callBody(fetch, "POST /projects/p1/blocks") as { prompt: string };
-    expect(body).toMatchObject({ branch: "feat/d", kind: "chat", harness: "codex", target_node_id: "n-pc", title: "Finish the merge of main" });
+    expect(body).toMatchObject({ branch: "feat/d", step: null, harness: "codex", target_node_id: "n-pc", title: "Finish the merge of main" });
     for (const part of ["- src/a.ts", "- src/b.ts", "both sides", "git commit --no-edit", "Don't abort"]) expect(body.prompt).toContain(part);
   });
 
@@ -311,8 +322,9 @@ describe("BranchGraph", () => {
   });
 
   it("shows that a branch is being reconciled and blocks pushing while origin is ahead", async () => {
-    const fix = recent({ id: "fix-1", branch: "feat/m", kind: "merge", status: "running" });
-    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", blocks: [fix], on_origin: true, behind_origin: 2, ahead_origin: 1 })]);
+    const fix = recent({ id: "fix-1", branch: "feat/m", reconciling: true, status: "running" });
+    const reconcile = { block_id: "fix-1", source: "origin/feat/m", from: null, paths: ["src/a.ts"], approve: false, then: [], since: Date.now() };
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", blocks: [fix], on_origin: true, behind_origin: 2, ahead_origin: 1, reconcile })]);
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     expect(screen.getByRole("link", { name: "Reconciling" }).getAttribute("href")).toBe("#/blocks/fix-1");
     await userEvent.click(screen.getByRole("button", { name: "Actions for feat/m" }));
@@ -320,13 +332,34 @@ describe("BranchGraph", () => {
     expect(screen.getByRole("menuitem", { name: "Bring in 2 new commits…" })).toBeTruthy();
   });
 
+  it("offers what to do when origin rewrote a branch, without own commits to put on top", async () => {
+    const rewritten = (mine: number) =>
+      graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", on_origin: true, origin_rewritten: { here: false, mine, theirs: 1, dropped: 1 } })]);
+    const items = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
+    const { rerender } = render(<BranchGraph project={project()} graph={rewritten(2)} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for feat/m" }));
+    expect(items()).toEqual(expect.arrayContaining(["Take origin's, put my 2 commits on top", "Take origin's (keep mine aside)", "Keep mine (replace origin's)"]));
+    await userEvent.keyboard("{Escape}");
+    rerender(<BranchGraph project={project()} graph={rewritten(0)} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for feat/m" }));
+    expect(items().filter((t) => t?.includes("origin's"))).toEqual(["Take origin's", "Keep mine (replace origin's)"]);
+  });
+
   it("brings in new commits the other way, and hands it to an agent when both sides clash", async () => {
     const incoming = { commits: 2, authors: ["Anna", "Ben"], way: "rebase" as const, can_rebase: true };
     const g = graph([lane({ branch: "main" }), lane({ branch: "feat/m", parent_branch: "main", blocks: [recent({ branch: "feat/m", harness: "codex" })], on_origin: true, behind_origin: 2, ahead_origin: 1, incoming })]);
     appStore.set((s) => ({ ...s, graphs: { p1: g } }));
-    const chat = recent({ id: "fix-2", branch: "feat/m", kind: "merge", status: "running" });
+    const chat = recent({ id: "fix-2", branch: "feat/m", reconciling: true, status: "running" });
     const fetch = mockFetch({
-      "POST /projects/p1/branches/pull": (b) => ({ outcome: "conflicts", conflicts: ["src/a.ts"], commit: null, chat: (b as { resolve_with_agent: boolean }).resolve_with_agent ? chat : null }),
+      "POST /projects/p1/branches/pull": (b) => ({
+        outcome: "conflicts",
+        conflicts: ["src/a.ts"],
+        commit: null,
+        merged: [],
+        stopped_at: "origin/feat/m",
+        remaining: [],
+        chat: (b as { reconcile: unknown }).reconcile ? chat : null,
+      }),
     });
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     await userEvent.click(screen.getByRole("button", { name: "Bring 2 new commits by Anna and Ben into feat/m" }));
@@ -336,13 +369,53 @@ describe("BranchGraph", () => {
     expect(screen.getByRole("dialog").textContent).toContain("in this project from now on");
     await userEvent.click(screen.getByRole("button", { name: "Bring in" }));
     expect(await screen.findByText("src/a.ts")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Let an agent combine them" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reconcile them" }));
     expect((await screen.findByRole("link", { name: "Open the chat" })).getAttribute("href")).toBe("#/blocks/fix-2");
     const bodies = fetch.mock.calls.map(([, i]) => JSON.parse(String(i?.body)));
     expect(bodies).toEqual([
-      { branch: "feat/m", resolve_with_agent: false, way: "merge" },
-      { branch: "feat/m", resolve_with_agent: true, way: "merge", harness: "codex", auto_finish: true },
+      { branch: "feat/m", reconcile: null, way: "merge" },
+      { branch: "feat/m", reconcile: { chat: null, harness: "codex", approve: false }, way: "merge" },
     ]);
+  });
+
+  it("draws a merge that isn't finished as an open line, and says when it needs you", () => {
+    const fix = recent({ id: "fix-3", branch: "main", reconciling: true, status: "completed" });
+    const reconcile = { block_id: "fix-3", source: "feat/x", from: "feat/x", paths: ["src/a.ts"], approve: false, then: [], since: Date.now() };
+    const g = graph([lane({ branch: "main", blocks: [fix], reconcile }), lane({ branch: "feat/x", parent_branch: "main", blocks: [recent({ branch: "feat/x" })] })]);
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    expect(screen.getAllByTestId("pending-merge")).toHaveLength(1);
+    expect(screen.queryAllByTestId("merge-edge")).toHaveLength(0);
+    expect(screen.getByRole("link", { name: "Merge needs you" }).getAttribute("href")).toBe("#/blocks/fix-3");
+  });
+
+  it("every branch end can be brought into another branch, not only those at Now", async () => {
+    const old = Date.now() - 3 * 86_400_000;
+    const g = graph([
+      lane({ branch: "main", blocks: [recent({ branch: "main" })] }),
+      lane({ branch: "feat/old", parent_branch: "main", blocks: [block({ branch: "feat/old", created_at: old, updated_at: old })] }),
+    ]);
+    appStore.set((s) => ({ ...s, graphs: { p1: g } }));
+    const fetch = mockFetch({ "POST /projects/p1/branches/merge/preview": () => [], "GET /projects/p1/graph": () => g });
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Bring feat/old into another branch" }));
+    expect(screen.getByRole("dialog", { name: "Bring together" })).toBeTruthy();
+    await waitFor(() => expect(callBody(fetch, "POST /projects/p1/branches/merge/preview")).toEqual({ heads: ["feat/old"], base: "main" }));
+  });
+
+  it("keeps a branch up to date with its base, and a conflict there needs you", async () => {
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/k", parent_branch: "main", blocks: [recent({ branch: "feat/k" })] })]);
+    appStore.set((s) => ({ ...s, graphs: { p1: g } }));
+    const fetch = mockFetch({ "PUT /projects/p1/branches/follow": () => null, "GET /projects/p1/graph": () => g, "POST /projects/p1/branches/merge/preview": () => [] });
+    const { rerender } = render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for feat/k" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Keep up to date with main" }));
+    await waitFor(() => expect(callBody(fetch, "PUT /projects/p1/branches/follow")).toEqual({ branch: "feat/k", base: "main" }));
+
+    const stuck = graph([lane({ branch: "main" }), lane({ branch: "feat/k", parent_branch: "main", blocks: [recent({ branch: "feat/k" })], follow: { base: "main", conflicts: ["src/a.ts"] } })]);
+    rerender(<BranchGraph project={project()} graph={stuck} nodes={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Needs you" }));
+    expect(screen.getByRole("dialog", { name: "Bring together" })).toBeTruthy();
+    await waitFor(() => expect(callBody(fetch, "POST /projects/p1/branches/merge/preview")).toEqual({ heads: ["main"], base: "feat/k" }));
   });
 
   it("moves a branch whose parent was squashed onto main, and shows tags", async () => {
@@ -364,7 +437,7 @@ describe("BranchGraph", () => {
     const old = Date.now() - 200 * 86_400_000;
     const tip = (subject: string) => ({ sha: "abc1234", subject, body: "", author: "Ana", committed_at: old, parents: [], on_origin: true });
     const many = Array.from({ length: 500 }, (_, i) => lane({ branch: `old/${i}`, on_hub: false, on_origin: true, tip: tip(`Change ${i}`), last_activity_at: old }));
-    mockFetch({ "GET /projects": () => [project()], "GET /nodes": () => [], "GET /projects/p1/graph": () => graph([lane({ branch: "main", blocks: [recent({ kind: "chat", created_at: Date.now(), updated_at: Date.now() })] }), ...many]) });
+    mockFetch({ "GET /projects": () => [project()], "GET /nodes": () => [], "GET /projects/p1/graph": () => graph([lane({ branch: "main", blocks: [recent({ created_at: Date.now(), updated_at: Date.now() })] }), ...many]) });
     render(<ProjectView projectId="p1" />);
     await userEvent.click(await screen.findByRole("button", { name: /^500 quiet branches/ }));
     expect(screen.getAllByTestId("lane")).toHaveLength(1);

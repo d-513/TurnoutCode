@@ -48,6 +48,8 @@ pub struct Fetched {
     pub updated: Vec<(String, String)>,
     /// Deleted branches with their last commit.
     pub removed: Vec<(String, String)>,
+    /// Branches that moved, with the commit they had before.
+    pub replaced: Vec<(String, String)>,
 }
 
 impl Fetched {
@@ -65,6 +67,7 @@ impl Fetched {
         Self {
             updated: pairs(after, &|b, sha| before.get(b) != Some(sha)),
             removed: pairs(before, &|b, _| !after.contains_key(b)),
+            replaced: pairs(before, &|b, sha| after.get(b).is_some_and(|a| a != sha)),
         }
     }
 }

@@ -572,7 +572,11 @@ pub(crate) async fn apply(
 }
 
 /// Make `m` the newest snapshot of the branch, unless it has been taken away from `s`.
-async fn put_snapshot(state: &AppState, s: &EditRow, mut m: CasManifest) -> ApiResult<()> {
+pub(crate) async fn put_snapshot(
+    state: &AppState,
+    s: &EditRow,
+    mut m: CasManifest,
+) -> ApiResult<()> {
     let now = now_ms();
     let mut tx = db::begin_write(&state.db).await?;
     let lease = db::leases::get(&mut *tx, s.project_id, &s.branch).await?;

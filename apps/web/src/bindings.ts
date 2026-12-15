@@ -186,12 +186,10 @@ export type Block = {
 	branch: string,
 	parent_branch?: string | null,
 	title: string,
-	kind: BlockKind,
 	status: BlockStatus,
 	harness: HarnessKind,
 	permission_mode: PermissionMode,
 	target_node_id?: NodeId | null,
-	plan_mode: boolean,
 	/**  `None` = the agent's default. */
 	effort?: Effort | null,
 	files_changed: number,
@@ -201,6 +199,18 @@ export type Block = {
 	updated_at: number,
 	/**  `None`: no agent is at work. */
 	work?: Work | null,
+	/**
+	 *  A Reconcile step of the chat is not finished: its branch is in the middle of a merge that
+	 *  the chat finishes. It stays on its branch until then.
+	 */
+	reconciling: boolean,
+	/**  The chat is a task ([`crate::tasks`]). */
+	task?: Task | null,
+	/**
+	 *  Turnout started it to review a task or compare the attempts of a Try: not one of the
+	 *  user's chats, so not listed with them.
+	 */
+	reviewer: boolean,
 };
 
 export type BlockAction = 
@@ -212,10 +222,6 @@ export type BlockAction =
 {
 	action: "answer",
 } & AnswerQuestion | 
-/**  Plan Mode: execute the checklist in this block. */
-({ action: "run_here" }) & { choice?: never; request_id?: never } | 
-/**  Plan Mode: create linked `planned`/`blocked` blocks from the checklist. */
-({ action: "explode_to_graph" }) & { choice?: never; request_id?: never } | 
 /**  Force a Git + CAS snapshot on the running node. */
 ({ action: "snapshot" }) & { choice?: never; request_id?: never } | 
 /**  Create an Agent-Managed Rebase block onto `origin/<default>`. */
@@ -251,9 +257,6 @@ export type BlockDetail = {
 /**  `blocks.id` */
 export type BlockId = string;
 
-/**  `blocks.kind` */
-export type BlockKind = "chat" | "task" | "plan" | "merge";
-
 /**  `blocks.status`. `stopped` = by the user. */
 export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "stopped" | "merged";
 
@@ -265,7 +268,7 @@ export type BranchCheck = {
 	running_since?: number | null,
 };
 
-/**  `GET /projects/{project_id}/branches/compare?head=&base=`. */
+/**  What bringing `head` into `base` would do. One per branch of `POST …/branches/merge/preview`. */
 export type BranchCompare = {
 	head: string,
 	base: string,
@@ -322,6 +325,8 @@ export type BranchLane = {
 	merged_into?: BranchMerge | null,
 	/**  `origin/<branch>` exists (if not, pushing publishes the branch). */
 	on_origin?: boolean,
+	/**  origin's history was rewritten: `behind_origin` and `ahead_origin` are 0 then. */
+	origin_rewritten?: OriginRewrite | null,
 	/**
 	 *  The Hub has the branch itself. `false` (with `on_origin`): only `origin` has it; the
 	 *  Hub's copy is created when something starts on it.
@@ -339,6 +344,10 @@ export type BranchLane = {
 	last_activity_at?: number,
 	/**  How the repo's check went the last time it ran on this branch. */
 	check?: BranchCheck | null,
+	/**  Something is being brought into this branch and conflicted: a chat finishes it. */
+	reconcile?: LaneReconcile | null,
+	/**  Kept up to date with another branch by itself. */
+	follow?: FollowBase | null,
 };
 
 export type BranchLease = {
@@ -507,6 +516,12 @@ export type CodeVersion =
 /**  What `origin` (e.g. GitHub) had at the last fetch or push. */
 "origin";
 
+/**  One of several commits the uncommitted work should be. */
+export type CommitGroup = {
+	message: string,
+	files: string[],
+};
+
 export type CommitInfo = {
 	sha: string,
 	/**  First line of the message. */
@@ -543,6 +558,8 @@ export type CommitSuggestion = {
 	message: string,
 	/**  The agent that wrote it; `None`: made from the names of the changed files. */
 	agent?: HarnessKind | null,
+	/**  The changes are clearly several things: one commit each, in this order (empty otherwise). */
+	groups: CommitGroup[],
 };
 
 /**  A path that conflicted, with its versions as Git's index has them. */
@@ -558,7 +575,6 @@ export type Conflict = {
 
 export type CreateBlockRequest = {
 	title: string,
-	kind: BlockKind,
 	branch: string,
 	/**  Branch to fork `branch` from if it does not exist yet (default: project default branch). */
 	parent_branch?: string | null,
@@ -569,11 +585,14 @@ export type CreateBlockRequest = {
 	effort?: Effort | null,
 	/**  `None` = let the scheduler pick. */
 	target_node_id?: NodeId | null,
-	plan_mode: boolean,
 	/**  Initial user prompt (becomes `session_events` seq 1). */
 	prompt?: string | null,
 	/**  Paths in the project's artifacts that go with `prompt`. */
 	attachments?: string[],
+	/**  The step `prompt` starts. */
+	step?: StepKind | null,
+	/**  Make it a task: `prompt` is a Build step, on a new branch. */
+	task?: TaskSpec | null,
 	/**  DAG parents (`block_dependencies`). */
 	depends_on: DependsOn[],
 };
@@ -596,6 +615,14 @@ export type CreateProjectRequest = {
 	/**  GitHub/Git origin to mirror into the Hub bare repo. `None` = empty local repo. */
 	origin_url?: string | null,
 	default_branch?: string | null,
+};
+
+/**  `POST /projects/{id}/trials`: `chat` once per agent, each on a branch `<branch>-<n>`. */
+export type CreateTrialRequest = {
+	/**  Must be a task (`task`), on a new branch. */
+	chat: CreateBlockRequest,
+	/**  One attempt each; the same agent may come more than once. 2 to [`MAX_TRIES`]. */
+	agents: HarnessKind[],
 };
 
 /**  `GET /credentials`: one credential, names only. */
@@ -773,6 +800,23 @@ export type FileStatus = "added" | "modified" | "deleted" | "renamed" |
 /**  Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents. */
 "env";
 
+/**
+ *  "Keep up to date with `base`": when the branch is idle and `base` moved, the Hub brings it in
+ *  (rebase or merge, like "Bring in").
+ */
+export type FollowBase = {
+	base: string,
+	/**  It couldn't, because these files conflict: that needs the user. */
+	conflicts: string[],
+};
+
+/**  `PUT /projects/{project_id}/branches/follow`. */
+export type FollowBaseRequest = {
+	branch: string,
+	/**  `None`: stop. */
+	base?: string | null,
+};
+
 export type ForceUnlockRequest = {
 	branch: string,
 	/**  Node to grant the new epoch to (`None` = next in `lease_queue`). */
@@ -805,6 +849,13 @@ export type GitHostCheck = {
 	/**  The account's user name. */
 	login?: string | null,
 	error?: string | null,
+};
+
+/**  `POST /projects/{project_id}/branches/undo`. */
+export type GoBackRequest = {
+	branch: string,
+	/**  [`UndoPoint::id`]. */
+	point: string,
 };
 
 /**
@@ -908,6 +959,17 @@ export type JoinTokenResponse = {
 	expires_at: number,
 };
 
+/**  `POST /trials/{id}/keep`. */
+export type KeepTryRequest = {
+	block_id: BlockId,
+};
+
+export type KeepTryResponse = {
+	trial: Trial,
+	/**  The other attempts' branches. */
+	deleted: DeleteBranchesResponse,
+};
+
 /**  The state of an operation, outside of the files it changed. */
 export type Kept = {
 	/**
@@ -918,6 +980,25 @@ export type Kept = {
 	commit: string,
 	/**  `MERGE_HEAD`, `MERGE_MSG`, … by their names in the Git directory. */
 	files: { [key in string]: string },
+};
+
+/**
+ *  A merge into a branch that is not finished: its folder is in the middle of it, and a Reconcile
+ *  step in a chat there finishes it (or the user does, by hand).
+ */
+export type LaneReconcile = {
+	block_id: BlockId,
+	/**  What comes in: a branch, or `origin/<branch>`. */
+	source: string,
+	/**  The lane it comes from (`None` for origin). */
+	from?: string | null,
+	/**  Files that conflicted. */
+	paths: string[],
+	/**  Waits for the user's approval once resolved. */
+	approve: boolean,
+	/**  Branches brought in after this one. */
+	then: string[],
+	since: number,
 };
 
 /**  The next piece of a live text. */
@@ -974,30 +1055,42 @@ export type LoginResponse = {
 	expires_at: number,
 };
 
-/**  `POST /projects/{project_id}/branches/merge`. */
+/**
+ *  `POST /projects/{project_id}/branches/merge`: bring one or several branches into `base`, one
+ *  after the other, fewest conflicts first. It stops at the first that conflicts.
+ */
 export type MergeBranchesRequest = {
-	head: string,
+	heads: string[],
 	base: string,
-	/**  Merge commit message (default `Merge <head> into <base>`). */
+	/**  Merge commit message (default `Merge <head> into <base>`); only with one branch. */
 	message?: string | null,
-	/**  On conflicts: start a chat on `head` that resolves them. Approving it merges. */
-	resolve_with_agent?: boolean,
-	/**  Agent for that chat (default: the one last used on `head`). */
-	harness?: HarnessKind | null,
-	/**  Finish the merge by itself once the agent resolved everything, without approval. */
-	auto_finish?: boolean,
+	/**  On conflicts: a Reconcile step finishes the merge on `base`. `None`: nothing changes. */
+	reconcile?: ReconcileWith | null,
 };
 
 export type MergeBranchesResponse = {
+	/**  `merged` if anything came in and nothing stopped it, `conflicts` if something did. */
 	outcome: MergeOutcome,
-	/**  New tip of `base` (`merged`). */
+	/**  New tip of the branch that received. */
 	commit?: string | null,
+	/**  What came in, in order. */
+	merged: string[],
+	/**  What conflicted, and in which files. Nothing of it came in yet. */
+	stopped_at?: string | null,
 	conflicts: string[],
-	/**  The chat resolving the conflicts (`conflicts` + `resolve_with_agent`). */
+	/**  Not tried yet: they follow once `stopped_at` is finished (with a Reconcile step). */
+	remaining: string[],
+	/**  The chat whose Reconcile step finishes it. */
 	chat?: Block | null,
 };
 
 export type MergeOutcome = "merged" | "up_to_date" | "conflicts";
+
+/**  `POST /projects/{project_id}/branches/merge/preview`. */
+export type MergePreviewRequest = {
+	heads: string[],
+	base: string,
+};
 
 export type MergeStatus = 
 /**  `head` has no commits that `base` lacks. */
@@ -1059,6 +1152,29 @@ export type NoticeLevel = "info" | "warn" | "error";
 
 export type OpenEditRequest = {
 	branch: string,
+};
+
+/**
+ *  The branch here and on origin are neither ahead nor behind of each other, because history was
+ *  rewritten: on origin (it no longer has what both had, it was force-pushed), or here while origin
+ *  got new commits, so that a push with lease would throw those away.
+ */
+export type OriginRewrite = {
+	/**  Rewritten here, not on origin. */
+	here: boolean,
+	/**  Our commits that were never on origin: what "put my commits on top" replays. */
+	mine: number,
+	/**  Commits on origin that the branch doesn't have. */
+	theirs: number,
+	/**  Commits origin had when the Hub last looked and has no more. */
+	dropped: number,
+};
+
+export type OtherChanges = {
+	block_id: BlockId,
+	title: string,
+	/**  Messages it was given since then. */
+	changes: number,
 };
 
 /**  Cursor pagination. `next_cursor` is opaque; `None` = end. */
@@ -1137,6 +1253,8 @@ export type PromptRequest = {
 	text: string,
 	/**  Paths in the project's artifacts, sent along with the message. */
 	attachments?: string[],
+	/**  The step this message starts (`None`: a plain message). */
+	step?: StepKind | null,
 };
 
 export type ProviderCapability = {
@@ -1178,9 +1296,7 @@ export type PullBranchRequest = {
 	 *  is remembered for the project.
 	 */
 	way?: BringIn | null,
-	resolve_with_agent?: boolean,
-	harness?: HarnessKind | null,
-	auto_finish?: boolean,
+	reconcile?: ReconcileWith | null,
 };
 
 /**  A pull request (merge request on GitLab) on the project's origin. */
@@ -1205,6 +1321,11 @@ export type PushBranchRequest = {
 export type PushBranchResponse = {
 	branch: string,
 	commit: string,
+	/**
+	 *  Commits on origin that the push replaced: the branch was rewritten in Turnout and origin
+	 *  still had exactly what the Hub last saw there (pushed with lease). An undo point keeps them.
+	 */
+	replaced: number,
 };
 
 /**  One thing to fill in. */
@@ -1215,6 +1336,19 @@ export type QuestionField = {
 	description?: string | null,
 	required: boolean,
 	input: FieldInput,
+};
+
+/**
+ *  Who finishes a merge that conflicts: a Reconcile step in a chat on the branch that receives.
+ *  Its folder is put in the middle of the merge; the agent (or the user) finishes it there.
+ */
+export type ReconcileWith = {
+	/**  An existing chat on that branch. `None`: a new one. */
+	chat?: BlockId | null,
+	/**  Agent of a new chat (default: the one last used on the branch). */
+	harness?: HarnessKind | null,
+	/**  Wait for the user's approval before the merge is committed. */
+	approve?: boolean,
 };
 
 export type RefreshCodeRequest = {
@@ -1237,6 +1371,27 @@ export type RepoConfig = {
 	include_ignored?: string[],
 };
 
+/**  `POST /projects/{project_id}/branches/rewritten`. */
+export type ResolveRewriteRequest = {
+	branch: string,
+	choice: RewriteChoice,
+	/**  Agent for conflicts of `replay` (default: the one last used on the branch). */
+	harness?: HarnessKind | null,
+};
+
+export type ResolveRewriteResponse = {
+	outcome: MergeOutcome,
+	/**  New tip of the branch. */
+	commit?: string | null,
+	conflicts: string[],
+	/**  The chat that puts our commits on top by hand (`replay` with conflicts). */
+	chat?: Block | null,
+	/**  `take_theirs`: the branch that keeps ours. */
+	kept_on?: string | null,
+	/**  `keep_mine`: commits replaced on origin. */
+	replaced: number,
+};
+
 /**
  *  The branch was started from `parent`, whose commits went into `onto` as other commits
  *  (squashed or rebased). Its own commits can be moved onto `onto`.
@@ -1257,6 +1412,18 @@ export type RestackRequest = {
 	harness?: HarnessKind | null,
 };
 
+/**  `GET /blocks/{block_id}/rewind?event_id=`: what putting the files back would also undo. */
+export type RewindPreview = {
+	/**  Why the files can't be put back, if they can't. */
+	unavailable?: string | null,
+	/**  Other chats whose work on the branch since then would be undone too. */
+	others: OtherChanges[],
+	/**  Commits on the branch since then (all of them, this chat's too). */
+	commits: number,
+	/**  The branch has uncommitted changes now. */
+	uncommitted: boolean,
+};
+
 /**
  *  Go back to an earlier message of the user: it, later ones and all that belongs to them leave
  *  the conversation, for the agent too. Files stay as they are. An agent that is at work on one of
@@ -1269,6 +1436,45 @@ export type RewindRequest = {
 	text?: string | null,
 	/**  With `text`: what goes along with it (paths in the project's artifacts). */
 	attachments?: string[],
+	/**  With `text`: the step it starts. */
+	step?: StepKind | null,
+	/**
+	 *  Also put the branch's files back as they were when the message was given to the agent
+	 *  (see [`RewindPreview`]).
+	 */
+	restore_files?: boolean,
+};
+
+export type RewriteChoice = 
+/**
+ *  Take origin's history and put the commits that were never on origin on top. Conflicts go
+ *  to an agent.
+ */
+"replay" | 
+/**  Take origin's history. Ours is kept as an undo point and as `<branch>-before-<date>`. */
+"take_theirs" | 
+/**  Keep ours: push with lease, which fails if origin moved again meanwhile. */
+"keep_mine";
+
+/**  One round of a task: a message to the agent, its turn, the check, the commit, the review. */
+export type Round = {
+	round: number,
+	/**  The message that started it: the user's for round 1 and after "Needs you", else Turnout's. */
+	message: SessionEventId,
+	/**  Written by Turnout, not by the user. */
+	automatic: boolean,
+	/**  How Turnout's check went (`None`: not yet, or the repo has none). */
+	check?: CheckState | null,
+	/**  The end of a failed check's output: the same twice means it is stuck. */
+	failure?: string | null,
+	/**  The commit Turnout made of the round. */
+	commit?: string | null,
+	/**  The reviewer's chat (hidden, `Block::reviewer`) and agent. */
+	reviewer_block?: BlockId | null,
+	reviewer?: HarnessKind | null,
+	/**  `None`: no review (yet). */
+	verdict?: boolean | null,
+	problems: string[],
 };
 
 export type RunnerCapabilities = {
@@ -1355,7 +1561,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "check" | "credential_req" | "credential_res";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -1363,7 +1569,9 @@ export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff
  */
 export type SessionPayload = { type: "user_prompt"; text: string; 
 /**  Paths in the project's artifacts ([`crate::artifacts`]). */
-attachments: string[] } | { type: "agent_msg"; text: string; harness: HarnessKind } | { type: "tool_call"; tool_call_id: string; title: string; 
+attachments: string[]; 
+/**  The step this message starts; `None`: a plain message. */
+step?: StepKind | null } | { type: "agent_msg"; text: string; harness: HarnessKind } | { type: "tool_call"; tool_call_id: string; title: string; 
 /**  ACP tool-call status: `pending` | `in_progress` | `completed` | `failed`. */
 status: string; raw: unknown } | { type: "diff"; files_changed: number; lines_added: number; lines_deleted: number; 
 /**  `git diff --stat` output. */
@@ -1402,6 +1610,12 @@ note?: string | null } |
  *  turn and path, recorded by the Hub).
  */
 { type: "artifact"; path: string; deleted: boolean } | 
+/**  The result of a review step: the agent called Turnout's `verdict` tool. */
+{ type: "verdict"; ok: boolean; 
+/**  Each one specific enough to fix. Empty when `ok`. */
+problems: string[]; 
+/**  Comparing the attempts of a Try: the branch it recommends. */
+pick?: string | null } | 
 /**
  *  The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
  *  Reported when it starts (`running`) and again, with the same `check_id`, when it ends.
@@ -1422,8 +1636,116 @@ name: string; tool: string;
 /**  What the agent said it needs it for. */
 reason: string } | { type: "credential_res"; request_id: GrantId; allowed: boolean };
 
+/**
+ *  What a message asks of the agent beyond a plain answer: a step of the chat, for this message
+ *  only (`UserPrompt::step`). A plain chat has none.
+ * 
+ *  * `plan`: read-only, may ask the user and wait; ends with a plan in the artifacts' `plans/`.
+ *  * `build`: carries out a plan and ticks its points; never waits for the user.
+ *  * `review`: judges the changes, changes nothing; answers with Turnout's `verdict` tool.
+ *  * `reconcile`: finishes a merge of the Hub ([`crate::rpc::StartMerge`]); a chat with such a
+ *    message stays on its branch and waits for the user after each turn.
+ */
+export type StepKind = "plan" | "build" | "review" | "reconcile";
+
 export type SuggestCommitRequest = {
 	branch: string,
+};
+
+/**  A task as it stands (`Block::task`). */
+export type Task = {
+	goal: string,
+	review: boolean,
+	limit: number,
+	/**  The current round, from 1. */
+	round: number,
+	state: TaskState,
+	/**  Whether the repo has a check: `None` until the node said so after the first turn. */
+	has_check?: boolean | null,
+	/**  Why it needs the user. */
+	why?: string | null,
+	/**  What is still open when it needs the user: the reviewer's problems, or the failing check. */
+	open: string[],
+	/**  The report in the artifacts, once done. */
+	report?: string | null,
+	/**  One attempt of a Try. */
+	trial?: TrialPart | null,
+	rounds: Round[],
+};
+
+/**  `POST /blocks/{id}/task`: what the user does about a task that needs them. */
+export type TaskAction = 
+/**  One more round with what is still open (raises the limit by one). */
+{ action: "continue" } | 
+/**  Accept it as it is: done, without the check or reviewer agreeing. */
+{ action: "finish" };
+
+/**  What makes a new chat a task (`CreateBlockRequest::task`). Its first message is a Build step. */
+export type TaskSpec = {
+	/**  What it is for, in the user's words. The reviewer judges against it. */
+	goal: string,
+	/**  Also a reviewer must agree, not only the check. */
+	review: boolean,
+	/**  Rounds before it needs the user (1 to [`MAX_LIMIT`]). */
+	limit: number,
+};
+
+export type TaskState = 
+/**  The agent works on the round. */
+"working" | 
+/**  Its turn is over; the node runs the check. */
+"checking" | 
+/**  The round is committed and a reviewer judges it. */
+"reviewing" | 
+/**  The limit, the same problem twice, a stop or a missing verdict: see `why` and `open`. */
+"needs_you" | 
+/**  The check passed and the reviewer, if asked, agreed. The branch is ready to merge. */
+"done";
+
+/**  *Try N×*: the same task on several new branches. */
+export type Trial = {
+	id: TrialId,
+	project_id: ProjectId,
+	title: string,
+	/**  Where the attempts start. */
+	base: string,
+	/**  Its chats, in order. */
+	tries: BlockId[],
+	state: TrialState,
+	/**  The comparing reviewer's chat (hidden). */
+	reviewer_block?: BlockId | null,
+	/**  What the reviewer recommends, and why in its words. */
+	pick?: BlockId | null,
+	reason?: string | null,
+	kept?: BlockId | null,
+	created_at: number,
+};
+
+/**  `trials.id`: one *Try N×* ([`crate::tasks::Trial`]). */
+export type TrialId = string;
+
+export type TrialPart = {
+	id: TrialId,
+	/**  From 1. */
+	index: number,
+	of: number,
+};
+
+export type TrialState = 
+/**  Its attempts work. */
+"running" | 
+/**  All are over; a reviewer compares them. */
+"comparing" | 
+/**  The reviewer is done (or there was nothing to compare); the user chooses. */
+"compared" | 
+/**  The user kept one; the others' branches are deleted. */
+"kept";
+
+/**  `GET /trials/{id}`. */
+export type TrialView = {
+	trial: Trial,
+	/**  The attempts' chats, in order. */
+	tries: Block[],
 };
 
 /**  Uncommitted work included in a `local` version. */
@@ -1446,6 +1768,44 @@ export type UncommittedWork = {
 	node_name?: string | null,
 	node_online: boolean,
 };
+
+/**  Where a branch was before it moved other than forward. Kept for [`UNDO_DAYS`] days. */
+export type UndoPoint = {
+	id: string,
+	branch: string,
+	/**  When it moved away from here. */
+	at: number,
+	/**  Its latest commit then. */
+	commit: CommitInfo,
+	reason: UndoReason,
+	/**  The chat or node that moved it, if one did. */
+	by?: string | null,
+	/**  Commits going back brings back. */
+	brings_back: number,
+	/**  Commits on the branch now that going back takes off it (another undo point keeps them). */
+	drops: number,
+	/**  Uncommitted files it had, which going back puts back. */
+	files: number,
+};
+
+/**  `undo_points.reason`: what moved a branch other than forward. */
+export type UndoReason = 
+/**  A node replaced it: a rebase, an amend or a reset in its folder. */
+"rewritten" | 
+/**  "Go back to…" */
+"went_back" | 
+/**  Going back to an earlier message, with its files. */
+"rewound" | "deleted" | 
+/**  origin's branch was rewritten, and what it had before was nowhere else. */
+"rewritten_on_origin" | 
+/**  "Take theirs" after origin was rewritten. */
+"took_theirs" | 
+/**  "Take theirs, put my commits on top". */
+"replayed" | 
+/**  A push with lease replaced these commits on origin. */
+"replaced_on_origin" | 
+/**  Commits brought in by a rebase, or the branch restacked onto where its parent went. */
+"rebased";
 
 /**  A Git operation that stopped in the worktree, usually at conflicts. */
 export type Unfinished = {

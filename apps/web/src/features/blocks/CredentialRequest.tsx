@@ -1,5 +1,5 @@
 // An agent asks for a credential (`request_credential`): the chat stops here until the user
-// allows or denies it. Allowing hands it to this chat only; Settings → Credentials says where it is.
+// allows or denies it, or the agent's turn ends (then an answer goes with the next message). Allowing hands it to this chat only; Settings → Credentials says where it is.
 import { useState } from "react";
 import type { BlockId } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -23,8 +23,8 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
     }
   };
 
-  if (it.resolution) {
-    const allowed = it.resolution.allowed;
+  if (it.resolution || it.replaced) {
+    const allowed = it.resolution?.allowed ?? null;
     return (
       <div className="flex items-baseline gap-4 text-sm leading-6">
         <Mark>
@@ -33,7 +33,30 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
         <span className="min-w-0 truncate text-muted">
           Credential <span className="text-fg">{p.name}</span>
         </span>
-        <span className={cx("ml-auto shrink-0 text-xs", allowed ? "text-faint" : "text-err")}>{allowed ? "Given" : "Denied"}</span>
+        <span className={cx("ml-auto shrink-0 text-xs", allowed === false ? "text-err" : "text-faint")}>
+          {allowed === null ? "Asked again below" : allowed ? "Given" : "Denied"}
+        </span>
+      </div>
+    );
+  }
+
+  if (it.stopped) {
+    return (
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm leading-6">
+        <Mark>
+          <span className="ml-[7px] h-px w-[7px] bg-faint" />
+        </Mark>
+        <span className="min-w-0 truncate text-muted">
+          Credential <span className="text-fg">{p.name}</span>: the agent stopped waiting
+        </span>
+        <span className="ml-auto flex shrink-0 gap-1">
+          <Button size="sm" busy={busy === "allow"} disabled={!!busy} onClick={() => void answer(true)}>
+            Give it with the next message
+          </Button>
+          <Button size="sm" variant="ghost" busy={busy === "deny"} disabled={!!busy} onClick={() => void answer(false)}>
+            Deny
+          </Button>
+        </span>
       </div>
     );
   }

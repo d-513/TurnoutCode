@@ -79,6 +79,11 @@ hex = "0.4"
 subtle = "2"
 tempfile = "3"
 
+[profile.dev]
+# Line numbers in backtraces, no variable info: much less to generate and link.
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
-# Keep dependency code reasonably fast in debug builds (iroh/blake3/sqlx).
+# Keep dependency code reasonably fast in debug builds (iroh/blake3/sqlx), without debug info.
 opt-level = 1
+debug = false

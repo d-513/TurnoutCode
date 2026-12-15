@@ -114,6 +114,20 @@ const fn agent(
 const OWN_LOGIN: &str = "Your login can do everything you can. A token limited to the repositories \
                          it is for is safer.";
 
+/// The preset whose login `var` is (an agent's API key or token, a tool's token): such values
+/// belong in Settings → Credentials, not in an agent's variables.
+pub fn login_variable(var: &str) -> Option<&'static Preset> {
+    let secret = |v: &str| ["TOKEN", "KEY", "SECRET"].iter().any(|w| v.contains(w));
+    PRESETS.iter().find(|p| {
+        p.vars.iter().any(|v| *v == var && secret(v))
+            || p.agents.iter().any(|h| {
+                crate::agent_setup::login_vars(*h)
+                    .iter()
+                    .any(|v| *v == var && secret(v))
+            })
+    })
+}
+
 pub const PRESETS: &[Preset] = &[
     Preset {
         vars: &["GH_TOKEN", "GH_HOST"],
@@ -854,5 +868,24 @@ mod tests {
         assert_eq!(dir.value("/h"), "/h/.docker");
         assert!(valid_file(".config/gh/hosts.yml") && !valid_file("../x") && !valid_file("/etc/x"));
         assert!(valid_var("GH_TOKEN") && !valid_var("1A") && !valid_var("A-B"));
+    }
+}
+
+#[cfg(test)]
+mod login_variable_tests {
+    use super::*;
+
+    #[test]
+    fn logins_are_recognised() {
+        assert_eq!(
+            login_variable("ANTHROPIC_API_KEY").unwrap().id,
+            "claude_code"
+        );
+        assert_eq!(login_variable("OPENAI_API_KEY").unwrap().id, "codex");
+        assert!(login_variable("GEMINI_API_KEY").is_some());
+        assert_eq!(login_variable("GH_TOKEN").unwrap().id, "gh");
+        assert!(login_variable("GH_HOST").is_none());
+        assert!(login_variable("CLAUDE_CODE_USE_BEDROCK").is_none());
+        assert!(login_variable("MY_SETTING").is_none());
     }
 }

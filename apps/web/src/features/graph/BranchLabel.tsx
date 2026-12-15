@@ -63,8 +63,9 @@ export const BranchLabel = memo(function BranchLabel({
   const room = end ? end.width : Math.min(right - l.spanStart, maxRoom);
   const small = nameH < 19;
   const merging = reconciling(lane);
-  const running = lane.blocks.filter((b) => b.status === "running" && b !== merging).length;
-  const waiting = lane.blocks.filter((b) => b.status === "needs_approval" && b !== merging);
+  const running = lane.blocks.filter((b) => b.status === "running" && b !== merging?.chat).length;
+  const waiting = lane.blocks.filter((b) => b.status === "needs_approval" && b !== merging?.chat);
+  const stuck = lane.follow?.conflicts.length ? lane.follow : null;
   const fate = over ? branchFate(l) : "";
 
   // The name comes first, then what fits after it: worked out, not measured, so it never depends on anything else.
@@ -82,13 +83,26 @@ export const BranchLabel = memo(function BranchLabel({
     facts.push([
       120,
       <a
-        href={href({ name: "block", blockId: merging.id, tab: "session" })}
-        className={cx("inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 hover:underline", merging.status === "needs_approval" ? "text-warn" : "text-muted")}
-        title="An agent is combining changes that touch the same lines. Open its chat."
+        href={merging.chat ? href({ name: "block", blockId: merging.chat.id, tab: "session" }) : undefined}
+        className={cx("inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 hover:underline", merging.needsYou ? "font-medium text-warn" : "text-muted")}
+        title={`Bringing ${merging.source} in: both changed the same lines. It is finished in a chat on ${lane.branch}, by its agent or by you on the Code page.`}
       >
-        <StatusMark status={merging.status} label={false} />
-        {merging.status === "needs_approval" ? "Merge needs you" : "Reconciling"}
+        <StatusMark status={merging.needsYou ? "needs_approval" : "running"} label={false} />
+        {merging.needsYou ? "Merge needs you" : "Reconciling"}
       </a>,
+    ]);
+  } else if (stuck) {
+    facts.push([
+      84,
+      <button
+        type="button"
+        onClick={() => actions.merge([stuck.base], lane.branch)}
+        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
+        title={`${lane.branch} can't keep up with ${stuck.base} by itself: both changed ${stuck.conflicts.join(", ")}. Bring it in with a Reconcile step.`}
+      >
+        <StatusMark status="needs_approval" label={false} />
+        Needs you
+      </button>,
     ]);
   }
   if (waiting.length) {
@@ -110,6 +124,19 @@ export const BranchLabel = memo(function BranchLabel({
     facts.push([roomy ? 170 : 50, <Uncommitted dirty={lane.dirty} projectId={project.id} branch={lane.branch} size={roomy ? "label" : "count"} />]);
   }
   if (isQuarantineBranch(lane.branch) && !over) facts.push([86, <QuarantineBadge />]);
+  if (lane.origin_rewritten && !over && !small) {
+    const r = lane.origin_rewritten;
+    const text = r.here ? "Rewritten here, origin moved" : "History was rewritten on origin";
+    facts.push([
+      r.here ? 170 : 190,
+      <span
+        className="shrink-0 text-2xs text-warn"
+        title={`${text}: origin has ${r.theirs} commits this branch doesn't, ${r.mine} of yours were never there. Choose in the branch's menu.`}
+      >
+        {text}
+      </span>,
+    ]);
+  }
   if (lane.behind_origin > 0 && !over && !small) {
     const roomy = width - facts.reduce((n, [w]) => n + w, 0) > 260;
     const text = incomingText(lane, !roomy);

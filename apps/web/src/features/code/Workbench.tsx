@@ -371,7 +371,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
           <button
             type="button"
             onClick={() => setQuick("")}
-            className="flex h-7 items-center gap-2 rounded-md px-2 text-sm text-faint shadow-[inset_0_0_0_1px_var(--color-line-strong)] hover:bg-fg/[0.04] hover:text-fg max-md:hidden md:w-56"
+            className="flex h-7 items-center gap-2 rounded-md px-2 text-sm text-faint outline outline-line-strong -outline-offset-1 hover:bg-fg/[0.04] hover:text-fg max-md:hidden md:w-56"
           >
             <IconSearch size={13} />
             <span className="flex-1 text-left">Go to file</span>

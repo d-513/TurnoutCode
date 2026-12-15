@@ -2,6 +2,15 @@
 // crates/protocol — never hand-edit). Route table: crates/protocol/src/api.rs.
 // OWNER: W5 (web). One method per route.
 import type {
+  CreateTrialRequest,
+  KeepTryResponse,
+  TaskAction,
+  TrialView,
+  GoBackRequest,
+  ResolveRewriteRequest,
+  ResolveRewriteResponse,
+  RewindPreview,
+  UndoPoint,
   AgentAccess,
   Artifact,
   ArtifactList,
@@ -52,6 +61,8 @@ import type {
   LoginRequest,
   LoginResponse,
   MergeBranchesRequest,
+  MergePreviewRequest,
+  FollowBaseRequest,
   MergeBranchesResponse,
   Node,
   NodeId,
@@ -70,6 +81,7 @@ import type {
   SaveFilesResponse,
   SessionEvent,
   SessionEventId,
+  StepKind,
   UpdateAgentAccessRequest,
   UpdateBlockRequest,
   UpdateHubSettingsRequest,
@@ -187,10 +199,11 @@ export const api = {
   deleteProject: (id: ProjectId) => request<Project>("DELETE", `/projects/${enc(id)}`),
   syncProject: (id: ProjectId) => request<ProjectSyncResponse>("POST", `/projects/${enc(id)}/sync`),
   getGraph: (id: ProjectId) => request<BranchGraph>("GET", `/projects/${enc(id)}/graph`),
-  compareBranches: (id: ProjectId, head: string, base: string) =>
-    request<BranchCompare>("GET", `/projects/${enc(id)}/branches/compare${query({ head, base })}`),
+  /** What bringing `heads` into `base` would do, in the order they would go. */
+  mergePreview: (id: ProjectId, req: MergePreviewRequest) => request<BranchCompare[]>("POST", `/projects/${enc(id)}/branches/merge/preview`, req),
   mergeBranches: (id: ProjectId, req: MergeBranchesRequest) =>
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/merge`, req),
+  followBase: (id: ProjectId, req: FollowBaseRequest) => request<void>("PUT", `/projects/${enc(id)}/branches/follow`, req),
   createBranch: (id: ProjectId, req: CreateBranchRequest) => request<BranchLane>("POST", `/projects/${enc(id)}/branches`, req),
   pullBranch: (id: ProjectId, req: PullBranchRequest) =>
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/pull`, req),
@@ -198,6 +211,11 @@ export const api = {
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/restack`, req),
   pushBranch: (id: ProjectId, branch: string) =>
     request<PushBranchResponse>("POST", `/projects/${enc(id)}/branches/push`, { branch }),
+  undoPoints: (id: ProjectId, branch: string) => request<UndoPoint[]>("GET", `/projects/${enc(id)}/branches/undo${query({ branch })}`),
+  goBack: (id: ProjectId, req: GoBackRequest) => request<UndoPoint[]>("POST", `/projects/${enc(id)}/branches/undo`, req),
+  resolveRewrite: (id: ProjectId, req: ResolveRewriteRequest) =>
+    request<ResolveRewriteResponse>("POST", `/projects/${enc(id)}/branches/rewritten`, req),
+  rewindPreview: (id: BlockId, event: SessionEventId) => request<RewindPreview>("GET", `/blocks/${enc(id)}/rewind${query({ event_id: event })}`),
   codeTree: (id: ProjectId, ref: CodeRef) => request<CodeTree>("GET", `/projects/${enc(id)}/code/files${query(ref)}`),
   codeFile: (id: ProjectId, ref: CodeRef, path: string) =>
     request<CodeFile>("GET", `/projects/${enc(id)}/code/file${query({ ...ref, path })}`),
@@ -236,6 +254,9 @@ export const api = {
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>
     request<Block>("POST", `/projects/${enc(id)}/blocks`, req),
+  createTrial: (id: ProjectId, req: CreateTrialRequest) => request<TrialView>("POST", `/projects/${enc(id)}/trials`, req),
+  getTrial: (id: string) => request<TrialView>("GET", `/trials/${enc(id)}`),
+  keepTry: (id: string, blockId: BlockId) => request<KeepTryResponse>("POST", `/trials/${enc(id)}/keep`, { block_id: blockId }),
   listPrs: (id: ProjectId) => request<PullRequest[]>("GET", `/projects/${enc(id)}/prs`),
   prAction: (id: ProjectId, action: PrAction) =>
     request<Block>("POST", `/projects/${enc(id)}/prs/action`, { action }),
@@ -245,8 +266,10 @@ export const api = {
   getBlock: (id: BlockId) => request<BlockDetail>("GET", `/blocks/${enc(id)}`),
   updateBlock: (id: BlockId, req: UpdateBlockRequest) => request<Block>("PATCH", `/blocks/${enc(id)}`, req),
   blockAction: (id: BlockId, action: BlockAction) => request<Block>("POST", `/blocks/${enc(id)}/actions`, action),
-  prompt: (id: BlockId, text: string, attachments: string[] = []) =>
-    request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments }),
+  prompt: (id: BlockId, text: string, attachments: string[] = [], step: StepKind | null = null) =>
+    request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments, ...(step ? { step } : {}) }),
+  /** What to do about a task that needs you. */
+  taskAction: (id: BlockId, action: TaskAction) => request<Block>("POST", `/blocks/${enc(id)}/task`, action),
   /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
   rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),
   /** Both return all pins of the chat. */

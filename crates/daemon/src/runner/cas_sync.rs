@@ -426,8 +426,9 @@ impl CasSync {
         super::switch::leave_clean(worktree, branch).await?;
         let mut m = manifest.clone();
         if m.files.is_empty() && m.deleted.is_empty() && m.unfinished.is_none() {
-            // The branch itself has it all, and may have moved on since (merged on the Hub).
-            m.base_commit.clear();
+            // The branch itself has it all, as the Hub has it now: it may have moved on since
+            // (merged on the Hub) or back (to an undo point).
+            m.base_commit = hub_tip(worktree, branch).await.unwrap_or_default();
         }
         self.hydrate(worktree, &m).await?;
         // Whatever is synced next is news to the Hub, even if this folder was like that before.
@@ -435,6 +436,25 @@ impl CasSync {
             .meta_delete(&last_manifest_key(project_id, branch))
             .await?;
         self.cache.meta_set(&key, &this).await
+    }
+
+    /// Put the folder of a branch exactly at `manifest`: the branch at its `base_commit`, which the
+    /// Hub has, with that uncommitted work and nothing else. What the folder had goes aside, as
+    /// when a branch leaves ([`super::switch::leave_clean`]); the Hub has kept it already.
+    pub async fn reset(
+        &self,
+        project_id: ProjectId,
+        worktree: &Path,
+        manifest: &CasManifest,
+    ) -> anyhow::Result<()> {
+        let branch = manifest.branch.as_str();
+        let lock = self.lock_for(&(project_id, branch.to_owned()));
+        let _g = lock.lock().await;
+        super::switch::leave_clean(worktree, branch).await?;
+        self.hydrate(worktree, manifest).await?;
+        self.cache
+            .meta_delete(&last_manifest_key(project_id, branch))
+            .await
     }
 
     /// Hydrate `manifest` into `worktree` (moving compute between nodes): fetch, check out
@@ -690,6 +710,17 @@ pub fn is_relevant(root: &Path, p: &Path) -> bool {
 }
 
 /// Give the Hub the objects that an unfinished operation refers to. They may exist only here.
+/// The Hub's tip of `branch`, fetched now.
+async fn hub_tip(worktree: &Path, branch: &str) -> Option<String> {
+    git(worktree, &["fetch", "--quiet", TURNOUT_REMOTE])
+        .await
+        .ok()?;
+    let theirs = format!("refs/remotes/{TURNOUT_REMOTE}/{branch}");
+    git(worktree, &["rev-parse", "--verify", "--quiet", &theirs])
+        .await
+        .ok()
+}
+
 pub(super) async fn push_unfinished(worktree: &Path, m: &CasManifest) -> anyhow::Result<()> {
     let Some(Kept { commit, .. }) = m.unfinished.as_ref().and_then(|u| u.kept.as_ref()) else {
         return Ok(());

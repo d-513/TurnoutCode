@@ -192,8 +192,15 @@ fn entries(
         };
         let by_agent = agent.map_or(Speaker::Turnout, Speaker::Agent);
         match &e.payload {
-            SessionPayload::UserPrompt { text, attachments } if !next.contains(&e.id) => {
+            SessionPayload::UserPrompt {
+                text,
+                attachments,
+                step,
+            } if !next.contains(&e.id) => {
                 let mut text = text.trim().to_owned();
+                if let Some(s) = step {
+                    text = format!("({} step) {text}", s.as_str());
+                }
                 if !attachments.is_empty() {
                     text = format!(
                         "{text}\n(Attached from the artifacts: {})",
@@ -291,6 +298,16 @@ fn entries(
             SessionPayload::Artifact { path, deleted } => {
                 let did = if *deleted { "deleted" } else { "wrote" };
                 let line = format!("- {did} {} in the artifacts", truncate(path, TITLE));
+                push(by_agent, line, true, false);
+            }
+            SessionPayload::Verdict { ok, problems, .. } => {
+                let line = match ok {
+                    true => "- verdict of the review: good".to_owned(),
+                    false => format!(
+                        "- verdict of the review, problems:\n  - {}",
+                        problems.join("\n  - ")
+                    ),
+                };
                 push(by_agent, line, true, false);
             }
             SessionPayload::Handoff { to, .. } => agent = Some(*to),
@@ -474,7 +491,7 @@ mod tests {
     use serde_json::json;
     use turnout_protocol::{
         ids::{BlockId, ProjectId},
-        model::{BlockKind, BlockStatus, PermissionMode},
+        model::{BlockStatus, PermissionMode},
     };
 
     const CLAUDE: HarnessKind = HarnessKind::ClaudeCode;
@@ -487,12 +504,10 @@ mod tests {
             branch: "feat/login".into(),
             parent_branch: None,
             title: "Login form".into(),
-            kind: BlockKind::Chat,
             status: BlockStatus::Running,
             harness: CLAUDE,
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
-            plan_mode: false,
             effort: None,
             files_changed: 0,
             lines_added: 0,
@@ -500,6 +515,9 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             work: None,
+            reconciling: false,
+            task: None,
+            reviewer: false,
         }
     }
 
@@ -523,6 +541,7 @@ mod tests {
             self.add(SessionPayload::UserPrompt {
                 text: text.into(),
                 attachments: vec![],
+                step: None,
             })
         }
         fn agent(&mut self, harness: HarnessKind, text: &str) -> SessionEventId {
@@ -594,6 +613,7 @@ mod tests {
         c.add(SessionPayload::UserPrompt {
             text: "Plan it".into(),
             attachments: vec!["uploads/sketch.png".into()],
+            step: None,
         });
         c.add(SessionPayload::Artifact {
             path: "plans/login.md".into(),

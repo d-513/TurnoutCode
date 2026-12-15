@@ -9,7 +9,7 @@ import { AgentOptions, AgentStarted, count, Ref, useAgentChoice } from "./Reconc
 
 export function RestackDialog({ project, lane, onClose }: { project: Project; lane: BranchLane; onClose: () => void }) {
   const r = lane.restack!;
-  const [choice, setChoice] = useAgentChoice(project.id, lane.branch);
+  const [harness, setHarness] = useAgentChoice(project.id, lane.branch);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<MergeBranchesResponse | null>(null);
@@ -18,7 +18,6 @@ export function RestackDialog({ project, lane, onClose }: { project: Project; la
     return (
       <AgentStarted
         chat={res.chat}
-        autoFinish={false}
         onClose={onClose}
         what={
           <>
@@ -32,7 +31,7 @@ export function RestackDialog({ project, lane, onClose }: { project: Project; la
     setBusy(true);
     setError(null);
     try {
-      const out = await restackBranch(project.id, { branch: lane.branch, harness: choice.harness });
+      const out = await restackBranch(project.id, { branch: lane.branch, harness });
       if (out.chat) setRes(out);
       else onClose();
     } catch (e) {
@@ -63,7 +62,7 @@ export function RestackDialog({ project, lane, onClose }: { project: Project; la
           {r.commits === 1 ? "goes" : "go"} on top of <Ref>{r.onto}</Ref>, without the old ones of <Ref>{r.parent}</Ref>.
         </p>
         <p>If they clash with what changed there, an agent does it in the branch&apos;s folder:</p>
-        <AgentOptions choice={choice} onChange={setChoice} finish={false} />
+        <AgentOptions harness={harness} onChange={setHarness} />
       </div>
     </Modal>
   );

@@ -205,7 +205,7 @@ describe("on the track", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     await userEvent.click(await screen.findByRole("button", { name: "Remove shot.png" }));
     await userEvent.type(screen.getByLabelText("Edit message"), " again{Enter}");
-    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: "Look again", attachments: ["plans/login.md"] });
+    expect(callBody(fetch, "POST /blocks/b1/rewind")).toEqual({ event_id: "e-b1-1", text: "Look again", attachments: ["plans/login.md"], restore_files: false });
   });
 
   it("reloads titles when the Hub says the artifacts changed", async () => {

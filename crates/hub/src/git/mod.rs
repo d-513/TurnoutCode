@@ -18,6 +18,7 @@
 
 pub mod browse;
 pub mod collab;
+pub mod history;
 pub mod refs;
 
 use std::{
@@ -775,8 +776,14 @@ impl RepoStore {
             .collect())
     }
 
-    /// Push `branch` to `origin` (only on explicit user action). Non-forced.
-    pub async fn push_origin(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
+    /// Push `branch` to `origin` (only on explicit user action). Never forced; with `lease`, it
+    /// replaces origin's branch only if that is still at `lease`.
+    pub async fn push_origin(
+        &self,
+        project_id: ProjectId,
+        branch: &str,
+        lease: Option<&str>,
+    ) -> anyhow::Result<()> {
         check_branch(branch)?;
         let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
         anyhow::ensure!(
@@ -795,9 +802,17 @@ impl RepoStore {
         if local_repo_path(&origin).is_some() {
             args.push("--receive-pack=git -c receive.denyCurrentBranch=updateInstead receive-pack");
         }
+        let lease = lease.map(|sha| format!("--force-with-lease=refs/heads/{branch}:{sha}"));
+        args.extend(lease.as_deref());
         args.extend(["origin", &spec]);
         if let Err(e) = self.net(project_id, &[], None, &args).await {
             let text = e.to_string();
+            if text.contains("(stale info)") {
+                anyhow::bail!(
+                    "origin's {branch} changed after Turnout last looked, so nothing was replaced \
+                     there. Sync, then choose again."
+                );
+            }
             // "fetch first": never seen that commit. "non-fast-forward": seen, not merged.
             if text.contains("(fetch first)") || text.contains("(non-fast-forward)") {
                 anyhow::bail!(
@@ -852,6 +867,25 @@ impl RepoStore {
             &[
                 "diff",
                 "--stat",
+                "--end-of-options",
+                &format!("{base}...{head}"),
+            ],
+        )
+        .await
+    }
+
+    /// `git diff <base>...<head>`: what `head` changed since it left `base` (a task's reviewer).
+    pub async fn diff_patch(
+        &self,
+        project_id: ProjectId,
+        base: &str,
+        head: &str,
+    ) -> anyhow::Result<String> {
+        self.git(
+            project_id,
+            &[
+                "diff",
+                "--no-color",
                 "--end-of-options",
                 &format!("{base}...{head}"),
             ],
@@ -1412,12 +1446,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.behind_ahead(pid, "feat/new").await.unwrap(), (0, 1));
-        store.push_origin(pid, "feat/new").await.unwrap();
+        store.push_origin(pid, "feat/new", None).await.unwrap();
         assert_eq!(store.behind_ahead(pid, "feat/new").await.unwrap(), (0, 0));
         let upstream_sha = sh(&origin, &["rev-parse", "refs/heads/feat/new"]).await;
         assert_eq!(upstream_sha, local);
         // Non-fast-forward push to origin is refused.
-        let e = store.push_origin(pid, "main").await.unwrap_err();
+        let e = store.push_origin(pid, "main", None).await.unwrap_err();
         assert!(e.to_string().contains("Pull them"), "{e}");
     }
 
@@ -1427,7 +1461,7 @@ mod tests {
         let store = RepoStore::new(tmp.path().to_path_buf());
         let pid = ProjectId::new();
         store.init_bare(pid, None).await.unwrap();
-        assert!(store.push_origin(pid, "--mirror").await.is_err());
+        assert!(store.push_origin(pid, "--mirror", None).await.is_err());
         assert_eq!(store.rev_parse(pid, "--all").await.unwrap(), None);
     }
 }

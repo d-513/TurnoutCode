@@ -1,11 +1,11 @@
 // The message bar that starts a chat. One component, two places:
 //  * `inline`: opens at a branch's tip on the timeline (`+`), anchored to that branch;
 //  * `page`: the New chat page (`NewChatView`).
-// Both define the chat right in the bar: mode, branch (existing, or a new one and where it
+// Both define the chat right in the bar: step, branch (existing, or a new one and where it
 // starts from), agent, access and node.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project } from "../../bindings";
-import { errorMessage } from "../../api/client";
+import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, TaskSpec } from "../../bindings";
+import { api, errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
 import { effortOptions, EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
@@ -19,8 +19,12 @@ import { EffortMark, IconArrowRight, IconBranch, IconCpu, IconLock, IconMonitor,
 import { groupNodes } from "../nodes/nodeTree";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
-import { changeDraft, dropDraft, useDraft, type DraftKey } from "../blocks/drafts";
+import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
+import { StepPicker } from "../blocks/StepPicker";
+import type { UserStep } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
+import { Checkbox } from "../../components/form";
+import { checkCommand, DEFAULT_LIMIT, doneWhen, MAX_LIMIT, MAX_TRIES, taskBranch, taskGoal, tryAgents } from "../../lib/tasks";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
 export function chatTitle(prompt: string): string {
@@ -49,15 +53,6 @@ export function branchOptions(names: string[], lanes: BranchLane[] | undefined):
   });
 }
 
-/** Session modes offered by the composer (subset of `BlockKind`; merges are started elsewhere). */
-export type SessionMode = "chat" | "plan" | "task";
-
-const MODES: (PickerOption<SessionMode> & { hint: string })[] = [
-  { value: "chat", label: "Chat", hint: "Talk back and forth; the agent edits as you go" },
-  { value: "plan", label: "Plan", hint: "The agent researches and proposes a plan before changing anything" },
-  { value: "task", label: "Task", hint: "Describe a piece of work and let the agent finish it alone" },
-];
-
 const ACCESS: PickerOption<PermissionMode | "">[] = [
   { value: "", label: "Default access", hint: "Full access in sandboxes, auto on your own computers" },
   { value: "ask", label: "Ask first", hint: "Asks before edits and commands" },
@@ -74,24 +69,25 @@ export function chatRequest(o: {
   forkFrom?: string | null;
   harness: HarnessKind;
   machine?: string | null;
-  /** Session kind; defaults to `"chat"`. */
-  kind?: SessionMode;
+  /** The step the first message starts. */
+  step?: UserStep | null;
   permission?: PermissionMode | null;
   effort?: Effort | null;
+  /** Make it a task. */
+  task?: TaskSpec | null;
 }): CreateBlockRequest {
-  const kind = o.kind ?? "chat";
   return {
-    title: chatTitle(o.prompt) || (o.attachments?.length ? fileName(o.attachments[0]) : `${MODES.find((m) => m.value === kind)!.label} on ${o.branch}`),
-    kind,
+    title: chatTitle(o.prompt) || (o.attachments?.length ? fileName(o.attachments[0]) : `Chat on ${o.branch}`),
     branch: o.branch,
     parent_branch: o.forkFrom ?? null,
     harness: o.harness,
     permission_mode: o.permission ?? null,
     effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
     target_node_id: o.machine || null,
-    plan_mode: kind === "plan",
     prompt: o.prompt.trim() || null,
     attachments: o.attachments ?? [],
+    step: o.task ? "build" : (o.step ?? null),
+    task: o.task ?? null,
     depends_on: [],
   };
 }
@@ -167,8 +163,8 @@ export function ChatComposer({
 }) {
   // One new chat per project is being written: the same here and on the New chat page.
   const key: DraftKey = `new:${project.id}`;
-  const { text: prompt, attachments, uploads } = useDraft(key);
-  const setPrompt = (text: string) => changeDraft(key, { text });
+  const { text: prompt, attachments, uploads, step } = useDraft(key);
+  const setPrompt = (text: string) => typeDraft(key, text);
   const files = useAttach(project.id, key);
   const [viewing, setViewing] = useState<string | null>(null);
   const uploading = uploads.some((u) => !u.error);
@@ -176,13 +172,13 @@ export function ChatComposer({
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
   const [{ harness, permission, effort, node }, setSettings] = useState(remembered);
-  const [mode, setMode] = useState<SessionMode>("chat");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const page = variant === "page";
   // Most chats only need a branch, an agent and a node. What differs from the default stays in sight.
   const [more, setMore] = useState(false);
+  const [task, setTask] = useState<TaskSettings | null>(null);
 
   const known = useMemo(() => {
     const rest = branches.filter((b) => b !== project.default_branch).sort((a, b) => a.localeCompare(b));
@@ -198,6 +194,7 @@ export function ChatComposer({
   const local = useLocalNodeId(nodes);
   const nodeId = node === ANY_NODE ? "" : runners.some((n) => n.id === node) ? node : (local ?? "");
   const has = (h: HarnessKind) => runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
+  const installed = HARNESSES.map((h) => h.kind).filter(has);
   const remember = (patch: Partial<Remembered>) =>
     setSettings((s) => {
       const next = { ...s, ...patch };
@@ -228,13 +225,28 @@ export function ChatComposer({
 
   async function submit() {
     if (!ready || busy) return;
+    const goal = task ? taskGoal(prompt) : "";
+    if (task && !goal) {
+      setError("Say what the task is for, below the instruction.");
+      return;
+    }
     setBusy(true);
     setError(null);
+    // A task works on a branch of its own: a new one, named after it, unless one was named.
+    const [on, from] = task && !isNew ? [taskBranch(goal), branch] : [branch, isNew ? base : null];
+    const spec = task ? { goal, review: task.review, limit: task.limit } : null;
+    const req = chatRequest({ prompt, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step, permission: permission || null, effort: effort || null, task: spec });
     try {
-      const b = await createBlock(
-        project.id,
-        chatRequest({ prompt, attachments, branch, forkFrom: isNew ? base : null, harness, machine: nodeId, kind: mode, permission: permission || null, effort: effort || null }),
-      );
+      if (task && task.tries > 1) {
+        // The first try is the agent chosen in the bar.
+        const agents = [harness, ...task.agents.slice(1, task.tries)];
+        const v = await api.createTrial(project.id, { chat: req, agents });
+        dropDraft(key);
+        onClose?.();
+        navigate({ name: "trial", projectId: project.id, trialId: v.trial.id });
+        return;
+      }
+      const b = await createBlock(project.id, req);
       dropDraft(key);
       onClose?.();
       navigate({ name: "block", blockId: b.id, tab: "session" });
@@ -276,12 +288,21 @@ export function ChatComposer({
           onPaste={files.onPaste}
           maxHeight={page ? 360 : 60}
           rows={page ? 3 : 2}
-          placeholder={
-            mode === "plan" ? "What should the agent plan?" : mode === "task" ? "What should the agent get done?" : "Ask for a change, a fix or an explanation…"
-          }
+          placeholder="Ask for a change, a fix or an explanation, or type /plan"
           className={page ? "px-4 pt-3.5 pb-1 text-base" : "min-h-0 flex-1 px-3 pt-2.5 text-sm"}
         />
         <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3 pt-1 pb-1.5" : "px-2 pb-1"} />
+        {task ? (
+          <TaskOptions
+            projectId={project.id}
+            from={isNew ? base : branch}
+            newBranch={isNew ? null : taskBranch(taskGoal(prompt))}
+            task={task}
+            onChange={setTask}
+            agents={HARNESSES.filter((h) => has(h.kind)).map((h) => h.kind)}
+            page={page}
+          />
+        ) : null}
         {error ? (
           <p role="alert" className="px-3.5 pb-1 text-xs text-err">
             {error}
@@ -289,6 +310,13 @@ export function ChatComposer({
         ) : null}
         <div className={cx("flex shrink-0 items-end gap-1", page ? "px-2 pb-2" : "px-1.5 pb-1.5")}>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+            <StepPicker
+              draftKey={key}
+              task={{
+                on: !!task,
+                set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT, tries: 1, agents: tryAgents(harness, installed, MAX_TRIES) }) : null),
+              }}
+            />
             {files.menu}
             <Picker
               label="Branch"
@@ -349,9 +377,6 @@ export function ChatComposer({
               ]}
               onChange={(v) => remember({ node: v || ANY_NODE })}
             />
-            {more || mode !== "chat" ? (
-            <Picker label="Mode" value={mode} options={MODES} onChange={setMode} />
-            ) : null}
             {EFFORTS[harness].length && (more || EFFORTS[harness].includes(effort as Effort)) ? (
               <Picker
                 label="Effort"
@@ -371,7 +396,7 @@ export function ChatComposer({
             />
             ) : null}
             {more ? null : (
-              <Button size="sm" variant="ghost" aria-expanded={false} title="Mode, effort and access" onClick={() => setMore(true)}>
+              <Button size="sm" variant="ghost" aria-expanded={false} title="Effort and access" onClick={() => setMore(true)}>
                 More options
               </Button>
             )}
@@ -388,7 +413,7 @@ export function ChatComposer({
             shortcut="↵"
             busy={busy}
             disabled={!ready}
-            aria-label="Start chat"
+            aria-label={task ? (task.tries > 1 ? `Start ${task.tries} tries` : "Start task") : "Start chat"}
             title={has(harness) ? "Start (Enter)" : `Start. ${harnessLabel(harness)} must be installed on a node first`}
           >
             Start
@@ -409,5 +434,97 @@ export function ChatComposer({
         </aside>
       ) : null}
     </>
+  );
+}
+
+type TaskSettings = { review: boolean; limit: number; tries: number; agents: HarnessKind[] };
+
+const LIMITS: PickerOption<string>[] = Array.from({ length: MAX_LIMIT }, (_, i) => ({
+  value: String(i + 1),
+  label: i === 0 ? "1 round" : `${i + 1} rounds`,
+}));
+const TRIES: PickerOption<string>[] = Array.from({ length: MAX_TRIES }, (_, i) => ({
+  value: String(i + 1),
+  label: i === 0 ? "Once" : `Try ${i + 1}×`,
+  hint: i === 0 ? "One branch" : `${i + 1} branches; a reviewer compares them, you keep one`,
+}));
+
+/** What makes the new chat a task: what decides it is done, how many rounds, how many tries. */
+function TaskOptions({
+  projectId,
+  from,
+  newBranch,
+  task,
+  onChange,
+  agents,
+  page,
+}: {
+  projectId: string;
+  /** Where its branch starts: its check is the one that counts. */
+  from: string;
+  /** The branch it will get, when none was named. */
+  newBranch: string | null;
+  task: TaskSettings;
+  onChange: (t: TaskSettings) => void;
+  agents: HarnessKind[];
+  page: boolean;
+}) {
+  const [check, setCheck] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    setCheck(undefined);
+    api
+      .codeFile(projectId, { branch: from }, ".turnout.toml")
+      .then((f) => live && setCheck(checkCommand(f.text)))
+      .catch(() => live && setCheck(null));
+    return () => {
+      live = false;
+    };
+  }, [projectId, from]);
+  const set = (patch: Partial<TaskSettings>) => onChange({ ...task, ...patch });
+  const hasCheck = check === undefined ? null : !!check;
+  return (
+    <div className={cx("flex flex-col gap-1 border-t border-line text-xs leading-5 text-muted", page ? "px-4 py-2" : "px-3 py-1.5")}>
+      <p className="text-pretty">
+        Done when {doneWhen(hasCheck, task.review)}
+        {check ? (
+          <>
+            {" "}
+            (<span className="font-mono text-2xs">{check}</span>)
+          </>
+        ) : null}
+        .{newBranch ? (
+          <>
+            {" "}
+            Works on a new branch, <span className="font-mono text-2xs">{newBranch}</span>.
+          </>
+        ) : null}
+      </p>
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+        <Checkbox label="A reviewer must agree" checked={task.review} onValue={(review) => set({ review })} className="mr-2 text-xs" />
+        <Picker label="Limit" value={String(task.limit)} options={LIMITS} onChange={(v) => set({ limit: Number(v) })} />
+        <Picker label="Tries" value={String(task.tries)} options={TRIES} onChange={(v) => set({ tries: Number(v) })} />
+        {task.tries > 1
+          ? task.agents.slice(0, task.tries).map((a, i) =>
+              i === 0 ? null : (
+              <Picker
+                key={i}
+                label={`Agent of try ${i + 1}`}
+                icon={<AgentLogo agent={a} size={13} />}
+                value={a}
+                display={`${i + 1}`}
+                options={HARNESSES.map((h) => ({
+                  value: h.kind,
+                  label: h.label,
+                  icon: <AgentLogo agent={h.kind} size={14} />,
+                  hint: agents.includes(h.kind) ? undefined : "Not installed on the chosen node",
+                }))}
+                onChange={(v) => set({ agents: task.agents.map((x, j) => (j === i ? v : x)) })}
+              />
+              ),
+            )
+          : null}
+      </div>
+    </div>
   );
 }

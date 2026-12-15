@@ -1,6 +1,7 @@
 # Artifacts: a place for plans, reports and explanations
 
-Plan, 14 December 2026. Nothing here is built.
+Plan, 14 December 2026. **Built 15 December 2026** as decided afterwards: a synced folder alone (`.artifacts` next to the branch folders), no history of
+its own, one per project; the Artifacts tab, plans in `plans/`, the whiteboard (Excalidraw) and attachments. See AGENTS.md §5 "Artifacts" for how it works.
 
 ## Short version
 Agents write a lot that isn't code: plans, research, explanations, review results, screenshots. Today it dies in the chat or litters the branch

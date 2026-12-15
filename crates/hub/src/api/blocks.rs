@@ -16,7 +16,7 @@ use std::sync::Arc;
 use turnout_protocol::{
     api::{
         BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, Page, PromptRequest,
-        RewindRequest, UpdateBlockRequest,
+        RewindPreview, RewindQuery, RewindRequest, UpdateBlockRequest,
     },
     ids::{BlockId, ProjectId, SessionEventId},
     model::{Block, SessionEvent},
@@ -83,7 +83,6 @@ pub async fn create(
         .create_block(NewBlock {
             project_id,
             title: req.title,
-            kind: req.kind,
             branch: req.branch.trim().to_owned(),
             parent_branch: req
                 .parent_branch
@@ -93,9 +92,12 @@ pub async fn create(
             permission_mode: req.permission_mode,
             effort: req.effort,
             target_node_id: req.target_node_id,
-            plan_mode: req.plan_mode,
             prompt: req.prompt,
             attachments: req.attachments,
+            step: req.step,
+            task: req.task,
+            trial: None,
+            reviews: None,
             depends_on: req.depends_on,
             submit: true,
         })
@@ -154,8 +156,6 @@ pub async fn action(
         }
         BlockAction::Reject { request_id } => sched.reject(b.id, request_id).await?,
         BlockAction::Answer(a) => sched.answer(b.id, a).await?,
-        BlockAction::RunHere => sched.run_here(b.id).await?,
-        BlockAction::ExplodeToGraph => sched.explode(b.id).await?,
         BlockAction::Snapshot => sched.snapshot(b.id).await?,
         BlockAction::Rebase => sched.rebase(b.id).await?,
         BlockAction::Move(to) => sched.move_chat(b.id, to).await?,
@@ -171,7 +171,11 @@ pub async fn prompt(
 ) -> ApiResult<Json<SessionEvent>> {
     let req = body(req)?;
     let b = block(&state, &id).await?;
-    Ok(Json(sched.prompt(b.id, req.text, req.attachments).await?))
+    Ok(Json(
+        sched
+            .prompt(b.id, req.text, req.attachments, req.step)
+            .await?,
+    ))
 }
 
 pub async fn rewind(
@@ -182,11 +186,18 @@ pub async fn rewind(
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
     let b = block(&state, &id).await?;
-    Ok(Json(
-        sched
-            .rewind(b.id, req.event_id, req.text, req.attachments)
-            .await?,
-    ))
+    Ok(Json(sched.rewind(b.id, req).await?))
+}
+
+/// What putting the files back would also undo.
+pub async fn rewind_preview(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    Query(q): Query<RewindQuery>,
+) -> ApiResult<Json<RewindPreview>> {
+    let b = block(&state, &id).await?;
+    Ok(Json(sched.rewind_preview(b.id, q.event_id).await?))
 }
 
 pub async fn pin(
