@@ -20,5 +20,6 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -1,6 +1,6 @@
 //! A merge with conflicts that goes through every pair of hands: the Hub, two nodes and the editor.
 
-mod real;
+use crate::real;
 
 use real::{Hub, git, hub, node, run};
 use serde_json::{Value, json};

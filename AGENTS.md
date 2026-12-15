@@ -12,6 +12,11 @@
 > breaks the local dev database or state in `.dev/`, fix or reset it yourself** (`make db`, `make db-reset`): the user must
 > never have to do that by hand.
 
+> **FIX WHAT YOU FIND BROKEN.** A failing, flaky or hanging test, a warning or a broken command is yours to fix the moment you
+> see it, even if your change did not cause it ("it fails on `main` too", "not due to my run" and "pre-existing" are not
+> reasons to leave it). Find the cause and fix it in the same piece of work; never skip, ignore, `#[ignore]` or filter it out.
+> Only if a fix truly needs the user (credentials, hardware, a product decision) say so plainly, with what you found.
+
 Authoritative product spec: [`docs/V1_Blueprint.md`](docs/V1_Blueprint.md). If this file and the
 blueprint disagree on *product behavior*, the blueprint wins; for *implementation layout*
 this file wins.
@@ -59,7 +64,8 @@ Out of scope for V1: multi-user/RBAC, extension system, push notifications.
 | GitHub | `octocrab` 0.55 |
 | Git/CAS | system `git` via `tokio::process`, `blake3`, `notify` |
 | PTY | `portable-pty` 0.9 |
-| Providers | `incus-client` 0.1 (rustls), `reqwest` 0.12 (Proxmox), Firecracker+Jailer (CLI) |
+| Providers | Incus REST over its Unix socket (own client), `reqwest` 0.13 (Proxmox), Firecracker+Jailer (CLI) |
+| HTTP clients | `reqwest` 0.13 (iroh's) with `rustls-no-provider`: make clients with `tls::http()` (hub, daemon; installs iroh's ring provider), or reqwest panics |
 | Desktop | Tauri **v2** (`tauri = "2"`; crates.io latest is a v3 alpha — do not upgrade) |
 | Web | React 19, TypeScript 7, Vite 8, Tailwind CSS 4 (`@tailwindcss/vite`), `@xterm/xterm` 6, vitest; pnpm 11 |
 
@@ -125,7 +131,8 @@ TurnoutCode/
 │   │   ├── src/forge/{mod,origin,http,github,gitlab,gitea,hosts,sync,actions}.rs   # git hosts: PR/MR + CI sync and actions (reqwest)
 │   │   ├── src/{artifacts}.rs + api/artifacts.rs + db/artifacts.rs   # artifacts store, conflicts, view tokens
 │   │   ├── src/scheduler/questions.rs                      # questions of agents, answers
-│   │   └── tests/{core_tests,integration_tests,editing_tests,unfinished_tests,cleanup_tests}.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`tests/real/mod.rs`)
+│   ├── hub-tests/  # turnout-hub-tests: the Hub's integration tests, ONE binary `tests/hub/main.rs` (a package of their own so the Hub's unit tests don't wait for the daemon)
+│   │   └── tests/hub/{core,integration,editing,unfinished,cleanup,check,history,artifacts}_tests.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`real/mod.rs`)
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
 │   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,readonly,stream,switch,tools,tunnels}.rs,
@@ -247,9 +254,15 @@ Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,
 GTK 3, WebKitGTK 4.1, libsoup 3 and the dlopen'ed tray library; a new native dependency goes there and in the
 Makefile's `DESKTOP_LIBS`. macOS needs no shell.
 
-**Build speed** (keep it): dev builds have line tables only and no debug info for dependencies (`Cargo.toml` profiles); Linux links
-with lld (`.cargo/config.toml`); tests run with nextest, every test in its own process and all binaries at once (`.config/nextest.toml`;
-the tests with a real node need their own process). Cargo commands in the Makefile never use `-p`: features are unified per selection, so
+**Build speed** (keep it; measured: cold `cargo build --all-targets` 58 s, an edit + test build 3–7 s): dev builds have line tables only;
+dependencies are **unoptimized** and without debug info, except `blake3` (`Cargo.toml` profiles: optimizing them doubled a cold build and
+the tests are no faster with it); nothing is stripped (`strip = "none"`: Nix's `strip` breaks macOS dylibs, and it saves a process per proc
+macro). No aws-lc (its C build was a minute): reqwest uses rustls with iroh's ring provider. Don't add a dependency that pulls aws-lc, a
+second version of a big crate (`cargo tree -d`) or a C build without need. New integration tests go into `crates/hub-tests/tests/hub/` as a
+module, never a new file in `tests/` (each is a binary that compiles and links everything again). Linux links with lld
+(`.cargo/config.toml`); macOS keeps the default linker (linking takes 0.2 s; lld can't read the macOS 27 SDK). Tests run with nextest, every
+test in its own process and all binaries at once (`.config/nextest.toml`, which kills a test after 3 min; the tests with a real node need
+their own process). Scripts in tests must run with BSD tools too (macOS `sed` has no `\|`: use `sed -E`). Cargo commands in the Makefile never use `-p`: features are unified per selection, so
 `cargo run -p x` after `cargo build` compiles half the dependencies again. Name the target (`--bin`, `--example`), or `--workspace` with the
 desktop app.
 
@@ -456,7 +469,7 @@ Repo check (`daemon/src/runner/check.rs`): after a turn the user didn't stop, th
 workspace env, in its own process group (10 min, killpg, last 64 KiB, ANSI stripped), once nobody else works there, and reports to every chat that waited. New
 work, a fast-forward or the branch leaving stops it; skipped when the last run passed and commit + snapshot are unchanged. `SessionPayload::Check` (same
 `check_id` for `running` and the end) → `db::checks` → `BranchLane.check`; live output `LivePart::Check` (`Live::clear` keeps it, `forget` drops it); a finished
-check is news in catch-up. UI `blocks/CheckRun.tsx` (Send to agent = quote), `graph/BranchCheck.tsx`. Tests `hub/tests/check_tests.rs`.
+check is news in catch-up. UI `blocks/CheckRun.tsx` (Send to agent = quote), `graph/BranchCheck.tsx`. Tests `hub-tests/tests/hub/check_tests.rs`.
 Commit (`hub/src/scheduler/commit.rs`, UI `features/commit/Commit.tsx`): `POST …/code/commit {branch,message,push}` → `CommitOutcome` (`committed` | `queued`);
 while an agent works there it waits in `pending_commits` (`BranchLane.pending_commit`, `DELETE …/code/commit?branch=` cancels) and `schedule()` runs it first
 once the branch is free. `POST …/code/commit/suggest` → `HubRequest::SuggestCommitMessage` to the holder (one-shot ACP in `runner/oneshot.rs`: empty temp folder,
@@ -534,8 +547,8 @@ changing anything UI-facing, register new types in `turnout_protocol::specta_typ
 * Git is always the system `git` binary via `tokio::process::Command`.
 * Secrets never logged; harness profiles encrypted at rest (ChaCha20-Poly1305, `TURNOUT_SECRET_KEY`).
 * Tests: unit tests next to code; Hub DB tests use `db::test_pool()` (in-memory, migrated).
-  Hub API/scheduler tests in `crates/hub/tests/core_tests.rs` (`harness()` + `MockDispatch`);
-  iroh/git/proxy end-to-end in `tests/integration_tests.rs`.
+  Hub API/scheduler tests in `crates/hub-tests/tests/hub/core_tests.rs` (`harness()` + `MockDispatch`);
+  iroh/git/proxy end-to-end in `integration_tests.rs` next to it (all modules of one test binary).
 * Tests that run `git commit` must pass `-c commit.gpgsign=false -c tag.gpgsign=false` (the
   dev host signs commits globally via an SSH agent; unsigned config keeps tests hermetic).
 * W3 modules (`transport`, `git`, `github`, `proxy`) use runtime `sqlx::query`; W2 modules use
@@ -586,6 +599,15 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Faster builds, all tests green on macOS and Linux**: cold `cargo build --all-targets` 129 s → 58 s (CPU 889 → ~310 s), test builds after an
+  edit 15–25 % faster. Dependencies unoptimized (BLAKE3 excepted) and never stripped; aws-lc and the second reqwest gone (reqwest 0.13 on
+  iroh's ring provider via `tls::http()`, own Incus socket lookup instead of `incus-client`); the Hub's 8 integration-test binaries are one
+  (`crates/hub-tests`), which also frees the Hub's unit tests from waiting for the daemon; nextest kills hung tests after 3 min. Fixed:
+  Nix's `strip` made proc-macro dylibs that macOS 27 refuses; on macOS every scripted-agent test failed or hung (GNU-only `sed \|`) and a
+  credentials test counted the system's git helpers; one test needed Python. Tried and dropped: lld on macOS (can't read the macOS 27
+  SDK), `-Zthreads` (<0.1 s), optimizing runtime crates only. Verified: `make lint test` on macOS; `make build-rust` + all targets +
+  `make test-rust` (443/443) in a Linux container.
 
 * **Tasks, reviewer, Try N×, Reconcile as a step**: Task = Build with goal, check, reviewer and a round limit, a commit per green round, report artifact;
   a hidden reviewer of another agent; Try N× with a compare view; Reconcile steps in any chat, Bring together… for several branches (preview, fewest

@@ -629,7 +629,7 @@ mod tests {
         say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
         while IFS= read -r line; do
           printf '%s\n' "$line" >> "$dir/log"
-          id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9]*\),"method".*/\1/p')
+          id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]*),"method".*/\1/p')
           case "$line" in
           *'"method":"initialize"'*)
             say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}" ;;

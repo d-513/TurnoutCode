@@ -42,7 +42,6 @@ agent-client-protocol = { workspace = true }
 portable-pty = { workspace = true }
 notify = { workspace = true }
 blake3 = { workspace = true }
-incus-client = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 

@@ -677,7 +677,9 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let resp = reqwest::Client::new()
+    let resp = turnout_hub::tls::http()
+        .build()
+        .unwrap()
         .get(format!("http://{addr}/index.html?q=1"))
         .header("Host", "feat-x.my-proj.turnout.local")
         .send()
@@ -754,7 +756,9 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         s.finish().unwrap();
         let _ = s.stopped().await;
     });
-    let resp = reqwest::Client::new()
+    let resp = turnout_hub::tls::http()
+        .build()
+        .unwrap()
         .get(format!("http://{addr}/"))
         .header("Host", "feat-x.my-proj.localhost")
         .header("Accept", "text/html")
@@ -765,7 +769,9 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     assert!(resp.text().await.unwrap().contains("port 10100 in feat/x"));
 
     // Unknown branch -> 404; non-preview host without web_dist -> 404.
-    let resp = reqwest::Client::new()
+    let resp = turnout_hub::tls::http()
+        .build()
+        .unwrap()
         .get(format!("http://{addr}/"))
         .header("Host", "nope.my-proj.turnout.local")
         .send()

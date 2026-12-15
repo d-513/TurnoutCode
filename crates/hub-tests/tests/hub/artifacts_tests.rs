@@ -1,6 +1,6 @@
 //! The artifacts folder of a project on two real nodes, with a scripted agent.
 
-mod real;
+use crate::real;
 
 use real::{Hub, TOKEN, git, hub, node, run};
 use serde_json::{Value, json};
@@ -8,33 +8,31 @@ use std::{path::PathBuf, time::Duration};
 use turnout_protocol::ids::ProjectId;
 
 /// Answers every prompt; with `WRITE` in it, it writes `notes/by-agent.md` in the artifacts first.
-/// Logs what it gets to `$1`.
-const AGENT: &str = r##"
-import json, os, sys, time
-log = sys.argv[1]
-def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
-def note(x): open(log, "a").write(json.dumps(x) + "\n")
-for line in sys.stdin:
-    r = json.loads(line); me = r.get("method"); p = r.get("params") or {}; id = r.get("id")
-    if me == "initialize":
-        caps = {"promptCapabilities": {"image": True, "embeddedContext": True}}
-        send({"id": id, "result": {"protocolVersion": 1, "agentCapabilities": caps}})
-    elif me == "session/new":
-        send({"id": id, "result": {"sessionId": "s-" + str(os.getpid())}})
-    elif me == "session/prompt":
-        d = os.environ["TURNOUT_ARTIFACTS"]
-        note({"dir": d, "prompt": p["prompt"]})
-        text = "".join(b.get("text", "") for b in p["prompt"])
-        if "WRITE" in text:
-            os.makedirs(d + "/notes", exist_ok=True)
-            open(d + "/notes/by-agent.md", "w").write("# By the agent\n")
-            time.sleep(0.3)
-        up = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}
-        send({"method": "session/update", "params": {"sessionId": p["sessionId"], "update": up}})
-        send({"id": id, "result": {"stopReason": "end_turn"}})
-    elif id is not None:
-        send({"id": id, "result": {}})
-"##;
+/// Logs every prompt request, with the artifacts folder it was given, to `$1`. Plain `sh` and BSD-safe
+/// `sed`, like the other scripted agents: the tests need no Python.
+const AGENT: &str = r#"
+log=$1
+say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]*),"method".*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*)
+    say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"image\":true,\"embeddedContext\":true}}}" ;;
+  *'"method":"session/new"'*)
+    say "\"id\":$id,\"result\":{\"sessionId\":\"s-$$\"}" ;;
+  *'"method":"session/prompt"'*)
+    printf '{"dir":"%s","request":%s}\n' "$TURNOUT_ARTIFACTS" "$line" >> "$log"
+    case "$line" in *WRITE*)
+      mkdir -p "$TURNOUT_ARTIFACTS/notes"
+      printf '# By the agent\n' > "$TURNOUT_ARTIFACTS/notes/by-agent.md"
+      sleep 0.3 ;;
+    esac
+    say "\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-$$\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ok\"}}}"
+    say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
+  *'"id":'*) say "\"id\":$id,\"result\":{}" ;;
+  esac
+done
+"#;
 
 struct T {
     hub: Hub,
@@ -74,7 +72,9 @@ impl T {
             "{}/projects/{}/artifacts/file?path={path}",
             self.hub.url, self.p
         );
-        let r = reqwest::Client::new()
+        let r = turnout_hub::tls::http()
+            .build()
+            .unwrap()
             .put(url)
             .bearer_auth(TOKEN)
             .body(bytes.to_vec())
@@ -127,12 +127,15 @@ impl T {
         }
         panic!("{}", self.hub.get(&url).await);
     }
-    /// What the agent got, in order.
+    /// What the agent got, in order: `{dir, prompt}`.
     fn prompts(&self) -> Vec<Value> {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+            .map(|l| {
+                let mut v: Value = serde_json::from_str(l).unwrap();
+                json!({"dir": v["dir"].take(), "prompt": v["request"]["params"]["prompt"].take()})
+            })
             .collect()
     }
 }
@@ -140,10 +143,10 @@ impl T {
 #[test]
 fn artifacts_are_one_folder_on_every_node() {
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("agent.py");
+    let script = dir.path().join("agent.sh");
     std::fs::write(&script, AGENT).unwrap();
     let log = dir.path().join("log");
-    let agent = format!("python3 {} {}", script.display(), log.display());
+    let agent = format!("sh {} {}", script.display(), log.display());
     run(Some(&agent), shared(log));
 }
 

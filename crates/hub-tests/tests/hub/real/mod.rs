@@ -85,7 +85,7 @@ pub async fn hub() -> Hub {
         sched,
         endpoint,
         url,
-        http: reqwest::Client::new(),
+        http: turnout_hub::tls::http().build().unwrap(),
         dir,
     }
 }

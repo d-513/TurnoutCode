@@ -1,8 +1,8 @@
-//! Incus via local Unix socket `/var/lib/incus/unix.socket` (`incus-client`), ZFS snapshot clones, join token via `user.*` config / cloud-init.
+//! Incus via local Unix socket `/var/lib/incus/unix.socket`, ZFS snapshot clones, join token via `user.*` config / cloud-init.
 //! OWNER: W1.
 //!
-//! * Socket discovery reuses `incus_client::unix_socket::resolve_socket_path` (honours
-//!   `INCUS_SOCKET`, `INCUS_DIR`, `/run/incus`, `/var/lib/incus`, `incus-user` sockets).
+//! * Socket discovery ([`resolve_socket`]) follows the `incus` CLI: `INCUS_SOCKET`, `INCUS_DIR`,
+//!   `/run/incus`, `/var/lib/incus`, and the `incus-user` socket when only that one is writable.
 //! * Requests go over a tiny HTTP/1.1-over-UDS client ([`uds`]) so request construction is
 //!   plain JSON and unit-testable against a fake socket.
 //! * `template` syntax (`ProvisionSpec::template`, default [`DEFAULT_IMAGE`]):
@@ -27,6 +27,36 @@ use turnout_protocol::model::{NodeStatus, ProviderCapability, ProviderKind};
 pub const DEFAULT_IMAGE: &str = "images:debian/13";
 const IMAGES_SERVER: &str = "https://images.linuxcontainers.org";
 const OP_TIMEOUT_SECS: u64 = 600;
+
+/// The Incus socket to use, and the project it implies (`incus-user` gives every user their own).
+fn resolve_socket() -> (PathBuf, Option<String>) {
+    let set = |name| std::env::var(name).ok().filter(|v: &String| !v.is_empty());
+    if let Some(socket) = set("INCUS_SOCKET") {
+        return (socket.into(), None);
+    }
+    let dir = match set("INCUS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None if Path::new("/run/incus/unix.socket").exists() => PathBuf::from("/run/incus"),
+        None => PathBuf::from("/var/lib/incus"),
+    };
+    let socket = dir.join("unix.socket");
+    let user = dir.join("unix.socket.user");
+    if !writable(&socket) && writable(&user) {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        return (user, Some(format!("user-{uid}")));
+    }
+    (socket, None)
+}
+
+fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the duration of the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
 
 #[derive(Clone, Debug)]
 pub struct IncusProvider {
@@ -61,7 +91,7 @@ impl IncusProvider {
 
     /// Probe the local Incus socket. `Err` says why it can't be used.
     pub async fn detect() -> Result<Self, Unavailable> {
-        let (socket, project) = incus_client::unix_socket::resolve_socket_path(None);
+        let (socket, project) = resolve_socket();
         if !socket.exists() {
             return Err(Unavailable::absent(
                 "Incus is not installed on this node",

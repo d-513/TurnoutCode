@@ -16,7 +16,7 @@ use turnout_protocol::api::{
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().timeout(HTTP_TIMEOUT).build()?)
+    Ok(crate::tls::http().timeout(HTTP_TIMEOUT).build()?)
 }
 
 fn url(base: &str, route: &str) -> String {

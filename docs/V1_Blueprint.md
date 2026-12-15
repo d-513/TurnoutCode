@@ -31,7 +31,7 @@
 | **GitHub / PRs** | `octocrab` | Typed GitHub REST/GraphQL client (PRs, reviews, CI checks, ETag polling, webhooks). |
 | **Git & CAS** | `tokio::process::Command` (`git`) + `notify` + `blake3` | System `git` for 100% worktree/`.gitignore` fidelity; `blake3` for dirty-file CAS. |
 | **Terminals** | `portable-pty` | Cross-platform PTY with 64KB in-memory ring buffer. |
-| **Compute Drivers** | `incus-client`, `reqwest` (Proxmox), Firecracker + Jailer | Run inside `turnoutd`'s `provider` role, never in the Hub. |
+| **Compute Drivers** | Incus REST over its Unix socket, `reqwest` (Proxmox), Firecracker + Jailer | Run inside `turnoutd`'s `provider` role, never in the Hub. |
 | **Desktop Shell** | **Tauri v2** | Wraps `apps/web` + embeds `daemon` crate via Smart Attach; IPC used only for OS-native plumbing (tray, windows, local daemon attach). |
 
 ### Frontend (`apps/web`)

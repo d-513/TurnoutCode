@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/cas",
     "crates/hub",
+    "crates/hub-tests",
     "crates/daemon",
     "crates/cli",
     "crates/desktop",
@@ -13,6 +14,7 @@ default-members = [
     "crates/protocol",
     "crates/cas",
     "crates/hub",
+    "crates/hub-tests",
     "crates/daemon",
     "crates/cli",
 ]
@@ -29,6 +31,7 @@ publish = false
 turnout-protocol = { path = "crates/protocol" }
 turnout-cas = { path = "crates/cas" }
 turnout-daemon = { path = "crates/daemon" }
+turnout-hub = { path = "crates/hub" }
 
 # --- async / runtime ---
 tokio = { version = "1", features = ["full"] }
@@ -60,7 +63,10 @@ clap = { version = "4", features = ["derive", "env"] }
 iroh = "1"
 axum = { version = "0.8", features = ["ws", "macros"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# The same reqwest as iroh's, with rustls on ring (also iroh's): aws-lc's C build was the slowest
+# part of a cold build. Make clients with `tls::http()` (hub, daemon), which installs iroh's provider.
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "query", "form", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }  # CLI only
 
 # --- storage ---
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "json"] }
@@ -70,7 +76,6 @@ agent-client-protocol = { version = "5", features = ["process"] }
 portable-pty = "0.9"
 notify = "9"
 blake3 = "1"
-incus-client = { version = "0.1", default-features = false, features = ["rustls"] }
 
 # --- crypto / misc ---
 chacha20poly1305 = "0.10"
@@ -82,8 +87,26 @@ tempfile = "3"
 [profile.dev]
 # Line numbers in backtraces, no variable info: much less to generate and link.
 debug = "line-tables-only"
+# Never strip: rustc runs the first `strip` on PATH, and Nix's (cctools) leaves macOS dylibs that dyld
+# refuses ("mis-aligned LINKEDIT string pool": proc macros fail to load). It also saves a process
+# per build script and proc macro.
+strip = "none"
 
 [profile.dev.package."*"]
-# Keep dependency code reasonably fast in debug builds (iroh/blake3/sqlx), without debug info.
-opt-level = 1
+# Dependencies unoptimized, without debug info: optimizing them (proc macros included) took 2/3 of a
+# cold build (117 s -> 58 s), and the tests run no slower without it. Optimizing only the runtime
+# crates whose generics we instantiate (tokio, axum, sqlx…) saved <1 s per edit of the protocol crate
+# for +15 s per cold build: not worth it.
+opt-level = 0
 debug = false
+strip = "none"
+
+# Hashing every file of a snapshot: BLAKE3's NEON code is C intrinsics, which crawl at -O0.
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.build-override]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"

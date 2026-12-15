@@ -71,9 +71,17 @@ impl HubClient {
         Ok(Self {
             base: format!("{hub}{API_PREFIX}"),
             token: token.filter(|t| !t.is_empty()),
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(60))
-                .build()?,
+            http: {
+                // reqwest has no crypto provider of its own (see the workspace Cargo.toml). The
+                // others use iroh's, with post-quantum key exchange; the CLI has no iroh and only
+                // talks to the user's own Hub.
+                #[allow(deprecated)]
+                let ring = rustls::crypto::ring::default_provider();
+                let _ = ring.install_default();
+                reqwest::Client::builder()
+            }
+            .timeout(std::time::Duration::from_secs(60))
+            .build()?,
         })
     }
 

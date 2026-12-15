@@ -1,6 +1,6 @@
 //! The repo's check after an agent's turn, with a real runner and a scripted agent.
 
-mod real;
+use crate::real;
 
 use real::{git, hub, node, run};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ const AGENT: &str = r#"
 log=$1; sid=none
 say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9]*\),"method".*/\1/p')
+  id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]*),"method".*/\1/p')
   case "$line" in
   *'"method":"initialize"'*) say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}" ;;
   *'"method":"session/new"'*) sid=s$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}" ;;

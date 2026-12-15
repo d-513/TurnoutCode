@@ -1,0 +1,13 @@
+//! All of the Hub's integration tests, in one binary: each file used to be its own, and each of those
+//! compiled and linked the Hub, the daemon and their generics again.
+
+mod real;
+
+mod artifacts_tests;
+mod check_tests;
+mod cleanup_tests;
+mod core_tests;
+mod editing_tests;
+mod history_tests;
+mod integration_tests;
+mod unfinished_tests;

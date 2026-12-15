@@ -1,6 +1,6 @@
 //! Editing a branch by hand, with a real runner.
 
-mod real;
+use crate::real;
 
 use real::{Hub, git, hub, node, run};
 use serde_json::{Value, json};

@@ -806,9 +806,13 @@ mod tests {
         let other = ChatFolder::create(tmp.path(), "d", true).unwrap();
         assert!(!ask(&other.env()).contains("ghp_secret"));
         assert_eq!(
-            git(&["config", "--get-all", "credential.helper"], &[])
-                .lines()
-                .count(),
+            // The repo's own: the system's or the user's config may name helpers too.
+            git(
+                &["config", "--local", "--get-all", "credential.helper"],
+                &[]
+            )
+            .lines()
+            .count(),
             2
         );
     }

@@ -35,6 +35,7 @@ pub mod mask;
 pub mod node;
 pub mod provider;
 pub mod runner;
+pub mod tls;
 
 use config::DaemonConfig;
 use std::path::PathBuf;

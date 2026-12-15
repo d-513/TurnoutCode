@@ -99,7 +99,7 @@ impl RestApi {
         let auth = cfg
             .auth_header()
             .ok_or_else(|| anyhow!("TURNOUT_PROXMOX_TOKEN_ID / _SECRET unset"))?;
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http()
             .danger_accept_invalid_certs(cfg.insecure_tls)
             .timeout(Duration::from_secs(60))
             .build()?;

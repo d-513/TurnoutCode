@@ -1,0 +1,25 @@
+[package]
+name = "turnout-hub-tests"
+description = "The Hub's integration tests (tests/hub). Their own package, so that the Hub's unit tests don't wait for the daemon they need."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+turnout-hub = { workspace = true }
+turnout-daemon = { workspace = true }
+turnout-protocol = { workspace = true }
+turnout-cas = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+iroh = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+tempfile = { workspace = true }

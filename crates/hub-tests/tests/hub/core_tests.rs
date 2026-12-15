@@ -215,7 +215,7 @@ impl H {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Srv {
             addr,
-            http: reqwest::Client::new(),
+            http: turnout_hub::tls::http().build().unwrap(),
         }
     }
 
@@ -2783,7 +2783,7 @@ async fn root_fallback_serves_spa_but_not_api() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let http = reqwest::Client::new();
+    let http = turnout_hub::tls::http().build().unwrap();
 
     for path in ["/", "/projects/abc"] {
         let r = http

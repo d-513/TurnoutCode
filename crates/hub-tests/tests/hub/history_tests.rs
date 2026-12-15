@@ -1,7 +1,7 @@
 //! Undo points, going back with files, history rewritten on origin and pushing with lease, with a
 //! real Hub (and a real runner where a folder is needed).
 
-mod real;
+use crate::real;
 
 use real::{Hub, git, hub, node, run};
 use serde_json::{Value, json};

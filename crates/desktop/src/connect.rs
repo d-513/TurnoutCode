@@ -109,7 +109,7 @@ fn parse(raw: &str) -> Result<Url, String> {
 /// A Hub answers at `base` and serves the web UI; otherwise what to do about it.
 async fn check(base: &Url) -> Result<(), String> {
     let at = base.as_str().trim_end_matches('/');
-    let http = reqwest::Client::builder()
+    let http = turnout_daemon::tls::http()
         .timeout(TIMEOUT)
         .build()
         .map_err(|e| e.to_string())?;

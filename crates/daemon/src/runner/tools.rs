@@ -327,7 +327,7 @@ mod tests {
         let id = BlockId::new();
         let old = s.grant(id, false);
         let new = s.grant(id, true);
-        let http = reqwest::Client::new();
+        let http = crate::tls::http().build().unwrap();
         let ask = |token: &str, method: &str| {
             http.post(&new.url)
                 .bearer_auth(token)

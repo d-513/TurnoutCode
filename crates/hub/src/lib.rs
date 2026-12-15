@@ -46,6 +46,7 @@ pub mod proxy;
 pub mod scheduler;
 pub mod settings;
 pub mod state;
+pub mod tls;
 pub mod transport;
 pub mod ws;
 

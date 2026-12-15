@@ -22,7 +22,7 @@ impl Http {
         auth: (&'static str, String),
         extra: Vec<(&'static str, &'static str)>,
     ) -> anyhow::Result<Self> {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::http()
             .user_agent(concat!("turnout-hub/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .build()?;
