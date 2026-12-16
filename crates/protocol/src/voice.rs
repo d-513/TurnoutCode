@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 /// The largest recording the Hub accepts (OpenAI's and OpenRouter's upload limit).
 pub const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
+/// Longest `prompt` (the text before a segment of live dictation) the Hub forwards: the end of it is kept.
+/// OpenAI's prompt is at most 224 tokens, which is about this many characters.
+pub const MAX_PROMPT_CHARS: usize = 600;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceProvider {
@@ -74,6 +78,13 @@ impl VoiceProvider {
 
     pub fn default_model(self) -> &'static str {
         self.models()[0]
+    }
+
+    /// Whether the provider's transcription API takes a `prompt` (the text before this recording, to keep spelling and
+    /// style): OpenAI's does. xAI's and OpenRouter's are not known to, and a strict API may refuse a field it doesn't
+    /// know, so they never get one.
+    pub fn takes_prompt(self) -> bool {
+        matches!(self, Self::Openai)
     }
 
     /// Where the user gets a key.
@@ -144,7 +155,9 @@ pub struct SaveVoiceSettingsRequest {
     pub key: Option<String>,
 }
 
-/// `POST /voice/transcribe?language=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A).
+/// `POST /voice/transcribe?language=&prompt=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A).
+/// `prompt`: what was said just before (live dictation sends one segment at a time); forwarded only to providers that
+/// take one ([`VoiceProvider::takes_prompt`]), cut to its last [`MAX_PROMPT_CHARS`] characters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct TranscribeResponse {
     pub text: String,
@@ -171,6 +184,13 @@ mod tests {
             assert_eq!(p.as_str().parse::<VoiceProvider>().unwrap(), p);
             assert!(!p.default_model().is_empty());
         }
+    }
+
+    #[test]
+    fn only_openai_takes_a_prompt() {
+        assert!(VoiceProvider::Openai.takes_prompt());
+        assert!(!VoiceProvider::Xai.takes_prompt());
+        assert!(!VoiceProvider::Openrouter.takes_prompt());
     }
 
     #[test]

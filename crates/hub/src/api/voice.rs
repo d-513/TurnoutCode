@@ -28,6 +28,7 @@ pub async fn put(
 #[derive(Deserialize)]
 pub struct TranscribeQuery {
     language: Option<String>,
+    prompt: Option<String>,
 }
 
 pub async fn transcribe(
@@ -38,6 +39,6 @@ pub async fn transcribe(
 ) -> ApiResult<Json<TranscribeResponse>> {
     let base = base.map(|Extension(b)| b.0);
     Ok(Json(
-        voice::transcribe(&state, base.as_deref(), &audio, q.language).await?,
+        voice::transcribe(&state, base.as_deref(), &audio, q.language, q.prompt).await?,
     ))
 }

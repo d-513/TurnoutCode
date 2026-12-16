@@ -241,11 +241,48 @@ async fn transcribe_goes_through_the_hub() {
         assert!(body.find("name=\"file\"").unwrap() > body.find("name=\"model\"").unwrap());
     }
 
-    // xAI has its own path.
-    c.put(json!({"provider": "xai", "key": "sk-good"})).await;
-    let (s, _) = c.transcribe("", &wav()).await;
+    // Live dictation sends what was said before; OpenAI takes it as `prompt`.
+    let (s, _) = c
+        .transcribe("?prompt=Fix%20the%20login%20for%20Turnout.", &wav())
+        .await;
     assert_eq!(s, 200);
-    assert_eq!(seen.lock().unwrap().last().unwrap().0, "/stt");
+    {
+        let seen = seen.lock().unwrap();
+        let body = String::from_utf8_lossy(&seen.last().unwrap().3).to_string();
+        assert!(body.contains("name=\"prompt\"\r\n\r\nFix the login for Turnout.\r\n"));
+        assert!(body.find("name=\"prompt\"").unwrap() < body.find("name=\"file\"").unwrap());
+    }
+    // Only the end of a long one, and an empty one is not sent at all.
+    let long = "word%20".repeat(300);
+    let (s, _) = c.transcribe(&format!("?prompt={long}"), &wav()).await;
+    assert_eq!(s, 200);
+    {
+        let seen = seen.lock().unwrap();
+        let body = String::from_utf8_lossy(&seen.last().unwrap().3).to_string();
+        let at = body.find("name=\"prompt\"\r\n\r\n").unwrap() + "name=\"prompt\"\r\n\r\n".len();
+        let prompt = &body[at..body[at..].find("\r\n").unwrap() + at];
+        assert!(
+            prompt.chars().count() <= 600 && prompt.starts_with("word"),
+            "{prompt}"
+        );
+    }
+    let (s, _) = c.transcribe("?prompt=%20%20", &wav()).await;
+    assert_eq!(s, 200);
+    assert!(
+        !String::from_utf8_lossy(&seen.lock().unwrap().last().unwrap().3)
+            .contains("name=\"prompt\"")
+    );
+
+    // xAI has its own path, and no prompt.
+    c.put(json!({"provider": "xai", "key": "sk-good"})).await;
+    let (s, _) = c.transcribe("?prompt=hello", &wav()).await;
+    assert_eq!(s, 200);
+    {
+        let seen = seen.lock().unwrap();
+        let (path, _, _, body) = seen.last().unwrap();
+        assert_eq!(path, "/stt");
+        assert!(!String::from_utf8_lossy(body).contains("name=\"prompt\""));
+    }
 
     // A refused key says so, in the provider's words.
     c.put(json!({"provider": "openrouter", "key": "sk-bad"}))

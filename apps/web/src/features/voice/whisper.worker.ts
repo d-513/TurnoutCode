@@ -48,21 +48,34 @@ function load(model: string): Promise<AutomaticSpeechRecognitionPipeline> {
     },
   }) as Promise<AutomaticSpeechRecognitionPipeline>;
   loading.set(model, p);
-  p.catch(() => loading.delete(model));
+  // Whoever asked for it (a download in Settings, or the first piece of speech in a page): the page learns that it is loaded,
+  // or the progress of loading it from the cache would leave it looking half downloaded.
+  p.then(
+    () => post({ type: "ready", model }),
+    () => loading.delete(model),
+  );
   return p;
 }
 
-self.onmessage = async (e: MessageEvent<ToWorker>) => {
+// One piece at a time, in the order they came (live dictation sends them while the last is still being worked on): the
+// model is one CPU thread, and two at once would only make both slower.
+let queue: Promise<void> = Promise.resolve();
+
+self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
-  if (m.type === "load") {
-    try {
-      await load(m.model);
-      post({ type: "ready", model: m.model });
-    } catch (err) {
-      post({ type: "failed", model: m.model, message: err instanceof Error ? err.message : String(err) });
-    }
-    return;
+  if (m.type === "transcribe") queue = queue.then(() => transcribe(m));
+  else void loadModel(m);
+};
+
+async function loadModel(m: Extract<ToWorker, { type: "load" }>) {
+  try {
+    await load(m.model);
+  } catch (err) {
+    post({ type: "failed", model: m.model, message: err instanceof Error ? err.message : String(err) });
   }
+}
+
+async function transcribe(m: Extract<ToWorker, { type: "transcribe" }>) {
   try {
     const asr = await load(m.model);
     const out = await asr(m.audio, {
@@ -76,4 +89,4 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
   } catch (err) {
     post({ type: "error", id: m.id, message: err instanceof Error ? err.message : String(err) });
   }
-};
+}

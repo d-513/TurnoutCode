@@ -29,6 +29,49 @@ export function downsample(input: Float32Array, from: number, to = RATE): Float3
   return out;
 }
 
+/**
+ * `downsample` for a stream: the same samples as doing it on the whole recording, whatever the chunk sizes (the
+ * ratio is rarely whole: 44.1 kHz / 16 kHz), so live dictation can cut the audio while it is still coming in.
+ */
+export class Downsampler {
+  private readonly ratio: number;
+  private buf: Float32Array = new Float32Array(0);
+  /** Index (in input samples, from the start) of `buf[0]`. */
+  private start = 0;
+  /** Next output sample to make. */
+  private made = 0;
+
+  constructor(
+    private readonly from: number,
+    private readonly to = RATE,
+  ) {
+    if (from < to) throw new Error(`can't upsample ${from} Hz to ${to} Hz`);
+    this.ratio = from / to;
+  }
+
+  push(input: Float32Array): Float32Array {
+    if (this.from === this.to) return input;
+    this.buf = this.buf.length ? concat([this.buf, input]) : input;
+    const have = this.start + this.buf.length;
+    const out: number[] = [];
+    for (;;) {
+      const a = Math.floor(this.made * this.ratio);
+      const b = Math.floor((this.made + 1) * this.ratio);
+      if (b > have) break;
+      let sum = 0;
+      for (let j = a; j < b; j++) sum += this.buf[j - this.start];
+      out.push(b > a ? sum / (b - a) : 0);
+      this.made++;
+    }
+    const keep = Math.floor(this.made * this.ratio);
+    if (keep > this.start) {
+      this.buf = this.buf.slice(keep - this.start);
+      this.start = keep;
+    }
+    return Float32Array.from(out);
+  }
+}
+
 /** 16-bit PCM WAV. */
 export function encodeWav(samples: Float32Array, rate = RATE): Blob {
   const buf = new ArrayBuffer(44 + samples.length * 2);

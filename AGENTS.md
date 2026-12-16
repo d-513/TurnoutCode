@@ -238,9 +238,18 @@ no settle button. Layout still depends on data + zoom only. Settings → Hub has
 `ChatImage` + `MediaScope`: Markdown images that point into the artifacts), pure `shownFiles.ts`; bytes fetched with the login into object URLs.
 **Voice** (`features/voice/`, Settings → Voice `#/settings/voice`): `MicButton` is the whole hook-in for a message bar (`field` ref, `value`, `onValue`; in
 `Composer.tsx` and `ChatComposer.tsx`): click to toggle, hold ≥ 400 ms to talk (also `Ctrl+Shift+Space` in the field), Escape drops it; recording = ink-filled
-mic, time and a level line, transcribing = `Spinner`. `useDictation.ts` (state, inserts at the cursor or at the end), pure `select.ts` (`chooseEngine`:
-device mode `hub` = Hub's cloud → local model → browser Web Speech; `cloud`/`local` never fall back; `insertText`) and `audio.ts` (16 kHz, WAV), tested.
-`prefs.ts` = this device's choice (localStorage `turnout.voice.v1`), `hub.ts` = the Hub's settings (loaded once). `capture.ts` records PCM with Web Audio
+mic, time, a level line and a quiet "…" (fixed slot) while text is on its way, transcribing = `Spinner`; Escape (also while finishing) drops whatever is not in yet.
+`useDictation.ts` (state, inserts at the cursor or at the end), pure `select.ts` (`chooseEngine`:
+device mode `hub` = Hub's cloud → local model → browser Web Speech; `cloud`/`local` never fall back; `insertText`) and `audio.ts` (16 kHz, WAV, streaming `Downsampler`), tested.
+**Semi-live** (`prefs.live`, Settings → Voice "Insert while I talk", default on; off = one transcription at stop): `capture.ts` streams 16 kHz PCM to `live.ts::LiveDictation`, which feeds
+`segmenter.ts::Segmenter` (energy VAD on 20 ms frames, background = minimum tracker capped at 0.015, threshold `max(0.012, 3 × background)` with hysteresis; a piece ends after 600 ms
+of quiet, keeps 240 ms around its speech, or at 25 s is cut at the quietest 100 ms of its last 8 s; pieces with < 160 ms of speech and pure silence are never sent). Each piece goes
+to the engine at once (cloud: 3 in flight, local Whisper: 1, queued again in `whisper.worker.ts`) with the end of what was said before as `prompt` (only OpenAI takes it, through
+the Hub; transformers.js 4.x ignores `prompt_ids`, so local pieces have no context); `Sequencer` releases answers in spoken order (waiting ones in one insertion), `hallucination.ts`
+drops stock phrases ("Thanks for watching", "[BLANK_AUDIO]", loops, the echoed prompt, and "Thank you"/"you" when the speech was short or quiet), `fitCase` capitalises after a sentence
+end. The browser's Web Speech runs with interim results: its guess sits in the field and is replaced by the final text (`useDictation::guess`; Escape takes a guess back). `useDictation`
+owns the value/cursor between renders (`ours`), since text goes in several times a second. Tests: `segmenter/live/hallucination/audio.test.ts` on synthetic PCM (`synthetic.ts`),
+`MicButton.test.tsx`. `prefs.ts` = this device's choice (localStorage `turnout.voice.v1`), `hub.ts` = the Hub's settings (loaded once). `capture.ts` records PCM with Web Audio
 (not MediaRecorder: containers differ per engine). Local = Whisper (`models.ts`: tiny/base/small, 8-bit ONNX from Hugging Face, kept in Cache Storage
 `transformers-cache`; the service worker must never delete it) in `whisper.worker.ts` via `@huggingface/transformers` on onnxruntime-web's CPU WebAssembly,
 served by us at `/voice/ort/` (`vite.config.ts::ortWasm`), never a CDN. Needs a secure context (https or localhost). Apple Speech (macOS 26) would be another
@@ -616,8 +625,9 @@ show. A request the agent stopped waiting for is replaced by a new one when it a
 Voice (`protocol/src/voice.rs`, Hub `voice.rs`, `api/voice.rs`, `db/voice.rs`; tests `hub-tests/tests/hub/voice_tests.rs`): one cloud provider for every
 device, `VoiceProvider::{Openai, Xai, Openrouter}` (endpoints and suggested models in the enum). `GET|PUT /voice` (`VoiceSettings`, `SaveVoiceSettingsRequest`:
 `provider: null` = off; a missing `key` keeps the stored one only while the provider stays; the key is sealed with `TURNOUT_SECRET_KEY`, AAD
-`turnout/voice/v1/<provider>`, and never returned, only `key_set`/`ready`). `POST /voice/transcribe?language=` takes the raw recording (≤ 25 MB, the
-type is sniffed) and forwards it as multipart (`file` last, as xAI wants) with the Hub's key → `TranscribeResponse`; provider errors are 409 with the
+`turnout/voice/v1/<provider>`, and never returned, only `key_set`/`ready`). `POST /voice/transcribe?language=&prompt=` takes the raw recording (≤ 25 MB, the
+type is sniffed) and forwards it as multipart (`prompt` and `language` before `file`, which is last, as xAI wants) with the Hub's key → `TranscribeResponse`; `prompt` (what was said
+before a piece of live dictation; the last 600 characters are kept) is forwarded only if `VoiceProvider::takes_prompt` (OpenAI), never to xAI/OpenRouter; provider errors are 409 with the
 provider's words. Tests point the Hub at a fake provider with `Extension<voice::VoiceBaseUrl>` on the router.
 
 Steps (`model::StepKind`, daemon `runner/steps.rs`, web `lib/steps.ts`, `blocks/StepPicker.tsx`): one per message (`UserPrompt.step`, `step` on

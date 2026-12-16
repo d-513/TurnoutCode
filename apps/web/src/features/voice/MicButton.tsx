@@ -1,5 +1,7 @@
 // The mic in a message bar. Click to start and click again to stop, or hold to talk (button or Ctrl+Shift+Space);
-// Escape drops the recording. While it records: the time and a line as loud as the voice, in ink. Nothing blinks.
+// Escape drops the recording and whatever has not been put in yet. While it records: the time and a line as loud as the
+// voice, in ink, and a quiet "…" after them while text is on its way into the field (live dictation puts it in at every
+// pause, `live.ts`). Nothing blinks.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { cx, IconButton, Spinner } from "../../components/ui";
 import { clock } from "./select";
@@ -42,7 +44,7 @@ export function MicButton({
         if (e.repeat) return;
         if (d.state.phase === "idle") keyAt.current = Date.now();
         d.toggle();
-      } else if (e.key === "Escape" && (d.state.phase === "recording" || d.state.phase === "starting")) {
+      } else if (e.key === "Escape" && d.state.phase !== "idle") {
         // Ours, not the message bar's (which would stop the agent or close the composer).
         e.preventDefault();
         e.stopPropagation();
@@ -83,7 +85,7 @@ export function MicButton({
 
   return (
     <span className={cx("inline-flex items-center gap-1.5", className)}>
-      {state.phase === "recording" ? <Recording since={state.since} level={d.level} /> : null}
+      {state.phase === "recording" ? <Recording since={state.since} level={d.level} pending={d.pending > 0} /> : null}
       <IconButton
         label={label}
         size="sm"
@@ -120,7 +122,7 @@ export function MicButton({
   );
 }
 
-function Recording({ since, level }: { since: number; level: () => number }) {
+function Recording({ since, level, pending }: { since: number; level: () => number; pending: boolean }) {
   const [now, setNow] = useState(() => Date.now());
   const bar = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -148,6 +150,10 @@ function Recording({ since, level }: { since: number; level: () => number }) {
         <span ref={bar} className="relative border-t-2 border-fg" style={{ width: 0 }} />
       </span>
       {clock(now - since)}
+      {/* Its room is always there, so the line doesn't move when text is on its way. */}
+      <span aria-hidden className="inline-block w-[1.2ch] text-faint">
+        {pending ? "…" : ""}
+      </span>
     </span>
   );
 }

@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { VoiceProvider, VoiceSettings as HubVoice } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { Button, ErrorLine, Skeleton } from "../../components/ui";
-import { FieldRow, FormActions, RadioCards, SecretInput, Select, TextField } from "../../components/form";
+import { FieldRow, FormActions, RadioCards, SecretInput, Select, SwitchRow, TextField } from "../../components/form";
 import { notify } from "../../store/app";
 import { megabytes } from "../blocks/attach";
 import { loadHubVoice, setHubVoice, useHubVoice } from "./hub";
@@ -179,6 +179,13 @@ function DeviceVoiceSettings() {
           ]}
         />
       </FieldRow>
+      <SwitchRow
+        className="py-3.5"
+        title="Insert while I talk"
+        description="Text goes into the message at every pause, while you keep talking. Off: it goes in all at once when you stop. Silence is never sent."
+        checked={prefs.live}
+        onChange={(live) => setVoicePrefs({ live })}
+      />
       <LocalModel model={prefs.model} />
     </Section>
   );

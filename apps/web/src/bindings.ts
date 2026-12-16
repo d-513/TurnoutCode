@@ -2046,7 +2046,11 @@ export type TaskState =
 /**  The check passed and the reviewer, if asked, agreed. The branch is ready to merge. */
 "done";
 
-/**  `POST /voice/transcribe?language=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A). */
+/**
+ *  `POST /voice/transcribe?language=&prompt=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A).
+ *  `prompt`: what was said just before (live dictation sends one segment at a time); forwarded only to providers that
+ *  take one ([`VoiceProvider::takes_prompt`]), cut to its last [`MAX_PROMPT_CHARS`] characters.
+ */
 export type TranscribeResponse = {
 	text: string,
 	provider: VoiceProvider,

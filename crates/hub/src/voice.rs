@@ -11,8 +11,8 @@ use crate::{
 use turnout_protocol::{
     now_ms,
     voice::{
-        SaveVoiceSettingsRequest, TranscribeResponse, VoiceProvider, VoiceProviderInfo,
-        VoiceSettings, valid_language,
+        MAX_PROMPT_CHARS, SaveVoiceSettingsRequest, TranscribeResponse, VoiceProvider,
+        VoiceProviderInfo, VoiceSettings, valid_language,
     },
 };
 
@@ -165,6 +165,35 @@ fn multipart(fields: &[(&str, &str)], audio: &[u8]) -> (String, Vec<u8>) {
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
+/// The end of a prompt, at most [`MAX_PROMPT_CHARS`] characters, starting at a word; None when nothing is left.
+fn tail_prompt(prompt: &str) -> Option<String> {
+    let p = prompt.trim();
+    let n = p.chars().count();
+    let tail: &str = if n > MAX_PROMPT_CHARS {
+        let at = p
+            .char_indices()
+            .nth(n - MAX_PROMPT_CHARS)
+            .map_or(0, |(i, _)| i);
+        let t = &p[at..];
+        // Don't start in the middle of a word.
+        match (
+            p[..at].ends_with(char::is_whitespace),
+            t.find(char::is_whitespace),
+        ) {
+            (false, Some(i)) => &t[i..],
+            _ => t,
+        }
+    } else {
+        p
+    };
+    let tail = tail.trim();
+    (!tail.is_empty()).then(|| {
+        tail.chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .collect()
+    })
+}
+
 /// The provider's own words about what went wrong, short.
 fn reason(body: &str) -> String {
     let v: Option<serde_json::Value> = serde_json::from_str(body).ok();
@@ -186,6 +215,7 @@ pub async fn transcribe(
     base: Option<&str>,
     audio: &[u8],
     language: Option<String>,
+    prompt: Option<String>,
 ) -> ApiResult<TranscribeResponse> {
     if audio.is_empty() {
         return Err(ApiErr::BadRequest("the recording is empty".into()));
@@ -219,9 +249,15 @@ pub async fn transcribe(
         return Err(ApiErr::BadRequest(format!("invalid language {l:?}")));
     }
 
+    let prompt = prompt.as_deref().and_then(tail_prompt);
     let mut fields = vec![("model", row.model.as_str())];
     if let Some(l) = &language {
         fields.push(("language", l.as_str()));
+    }
+    if provider.takes_prompt()
+        && let Some(p) = &prompt
+    {
+        fields.push(("prompt", p.as_str()));
     }
     let (content_type, body) = multipart(&fields, audio);
     let url = format!(
@@ -295,6 +331,25 @@ mod tests {
         assert!(b.ends_with(&format!("--{boundary}--\r\n")));
         assert!(b.find("name=\"model\"").unwrap() < b.find("name=\"file\"").unwrap());
         assert!(b.contains("filename=\"audio.wav\""));
+    }
+
+    #[test]
+    fn prompts_keep_their_end() {
+        assert_eq!(
+            tail_prompt("  hello there \n").as_deref(),
+            Some("hello there")
+        );
+        assert_eq!(tail_prompt("   "), None);
+        let long = "word ".repeat(400);
+        let t = tail_prompt(&long).unwrap();
+        assert!(t.chars().count() <= MAX_PROMPT_CHARS);
+        assert!(t.starts_with("word") && t.ends_with("word"));
+        // Not in the middle of a character either.
+        let long = "é".repeat(MAX_PROMPT_CHARS + 5);
+        assert_eq!(
+            tail_prompt(&long).unwrap().chars().count(),
+            MAX_PROMPT_CHARS
+        );
     }
 
     #[test]

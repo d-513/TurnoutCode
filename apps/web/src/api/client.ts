@@ -334,8 +334,9 @@ export const api = {
   /** Voice: the Hub's cloud provider (the key is never returned) and transcription through it. */
   getVoice: () => request<VoiceSettings>("GET", "/voice"),
   saveVoice: (req: SaveVoiceSettingsRequest) => request<VoiceSettings>("PUT", "/voice", req),
-  transcribe: (audio: Blob, language?: string | null) =>
-    requestRaw<TranscribeResponse>("POST", `/voice/transcribe${query({ language })}`, audio),
+  /** `prompt`: what was said just before this recording (live dictation); only some providers use it. */
+  transcribe: (audio: Blob, language?: string | null, prompt?: string | null) =>
+    requestRaw<TranscribeResponse>("POST", `/voice/transcribe${query({ language, prompt })}`, audio),
 
   /** Credentials for agents: names only, values never come back. */
   listCredentials: () => request<Credential[]>("GET", "/credentials"),

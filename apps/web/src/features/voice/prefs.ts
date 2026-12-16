@@ -1,12 +1,13 @@
-// This device's voice choice (localStorage `turnout.voice.v1`): follow the Hub, cloud or local, and which local model.
+// This device's voice choice (localStorage `turnout.voice.v1`): follow the Hub, cloud or local, which local model, and
+// whether text goes in while you talk (`live`) or when you stop.
 import { useSyncExternalStore } from "react";
 import type { VoiceMode } from "./select";
 import { DEFAULT_MODEL, LOCAL_MODELS, type LocalModelId } from "./models";
 
-export type VoicePrefs = { mode: VoiceMode; model: LocalModelId };
+export type VoicePrefs = { mode: VoiceMode; model: LocalModelId; live: boolean };
 
 const KEY = "turnout.voice.v1";
-const DEFAULTS: VoicePrefs = { mode: "hub", model: DEFAULT_MODEL };
+const DEFAULTS: VoicePrefs = { mode: "hub", model: DEFAULT_MODEL, live: true };
 const listeners = new Set<() => void>();
 let cached: { raw: string | null; prefs: VoicePrefs } | null = null;
 
@@ -24,6 +25,7 @@ function read(): VoicePrefs {
     prefs = {
       mode: p.mode === "cloud" || p.mode === "local" ? p.mode : "hub",
       model: LOCAL_MODELS.some((m) => m.id === p.model) ? (p.model as LocalModelId) : DEFAULT_MODEL,
+      live: p.live !== false,
     };
   } catch {
     // Unreadable: defaults.

@@ -24,19 +24,35 @@ export function browserSpeechAvailable(): boolean {
 
 export type Listening = { stop: () => Promise<string>; cancel: () => void };
 
-export function startBrowserSpeech(language: string | null): Listening {
+/** What the browser has heard since the last update: `final` is new text that will not change, `interim` is a guess at what is being said now. */
+export type Heard = { final: string; interim: string };
+
+/**
+ * With `onHeard` the browser's interim results are on and every change is reported as it happens; `stop()` then ends
+ * the listening and returns the final text all the same. Without, text is only returned by `stop()`.
+ */
+export function startBrowserSpeech(language: string | null, onHeard?: (heard: Heard) => void): Listening {
   const R = ctor();
   if (!R) throw new Error("This browser has no speech recognition");
   const r = new R();
   r.lang = language ?? navigator.language;
   r.continuous = true;
-  r.interimResults = false;
+  r.interimResults = !!onHeard;
   const parts: string[] = [];
   let failed: string | null = null;
   let done: () => void = () => {};
   const ended = new Promise<void>((res) => (done = res));
   r.onresult = (e) => {
-    for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) parts.push(e.results[i][0].transcript);
+    let final = "";
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const text = e.results[i][0].transcript;
+      if (e.results[i].isFinal) {
+        parts.push(text);
+        final += text;
+      } else interim += text;
+    }
+    onHeard?.({ final: final.trim(), interim: interim.trim() });
   };
   r.onerror = (e) => {
     if (e.error !== "no-speech" && e.error !== "aborted") failed = e.error === "not-allowed" ? "The microphone was not allowed" : `Speech recognition failed (${e.error})`;
