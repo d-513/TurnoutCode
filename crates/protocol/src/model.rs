@@ -375,6 +375,12 @@ pub struct StartedBy {
     /// A chat of its own: listed with the user's chats, its first message is the one the other
     /// chat wrote. `false`: a subagent, shown under the chat that started it.
     pub detached: bool,
+    /// It stays a chat that can be written to after its task (always for detached chats).
+    /// `false`: a one-shot subagent, finished once it is no longer working or waiting
+    /// (completed, failed, stopped, merged); its branch, if one was made for it, is deleted when
+    /// nothing on it would be lost ([`crate::api::BranchGraph::cleaned_up`]).
+    #[serde(default)]
+    pub persistent: bool,
 }
 
 /// What an agent is doing in a chat right now. Messages of the user after `turn` wait until it is

@@ -4,7 +4,7 @@
 use super::{parse_col, parse_opt};
 use sqlx::{Row, SqliteExecutor};
 use turnout_protocol::{
-    ids::{BlockId, SessionEventId},
+    ids::{BlockId, ProjectId, SessionEventId},
     model::AgentMessageKind,
 };
 
@@ -16,35 +16,97 @@ pub struct AgentChat {
     pub root: BlockId,
     pub depth: u32,
     pub detached: bool,
+    /// Stays a chat that can be written to after its task; `false`: one-shot (never detached).
+    pub persistent: bool,
+    /// The branch `spawn` made for a one-shot, until Turnout deleted it.
+    pub made_branch: Option<String>,
+    /// The chat that started it was told that this branch is kept.
+    pub told_kept: bool,
     /// What it said with `report` this turn.
     pub report: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn link(
-    e: impl SqliteExecutor<'_>,
-    block: BlockId,
-    parent: BlockId,
-    root: BlockId,
-    depth: u32,
-    detached: bool,
-    call: &str,
-    now: i64,
-) -> Result<(), sqlx::Error> {
+impl AgentChat {
+    /// A one-shot subagent: it does its task, reports and is finished.
+    pub fn one_shot(&self) -> bool {
+        !self.persistent && !self.detached
+    }
+}
+
+/// A new row of `agent_chats`.
+pub struct Link<'a> {
+    pub block: BlockId,
+    pub parent: BlockId,
+    pub root: BlockId,
+    pub depth: u32,
+    pub detached: bool,
+    pub persistent: bool,
+    pub made_branch: Option<&'a str>,
+    pub call: &'a str,
+    pub now: i64,
+}
+
+pub async fn link(e: impl SqliteExecutor<'_>, l: Link<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO agent_chats (block_id, parent, root, depth, detached, spawn_call, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO agent_chats (block_id, parent, root, depth, detached, persistent, \
+         made_branch, spawn_call, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(block.to_string())
-    .bind(parent.to_string())
-    .bind(root.to_string())
-    .bind(depth)
-    .bind(detached)
-    .bind(call)
-    .bind(now)
+    .bind(l.block.to_string())
+    .bind(l.parent.to_string())
+    .bind(l.root.to_string())
+    .bind(l.depth)
+    .bind(l.detached)
+    .bind(l.persistent || l.detached)
+    .bind(l.made_branch)
+    .bind(l.call)
+    .bind(l.now)
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// One-shot subagents whose branch is still there, with their project and that branch. Whether
+/// they are finished is the caller's to check.
+pub async fn made_branches(
+    e: impl SqliteExecutor<'_>,
+) -> Result<Vec<(BlockId, ProjectId, String)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT a.block_id, b.project_id, a.made_branch FROM agent_chats a \
+         JOIN blocks b ON b.id = a.block_id \
+         WHERE a.made_branch IS NOT NULL AND a.persistent = 0 AND a.detached = 0 \
+         AND b.status IN ('completed', 'failed', 'stopped', 'merged') \
+         ORDER BY a.created_at, a.block_id",
+    )
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok((
+            parse_col("block_id", &r.try_get::<String, _>("block_id")?)?,
+            parse_col("project_id", &r.try_get::<String, _>("project_id")?)?,
+            r.try_get("made_branch")?,
+        ))
+    })
+    .collect()
+}
+
+/// The branch made for `block` is gone: nothing more to do for it.
+pub async fn branch_gone(e: impl SqliteExecutor<'_>, block: BlockId) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE agent_chats SET made_branch = NULL WHERE block_id = ?")
+        .bind(block.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// `true` the first time: the chat that started `block` is to be told its branch is kept.
+pub async fn tell_kept(e: impl SqliteExecutor<'_>, block: BlockId) -> Result<bool, sqlx::Error> {
+    let r =
+        sqlx::query("UPDATE agent_chats SET told_kept = 1 WHERE block_id = ? AND told_kept = 0")
+            .bind(block.to_string())
+            .execute(e)
+            .await?;
+    Ok(r.rows_affected() > 0)
 }
 
 /// The chat that `parent` started with this call.
@@ -67,20 +129,26 @@ pub async fn get(
     e: impl SqliteExecutor<'_>,
     block: BlockId,
 ) -> Result<Option<AgentChat>, sqlx::Error> {
-    sqlx::query("SELECT parent, root, depth, detached, report FROM agent_chats WHERE block_id = ?")
-        .bind(block.to_string())
-        .fetch_optional(e)
-        .await?
-        .map(|r| {
-            Ok(AgentChat {
-                parent: parse_col("parent", &r.try_get::<String, _>("parent")?)?,
-                root: parse_col("root", &r.try_get::<String, _>("root")?)?,
-                depth: r.try_get("depth")?,
-                detached: r.try_get("detached")?,
-                report: r.try_get("report")?,
-            })
+    sqlx::query(
+        "SELECT parent, root, depth, detached, persistent, made_branch, told_kept, report \
+         FROM agent_chats WHERE block_id = ?",
+    )
+    .bind(block.to_string())
+    .fetch_optional(e)
+    .await?
+    .map(|r| {
+        Ok(AgentChat {
+            parent: parse_col("parent", &r.try_get::<String, _>("parent")?)?,
+            root: parse_col("root", &r.try_get::<String, _>("root")?)?,
+            depth: r.try_get("depth")?,
+            detached: r.try_get("detached")?,
+            persistent: r.try_get("persistent")?,
+            made_branch: r.try_get("made_branch")?,
+            told_kept: r.try_get("told_kept")?,
+            report: r.try_get("report")?,
         })
-        .transpose()
+    })
+    .transpose()
 }
 
 pub async fn set_report(
@@ -328,6 +396,22 @@ pub async fn held(e: impl SqliteExecutor<'_>, parent: BlockId) -> Result<Vec<Hel
         })
     })
     .collect()
+}
+
+/// Adds `extra` to a report that still waits. `false`: there is none.
+pub async fn append_held(
+    e: impl SqliteExecutor<'_>,
+    parent: BlockId,
+    child: BlockId,
+    extra: &str,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query("UPDATE held_reports SET text = text || ? WHERE parent = ? AND child = ?")
+        .bind(extra)
+        .bind(parent.to_string())
+        .bind(child.to_string())
+        .execute(e)
+        .await?;
+    Ok(r.rows_affected() > 0)
 }
 
 pub async fn drop_held(

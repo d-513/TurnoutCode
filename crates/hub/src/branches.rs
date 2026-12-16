@@ -36,7 +36,9 @@ use turnout_protocol::{
     cas::{CasManifest, UNFINISHED_REFS},
     events::{NoticeLevel, ServerEvent},
     ids::{NodeId, ProjectId},
-    model::{Block, IsolationTier, NodeStatus, PrState, Project, PullRequest, UndoReason},
+    model::{
+        Block, BlockStatus, IsolationTier, NodeStatus, PrState, Project, PullRequest, UndoReason,
+    },
     now_ms,
 };
 
@@ -676,7 +678,16 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             last_activity_at,
         }
     });
-    let mut lanes: Vec<BranchLane> = lanes.collect();
+    // A branch that Turnout deleted after the one-shot subagents on it were done is no lane.
+    let (lanes, gone): (Vec<BranchLane>, Vec<BranchLane>) = lanes.partition(|l| {
+        l.on_hub
+            || l.on_origin
+            || l.lease.is_some()
+            || l.blocks.is_empty()
+            || !l.blocks.iter().all(finished_one_shot)
+    });
+    let cleaned_up = gone.into_iter().flat_map(|l| l.blocks).collect();
+    let mut lanes = lanes;
     crate::collab::annotate(state, p, &mut lanes, &origin_tips).await;
     let tags = crate::collab::tags(state, p.id, &lanes).await;
     Ok(BranchGraph {
@@ -686,7 +697,23 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
         branches,
         tags,
         moves,
+        cleaned_up,
     })
+}
+
+/// A subagent that did its task and is done ([`turnout_protocol::model::StartedBy`]).
+pub fn finished_one_shot(b: &Block) -> bool {
+    b.started_by
+        .as_ref()
+        .is_some_and(|s| !s.persistent && !s.detached)
+        && b.work.is_none()
+        && matches!(
+            b.status,
+            BlockStatus::Completed
+                | BlockStatus::Failed
+                | BlockStatus::Stopped
+                | BlockStatus::Merged
+        )
 }
 
 /// Commits along the first parents the line of a parent is followed back for.

@@ -561,6 +561,10 @@ pub struct BranchGraph {
     /// oldest first.
     #[serde(default)]
     pub moves: Vec<ChatMove>,
+    /// Finished one-shot subagents whose branch Turnout deleted once nothing on it would be
+    /// lost. They have no lane; they are still chats (reports and links name them).
+    #[serde(default)]
+    pub cleaned_up: Vec<Block>,
 }
 
 /// A chat left `from_branch` for `to_branch` at `at`.

@@ -115,6 +115,7 @@ TurnoutCode/
 │   ├── hub/0033_agent_chats.sql     # agent_chats (who started a chat), agent_families (agent-started turn count, paused), agent_waits, held_reports
 │   ├── hub/0034_plans.sql           # index session_events(block_id, event_type, seq): finding a chat's latest task list
 │   ├── hub/0035_node_executors.sql  # nodes recorded before 0032: `providers` → empty `executors` in capabilities_json
+│   ├── hub/0036_one_shot_agents.sql # agent_chats.persistent (old rows 1), made_branch (a one-shot's branch until deleted), told_kept
 │   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
 │   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
 │   ├── hub/0032_sandbox_backends.sql # sandbox_backends (Incus/Proxmox configured on the Hub, sealed secrets), nodes.sandbox_backend
@@ -134,7 +135,7 @@ TurnoutCode/
 │   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,edit,gc,live,branches,voice}.rs   # voice = transcription through the Hub; edit = writing files without a node; gc = unused blobs; settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
 │   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches,deleted,edits,pins}.rs
-│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup,agents}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches
+│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup,agents,tidy}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches / chats started by chats / one-shot subagents' branches
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
 │   │   ├── src/git/{mod,browse,refs}.rs                     # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching
 │   │   ├── src/forge/{mod,origin,http,github,gitlab,gitea,hosts,sync,actions}.rs   # git hosts: PR/MR + CI sync and actions (reqwest)
@@ -668,9 +669,18 @@ labelled as started by that chat; else shown under its parent: the UI builds the
 Tools in the per-chat MCP server (`runner/agents.rs` definitions + `INSTRUCTIONS`, which tell agents to use these instead of their harness's own subagents,
 git worktrees or hidden folders) → `DaemonRequest::AgentTool {block_id, tool, call, args}` → `Scheduler::agent_tool`: `spawn {task, title?, agent? ("other" =
 another vendor, `reviewer_for`), effort?, branch? ("this" default | "new" = `<parent>-<title>` made by `moves.rs::branch_for_agent` | a name, made if missing),
-uncommitted?, node?, context? ("brief" | "fork" = parent's transcript via `agent_chats.fork_*`), detached?}`, `wait {chats?, any?}` (holds ≤ 45 s, then "end your turn,
+uncommitted?, node?, context? ("brief" | "fork" = parent's transcript via `agent_chats.fork_*`), persistent?, detached?}`, `wait {chats?, any?}` (holds ≤ 45 s, then "end your turn,
 you are woken once"), `message {to: id|parent|subagents|family, text}`, `read {chat, full?}`, `chats {filter?}`, `stop {chat}` (own descendants only), `report {text}`;
-`status` also prints family and limits left. `spawn` is idempotent per (parent, `<token>:<JSON-RPC id>`); branch/node follow the golden rule (a branch is on one node;
+`status` also prints family and limits left. **One-shot vs persistent**: a subagent is one-shot unless `persistent: true` (detached implies
+persistent; `Block.started_by.persistent`, rows from before 0036 are persistent). A one-shot is finished once it is completed/failed/stopped/merged and not
+at work (`branches::finished_one_shot`); `message` from an agent to a finished one-shot is refused ("…was a one-shot subagent and is finished, so it can't
+be written to. `spawn` a new chat…"; in a group send it is skipped), the user may still write in it. The branch `spawn` made for a one-shot
+(`agent_chats.made_branch`, only a branch spawn created) is deleted whole by `scheduler/tidy.rs` through `delete_branches` (`branch`, never `force`, not on
+origin) once it is finished, nothing it started works or reports to it, no other unfinished chat is on the branch, and `would_lose` is empty (no
+uncommitted files, no unfinished operation, no commit in no other branch). Tried at the child's turn end (`child_ended` → `tidy_soon`) and each tick
+(`tidy_subagent_branches`: again when the project's branch tips change, else every 60 s). Otherwise kept, and the parent is told once (`told_kept`): in the
+report (`branch_note`), else appended to a held report, else a Notice that doesn't wake it. The chat rows stay; the graph drops lanes whose only chats are
+finished one-shots and that have no hub/origin branch or lease, and lists those chats in `BranchGraph.cleaned_up`. `spawn` is idempotent per (parent, `<token>:<JSON-RPC id>`); branch/node follow the golden rule (a branch is on one node;
 holder wins, a conflicting `node` is refused); child permissions = the parent's, `sandbox_only` inherited and enforced. No `model` argument: Turnout has no per-chat model.
 Messages are `SessionPayload::AgentMessage {from, to, from_title, to_title, text, kind: message|report|notice, steered}` recorded in **both** chats. In the
 recipient it is a message like the user's (`db::events` `MESSAGE` filter: `prompts_after`, `given`, `latest_message`; `conversation::message` turns it into a
@@ -683,7 +693,8 @@ stop (`ops.rs::cancel_with`) cascades to non-detached children (`stop_below`) an
 and write to their own family (`may_reach`). Limits (`AgentLimits`, Hub setting `agent_limits` via `GET/PATCH /settings`, defaults depth 3, 10 running per chat, 40
 per family, 200 agent-started turns): enforced in `spawn`/`message`; at the turn limit the family is paused (`agent_families.paused` → `Block.family_paused` on every
 chat of it, tools refuse, nothing is woken) until the user writes in any chat of it or `POST /blocks/{id}/family/continue` (any member). Tests: `core_tests.rs` (end),
-`hub-tests/tests/hub/agents_tests.rs` (real node, scripted agent calling the tool server with curl).
+`hub-tests/tests/hub/agents_tests.rs` (real node, scripted agent calling the tool server with curl; its one-shot branch is
+deleted for real). One-shot tests at the end of `core_tests.rs` (flag, refused message, deleted when nothing new, kept until merged, persistent kept).
 
 **Change policy:** change whatever needs changing (see the rule at the top). After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run

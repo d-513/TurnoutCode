@@ -41,6 +41,7 @@ mod questions;
 mod sandboxes;
 mod steer;
 mod tasks;
+mod tidy;
 mod transcript;
 mod undo;
 
@@ -136,6 +137,8 @@ pub struct Scheduler {
     agent_lock: Arc<Mutex<()>>,
     /// How long a `wait` of an agent holds the call (ms).
     agent_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Branches of finished one-shot subagents ([`tidy`]).
+    tidy: Arc<std::sync::Mutex<tidy::Tidy>>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -179,6 +182,7 @@ impl Scheduler {
             advancing: Default::default(),
             agent_lock: Default::default(),
             agent_wait_ms: Arc::new(agents::WAIT_MS.into()),
+            tidy: Default::default(),
         }
     }
 
@@ -301,6 +305,9 @@ impl Scheduler {
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         self.notice_finished_steps()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.tidy_subagent_branches()
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let due = {

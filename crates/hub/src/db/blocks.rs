@@ -22,6 +22,7 @@ const WORK: &str = "CASE WHEN EXISTS(SELECT 1 FROM lease_holds h WHERE h.block_i
                     EXISTS(SELECT 1 FROM reviews r WHERE r.block_id = blocks.id) AS reviewer, \
                     (SELECT a.parent FROM agent_chats a WHERE a.block_id = blocks.id) AS started_by, \
                     (SELECT a.detached FROM agent_chats a WHERE a.block_id = blocks.id) AS detached, \
+                    (SELECT a.persistent FROM agent_chats a WHERE a.block_id = blocks.id) AS persistent, \
                     COALESCE((SELECT f.paused FROM agent_families f WHERE f.root = \
                         COALESCE((SELECT a.root FROM agent_chats a WHERE a.block_id = blocks.id), \
                                  blocks.id)), 0) AS family_paused, \
@@ -65,6 +66,7 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
             Some(chat) => Some(StartedBy {
                 chat,
                 detached: r.try_get::<Option<bool>, _>("detached")?.unwrap_or(false),
+                persistent: r.try_get::<Option<bool>, _>("persistent")?.unwrap_or(true),
             }),
             None => None,
         },

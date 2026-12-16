@@ -380,6 +380,11 @@ export type BranchGraph = {
 	 *  oldest first.
 	 */
 	moves?: ChatMove[],
+	/**
+	 *  Finished one-shot subagents whose branch Turnout deleted once nothing on it would be
+	 *  lost. They have no lane; they are still chats (reports and links name them).
+	 */
+	cleaned_up?: Block[],
 };
 
 export type BranchLane = {
@@ -1964,6 +1969,13 @@ export type StartedBy = {
 	 *  chat wrote. `false`: a subagent, shown under the chat that started it.
 	 */
 	detached: boolean,
+	/**
+	 *  It stays a chat that can be written to after its task (always for detached chats).
+	 *  `false`: a one-shot subagent, finished once it is no longer working or waiting
+	 *  (completed, failed, stopped, merged); its branch, if one was made for it, is deleted when
+	 *  nothing on it would be lost ([`crate::api::BranchGraph::cleaned_up`]).
+	 */
+	persistent?: boolean,
 };
 
 /**  `POST /blocks/{block_id}/messages/{event_id}/steer`: Send now. */

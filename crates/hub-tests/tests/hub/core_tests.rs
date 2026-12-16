@@ -9548,3 +9548,248 @@ async fn limits_come_from_the_settings_and_a_busy_family_pauses() {
     .await
     .unwrap();
 }
+
+// --- one-shot and persistent subagents, and their branches ---------------------------------
+
+/// Merges `head` into `base` in the Hub's mirror, as a push from a folder would.
+async fn merge_in_hub(h: &H, p: ProjectId, head: &str, base: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = h.state.repos.bare_path(p).display().to_string();
+    let wt = dir.path().join("wt");
+    git(dir.path(), &["clone", "-q", &bare, "wt"]).await;
+    git(&wt, &["checkout", "-q", base]).await;
+    let theirs = format!("origin/{head}");
+    git(&wt, &["merge", "-q", "--no-ff", "--no-edit", &theirs]).await;
+    git(&wt, &["push", "-q", "origin", base]).await;
+}
+
+async fn graph_of(h: &H, p: ProjectId) -> turnout_protocol::api::BranchGraph {
+    let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
+    turnout_hub::branches::graph(&h.state, &project)
+        .await
+        .unwrap()
+}
+
+async fn branch_there(h: &H, p: ProjectId, branch: &str) -> bool {
+    h.state.repos.tip(p, branch).await.unwrap().is_some()
+}
+
+#[tokio::test]
+async fn subagents_are_one_shot_unless_persistent_and_detached_ones_always_are() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let spawn = async |call: &str, args: Value| {
+        let said = tool(&h, node, parent.id, "spawn", call, args)
+            .await
+            .unwrap();
+        (h.block(started(&said)).await, said)
+    };
+    let (one, said) = spawn("a", json!({"task": "A"})).await;
+    assert!(said.contains("one-shot"), "{said}");
+    let (kept, said) = spawn("b", json!({"task": "B", "persistent": true})).await;
+    assert!(said.contains("`message` goes on with it"), "{said}");
+    let (det, _) = spawn(
+        "c",
+        json!({"task": "C", "detached": true, "persistent": false}),
+    )
+    .await;
+    let by = |b: &Block| b.started_by.clone().map(|s| (s.detached, s.persistent));
+    assert_eq!(by(&one), Some((false, false)));
+    assert_eq!(by(&kept), Some((false, true)));
+    assert_eq!(
+        by(&det),
+        Some((true, true)),
+        "detached is always persistent"
+    );
+    assert_eq!(
+        db::agents::get(&h.state.db, one.id)
+            .await
+            .unwrap()
+            .map(|a| a.made_branch),
+        Some(None),
+        "on the parent's branch: nothing to delete"
+    );
+    // The API says so too.
+    let srv = h.serve().await;
+    let (st, b) = srv.get(&format!("/blocks/{}", kept.id)).await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["block"]["started_by"]["persistent"], true, "{b}");
+
+    // Finished one-shots can't be written to by agents; persistent ones can.
+    for id in [one.id, kept.id] {
+        h.answers(node, id, HarnessKind::ClaudeCode, "done").await;
+        h.status(node, id, BlockStatus::Completed).await;
+    }
+    let no = tool(
+        &h,
+        node,
+        parent.id,
+        "message",
+        "m1",
+        json!({"to": one.id.to_string(), "text": "one more thing"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        no.message.contains("one-shot") && no.message.contains("spawn"),
+        "{}",
+        no.message
+    );
+    let all = tool(
+        &h,
+        node,
+        parent.id,
+        "message",
+        "m2",
+        json!({"to": "subagents", "text": "everyone"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        all.contains("one-shot") && all.contains("started a turn"),
+        "{all}"
+    );
+    let yes = tool(
+        &h,
+        node,
+        parent.id,
+        "message",
+        "m3",
+        json!({"to": kept.id.to_string(), "text": "and this"}),
+    )
+    .await;
+    assert!(yes.is_ok(), "{yes:?}");
+    // A finished one-shot says what it is.
+    let list = tool(&h, node, parent.id, "chats", "l", json!({"filter": "mine"}))
+        .await
+        .unwrap();
+    assert!(list.contains("finished (one-shot)"), "{list}");
+}
+
+#[tokio::test]
+async fn a_one_shot_that_added_nothing_leaves_no_branch_behind() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "n",
+        json!({"task": "look around", "title": "Look", "branch": "new"}),
+    )
+    .await
+    .unwrap();
+    let child = h.block(started(&said)).await;
+    assert_eq!(child.branch, "feat/x-look");
+    assert!(branch_there(&h, p, &child.branch).await);
+    h.answers(node, child.id, HarnessKind::ClaudeCode, "nothing to change")
+        .await;
+    h.status(node, child.id, BlockStatus::Completed).await;
+    h.until("the branch is deleted", async || {
+        !branch_there(&h, p, &child.branch).await
+    })
+    .await;
+    assert!(
+        db::deleted::get(&h.state.db, p, &child.branch)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // No "deleted" lane; the chat is still there.
+    let g = graph_of(&h, p).await;
+    assert!(g.lanes.iter().all(|l| l.branch != child.branch));
+    assert!(g.cleaned_up.iter().any(|b| b.id == child.id));
+    assert_eq!(h.block(child.id).await.status, BlockStatus::Completed);
+    // The report said so.
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    let said = prompts_of(&h, parent.id).await;
+    assert!(
+        said[0].contains("nothing that isn't in another branch") && said[0].contains("one-shot"),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_one_shot_with_commits_of_its_own_keeps_its_branch_until_they_are_merged() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "n",
+        json!({"task": "fix it", "title": "Fix", "branch": "new"}),
+    )
+    .await
+    .unwrap();
+    let child = h.block(started(&said)).await;
+    push_commit(&h, p, &child.branch, "feat/x", &[("fix.txt", "fixed\n")]).await;
+    h.answers(node, child.id, HarnessKind::ClaudeCode, "fixed it")
+        .await;
+    h.status(node, child.id, BlockStatus::Completed).await;
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    let said = prompts_of(&h, parent.id).await;
+    assert!(
+        said[0].contains(&format!("Its branch {} is kept", child.branch))
+            && said[0].contains("1 commit is in no other branch"),
+        "told once, in the report: {said:?}"
+    );
+    h.sched.tick().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(branch_there(&h, p, &child.branch).await, "kept");
+    let g = graph_of(&h, p).await;
+    assert!(g.lanes.iter().any(|l| l.branch == child.branch));
+    let notes = h.events(parent.id).await;
+    let told = notes
+        .iter()
+        .filter(|e| matches!(&e.payload, SessionPayload::AgentMessage { text, .. } if text.contains("is kept")))
+        .count();
+    assert_eq!(told, 1, "only once");
+
+    // Merged: nothing would be lost now.
+    merge_in_hub(&h, p, &child.branch, "feat/x").await;
+    h.until("the merged branch is deleted", async || {
+        h.sched.tick().await.unwrap();
+        !branch_there(&h, p, &child.branch).await
+    })
+    .await;
+    assert!(branch_there(&h, p, "feat/x").await);
+}
+
+#[tokio::test]
+async fn persistent_subagents_keep_their_branch() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "n",
+        json!({"task": "stay", "title": "Stay", "branch": "new", "persistent": true}),
+    )
+    .await
+    .unwrap();
+    let child = h.block(started(&said)).await;
+    h.answers(node, child.id, HarnessKind::ClaudeCode, "done")
+        .await;
+    h.status(node, child.id, BlockStatus::Completed).await;
+    for _ in 0..3 {
+        h.sched.tick().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(branch_there(&h, p, &child.branch).await);
+    let g = graph_of(&h, p).await;
+    assert!(g.lanes.iter().any(|l| l.branch == child.branch));
+    assert!(g.cleaned_up.is_empty());
+}

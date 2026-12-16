@@ -74,9 +74,11 @@ fn a_chat_starts_a_subagent_on_a_branch_of_its_own_and_hears_from_it() {
         let blocks = async || -> Vec<Value> {
             let g = hub.get(&format!("/projects/{p}/graph")).await;
             let lanes = g["lanes"].as_array().unwrap().clone();
+            let gone = g["cleaned_up"].as_array().cloned().unwrap_or_default();
             lanes
                 .iter()
                 .flat_map(|l| l["blocks"].as_array().unwrap().clone())
+                .chain(gone)
                 .collect()
         };
         until("the subagent exists", async || blocks().await.len() == 2).await;
@@ -84,6 +86,7 @@ fn a_chat_starts_a_subagent_on_a_branch_of_its_own_and_hears_from_it() {
         let sub = all.iter().find(|b| b["id"] != lead.as_str()).unwrap();
         assert_eq!(sub["started_by"]["chat"], lead.as_str());
         assert_eq!(sub["started_by"]["detached"], false);
+        assert_eq!(sub["started_by"]["persistent"], false, "one-shot");
         assert_eq!(sub["branch"], "main-helper", "a branch of Turnout's own");
 
         // It does the job, and its answer reaches the parent, which is woken by it.
@@ -122,6 +125,25 @@ fn a_chat_starts_a_subagent_on_a_branch_of_its_own_and_hears_from_it() {
                 .unwrap()
                 .iter()
                 .any(|e| e["payload"]["text"] == "child finished the job")
+        );
+
+        // A one-shot that added nothing leaves no branch and no lane behind; it is still a chat.
+        until("the subagent's branch is gone", async || {
+            let g = hub.get(&format!("/projects/{p}/graph")).await;
+            let lanes = g["lanes"].as_array().unwrap();
+            let gone = g["cleaned_up"].as_array().cloned().unwrap_or_default();
+            lanes.iter().all(|l| l["branch"] != "main-helper")
+                && gone.iter().any(|b| b["id"] == sub_id.as_str())
+        })
+        .await;
+        let g = hub.get(&format!("/projects/{p}/graph")).await;
+        assert!(
+            g["branches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b != "main-helper"),
+            "{g}"
         );
     });
 }

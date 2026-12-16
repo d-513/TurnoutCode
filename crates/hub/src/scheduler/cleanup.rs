@@ -433,7 +433,7 @@ impl Scheduler {
     }
 
     /// What deleting the branch would lose, for the user to agree to.
-    async fn would_lose(
+    pub(super) async fn would_lose(
         &self,
         p: &Project,
         branch: &str,

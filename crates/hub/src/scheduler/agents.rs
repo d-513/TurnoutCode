@@ -14,6 +14,9 @@
 //! * When the turn of a subagent ends, its last answer (or what it said with `report`) goes to
 //!   the chat that started it. Reports wait in `held_reports` until that chat is idle, so they
 //!   arrive together; a `wait` it made earlier is answered once, when all it waits for is done.
+//! * A subagent is one-shot unless `spawn` says `persistent`: after its turn it is finished, an
+//!   agent can't write to it any more, and a branch made for it is deleted once nothing on it
+//!   would be lost ([`super::tidy`]). Detached chats are always persistent.
 //! * Limits ([`AgentLimits`], in the settings) are the Hub's: depth, running subagents per chat,
 //!   chats per family, and agent-started turns since the user last wrote, then the family pauses.
 //! * A chat of a sandbox may only look at and write to its own family: sandboxes aren't trusted.
@@ -117,7 +120,19 @@ fn ended(b: &Block) -> bool {
     )
 }
 
+/// A one-shot subagent that is done: not working, not waiting.
+pub(super) fn finished(b: &Block) -> bool {
+    crate::branches::finished_one_shot(b)
+}
+
 fn state_word(b: &Block) -> &'static str {
+    if finished(b) {
+        return match b.status {
+            BlockStatus::Failed => "failed (one-shot, finished)",
+            BlockStatus::Stopped => "stopped (one-shot, finished)",
+            _ => "finished (one-shot)",
+        };
+    }
     match b.status {
         BlockStatus::Planned => "not started",
         BlockStatus::Blocked => "blocked",
@@ -316,6 +331,7 @@ impl Scheduler {
             ));
         }
         let detached = args["detached"] == true;
+        let persistent = detached || args["persistent"] == true;
         let limits = settings::agent_limits(&self.state).await;
         let (root, depth) = self.family_of(b.id).await?;
         let depth = depth + 1;
@@ -447,7 +463,21 @@ impl Scheduler {
                 submit: false,
             })
             .await?;
-        db::agents::link(db, child.id, b.id, root, depth, detached, call, now_ms()).await?;
+        db::agents::link(
+            db,
+            db::agents::Link {
+                block: child.id,
+                parent: b.id,
+                root,
+                depth,
+                detached,
+                persistent,
+                made_branch: (create && !persistent).then_some(branch.as_str()),
+                call,
+                now: now_ms(),
+            },
+        )
+        .await?;
 
         // The first message is the task, from the chat that started it.
         let fork = match arg(args, "context").as_deref() {
@@ -487,9 +517,12 @@ impl Scheduler {
         }
         out.push_str(if detached {
             " It is a chat of its own now; nothing comes back to you by itself."
+        } else if persistent {
+            " When its turn ends, its last answer comes back to you; it stays, and `message` goes \
+             on with it. Use `wait` only when you can't go on without it."
         } else {
-            " Go on with your own work; when its turn ends, its last answer comes back to you. \
-             Use `wait` when you can't go on without it."
+            " It is one-shot: when its turn ends, its last answer comes back to you and it is \
+             finished. Use `wait` only when you can't go on without it."
         });
         Ok(out)
     }
@@ -598,7 +631,7 @@ impl Scheduler {
     // ---- messages -----------------------------------------------------------------------------
 
     /// Writes `text` into the conversations of both chats (`from`: the one that wrote it).
-    async fn record(
+    pub(super) async fn record(
         &self,
         from: &Block,
         to: &Block,
@@ -692,6 +725,7 @@ impl Scheduler {
         }
         let to = arg(args, "to").ok_or_else(|| ApiErr::BadRequest("`to` is missing".into()))?;
         let (root, _) = self.family_of(b.id).await?;
+        let one = !matches!(to.as_str(), "parent" | "subagents" | "family");
         let mut targets: Vec<BlockId> = Vec::new();
         match to.as_str() {
             "parent" => match db::agents::get(db, b.id).await? {
@@ -737,6 +771,21 @@ impl Scheduler {
             };
             if !self.may_reach(&b, &c).await? {
                 out.push(format!("{t}: there is no such chat in this project"));
+                continue;
+            }
+            if finished(&c) {
+                let why = format!(
+                    "\"{}\" ({t}) was a one-shot subagent and is finished, so it can't be written \
+                     to. `spawn` a new chat for more work (with `persistent: true` if you want to \
+                     talk to it afterwards)",
+                    c.title
+                );
+                if one {
+                    return Err(ApiErr::Conflict(why));
+                }
+                if to != "family" {
+                    out.push(why);
+                }
                 continue;
             }
             if self.said_recently(&b, &c, &text).await? {
@@ -835,10 +884,20 @@ impl Scheduler {
             s.push_str("\n\n");
             s.push_str(&self.answer_of(c, report).await?);
         }
-        s.push_str(&format!(
-            "\n\n(`read` with chat {} shows more; `message` goes on with it.)",
-            c.id
-        ));
+        let one_shot = db::agents::get(&self.state.db, c.id)
+            .await?
+            .is_some_and(|a| a.one_shot());
+        s.push_str(&match one_shot && how != Ended::NeedsUser {
+            true => format!(
+                "\n\n(`read` with chat {} shows more. It was one-shot and is finished: `spawn` a \
+                 new chat for more.)",
+                c.id
+            ),
+            false => format!(
+                "\n\n(`read` with chat {} shows more; `message` goes on with it.)",
+                c.id
+            ),
+        });
         Ok(s)
     }
 
@@ -863,14 +922,21 @@ impl Scheduler {
         let Some(c) = db::blocks::get(db, id).await? else {
             return Ok(());
         };
-        let text = self.report_text(&c, how, a.report).await?;
+        let mut text = self.report_text(&c, how, a.report.clone()).await?;
+        if how != Ended::NeedsUser {
+            text.push_str(&self.branch_note(&a, &c).await?);
+        }
         db::agents::set_report(db, id, None).await?;
         let kind = match how {
             Ended::Stopped => AgentMessageKind::Notice,
             _ => AgentMessageKind::Report,
         };
         db::agents::hold_report(db, a.parent, id, kind, &text, now_ms()).await?;
-        self.flush_reports(a.parent).await
+        self.flush_reports(a.parent).await?;
+        if a.made_branch.is_some() && how != Ended::NeedsUser {
+            self.tidy_soon(id);
+        }
+        Ok(())
     }
 
     /// After a turn of `id` ended: its report goes to whoever started it, and what it was
@@ -1273,10 +1339,11 @@ impl Scheduler {
                 let p = self.block(a.parent).await?;
                 s.push_str(&format!(
                     "- You were started by the chat \"{}\" ({}){}. Your last answer comes back to it \
-                     as your report; `message` with to \"parent\" talks to it.\n",
+                     as your report; `message` with to \"parent\" talks to it.{}\n",
                     p.title,
                     p.id,
-                    if a.detached { ", as a chat of its own: nothing comes back to it by itself" } else { "" }
+                    if a.detached { ", as a chat of its own: nothing comes back to it by itself" } else { "" },
+                    if a.one_shot() { " You are one-shot: once this turn ends you are finished." } else { "" }
                 ));
             }
             None => s.push_str("- The user started you.\n"),
