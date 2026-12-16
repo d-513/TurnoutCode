@@ -277,7 +277,7 @@ function FamilyPaused({ block }: { block: Block }) {
   return (
     <Gate
       label="Needs you"
-      title="The chats that agents started here have used up their turns since you last wrote. They wait until you let them go on."
+      title="This chat and the subagents it started have used up their turns since you last wrote. They are paused until you let them go on, or write to one of them."
       actions={
         <Button
           variant="primary"

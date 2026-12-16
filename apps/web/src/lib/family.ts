@@ -1,5 +1,7 @@
 // Chats that started other chats. A subagent is an ordinary chat whose `started_by` names another chat and is not
-// `detached`; a detached chat is a top-level chat that only remembers who wrote its first message. Pure and tested.
+// `detached`; a detached chat is a top-level chat that only remembers who wrote its first message. A subagent is one-shot
+// unless `persistent`: it does its task, reports to its parent and is finished, and then gets out of the way (`spent`): its
+// report in the parent's conversation is what is left of it. Pure and tested.
 import type { Block, BlockStatus } from "../bindings";
 
 /** What these functions need of a chat. */
@@ -7,6 +9,14 @@ export type Member = Pick<Block, "id" | "status" | "branch" | "created_at" | "st
 
 /** The chat that started this one as its subagent; `null` for top-level chats, detached ones too. */
 export const parentOf = (b: Pick<Block, "started_by">): string | null => (b.started_by && !b.started_by.detached ? b.started_by.chat : null);
+
+const FINISHED: ReadonlySet<BlockStatus> = new Set(["completed", "stopped", "failed", "merged"]);
+
+/** A subagent that does one task, reports back and is finished (not `persistent`, not detached). */
+export const oneShot = (b: Pick<Block, "started_by">): boolean => !!b.started_by && !b.started_by.detached && !b.started_by.persistent;
+
+/** A one-shot subagent that is finished: not listed any more, its report in the parent's conversation stands for it. */
+export const spent = (b: Pick<Block, "started_by" | "status">): boolean => oneShot(b) && FINISHED.has(b.status);
 
 export interface Family<T extends Member = Member> {
   /** Direct subagents, oldest first. Only parents that are among the chats count. */
@@ -55,6 +65,28 @@ export function descendants<T extends Member>(f: Family<T>, id: string): { block
   return out;
 }
 
+/**
+ * What is below `id` and stays in view: everything but spent one-shots, which are kept only while something below them
+ * is (or when they are `keep`, the chat that is open). Parents before their subagents; siblings that need the user
+ * first, then those at work, then the rest, oldest first.
+ */
+export function shownBelow<T extends Member>(f: Family<T>, id: string, keep?: string | null): { block: T; depth: number }[] {
+  const walk = (of: string, depth: number): { block: T; depth: number }[] => {
+    const kids = [...(f.children.get(of) ?? [])].sort((a, b) => urgency(a) - urgency(b));
+    return kids.flatMap((c) => {
+      const below = walk(c.id, depth + 1);
+      return !spent(c) || below.length || c.id === keep ? [{ block: c, depth }, ...below] : [];
+    });
+  };
+  return walk(id, 1);
+}
+
+/** Needs you, then at work, then the rest. `Array.sort` is stable, so the order of age stays within each. */
+const urgency = (b: Pick<Block, "status">) => (b.status === "needs_approval" ? 0 : WORKING.has(b.status) ? 1 : 2);
+
+/** How many one-shots below `id` are finished (however deep). */
+export const spentBelow = <T extends Member>(f: Family<T>, id: string): T[] => descendants(f, id).map((d) => d.block).filter(spent);
+
 /** The chat at the top of the family of `id`. */
 export function rootOf<T extends Member>(f: Family<T>, c: T): T {
   let top = c;
@@ -81,8 +113,8 @@ export function summarise(blocks: readonly Pick<Block, "status">[]): Summary {
   };
 }
 
-/** All subagents below a chat, however deep. */
-export const familySummary = <T extends Member>(f: Family<T>, id: string): Summary => summarise(descendants(f, id).map((d) => d.block));
+/** The subagents below a chat that are still in view, however deep. */
+export const familySummary = <T extends Member>(f: Family<T>, id: string): Summary => summarise(shownBelow(f, id).map((d) => d.block));
 
 /** "3 subagents running", "3 subagents, 1 running", "1 subagent"; nothing for none. */
 export function subagentWords(s: Summary): string {
@@ -92,12 +124,13 @@ export function subagentWords(s: Summary): string {
   return s.running === s.total ? `${all} running` : `${all}, ${s.running} running`;
 }
 
-/** The short form for a list that already says "Subagents". */
+/** The short form for a list that already says "Subagents": "1 needs you, 2 running". Nothing when all are idle. */
 export function stateWords(s: Summary): string {
-  if (s.needsYou) return `${s.needsYou} need${s.needsYou === 1 ? "s" : ""} you`;
-  if (s.running) return `${s.running} running`;
-  if (s.failed) return `${s.failed} failed`;
-  return "";
+  const parts = [];
+  if (s.needsYou) parts.push(`${s.needsYou} need${s.needsYou === 1 ? "s" : ""} you`);
+  if (s.running) parts.push(`${s.running} running`);
+  if (s.failed) parts.push(`${s.failed} failed`);
+  return parts.join(", ");
 }
 
 /**
@@ -109,14 +142,15 @@ export function needsYouInFamily<T extends Member>(f: Family<T>, c: T): boolean 
 }
 
 /**
- * Subagents on the branch of the chat above them are folded into that chat on the timeline: they have no sheet of
- * their own. Maps each of them to the chat that carries them (the nearest one above that is not folded itself).
+ * One-shot subagents on the branch of the chat above them are folded into that chat on the timeline: they have no sheet
+ * of their own. Maps each of them to the chat that carries them (the nearest one above that is not folded itself).
+ * Persistent subagents are chats like the user's and keep their sheet.
  */
 export function foldedInto<T extends Member>(f: Family<T>): Map<string, T> {
   const folded = new Map<string, T>();
   const carrier = (c: T): T | null => {
     const up = f.parent.get(c.id);
-    if (!up || up.branch !== c.branch) return null;
+    if (!up || up.branch !== c.branch || !oneShot(c)) return null;
     return carrier(up) ?? up;
   };
   for (const list of f.children.values()) {

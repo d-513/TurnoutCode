@@ -87,9 +87,10 @@ export const ChatSheet = memo(function ChatSheet({
           {w >= 64 ? <span className="min-w-0 truncate font-medium text-fg">{b.title}</span> : null}
           {word && w >= 150 ? <span className={cx("shrink-0 text-2xs font-medium", waiting ? "text-warn" : failed ? "text-err" : "text-muted")}>{word}</span> : null}
           {c.subs.length && w >= 190 ? (
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" data-testid="subagents">
+            // The title comes first: on a narrow sheet only how many, the words are in the bar below and the label.
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" data-testid="subagents" title={subagentWords(subs)}>
               {subs.running ? <StatusMark status="running" label={false} /> : null}
-              {subagentWords(subs)}
+              {w >= 560 ? subagentWords(subs) : <span className="tabular-nums">{subs.total}</span>}
             </span>
           ) : null}
           {task && w >= 120 ? <Rounds task={task} /> : null}

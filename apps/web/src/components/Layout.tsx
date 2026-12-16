@@ -16,7 +16,7 @@ import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/a
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
 import { useProjectChats } from "../store/chats";
-import { buildFamily, descendants, needsYouInFamily, subagentWords, summarise, type Summary } from "../lib/family";
+import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
 import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Spinner, Tooltip } from "./ui";
@@ -500,8 +500,9 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
       return next;
     });
   const rowsOf = (b: Block, inSettled: boolean) => {
-    const below = descendants(family, b.id);
-    const sum = summarise(below.map((d) => d.block));
+    // Finished one-shot subagents are not listed (their reports are in the parent's chat), unless one is open.
+    const below = shownBelow(family, b.id, currentBlock);
+    const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
     const lifted = family.children.has(b.id) ? needsYouInFamily(family, b) : false;
     const open = shown(b);
     return (
@@ -520,7 +521,16 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
         />
         {open && !collapsed
           ? below.map((d) => (
-              <ChatRow key={d.block.id} block={d.block} depth={d.depth} active={d.block.id === currentBlock} collapsed={false} settled={inSettled} onOpen={onClose} />
+              <ChatRow
+                key={d.block.id}
+                block={d.block}
+                depth={d.depth}
+                sameBranch={family.parent.get(d.block.id)?.branch === d.block.branch}
+                active={d.block.id === currentBlock}
+                collapsed={false}
+                settled={inSettled}
+                onOpen={onClose}
+              />
             ))
           : null}
       </Fragment>
@@ -600,6 +610,7 @@ function ChatRow({
   collapsed,
   settled,
   depth = 0,
+  sameBranch,
   family,
   lifted,
   onOpen,
@@ -613,6 +624,8 @@ function ChatRow({
   settled?: boolean;
   /** How far below the chat that started it (0: a chat of its own). */
   depth?: number;
+  /** A subagent on the branch of the chat that started it: one line, the branch is the one above. */
+  sameBranch?: boolean;
   /** Its subagents, folded under it. */
   family?: { summary: Summary; open: boolean; onToggle: () => void };
   /** A subagent (or the pause of its family) needs the user: so does this one, which is what is opened. */
@@ -703,10 +716,12 @@ function ChatRow({
               )}
             </span>
           </span>
-          <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
-            <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
-            <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
-          </span>
+          {sameBranch ? null : (
+            <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
+              <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
+              <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
+            </span>
+          )}
         </span>
       </a>
       <span className="absolute top-1 right-1">{depth ? null : action}</span>

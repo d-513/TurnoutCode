@@ -69,7 +69,7 @@ export function Subagent({ blockId, it }: { blockId: BlockId; it: ItemOf<"subage
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title={p.description || undefined} className={LINE}>
           <AgentLogo agent={p.harness} size={13} mono className="shrink-0 text-muted" />
           <span className={cx("min-w-0 truncate text-fg/85", p.state === "running" && "shimmer")}>{title}</span>
-          {p.title && p.description ? <span className="min-w-0 shrink truncate text-xs text-faint">{p.description}</span> : null}
+          {p.title && p.description ? <span className="hidden min-w-0 shrink-[2] truncate text-xs text-faint sm:block">{p.description}</span> : null}
           {doing ? <span className="hidden min-w-0 shrink truncate text-xs text-faint sm:block">{doing}</span> : null}
           <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
           {word ? <span className={cx("ml-auto shrink-0 pl-2 text-xs", tone)}>{word}</span> : <span className="sr-only">{active ? "Working" : "Done"}</span>}
@@ -130,7 +130,8 @@ const Inside = memo(function Inside({ blockId, it }: { blockId: BlockId; it: Ite
   const empty = !units.length && !closing && !p.error;
 
   return (
-    <div className="mt-0.5 mb-2 min-w-0">
+    // Smaller and quieter than the chat's own track: this is the work of a helper, its result is what counts.
+    <div className="mt-0.5 mb-2 min-w-0 text-[13px] leading-[1.375rem] text-muted">
       {p.prompt ? <Quoted text={p.prompt} /> : null}
       {empty ? (
         <p className="text-[13px] leading-6 text-faint">{active ? "Just started" : "It left nothing to show"}</p>
@@ -142,7 +143,7 @@ const Inside = memo(function Inside({ blockId, it }: { blockId: BlockId; it: Ite
             </li>
           ))}
           {closing ? (
-            <li className="[--gap:0.75rem]">
+            <li className="text-fg [--gap:0.75rem]">
               <Said harness={p.harness} text={closing} logo={!units.length} />
             </li>
           ) : null}
@@ -183,7 +184,7 @@ function Said({ harness, text, logo }: { harness: HarnessKind; text: string; log
       {logo ? (
         <span aria-hidden className="track-mark">
           <span className="bg-bg py-1">
-            <AgentLogo agent={harness} size={13} />
+            <AgentLogo agent={harness} size={12} mono className="text-faint" />
           </span>
         </span>
       ) : null}

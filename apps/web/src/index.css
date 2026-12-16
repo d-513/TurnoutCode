@@ -1080,10 +1080,14 @@ input:-webkit-autofill:is(:hover, :focus) {
     vertical-align: top;
   }
   .prose-chat .md-cell {
-    /* Never narrower than its text or the measure, whichever is less (Markdown.tsx): wide tables scroll. */
+    /* Never narrower than its text or the measure, whichever is less (Markdown.tsx): wide tables scroll. Inline, so
+       that the column's alignment (`---:`) places it. */
+    display: inline-block;
     width: max-content;
-    max-width: 22rem;
+    max-width: 18rem;
     overflow-wrap: break-word;
+    text-align: inherit;
+    vertical-align: top;
   }
   .prose-chat th {
     border-bottom-color: var(--color-line-strong);

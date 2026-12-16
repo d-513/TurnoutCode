@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { fileIcons } from "./fileIcons";
+import { fileIcons } from "./fileIcons.ts";
 
 /**
  * Excalidraw loads its fonts from `window.EXCALIDRAW_ASSET_PATH` and otherwise from esm.sh. We serve them ourselves at

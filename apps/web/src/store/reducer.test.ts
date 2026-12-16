@@ -23,6 +23,25 @@ describe("reduceServerEvent", () => {
     expect(s.graphs.p1.lanes[1].blocks).toHaveLength(1);
   });
 
+  it("a finished one-shot subagent whose branch is gone goes to `cleaned_up`, never back into a lane", () => {
+    const one = block({ id: "one", branch: "par-spec", status: "running", started_by: { chat: "par", detached: false, persistent: false } });
+    let s = reduceServerEvent(withGraph(graph([lane({ branch: "main" }), lane({ branch: "par-spec", blocks: [one] })])), { type: "block_upserted", block: one });
+    // Its branch is deleted with the next graph; then it finishes.
+    s = { ...s, graphs: { p1: { ...s.graphs.p1, lanes: [s.graphs.p1.lanes[0]] } } };
+    s = reduceServerEvent(s, { type: "block_upserted", block: { ...one, status: "completed" } });
+    expect(s.graphs.p1.lanes.map((l) => l.branch)).toEqual(["main"]);
+    expect(s.graphs.p1.cleaned_up?.map((b) => [b.id, b.status])).toEqual([["one", "completed"]]);
+    // Updated in place; deleted with the chat.
+    s = reduceServerEvent(s, { type: "block_upserted", block: { ...one, status: "completed", title: "Read the spec" } });
+    expect(s.graphs.p1.cleaned_up?.map((b) => b.title)).toEqual(["Read the spec"]);
+    s = reduceServerEvent(s, { type: "block_deleted", block_id: "one" });
+    expect(s.graphs.p1.cleaned_up).toEqual([]);
+    // A persistent chat on a branch without a lane still gets one.
+    const kept = block({ id: "kept", branch: "docs", status: "completed", started_by: { chat: "par", detached: false, persistent: true } });
+    s = reduceServerEvent(s, { type: "block_upserted", block: kept });
+    expect(s.graphs.p1.lanes.map((l) => l.branch)).toEqual(["main", "docs"]);
+  });
+
   it("block_upserted updates a loaded detail but ignores unknown projects", () => {
     const b = block({ project_id: "other" });
     const s0: AppState = { ...initialState(), details: { [b.id]: { block: b, dependencies: [], live: [], pins: [] } } };

@@ -250,6 +250,8 @@ A tool call is one quiet line, closed until pressed: a verb in the past and what
 
 What the agent says on its way (text that more tool calls follow in the same turn) is set in `muted`; the last text of a turn, the answer, is ink. Pointing at a tool line gives it a 4.5% ink ground a little wider than the text. While a call runs at the end of the chat it carries the open end of the track and how long the turn has taken, so there is no second "Working" line under it. A chat without messages says so in the middle of the page.
 
+**Subagents stay out of the way.** What a chat's agent does with other chats reads like its tool calls: "Wrote to …" and "… reported back" are quiet closed lines with the other chat's agent logo in ink, never brand colours and never the raised box of what you wrote. A message another chat wrote to this one is shown, quietly, because the agent reads it like yours. The subagents themselves are one closed line above the message bar ("Subagents 1 needs you, 2 running", only the first part amber), which opens into a list: needs you first, then what works, then chats that stay. A one-shot subagent that has finished is gone from the sidebar, the list and the timeline; its report in the parent's chat is where it is opened from, and a quiet "Finished (N)" keeps it reachable. Tables in a reply keep their columns readable and scroll sideways; where they are cut is a line, with how many columns are out of sight below.
+
 What you write while the agent works stands below the open end of the track, with an open square and one quiet line that says when it is sent and to whom. The answer goes on growing above it.
 
 ## Do's and Don'ts

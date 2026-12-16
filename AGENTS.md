@@ -225,16 +225,26 @@ tickable steps, HTML in a sandboxed frame through a view URL, whiteboard, Mermai
 under `/excalidraw/fonts/` (Vite plugin); Mermaid → whiteboard via `@excalidraw/mermaid-to-excalidraw`; `lib/diagram.ts` expands the short form agents write.
 Attachments in the composer: `blocks/{Attachments.tsx,attach.ts}` (disk upload → `uploads/`, or from the artifacts), `?attach=`.
 **Questions**: `blocks/Question.tsx` (a `Gate`), pure `answers.ts`; `timeline.ts::waitingForUser`.
-**Chats that started chats** (UI; contract `Block.started_by {chat, detached}`, `Block.family_paused`, `SessionPayload::AgentMessage`, `HubSettings.agent_limits`): pure `lib/family.ts`
-(`buildFamily`, `descendants`, `summarise`/`subagentWords`/`stateWords`, `needsYouInFamily`, `foldedInto`, `nest`; a subagent = `started_by` set and not `detached`, a detached chat is a
-chat of its own). `store/chats.ts` (`useProjectChats`, `useFamily`, `useChat`) is where the sidebar and chat page get the chats. Chat page: `blocks/ChatFamily.tsx` = `StartedChats`
-(the "Subagents" section between the conversation and the composer, closed until opened: its line says what runs and needs you; all depths, running rows shimmer) and `StartedBy` ("Started by <chat>" under the header, also for detached chats);
-`BlockView` shows a Continue gate (`continueFamily`, `POST /blocks/{id}/family/continue`) while `family_paused`. `blocks/AgentMessage.tsx` draws `agent_message` items (timeline kind
-`agent_message`): "From/To <chat>" with the other chat's logo, never the raised user box; reports and long texts are a line until pressed; `steered` is a quiet note; notices are a plain line.
-Sidebar (`Layout.tsx::ProjectContents`): subagents are folded under their parent (toggle with count, opens by itself when one of them is the open chat), indented by depth, and their
-Needs you lifts to the parent's row; settled follows the top-level chat. Timeline: subagents on the parent's branch are folded into the parent's `ModelChat.subs` (no sheet, no loop;
-the sheet and readout say "N subagents, M running" and lift Needs you); one on another branch is a compact mark (`ModelChat.compact`/`sub`, a solid mark while it works, hollow after) with
-no settle button. Layout still depends on data + zoom only. Settings → Hub has the four limits (`SettingsView.tsx::LIMITS`, saved together in `PATCH /settings`).
+**Chats that started chats** (UI; contract `Block.started_by {chat, detached, persistent}`, `BranchGraph.cleaned_up`, `Block.family_paused`, `SessionPayload::AgentMessage`, `HubSettings.agent_limits`): pure `lib/family.ts`
+(`buildFamily`, `descendants`, `shownBelow`, `spentBelow`, `summarise`/`subagentWords`/`stateWords`, `needsYouInFamily`, `foldedInto`, `nest`; a subagent = `started_by` set and not `detached`, a detached chat is a
+chat of its own; `oneShot` = a subagent that is not `persistent` (missing = one-shot), `spent` = a one-shot that is completed/stopped/failed/merged). **A spent one-shot gets out of the way**: not in the
+sidebar (unless it is the open chat), not in the Subagents list (only behind its "Finished (N)" line), nothing on the timeline; its report in the parent's chat is where it is opened from.
+Persistent subagents stay like any chat. `store/chats.ts` (`useProjectChats` = lane blocks ∪ `graph.cleaned_up` ∪ loaded details, `useFamily`, `useChat`) is where the sidebar and chat page get the
+chats; `store/reducer.ts::upsertBlockInGraph` puts a spent one-shot whose branch has no lane into `cleaned_up`, never a new lane. Chat page: `blocks/ChatFamily.tsx` = `StartedChats`
+(the "Subagents" section between the conversation and the composer, closed until opened, gone when nothing below is in view: its line says in words what needs you (amber) and what runs; rows of
+all depths, needs you first then running, running rows shimmer, mono agent logo only when it differs from the parent's, branch only when it differs) and `StartedBy` ("Subagent of <chat>",
+", reports back when it is done" / ", reported back" for one-shots, "Started by <chat>" for detached chats); `BlockView` shows a Continue gate (`continueFamily`, `POST /blocks/{id}/family/continue`)
+while `family_paused`. `blocks/AgentMessage.tsx` draws `agent_message` items (timeline kind `agent_message`), never the raised user box, marks are the other chat's agent logo in ink (`mono`):
+what this chat wrote ("Wrote to <chat>") and reports ("<chat> reported back", a failed sender says so) are one closed line like a tool call (`EventStream` treats sent ones as the agent's work,
+`lineLike` runs have no gaps); a message another chat wrote here is shown ("From <chat>", `steered` a quiet note), long ones closed; notices are a plain line.
+Native subagents (`Subagent.tsx`) open into a smaller, muted track whose result is ink; the description hides on phones.
+Sidebar (`Layout.tsx::ProjectContents`): subagents in view (`shownBelow`) are folded under their parent (toggle with the count of those, opens by itself when one of them is the open chat),
+indented by depth, one line when on the parent's branch, and their Needs you lifts to the parent's row; settled follows the top-level chat. Timeline (`lib/graph/model.ts`): one-shots on the
+parent's branch are folded into the parent's `ModelChat.subs` (no sheet, no loop; the sheet says "N subagents, M running" from 560px, else the count, and lifts Needs you); a one-shot on another
+branch is a compact mark (`ModelChat.compact`/`sub`, solid while it works) with no settle button; spent one-shots and `cleaned_up` chats are not drawn; persistent subagents have sheets.
+Layout still depends on data + zoom only. Settings → Hub has the four limits (`SettingsView.tsx::LIMITS`, saved together in `PATCH /settings`).
+**Markdown tables** (`Markdown.tsx::WideTable`, `.md-cell` in `index.css`): cells are as wide as their text up to 18rem (inline-block, so `---:` aligns them); a wider table scrolls sideways, its
+cut edge is a line and a quiet button under it says "N more columns to the right" and goes there.
 **Media** (what agents show): `blocks/Media.tsx` (`MediaFiles`: thumbnail, click to enlarge, audio/video, or one line that opens the artifact / Code page / page;
 `ChatImage` + `MediaScope`: Markdown images that point into the artifacts), pure `shownFiles.ts`; bytes fetched with the login into object URLs.
 **Voice** (`features/voice/`, Settings → Voice `#/settings/voice`): `MicButton` is the whole hook-in for a message bar (`field` ref, `value`, `onValue`; in

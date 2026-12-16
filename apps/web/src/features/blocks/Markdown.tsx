@@ -1,6 +1,6 @@
 // Agent replies are Markdown (GFM: lists, task lists, tables, fenced code) with formulas and Mermaid diagrams. Raw HTML is not
 // rendered, and nothing is loaded from the network: images of the project's artifacts are shown, others become links.
-import { createContext, isValidElement, lazy, memo, Suspense, useContext, useDeferredValue, useMemo, type ReactNode } from "react";
+import { createContext, isValidElement, lazy, memo, Suspense, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { mathMarkdown } from "../../lib/math";
@@ -21,6 +21,50 @@ function Diagram({ code }: { code: string }) {
     <Suspense fallback={<CodeBlock code={code} lang="mermaid" />}>
       <Mermaid code={code} onOpenWhiteboard={open} />
     </Suspense>
+  );
+}
+
+/**
+ * A table scrolls sideways when it is wider than the reply. Then the edge where it is cut is a line, and a quiet line
+ * below says how many columns are out of sight and takes you to them.
+ */
+function WideTable({ children }: { children?: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [cut, setCut] = useState<{ left: boolean; right: number } | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.scrollWidth <= el.clientWidth + 1) return setCut(null);
+      const edge = el.getBoundingClientRect().right;
+      const hidden = [...(el.querySelector("tr")?.children ?? [])].filter((c) => (c.querySelector(".md-cell") ?? c).getBoundingClientRect().right > edge + 1).length;
+      setCut((o) => (o && o.left === el.scrollLeft > 1 && o.right === hidden ? o : { left: el.scrollLeft > 1, right: hidden }));
+    };
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    el.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      ro?.disconnect();
+      el.removeEventListener("scroll", measure);
+    };
+  }, []);
+  const go = () => {
+    const el = box.current;
+    if (!el) return;
+    el.scrollTo({ left: cut?.right ? el.scrollWidth : 0, behavior: "smooth" });
+  };
+  return (
+    <div className="min-w-0">
+      <div ref={box} className={cx("overflow-x-auto overscroll-x-contain", !!cut?.right && "border-r border-line-strong", cut?.left && "border-l border-line-strong")}>
+        <table>{children}</table>
+      </div>
+      {cut ? (
+        <button type="button" onClick={go} className="mt-1 text-xs text-faint transition-colors hover:text-fg pointer-coarse:min-h-10">
+          {cut.right ? `${cut.right} more column${cut.right === 1 ? "" : "s"} to the right` : "Back to the first column"}
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -90,11 +134,7 @@ export const COMPONENTS: Components = {
     const lang = /language-(\S+)/.exec(className ?? "")?.[1];
     return lang === "mermaid" ? <Diagram code={text} /> : <CodeBlock code={text} lang={lang} />;
   },
-  table: ({ children }) => (
-    <div className="overflow-x-auto overscroll-x-contain">
-      <table>{children}</table>
-    </div>
-  ),
+  table: ({ children }) => <WideTable>{children}</WideTable>,
   // A cell is as wide as its text up to a measure, then wraps; the table grows past the reply and scrolls instead of
   // squeezing every column down to one word per line.
   th: ({ children, style }) => (

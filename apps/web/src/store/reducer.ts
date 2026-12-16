@@ -17,6 +17,7 @@ import type {
 } from "../bindings";
 import type { ConnectionStatus } from "../api/ws";
 import { applyChunk, settle } from "../lib/live";
+import { spent } from "../lib/family";
 
 export interface Notice {
   id: number;
@@ -97,6 +98,12 @@ export function upsertLane(g: BranchGraph, lane: BranchLane): BranchGraph {
 }
 
 function upsertBlockInGraph(g: BranchGraph, block: Block): BranchGraph {
+  const laneless = !g.lanes.some((l) => l.branch === block.branch);
+  // A finished one-shot subagent whose branch is gone has no lane, and gets none back: it stays a chat in `cleaned_up`.
+  const tidied = laneless && spent(block);
+  const known = g.cleaned_up?.some((b) => b.id === block.id);
+  const cleaned_up = tidied ? upsertBy(g.cleaned_up ?? [], block, (b) => b.id === block.id) : known ? g.cleaned_up!.filter((b) => b.id !== block.id) : g.cleaned_up;
+  if (tidied) return { ...g, cleaned_up, lanes: g.lanes.map((l) => (l.blocks.some((b) => b.id === block.id) ? { ...l, blocks: l.blocks.filter((b) => b.id !== block.id) } : l)) };
   // Remove from any lane it used to live in (branch could have changed), then insert.
   let lanes = g.lanes.map((l) =>
     l.branch !== block.branch && l.blocks.some((b) => b.id === block.id)
@@ -129,7 +136,7 @@ function upsertBlockInGraph(g: BranchGraph, block: Block): BranchGraph {
       },
     ];
   }
-  return { ...g, lanes };
+  return { ...g, lanes, cleaned_up };
 }
 
 function sameLease(a: BranchLease, b: { project_id: string; branch: string }) {
@@ -163,6 +170,7 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
         graphs[pid] = {
           ...mapLanes(g, (l) => (l.blocks.some((b) => b.id === id) ? { ...l, blocks: l.blocks.filter((b) => b.id !== id) } : l)),
           dependencies: g.dependencies.filter((d) => d.parent_block_id !== id && d.child_block_id !== id),
+          cleaned_up: g.cleaned_up?.filter((b) => b.id !== id),
         };
       }
       const { [id]: _d, ...details } = s.details;

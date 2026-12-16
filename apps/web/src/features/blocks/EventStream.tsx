@@ -106,7 +106,7 @@ export function EventStream({
     end.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
   };
 
-  const rows = useMemo(() => layout(items), [items]);
+  const rows = useMemo(() => layout(items, blockId), [items, blockId]);
   const pinned = useMemo(() => {
     const at = new Map<SessionEventId, number>();
     items.forEach((it, i) => it.ids.forEach((id) => at.set(id, i)));
@@ -245,11 +245,15 @@ type Placed = {
   wentOn: boolean;
 };
 
-/** Whether an item is the agent working, as opposed to saying something or noting something about it. */
-const works = (it: TimelineItem) => (it.kind === "tool" && !(isNote(it))) || it.kind === "subagent";
+/** Whether an item is the agent working, as opposed to saying something or noting something about it. Writing to
+ *  another chat is work too; what another chat wrote to this one is a message to the agent, like the user's. */
+const works = (it: TimelineItem, self: BlockId) => (it.kind === "tool" && !isNote(it)) || it.kind === "subagent" || sentBy(it, self);
+const sentBy = (it: TimelineItem, self: BlockId) => it.kind === "agent_message" && it.payload.from === self && it.payload.kind !== "notice";
+/** Drawn as one quiet line, like a tool call: what this chat wrote to others, and reports, which are closed. */
+const lineLike = (it: TimelineItem, self: BlockId) => sentBy(it, self) || (it.kind === "agent_message" && it.payload.kind === "report");
 const isNote = (it: ItemOf<"tool">) => typeof (it.payload.raw as { turnout?: unknown } | null)?.turnout === "string";
 
-function layout(items: TimelineItem[]): Placed[] {
+function layout(items: TimelineItem[], self: BlockId): Placed[] {
   let who: HarnessKind | null = null;
   let fresh = true;
   let step: StepKind | null = null;
@@ -257,14 +261,15 @@ function layout(items: TimelineItem[]): Placed[] {
   const more: boolean[] = [];
   for (let i = items.length - 1, later = false; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "user" || it.kind === "agent_message") later = false;
+    const incoming = it.kind === "agent_message" && !sentBy(it, self);
+    if (it.kind === "user" || incoming) later = false;
     more[i] = later;
-    if (works(it)) later = true;
+    if (works(it, self)) later = true;
   }
   return items.map((it, i) => {
     if (it.kind === "user") step = it.payload.step ?? null;
-    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false, step, aside: it.kind === "agent" && more[i], wentOn: it.kind === "tool" && more[i] };
-    if (it.kind === "user" || it.kind === "agent_message") fresh = true;
+    const placed: Placed = { it, gap: gap(it, items[i - 1], self), logo: false, named: false, step, aside: it.kind === "agent" && more[i], wentOn: it.kind === "tool" && more[i] };
+    if (it.kind === "user" || (it.kind === "agent_message" && !sentBy(it, self))) fresh = true;
     else if (it.kind === "handoff") {
       who = it.payload.to;
       fresh = true;
@@ -293,10 +298,15 @@ function fold(rows: Placed[]): { i: number; r: Placed; group?: ItemOf<"tool">[] 
 }
 
 /** Space above an item: a new prompt starts a new section, consecutive tool calls form one list. */
-function gap(it: TimelineItem, prev: TimelineItem | undefined): string {
+function gap(it: TimelineItem, prev: TimelineItem | undefined, self: BlockId): string {
   if (!prev) return "[--gap:0px]";
   if (it.kind === "user") return "[--gap:2.5rem]";
   if (it.kind === "tool" && prev.kind === "tool") return "[--gap:0px]";
+  // Lines in a row are one list: reports that came in together, messages written one after the other.
+  const line = lineLike(it, self);
+  const after = lineLike(prev, self);
+  if ((line || it.kind === "tool") && (after || prev.kind === "tool")) return "[--gap:0px]";
+  if (line || after) return "[--gap:0.75rem]";
   if (it.kind === "subagent" && prev.kind === "subagent") return "[--gap:0px]";
   if (it.kind === "plan" || prev.kind === "plan") return "[--gap:0.5rem]";
   if (it.kind === "tool" || prev.kind === "tool" || it.kind === "subagent" || prev.kind === "subagent" || it.kind === "check") return "[--gap:0.75rem]";

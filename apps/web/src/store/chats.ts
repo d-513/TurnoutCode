@@ -7,7 +7,7 @@ import { useApp } from "./app";
 const EMPTY_BLOCKS: Block[] = [];
 const ts = (b: Block) => b.updated_at || b.created_at;
 
-/** All chats of a project, newest first (graph lanes ∪ any loaded chat details). */
+/** All chats of a project, newest first (graph lanes ∪ `cleaned_up` ∪ any loaded chat details). */
 export function useProjectChats(projectId: string | undefined): Block[] {
   const graph = useApp((s) => (projectId ? s.graphs[projectId] : undefined));
   const details = useApp((s) => s.details);
@@ -15,6 +15,8 @@ export function useProjectChats(projectId: string | undefined): Block[] {
     if (!projectId) return EMPTY_BLOCKS;
     const byId = new Map<string, Block>();
     for (const lane of graph?.lanes ?? []) for (const b of lane.blocks) byId.set(b.id, b);
+    // Finished one-shot subagents whose branch was deleted: no lane, still chats (their parent's reports name them).
+    for (const b of graph?.cleaned_up ?? []) if (!byId.has(b.id)) byId.set(b.id, b);
     for (const d of Object.values(details)) {
       if (d.block.project_id === projectId && !d.block.reviewer && !byId.has(d.block.id)) byId.set(d.block.id, d.block);
     }
