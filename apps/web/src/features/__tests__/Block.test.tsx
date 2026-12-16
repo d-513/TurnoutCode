@@ -9,7 +9,7 @@ import { elapsed } from "../blocks/EventStream";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work } from "../../test/fixtures";
+import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
 import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
@@ -217,7 +217,8 @@ describe("BlockView", () => {
     const { fetch } = setup();
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
-    await pick("Agent", /^Codex/);
+    await chooseRun("Agent", /^Codex/);
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ harness: "codex" });
     // Until that message, the first one goes on and is named as such.
@@ -233,8 +234,8 @@ describe("BlockView", () => {
     const { fetch } = setup({ effort: "high" });
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
-    expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
-    await pick("Effort", /^Default effort/);
+    expect(screen.getByRole("button", { name: /^Agent and how it works: Claude Code, High/ })).toBeTruthy();
+    await chooseRun("Effort", "Default");
     expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ effort: null });
   });
 

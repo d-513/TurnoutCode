@@ -184,7 +184,7 @@ without actions. **Unfinished merges**: `UnfinishedNote.tsx`, prompt in `finishM
 Everything a branch can do lives in `branchActions.tsx::useBranchActions`, shared by timeline and `BranchPanel.tsx`
 (virtualised): add new branch actions there. Uncommitted work is always shown with `components/status.tsx::Uncommitted`; amber means
 uncommitted or needs you and is never a rail colour. `BringTogether.tsx` is the merge dialog; `Reconcile.tsx` holds the shared Reconcile options. `?branch=` on the project and new-chat
-routes selects a branch. Chats start through one component, `ChatComposer.tsx` (`chatRequest` builds the body; choices remembered in
+routes selects a branch. **Message bars** (both are one family): a bar is the text, then one row of controls: attach and Step on the left, `blocks/RunSettings.tsx` (agent, effort, access and, for a new chat, node: one quiet button that says the agent and whatever differs from the usual, opening one panel; `runSummary` is pure) and mic and Send/Start on the right; nothing appears or disappears in the row, and the button drops its facts before it wraps the row. A new chat's branch (and "from" base, Uncommitted, last commit) is a line above the text. `PromptArea` grows with `components/form/text.tsx::useAutoGrow` (`fitHeight`): it sets the height itself, so it must never be a `flex-1`/`min-h-0` item (that clipped it and showed a scrollbar in a short box), and it scrolls only when the text is taller than `maxHeight`; it refits when the width changes. `Popover` layers stack (`layers`): a picker opened inside a panel is part of it, Escape closes the top one. Chats start through one component, `ChatComposer.tsx` (`chatRequest` builds the body; choices remembered in
 localStorage `turnout.composer.v1`; the node defaults to this computer, `lib/localNode.ts`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
 **Pixels** (DESIGN.md "The Pixel Rule"): lines are `border`/`outline`, never `ring-*`, an inset box-shadow or a 1px box; place things by layout, not
 `transform`; SVG lines go through `lib/pixels.ts` (`usePixelRatio`, `lineAt`, `strokeWidth`, `snap`).
@@ -197,7 +197,7 @@ shown as typed. `lib/timeline.ts`: items carry `id`, `ids` (a pin goes to the fi
 (`describeTool`: verb + target + facts, from ACP `kind`, title, `diff` content, `locations`, `exitCode`), runs of finished calls folded by
 `EventStream::fold` (`foldable`, `summarize`); edits are real diffs (`diffLines`/`editRows` → `CodeRows`, painted by `code/highlight.ts::paint`),
 reads show the file (`readContent`), commands their output (`ansi`); the running call has `.shimmer` + `Spinner`. Code in replies is coloured by
-`highlight.ts` too. `Composer.tsx` owns Send, Stop, Start, Retry, the agent picker and why a chat waits
+`highlight.ts` too. `Composer.tsx` owns Send, Stop, Start, Retry, the agent settings (`RunSettings`) and why a chat waits
 (`waitReason`): nothing of that goes in the header. `MessageActions.tsx` is the only place for what a message can do, `Pins.tsx`, `Revise.tsx` (edit,
 delete), `SelectionQuote.tsx`, `drafts.ts` (text and quotes per chat). Quotes are sent as `> ` lines (`withQuotes`, `splitMessage`). Maths: `lib/math.ts`
 finds it, `MathMarkdown.tsx` (KaTeX) is loaded when needed. Copy only with `lib/clipboard.ts::copyText`. `store/app.ts::loadEvents(id, fresh)` pages, and

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, TaskSpec } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
-import { effortOptions, EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
+import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
 import { AgentLogo } from "../../components/AgentLogo";
@@ -16,12 +16,13 @@ import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
 import { MicButton } from "../voice/MicButton";
 import { Uncommitted, uncommittedText } from "../../components/status";
-import { EffortMark, IconArrowRight, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
+import { IconBranch, IconCpu, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
 import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
 import { StepPicker } from "../blocks/StepPicker";
+import { ACCESS, RunSettings, type AccessChoice } from "../blocks/RunSettings";
 import type { UserStep } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
 import { Checkbox } from "../../components/form";
@@ -54,12 +55,8 @@ export function branchOptions(names: string[], lanes: BranchLane[] | undefined):
   });
 }
 
-const ACCESS: PickerOption<PermissionMode | "">[] = [
-  { value: "", label: "Default access", hint: "Full access in sandboxes, auto on your own computers" },
-  { value: "ask", label: "Ask first", hint: "Asks before edits and commands" },
-  { value: "auto", label: "Auto", hint: "Edits freely, asks before risky commands" },
-  { value: "bypass", label: "Full access", hint: "Never asks" },
-];
+/** For a new chat, access can also stay with what the Hub decides. */
+const NEW_ACCESS: AccessChoice[] = [{ value: "", label: "Default", hint: "Full access in sandboxes, auto on your own computers." }, ...ACCESS];
 
 /** Build the create request for a session on `branch` (forking from `forkFrom` when new). */
 export function chatRequest(o: {
@@ -104,7 +101,7 @@ function remembered(): Remembered {
   try {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
-    if (!ACCESS.some((a) => a.value === v.permission)) v.permission = "";
+    if (!NEW_ACCESS.some((a) => a.value === v.permission)) v.permission = "";
     return v;
   } catch {
     return fallback;
@@ -176,8 +173,6 @@ export function ChatComposer({
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const page = variant === "page";
-  // Most chats only need a branch, an agent and a node. What differs from the default stays in sight.
-  const [more, setMore] = useState(false);
   const [task, setTask] = useState<TaskSettings | null>(null);
 
   const known = useMemo(() => {
@@ -279,6 +274,43 @@ export function ChatComposer({
           className,
         )}
       >
+        <div className={cx("flex min-w-0 items-center gap-0.5", page ? "px-2 pt-2" : "px-1.5 pt-1.5")}>
+          <Picker
+            label="Branch"
+            mono
+            icon={<IconBranch size={13} style={color ? { color } : undefined} />}
+            value={branch}
+            options={isNew ? [{ value: branch, label: branch, hint: "New branch" }, ...options] : options}
+            onChange={setBranch}
+            placeholder="Find or name a new branch"
+            create={{
+              normalize: normalizeBranchName,
+              label: (name) => (
+                <>
+                  New branch <span className="font-mono text-xs">{name}</span>
+                </>
+              ),
+              onCreate: (name) => {
+                // Branching from what was selected is nearly always what is meant.
+                if (!isNew) setBase(branch);
+                setBranch(name);
+              },
+            }}
+          />
+          {isNew ? <Picker label="Starts from" mono value={base} display={`from ${base}`} options={options} searchable onChange={setBase} /> : null}
+          <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
+          {page && lane?.tip ? (
+            <p className="ml-auto min-w-0 truncate pl-3 text-xs text-faint max-sm:hidden">
+              {isNew ? `Starts from ${base}: ` : "Last commit: "}
+              <span className="text-muted">{lane.tip.subject}</span>, {relativeTime(lane.tip.committed_at)}
+            </p>
+          ) : null}
+          {!page ? (
+            <IconButton label="Close" size="sm" tooltip={false} className="ml-auto" onClick={onClose}>
+              <IconX size={13} />
+            </IconButton>
+          ) : null}
+        </div>
         <PromptArea
           ref={ref}
           value={prompt}
@@ -289,7 +321,7 @@ export function ChatComposer({
           maxHeight={page ? 360 : 200}
           rows={page ? 3 : 2}
           placeholder="Ask for a change, a fix or an explanation, or type /plan"
-          className={page ? "px-4 pt-3.5 pb-1 text-base" : "min-h-0 flex-1 px-3 pt-2.5 text-sm"}
+          className={page ? "px-4 pt-2.5 pb-1 text-base" : "px-3.5 pt-1.5 text-sm"}
         />
         <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3 pt-1 pb-1.5" : "px-2 pb-1"} />
         {task ? (
@@ -308,104 +340,31 @@ export function ChatComposer({
             {error}
           </p>
         ) : null}
-        <div className={cx("flex shrink-0 items-end gap-1", page ? "px-2 pb-2" : "px-1.5 pb-1.5")}>
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
-            <StepPicker
-              draftKey={key}
-              task={{
-                on: !!task,
-                set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT, tries: 1, agents: tryAgents(harness, installed, MAX_TRIES) }) : null),
-              }}
-            />
-            {files.menu}
-            <Picker
-              label="Branch"
-              mono
-              icon={<IconBranch size={13} style={color ? { color } : undefined} />}
-              value={branch}
-              options={isNew ? [{ value: branch, label: branch, hint: "New branch" }, ...options] : options}
-              onChange={setBranch}
-              placeholder="Find or name a new branch"
-              create={{
-                normalize: normalizeBranchName,
-                label: (name) => (
-                  <>
-                    New branch <span className="font-mono text-xs">{name}</span>
-                  </>
-                ),
-                onCreate: (name) => {
-                  // Branching from what was selected is nearly always what is meant.
-                  if (!isNew) setBase(branch);
-                  setBranch(name);
-                },
-              }}
-            />
-            {isNew ? (
-              <span className="inline-flex min-w-0 items-center">
-                <IconArrowRight size={11} className="shrink-0 rotate-180 text-ghost" />
-                <Picker
-                  label="Starts from"
-                  mono
-                  value={base}
-                  display={`from ${base}`}
-                  options={options}
-                  searchable
-                  onChange={setBase}
-                />
-              </span>
-            ) : null}
-            <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
-            <Picker
-              label="Agent"
-              icon={<AgentLogo agent={harness} size={13} />}
-              value={harness}
-              options={HARNESSES.map((h) => ({
-                value: h.kind,
-                label: h.label,
-                icon: <AgentLogo agent={h.kind} size={14} />,
-                hint: has(h.kind) ? undefined : nodeId ? "Not installed on the chosen node" : "Not installed on any online node",
-              }))}
-              onChange={(v) => remember({ harness: v })}
-            />
-            <Picker
-              label="Node"
-              icon={<IconServer size={13} />}
-              value={nodeId}
-              options={[
-                { value: "", label: "Any node", icon: <IconServer size={13} />, hint: "Stays where the branch already is, otherwise picks a free one" },
-                ...runnerOptions(nodes),
-              ]}
-              onChange={(v) => remember({ node: v || ANY_NODE })}
-            />
-            {EFFORTS[harness].length && (more || EFFORTS[harness].includes(effort as Effort)) ? (
-              <Picker
-                label="Effort"
-                icon={<EffortMark effort={EFFORTS[harness].includes(effort as Effort) ? effort : null} />}
-                value={EFFORTS[harness].includes(effort as Effort) ? effort : ""}
-                options={effortOptions(harness)}
-                onChange={(v) => remember({ effort: v })}
-              />
-            ) : null}
-            {more || permission ? (
-            <Picker
-              label="Access"
-              icon={<IconLock size={12} />}
-              value={permission}
-              options={ACCESS}
-              onChange={(v) => remember({ permission: v })}
-            />
-            ) : null}
-            {more ? null : (
-              <Button size="sm" variant="ghost" aria-expanded={false} title="Effort and access" onClick={() => setMore(true)}>
-                More options
-              </Button>
-            )}
-          </div>
-          {!page ? (
-            <IconButton label="Close" size="sm" tooltip={false} onClick={onClose}>
-              <IconX size={13} />
-            </IconButton>
-          ) : null}
+        <div className={cx("flex shrink-0 items-center gap-1", page ? "px-2 pb-2" : "px-1.5 pb-1.5")}>
+          {files.menu}
+          <StepPicker
+            draftKey={key}
+            task={{
+              on: !!task,
+              set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT, tries: 1, agents: tryAgents(harness, installed, MAX_TRIES) }) : null),
+            }}
+          />
+          <RunSettings
+            harness={harness}
+            onHarness={(v) => remember({ harness: v })}
+            agentNote={(h) => (has(h) ? undefined : nodeId ? "Not installed on the chosen node." : "Not installed on any online node.")}
+            effort={EFFORTS[harness].includes(effort as Effort) ? (effort as Effort) : null}
+            onEffort={(v) => remember({ effort: v ?? "" })}
+            access={permission}
+            accessOptions={NEW_ACCESS}
+            onAccess={(v) => remember({ permission: v as PermissionMode | "" })}
+            node={{
+              value: nodeId,
+              options: [{ value: "", label: "Any node", icon: <IconServer size={13} />, hint: "Stays where the branch already is, otherwise picks a free one" }, ...runnerOptions(nodes)],
+              onChange: (v) => remember({ node: v || ANY_NODE }),
+              named: nodeId === (local ?? "") ? null : nodeId ? (runners.find((n) => n.id === nodeId)?.name ?? null) : "Any node",
+            }}
+          />
           <MicButton field={ref} value={prompt} onValue={setPrompt} />
           <Button
             type="submit"
@@ -420,12 +379,6 @@ export function ChatComposer({
             Start
           </Button>
         </div>
-        {page && lane?.tip ? (
-          <p className="truncate border-t border-line px-4 py-2 text-xs text-faint">
-            {isNew ? `Starts from ${base}: ` : "Last commit: "}
-            <span className="text-muted">{lane.tip.subject}</span>, {relativeTime(lane.tip.committed_at)}
-          </p>
-        ) : null}
         {files.over ? <DropHint /> : null}
       </form>
       {files.dialogs}

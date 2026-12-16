@@ -10,6 +10,8 @@ import { Spinner } from "./ui";
 
 const GAP = 4;
 const EDGE = 8;
+/** Open layers, the one on top last: a layer opened from inside another (a picker in a panel) is not "outside" it. */
+const layers: HTMLElement[] = [];
 
 export function Popover({
   anchor,
@@ -62,13 +64,16 @@ export function Popover({
   }, [anchor, align]);
 
   useEffect(() => {
+    const me = ref.current;
+    if (me) layers.push(me);
+    const above = () => layers.slice(layers.indexOf(me!) + 1);
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
-      if (!ref.current?.contains(t) && !anchor.current?.contains(t)) close.current();
+      if (!ref.current?.contains(t) && !anchor.current?.contains(t) && !above().some((l) => l.contains(t))) close.current();
     };
-    // Capture: Escape closes this layer only, not the dialog underneath.
+    // Capture: Escape closes the top layer only, not the one it came from or the dialog underneath.
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || layers[layers.length - 1] !== me) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       close.current();
@@ -77,6 +82,7 @@ export function Popover({
     document.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     return () => {
+      if (me) layers.splice(layers.indexOf(me), 1);
       document.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
     };

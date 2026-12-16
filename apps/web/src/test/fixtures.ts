@@ -140,3 +140,15 @@ export async function pick(label: string, option: string | RegExp) {
   await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${label}: `) }));
   await userEvent.click(within(screen.getByRole("listbox", { name: label })).getByRole("option", { name: option }));
 }
+
+/** Opens the panel behind the message bar's agent button; returns it. */
+export async function openRunSettings() {
+  await userEvent.click(screen.getByRole("button", { name: /^Agent and how it works/ }));
+  return screen.getByRole("dialog", { name: "Agent and how it works" });
+}
+
+/** A choice in that panel (agent, effort, access); the panel stays open. */
+export async function chooseRun(group: "Agent" | "Effort" | "Access", option: string | RegExp) {
+  const panel = screen.queryByRole("dialog", { name: "Agent and how it works" }) ?? (await openRunSettings());
+  await userEvent.click(within(within(panel).getByRole("radiogroup", { name: group })).getByRole("radio", { name: option }));
+}

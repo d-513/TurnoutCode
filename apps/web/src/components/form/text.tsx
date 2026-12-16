@@ -89,14 +89,41 @@ export function TextField({
   );
 }
 
-/** Keeps a textarea as tall as its text, up to `max` pixels. */
+/**
+ * How tall a textarea is for text that needs `content` pixels (its `scrollHeight`), and whether it scrolls: only
+ * once the text is taller than `max`. `scrollHeight` is a whole number, so a line's fraction (22.75px lines) can
+ * make the text look a pixel taller than the room; that never earns a scrollbar.
+ */
+export function fitHeight(content: number, max: number): { height: number; scroll: boolean } {
+  return { height: Math.min(max, content), scroll: content - max > 1 };
+}
+
+/**
+ * Keeps a textarea as tall as its text, up to `max` pixels, and fits it again when its width changes (a narrower
+ * window wraps more lines). Its own `height` only works if nothing else sizes it: not as a `flex-1` item.
+ */
 export function useAutoGrow(ref: RefObject<HTMLTextAreaElement | null>, value: unknown, max = 320, on = true) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !on) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(max, el.scrollHeight)}px`;
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    const fit = () => {
+      // Measured without a scrollbar, which would take width from the text and wrap it into more lines.
+      el.style.overflowY = "hidden";
+      el.style.height = "auto";
+      const { height, scroll } = fitHeight(el.scrollHeight, max);
+      el.style.height = `${height}px`;
+      el.style.overflowY = scroll ? "auto" : "hidden";
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    let width = el.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth === width) return;
+      width = el.offsetWidth;
+      fit();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [ref, value, max, on]);
 }
 

@@ -7,7 +7,7 @@ import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import { isSettled, settleChat } from "../../store/settled";
 import { NewChatView } from "../graph/NewChatView";
-import { block, callBody, graph, lane, mockFetch, pick, node, pr, project } from "../../test/fixtures";
+import { block, callBody, graph, lane, mockFetch, openRunSettings, pick, node, pr, project } from "../../test/fixtures";
 import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
@@ -149,6 +149,7 @@ describe("BranchGraph", () => {
     });
     render(<NewChatView projectId="p1" />);
     await waitFor(() => expect(appStore.get().nodes).toHaveLength(5));
+    await inPanel();
     await userEvent.click(await screen.findByRole("button", { name: /^Node: / }));
     const options = within(screen.getByRole("listbox", { name: "Node" })).getAllByRole("option");
     expect(options.slice(1).map((o) => o.textContent)).toEqual([
@@ -157,6 +158,12 @@ describe("BranchGraph", () => {
       "boxSandbox, apart from your files",
     ]);
   });
+
+  /** The node is chosen in the panel behind the agent button. */
+  const inPanel = async () => {
+    await screen.findByRole("button", { name: /^Agent and how it works/ });
+    await openRunSettings();
+  };
 
   describe("default node", () => {
     const win = window as { __TAURI_INTERNALS__?: unknown };
@@ -177,15 +184,18 @@ describe("BranchGraph", () => {
       // What the message bar saved before anyone chose a node.
       localStorage.setItem("turnout.composer.v1", JSON.stringify({ harness: "codex", permission: "", node: "" }));
       const first = open(["desk", "mac"]);
+      await inPanel();
       await screen.findByRole("button", { name: "Node: mac" });
       await pick("Node", /^desk/);
       first.unmount();
       const second = open(["desk", "mac"]);
+      await inPanel();
       await screen.findByRole("button", { name: "Node: desk" });
       await pick("Node", /^Any node/);
       second.unmount();
       open(["desk", "mac"]);
       await waitFor(() => expect(appStore.get().nodes).toHaveLength(2));
+      await inPanel();
       expect(await screen.findByRole("button", { name: "Node: Any node" })).toBeTruthy();
     });
 
@@ -193,16 +203,19 @@ describe("BranchGraph", () => {
       win.__TAURI_INTERNALS__ = { invoke: async () => ({ node_id: "mac" }) };
       localStorage.setItem("turnout.composer.v1", JSON.stringify({ node: "removed" }));
       open(["desk", "mac"]);
+      await inPanel();
       expect(await screen.findByRole("button", { name: "Node: mac" })).toBeTruthy();
     });
 
     it("in a browser is the only computer, or any node when there are several", async () => {
       const one = open(["mac"]);
+      await inPanel();
       await screen.findByRole("button", { name: "Node: mac" });
       one.unmount();
       resetAppStore();
       open(["desk", "mac"]);
       await waitFor(() => expect(appStore.get().nodes).toHaveLength(2));
+      await inPanel();
       expect(await screen.findByRole("button", { name: "Node: Any node" })).toBeTruthy();
     });
   });

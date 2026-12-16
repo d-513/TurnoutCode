@@ -5,24 +5,17 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
 import { blockAction, forceUnlock, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
-import { effortOptions, EFFORTS, HARNESSES, harnessLabel } from "../../lib/format";
+import { harnessLabel } from "../../lib/format";
 import { withQuotes } from "../../lib/timeline";
-import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
 import { PromptArea } from "../../components/form";
-import { Picker } from "../../components/Popover";
-import { EffortMark, IconLock, IconX } from "../../components/icons";
+import { IconX } from "../../components/icons";
 import { changeDraft, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
+import { ACCESS, RunSettings } from "./RunSettings";
 import { latestPlan } from "../../lib/steps";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
 import { MicButton } from "../voice/MicButton";
-
-const PERMISSION: { mode: PermissionMode; label: string; hint: string }[] = [
-  { mode: "ask", label: "Ask first", hint: "Agent asks before edits and commands" },
-  { mode: "auto", label: "Auto", hint: "Agent edits freely, asks for risky commands" },
-  { mode: "bypass", label: "Full access", hint: "No approval prompts" },
-];
 
 /** How long the second Escape may take. */
 const ESCAPE_MS = 2500;
@@ -170,12 +163,10 @@ export function Composer({
             className="min-h-11 px-3.5 pt-3 pb-1.5 text-[15px]"
           />
           <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3 pt-1 pb-1.5" />
-          <div className="flex items-end gap-1 px-2 pb-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 max-sm:gap-x-0">
-              {readOnly ? null : <StepPicker draftKey={b.id} plan={plan} />}
-              {readOnly ? null : files.menu}
-              <HowItWorks block={b} />
-            </div>
+          <div className="flex items-center gap-1 px-2 pb-2">
+            {readOnly ? null : files.menu}
+            {readOnly ? null : <StepPicker draftKey={b.id} plan={plan} />}
+            <HowItWorks block={b} />
             <div className="flex shrink-0 items-center gap-1.5">
               {readOnly ? null : <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />}
               {canStop ? (
@@ -224,42 +215,25 @@ export function Composer({
 
 /** Agent, effort and access. They can change at any time and count from the next message on. */
 function HowItWorks({ block: b }: { block: Block }) {
-  const [busy, setBusy] = useState<"harness" | "effort" | "permission_mode" | null>(null);
-  const change = async (what: "harness" | "effort" | "permission_mode", req: UpdateBlockRequest, label: string) => {
+  const [busy, setBusy] = useState<"harness" | "effort" | "access" | null>(null);
+  const change = async (what: "harness" | "effort" | "access", req: UpdateBlockRequest, label: string) => {
     setBusy(what);
     await updateBlock(b.id, req, label).catch(() => {});
     setBusy(null);
   };
-  const common = (what: typeof busy) => ({ className: "pointer-coarse:h-10", busy: busy === what, disabled: b.status === "merged" });
   return (
-    <>
-      <Picker
-        label="Agent"
-        {...common("harness")}
-        icon={<AgentLogo agent={b.harness} size={13} />}
-        value={b.harness}
-        options={HARNESSES.map((h) => ({ value: h.kind, label: h.label, icon: <AgentLogo agent={h.kind} size={14} /> }))}
-        onChange={(harness) => void change("harness", { harness }, "Switch agent")}
-      />
-      {EFFORTS[b.harness].length ? (
-        <Picker
-          label="Effort"
-          {...common("effort")}
-          icon={<EffortMark effort={b.effort} />}
-          value={b.effort ?? ""}
-          options={effortOptions(b.harness, b.effort)}
-          onChange={(v) => void change("effort", { effort: v || null }, "Change effort")}
-        />
-      ) : null}
-      <Picker
-        label="Access"
-        {...common("permission_mode")}
-        icon={<IconLock size={12} />}
-        value={b.permission_mode}
-        options={PERMISSION.map((p) => ({ value: p.mode, label: p.label, hint: p.hint }))}
-        onChange={(permission_mode) => void change("permission_mode", { permission_mode }, "Change access")}
-      />
-    </>
+    <RunSettings
+      harness={b.harness}
+      onHarness={(harness) => void change("harness", { harness }, "Switch agent")}
+      effort={b.effort ?? null}
+      onEffort={(effort) => void change("effort", { effort }, "Change effort")}
+      access={b.permission_mode}
+      accessOptions={ACCESS}
+      usualAccess="auto"
+      onAccess={(v) => void change("access", { permission_mode: v as PermissionMode }, "Change access")}
+      busy={busy}
+      disabled={b.status === "merged"}
+    />
   );
 }
 

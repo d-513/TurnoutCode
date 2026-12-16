@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ACCESS, RunSettings, runSummary } from "./RunSettings";
+
+const ACCESS_NEW = [{ value: "", label: "Default", hint: "Decided by the Hub." }, ...ACCESS];
+
+describe("runSummary", () => {
+  it("names the agent, then only what differs from the usual", () => {
+    expect(runSummary({ harness: "claude_code", accessOptions: ACCESS_NEW, access: "" })).toEqual({ agent: "Claude Code", facts: "" });
+    expect(runSummary({ harness: "codex", effort: "xhigh", access: "bypass", accessOptions: ACCESS_NEW, node: "box" })).toEqual({ agent: "Codex", facts: "Extra high, Full access, box" });
+    expect(runSummary({ harness: "codex", access: "auto", usualAccess: "auto", accessOptions: ACCESS })).toEqual({ agent: "Codex", facts: "" });
+  });
+});
+
+function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
+  const on = { onHarness: vi.fn(), onEffort: vi.fn(), onAccess: vi.fn(), onNode: vi.fn() };
+  render(
+    <RunSettings
+      harness="claude_code"
+      onHarness={on.onHarness}
+      effort={null}
+      onEffort={on.onEffort}
+      access=""
+      accessOptions={ACCESS_NEW}
+      onAccess={on.onAccess}
+      node={{ value: "a", options: [{ value: "a", label: "alpha" }, { value: "b", label: "beta" }], onChange: on.onNode }}
+      {...patch}
+    />,
+  );
+  return on;
+}
+
+describe("RunSettings", () => {
+  it("opens one panel with everything, and keeps it open while choices are made", async () => {
+    const on = setup();
+    await userEvent.click(screen.getByRole("button", { name: "Agent and how it works: Claude Code" }));
+    const panel = screen.getByRole("dialog", { name: "Agent and how it works" });
+    await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Effort" })).getByRole("radio", { name: "High" }));
+    expect(on.onEffort).toHaveBeenCalledWith("high");
+    await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Access" })).getByRole("radio", { name: "Ask first" }));
+    expect(on.onAccess).toHaveBeenCalledWith("ask");
+    await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Agent" })).getByRole("radio", { name: "Codex" }));
+    expect(on.onHarness).toHaveBeenCalledWith("codex");
+    expect(screen.getByRole("dialog", { name: "Agent and how it works" })).toBeTruthy();
+  });
+
+  it("a list opened from the panel is part of it: choosing there does not close it, Escape closes the list first", async () => {
+    const on = setup();
+    await userEvent.click(screen.getByRole("button", { name: /^Agent and how it works/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Node: alpha" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: "Node" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Agent and how it works" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Node: alpha" }));
+    await userEvent.click(screen.getByRole("option", { name: "beta" }));
+    expect(on.onNode).toHaveBeenCalledWith("b");
+    expect(screen.getByRole("dialog", { name: "Agent and how it works" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("explains an agent that cannot be used and shows the access in words", async () => {
+    setup({ agentNote: (h) => (h === "claude_code" ? "Not installed on any online node." : undefined), access: "bypass" });
+    await userEvent.click(screen.getByRole("button", { name: /^Agent and how it works/ }));
+    expect(screen.getByText("Not installed on any online node.")).toBeTruthy();
+    expect(screen.getByText("Never asks.")).toBeTruthy();
+  });
+
+  it("has no node section where the chat already runs", async () => {
+    setup({ node: undefined });
+    await userEvent.click(screen.getByRole("button", { name: /^Agent and how it works/ }));
+    expect(screen.queryByRole("button", { name: /^Node: / })).toBeNull();
+  });
+});
