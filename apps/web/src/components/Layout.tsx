@@ -7,7 +7,7 @@
 //  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
 //  the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
 //  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
@@ -15,9 +15,12 @@ import { relativeTime, STATUS_LABEL } from "../lib/format";
 import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
+import { useProjectChats } from "../store/chats";
+import { buildFamily, descendants, needsYouInFamily, subagentWords, summarise, type Summary } from "../lib/family";
 import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Spinner, Tooltip } from "./ui";
+import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
 import { IconArtifacts } from "../features/artifacts/glyphs";
 import {
@@ -463,23 +466,7 @@ function WaitingElsewhere({ shownId, collapsed, onOpen }: { shownId?: string; co
   );
 }
 
-const EMPTY_BLOCKS: Block[] = [];
 const ts = (b: Block) => b.updated_at || b.created_at;
-
-/** All chats of a project, newest first (graph lanes ∪ any loaded chat details). */
-function useProjectChats(projectId: string): Block[] {
-  const graph = useApp((s) => s.graphs[projectId]);
-  const details = useApp((s) => s.details);
-  return useMemo(() => {
-    const byId = new Map<string, Block>();
-    for (const lane of graph?.lanes ?? []) for (const b of lane.blocks) byId.set(b.id, b);
-    for (const d of Object.values(details)) {
-      if (d.block.project_id === projectId && !d.block.reviewer && !byId.has(d.block.id)) byId.set(d.block.id, d.block);
-    }
-    if (!byId.size) return EMPTY_BLOCKS;
-    return [...byId.values()].sort((a, b) => ts(b) - ts(a));
-  }, [graph, details, projectId]);
-}
 
 /** A project's pages, then its chats. */
 function ProjectContents({ route, project, collapsed, onClose }: { route: Route; project: Project; collapsed: boolean; onClose?: () => void }) {
@@ -489,17 +476,56 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
   const { settled, settle, unsettle } = useSettled();
   const lanes = useApp((s) => s.graphs[projectId]?.lanes);
   const [showSettled, setShowSettled] = useState(false);
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const here = "projectId" in route && route.projectId === projectId ? route.name : null;
 
-  const activeChats = chats.filter((b) => !settled.has(b.id));
+  // Subagents go with the chat that started them: into its settled state too, and under it.
+  const family = useMemo(() => buildFamily(chats), [chats]);
+  const tops = chats.filter((b) => !family.parent.has(b.id));
+  const activeChats = tops.filter((b) => !settled.has(b.id));
   // Uncommitted work belongs to the branch, so only its newest chat says so.
   const dirtyOn = new Map<string, UncommittedInfo>();
   for (const l of lanes ?? []) {
     const newest = l.dirty?.files ? activeChats.find((b) => b.branch === l.branch) : undefined;
     if (newest) dirtyOn.set(newest.id, l.dirty!);
   }
-  const settledChats = chats.filter((b) => settled.has(b.id));
+  const settledChats = tops.filter((b) => settled.has(b.id));
   const currentBlock = route.name === "block" ? route.blockId : null;
+  // Folded unless asked, or the chat that is open is one of them.
+  const shown = (b: Block) => unfolded.has(b.id) || (!!currentBlock && descendants(family, b.id).some((d) => d.block.id === currentBlock));
+  const toggle = (id: string) =>
+    setUnfolded((o) => {
+      const next = new Set(o);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const rowsOf = (b: Block, inSettled: boolean) => {
+    const below = descendants(family, b.id);
+    const sum = summarise(below.map((d) => d.block));
+    const lifted = family.children.has(b.id) ? needsYouInFamily(family, b) : false;
+    const open = shown(b);
+    return (
+      <Fragment key={b.id}>
+        <ChatRow
+          block={b}
+          dirty={inSettled ? undefined : dirtyOn.get(b.id)}
+          active={b.id === currentBlock}
+          collapsed={collapsed && !inSettled}
+          settled={inSettled}
+          onOpen={onClose}
+          onSettle={() => settle(b.id)}
+          onRestore={() => unsettle(b.id)}
+          family={below.length ? { summary: sum, open, onToggle: () => toggle(b.id) } : undefined}
+          lifted={lifted}
+        />
+        {open && !collapsed
+          ? below.map((d) => (
+              <ChatRow key={d.block.id} block={d.block} depth={d.depth} active={d.block.id === currentBlock} collapsed={false} settled={inSettled} onOpen={onClose} />
+            ))
+          : null}
+      </Fragment>
+    );
+  };
 
   const page = (name: string) => (collapsed ? `${name}, ${project.name}` : undefined);
   return (
@@ -539,9 +565,7 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
             ) : null
           ) : activeChats.length ? (
             <ul className="flex flex-col gap-px">
-              {activeChats.map((b) => (
-                <ChatRow key={b.id} block={b} dirty={dirtyOn.get(b.id)} active={b.id === currentBlock} collapsed={collapsed} onOpen={onClose} onSettle={() => settle(b.id)} />
-              ))}
+              {activeChats.map((b) => rowsOf(b, false))}
             </ul>
           ) : null}
 
@@ -558,9 +582,7 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
               </button>
               {showSettled ? (
                 <ul className="flex flex-col gap-px">
-                  {settledChats.map((b) => (
-                    <ChatRow key={b.id} block={b} active={b.id === currentBlock} collapsed={false} settled onOpen={onClose} onRestore={() => unsettle(b.id)} />
-                  ))}
+                  {settledChats.map((b) => rowsOf(b, true))}
                 </ul>
               ) : null}
             </div>
@@ -577,6 +599,9 @@ function ChatRow({
   active,
   collapsed,
   settled,
+  depth = 0,
+  family,
+  lifted,
   onOpen,
   onSettle,
   onRestore,
@@ -586,13 +611,20 @@ function ChatRow({
   active: boolean;
   collapsed: boolean;
   settled?: boolean;
+  /** How far below the chat that started it (0: a chat of its own). */
+  depth?: number;
+  /** Its subagents, folded under it. */
+  family?: { summary: Summary; open: boolean; onToggle: () => void };
+  /** A subagent (or the pause of its family) needs the user: so does this one, which is what is opened. */
+  lifted?: boolean;
   onOpen?: () => void;
   onSettle?: () => void;
   onRestore?: () => void;
 }) {
   const title = b.title || "Untitled chat";
+  const needs = b.status === "needs_approval" || !!lifted || (b.family_paused && !depth);
   // Collapsed, the link says everything: a tooltip on the mark would hide which chat it is.
-  const mark = <StatusMark status={b.status} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
+  const mark = <StatusMark status={needs ? "needs_approval" : b.status} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
 
   if (collapsed) {
     return (
@@ -600,8 +632,8 @@ function ChatRow({
         <a
           href={href({ name: "block", blockId: b.id, tab: "session" })}
           aria-current={active ? "page" : undefined}
-          aria-label={`${title}, ${STATUS_LABEL[b.status]}`}
-          title={`${title}, on ${b.branch}. ${STATUS_LABEL[b.status]}`}
+          aria-label={`${title}, ${needs ? "Needs you" : STATUS_LABEL[b.status]}`}
+          title={`${title}, on ${b.branch}. ${needs ? "Needs you" : STATUS_LABEL[b.status]}`}
           className={cx(
             "flex h-8 items-center justify-center rounded-md transition-colors",
             active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
@@ -641,6 +673,9 @@ function ChatRow({
         "group relative flex items-center rounded-md pr-1 transition-colors",
         active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
       )}
+      // Under the chat that started it, in steps of the width of the mark.
+      style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
+      data-depth={depth || undefined}
     >
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
@@ -657,24 +692,37 @@ function ChatRow({
             </span>
             {/* Makes room for the button that appears here. */}
             <span className="shrink-0 text-2xs group-focus-within:invisible group-hover:invisible [@media(pointer:coarse)]:pr-6">
-              {b.status === "needs_approval" ? (
+              {needs ? (
                 <span className="text-warn">Needs you</span>
               ) : b.status === "failed" && !settled ? (
                 <span className="text-err">Failed</span>
               ) : b.status === "running" ? (
-                <span className="inline-block w-4" />
+                b.plan ? <span className="text-faint tabular-nums" title={b.plan.current ?? "Plan"}>{fraction(b.plan)}</span> : <span className="inline-block w-4" />
               ) : (
                 <span className="text-faint tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
               )}
             </span>
           </span>
-          <span className="flex min-w-0 items-center gap-2">
+          <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
             <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
             <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
           </span>
         </span>
       </a>
-      <span className="absolute top-1 right-1">{action}</span>
+      <span className="absolute top-1 right-1">{depth ? null : action}</span>
+      {family ? (
+        <button
+          type="button"
+          aria-expanded={family.open}
+          aria-label={`${subagentWords(family.summary)}`}
+          onClick={family.onToggle}
+          className="absolute right-1 bottom-1 flex h-5 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
+        >
+          {family.summary.running ? <StatusMark status="running" label={false} /> : null}
+          <span className="tabular-nums">{family.summary.total}</span>
+          <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", family.open && "rotate-90")} />
+        </button>
+      ) : null}
     </li>
   );
 }

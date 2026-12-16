@@ -443,6 +443,29 @@ pub fn event(e: &SessionEvent) -> String {
         }
         SessionPayload::AgentMsg { text, harness } => format!("{harness}> {text}"),
         SessionPayload::ToolCall { title, status, .. } => format!("tool  {title} [{status}]"),
+        SessionPayload::Subagent { title, state, .. } => format!("subagent {title} [{state}]"),
+        SessionPayload::SubagentMsg { text, .. } => format!("  sub> {text}"),
+        SessionPayload::AgentMessage {
+            from_title,
+            to_title,
+            text,
+            kind,
+            steered,
+            ..
+        } => format!(
+            "chat  {kind}: \"{from_title}\" -> \"{to_title}\"{}> {text}",
+            if *steered { " (steered)" } else { "" }
+        ),
+        SessionPayload::Plan { entries, .. } => {
+            let done = entries
+                .iter()
+                .filter(|e| e.status == turnout_protocol::plans::PlanStatus::Completed)
+                .count();
+            format!("plan  {done}/{}", entries.len())
+        }
+        SessionPayload::SubagentTool { title, status, .. } => {
+            format!("  sub tool {title} [{status}]")
+        }
         SessionPayload::Check {
             command,
             state,
@@ -741,6 +764,9 @@ mod tests {
             reconciling: false,
             task: None,
             reviewer: false,
+            started_by: None,
+            family_paused: false,
+            plan: None,
         };
         let t = blocks(std::slice::from_ref(&b), 1);
         assert!(t.contains("running") && t.contains("3f +10 -2") && t.contains("Add login"));

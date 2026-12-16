@@ -45,6 +45,7 @@
 //! | GET    | `/blocks/{block_id}/events`            | `?after_seq`         | `Vec<SessionEvent>`     |
 //! | POST   | `/blocks/{block_id}/rewind`            | `RewindRequest`      | `Block` (edit or delete from an earlier message on) |
 //! | GET    | `/blocks/{block_id}/rewind`            | `?event_id`          | `RewindPreview` (what putting the files back undoes) |
+//! | POST   | `/blocks/{block_id}/messages/{event_id}/steer` | –            | `SteerResponse` (Send now: into the running turn, or why not) |
 //! | PUT/DELETE | `/blocks/{block_id}/pins/{event_id}` | –                  | `Vec<SessionEventId>` (all pins of the chat) |
 //! | GET    | `/blocks/{block_id}/media/{hash}`      | –                    | bytes of a file the agent showed (images/audio/video inline, sandboxed; else a download) |
 //! | POST   | `/projects/{project_id}/code/edit`     | `OpenEditRequest`    | `EditSession` (409 while a chat works there) |
@@ -95,6 +96,7 @@
 //! | POST   | `/credentials/{credential_id}/remove-everywhere` | –          | `Credential`            |
 //! | POST   | `/blocks/{block_id}/credential-requests/{request_id}` | `AnswerCredentialRequest` | `Block` |
 //! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
+//! | POST   | `/blocks/{block_id}/family/continue`   | –                    | `Block` (a paused family of agent-started chats goes on) |
 //! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
 //! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
 //! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
@@ -205,6 +207,8 @@ pub mod routes {
     pub const BLOCK_REWIND: &str = "/blocks/{block_id}/rewind";
     /// `PUT` / `DELETE`: pin or unpin one message.
     pub const BLOCK_PIN: &str = "/blocks/{block_id}/pins/{event_id}";
+    /// `POST`: Send now: steer a waiting message into the turn that is running ([`SteerResponse`]).
+    pub const BLOCK_STEER: &str = "/blocks/{block_id}/messages/{event_id}/steer";
     /// `GET`: a file the chat's agent showed (`SessionPayload::Media.hash`), see `crate::media`.
     pub const BLOCK_MEDIA: &str = "/blocks/{block_id}/media/{hash}";
     pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
@@ -229,6 +233,8 @@ pub mod routes {
     pub const AGENT_ACCESS_HARNESS: &str = "/agent-access/{harness}";
     /// `POST`: what to do about a task that needs the user.
     pub const BLOCK_TASK: &str = "/blocks/{block_id}/task";
+    /// `POST`: the user lets a paused family of chats go on ([`crate::agents::AgentLimits`]).
+    pub const BLOCK_FAMILY_CONTINUE: &str = "/blocks/{block_id}/family/continue";
     pub const PROJECT_TRIALS: &str = "/projects/{project_id}/trials";
     pub const TRIAL: &str = "/trials/{trial_id}";
     pub const TRIAL_KEEP: &str = "/trials/{trial_id}/keep";
@@ -388,6 +394,11 @@ pub enum BlockAction {
     /// Go on with the chat on another branch and/or node. A working agent is stopped and
     /// continues there.
     Move(MoveChat),
+    /// Stop one of the agent's own subagents ([`crate::model::SessionPayload::Subagent`]) without
+    /// stopping the chat.
+    StopSubagent {
+        session_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -445,6 +456,15 @@ pub struct RewindRequest {
     /// (see [`RewindPreview`]).
     #[serde(default)]
     pub restore_files: bool,
+}
+
+/// `POST /blocks/{block_id}/messages/{event_id}/steer`: Send now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SteerResponse {
+    /// The agent has the message (and every earlier one that was waiting) in its running turn.
+    pub delivered: bool,
+    /// Why not: the message goes on waiting for the turn to end.
+    pub reason: Option<String>,
 }
 
 /// `GET /blocks/{block_id}/rewind?event_id=`: what putting the files back would also undo.
@@ -1136,6 +1156,8 @@ pub struct HubSettings {
     pub default_branch: String,
     /// Hub iroh `EndpointId`.
     pub endpoint_id: String,
+    /// What chats that agents start may do ([`crate::agents`]).
+    pub agent_limits: crate::agents::AgentLimits,
 }
 
 /// `PATCH /settings`: `None` fields are left unchanged.
@@ -1148,6 +1170,8 @@ pub struct UpdateHubSettingsRequest {
     pub origin_poll_secs: Option<u64>,
     #[serde(default)]
     pub default_branch: Option<String>,
+    #[serde(default)]
+    pub agent_limits: Option<crate::agents::AgentLimits>,
 }
 
 /// An account on a Git host. The token is never sent back, only whether there is one.

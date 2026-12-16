@@ -36,6 +36,8 @@ export const block = (o: Partial<Block> = {}): Block => ({
   updated_at: n,
   reconciling: false,
   reviewer: false,
+  started_by: null,
+  family_paused: false,
   ...o,
 });
 
@@ -99,7 +101,7 @@ export const event = (block_id: string, seq: number, payload: SessionPayload, tu
 });
 
 /** An agent at work on the message with that `seq`. */
-export const work = (block_id: string, turn = 1, harness: HarnessKind = "claude_code"): Work => ({ turn: `e-${block_id}-${turn}`, harness, since: 1000 });
+export const work = (block_id: string, turn = 1, harness: HarnessKind = "claude_code"): Work => ({ turn: `e-${block_id}-${turn}`, harness, since: 1000, can_steer: null });
 
 /** "Codex took over". */
 export const handoff = (from: HarnessKind, to: HarnessKind) => ({ type: "handoff", from, to }) as SessionPayload;

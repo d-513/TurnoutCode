@@ -551,7 +551,7 @@ impl Scheduler {
 
     /// Another agent than `worker` that is installed on `node` and logged in there (a login in
     /// the credentials, or a computer, which has its own), else `worker`.
-    async fn reviewer_for(
+    pub(super) async fn reviewer_for(
         &self,
         worker: HarnessKind,
         node: Option<NodeId>,

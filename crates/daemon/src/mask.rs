@@ -173,6 +173,7 @@ mod tests {
                 part: LivePart::Text,
                 at: 0,
                 text: "x tok\"en-1234 y".into(),
+                subagent: None,
             },
             turn: None,
         };
@@ -195,6 +196,7 @@ mod tests {
                 part: LivePart::Text,
                 at,
                 text: text.into(),
+                subagent: None,
             },
             turn: None,
         };

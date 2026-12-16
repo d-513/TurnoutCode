@@ -18,7 +18,7 @@ use turnout_protocol::{
         SessionPayload, StepKind,
     },
     now_ms,
-    rpc::HubRequest,
+    rpc::{HubRequest, rpc_error_codes as codes},
 };
 
 /// Join tokens are valid for one hour.
@@ -111,6 +111,8 @@ impl Scheduler {
         let id = SessionEventId::new();
         let turn = match payload {
             SessionPayload::UserPrompt { .. } => Some(id),
+            // What another chat wrote to this one is a message; what this one wrote is a record.
+            SessionPayload::AgentMessage { to, .. } if to == block_id => Some(id),
             _ => db::events::given(db, block_id).await?,
         };
         let ev = db::events::append(db, id, block_id, &payload, now_ms(), turn)
@@ -239,6 +241,9 @@ impl Scheduler {
             reconciling: false,
             task: None,
             reviewer: false,
+            started_by: None,
+            family_paused: false,
+            plan: None,
         };
         let mut tx = db::begin_write(db).await?;
         db::blocks::insert(&mut *tx, &block).await?;
@@ -387,7 +392,13 @@ impl Scheduler {
     }
 
     /// `BlockAction::Cancel`: stop on the node (best effort), release the lease, mark stopped.
+    /// The subagents it started stop with it.
     pub async fn cancel(&self, id: BlockId) -> ApiResult<Block> {
+        self.cancel_with(id, true).await
+    }
+
+    /// [`Self::cancel`]. `tell`: the chat that started this one is told that it was stopped.
+    pub(super) async fn cancel_with(&self, id: BlockId, tell: bool) -> ApiResult<Block> {
         let hold = {
             let _g = self.lock.lock().await;
             let b = self.block(id).await?;
@@ -409,8 +420,32 @@ impl Scheduler {
             self.emit_lease(h.project_id, &h.branch).await;
         }
         self.reviewer_ended(id).await?;
+        self.stop_below(id).await?;
+        if tell {
+            self.child_ended(id, super::agents::Ended::Stopped).await?;
+        }
         self.schedule().await?;
         self.block(id).await
+    }
+
+    /// `BlockAction::StopSubagent`: the agent's own subagent stops, the chat goes on. A subagent
+    /// can outlive the turn that started it, so the node is the one the chat last ran on.
+    pub async fn stop_subagent(&self, id: BlockId, session_id: String) -> ApiResult<Block> {
+        let b = self.block(id).await?;
+        let hold = db::leases::get_hold(&self.state.db, id).await?;
+        let node = hold.map(|h| h.node_id).or(b.target_node_id);
+        let node = node.ok_or_else(|| ApiErr::Conflict("this chat is not on a node".into()))?;
+        let req = HubRequest::CancelSubagent {
+            block_id: id,
+            session_id,
+        };
+        match self.dispatch.request(node, req).await {
+            Ok(_) => Ok(b),
+            Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::Conflict(
+                "the agent is not running any more, so nothing is left to stop".into(),
+            )),
+            Err(e) => Err(ApiErr::NodeOffline(e.message)),
+        }
     }
 
     /// `BlockAction::Approve`: resolve a pending ACP permission (running block with a hold),

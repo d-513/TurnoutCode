@@ -19,6 +19,7 @@
 //! Change policy (Phase 2): additive-only. See `AGENTS.md` -> "Shared contracts".
 
 pub mod agent_setup;
+pub mod agents;
 pub mod api;
 pub mod artifacts;
 pub mod cas;
@@ -31,6 +32,7 @@ pub mod framing;
 pub mod ids;
 pub mod media;
 pub mod model;
+pub mod plans;
 pub mod ports;
 pub mod questions;
 pub mod rpc;
@@ -70,7 +72,12 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<model::BranchLease>()
         .register_mut::<model::CasSnapshotMeta>()
         .register_mut::<model::Work>()
+        .register_mut::<model::StartedBy>()
+        .register_mut::<model::AgentMessageKind>()
         .register_mut::<model::Block>()
+        .register_mut::<plans::PlanEntry>()
+        .register_mut::<plans::PlanStatus>()
+        .register_mut::<plans::PlanSummary>()
         .register_mut::<model::BlockDependency>()
         .register_mut::<model::SessionEvent>()
         .register_mut::<model::PullRequest>()
@@ -139,6 +146,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::UpsertHarnessProfileRequest>()
         .register_mut::<api::HubSettings>()
         .register_mut::<api::UpdateHubSettingsRequest>()
+        .register_mut::<agents::AgentLimits>()
         .register_mut::<api::GitHost>()
         .register_mut::<api::UpsertGitHostRequest>()
         .register_mut::<api::GitHostCheck>()
@@ -169,6 +177,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::CommitInfo>()
         .register_mut::<api::RefreshCodeRequest>()
         .register_mut::<api::RewindRequest>()
+        .register_mut::<api::SteerResponse>()
         .register_mut::<api::OpenEditRequest>()
         .register_mut::<api::EditSession>()
         .register_mut::<api::FileEdit>()

@@ -35,6 +35,17 @@ export interface LaneLayout extends ModelLane {
   tracks: { row: number; from: number; to: number; y: number; fromY: number; toY: number; open: boolean }[];
 }
 
+/** A chat that moved to another branch: from the line it left, at the time it came, to where it is now. */
+export interface MoveLayout {
+  /** The chat (index into `chats`) and the lane it left. */
+  chat: number;
+  from: number;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+}
+
 export interface ChatLayout extends ModelChat {
   index: number;
   x: number;
@@ -70,6 +81,8 @@ export interface TimelineLayout {
   commits: CommitMark[];
   /** Merge commits whose other side is on another line. */
   commitMerges: CommitMerge[];
+  /** Chats that moved, from the old line to the new one. */
+  moves: MoveLayout[];
 }
 
 export interface LayoutOptions {
@@ -103,6 +116,7 @@ export function shifted(l: TimelineLayout, by: number[]): TimelineLayout {
     }),
     chats: l.chats.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
     commits: l.commits.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
+    moves: l.moves.map((m) => (by[m.from] || by[l.chats[m.chat].lane] ? { ...m, fromY: m.fromY + (by[m.from] ?? 0), toY: m.toY + (by[l.chats[m.chat].lane] ?? 0) } : m)),
     commitMerges: l.commitMerges.map((c) => (by[c.from] || by[c.to] ? { ...c, fromY: c.fromY + (by[c.from] ?? 0), toY: c.toY + (by[c.to] ?? 0) } : c)),
   };
 }
@@ -215,7 +229,7 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     const room = (c.next === null ? limit : w.chatX[c.next] + spare - 8 * k) - x;
     const long = (c.live ? nowX : (w.endX[index] ?? w.chatX[index]) + spare) - x;
     const sheet = chatH >= 20 && room >= SHEET_MIN;
-    const width = c.settled && !c.live ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? ROOM.sheet * k : 0));
+    const width = c.compact ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? ROOM.sheet * k : 0));
     return { ...c, index, x, w: Math.max(3, width), y: l.railY + c.row * (chatH + rowGap) + (c.row ? l.band : 0), sheet };
   });
   const loopW = Math.max(2, ROOM.loop * k);
@@ -248,8 +262,13 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   }
 
   const forkW = Math.max(3, ROOM.fork * k);
+  const moves = chats.flatMap((c): MoveLayout[] => {
+    const from = c.came?.lane;
+    if (from === null || from === undefined || from === c.lane) return [];
+    return [{ chat: c.index, from, fromX: Math.max(lanes[from].spanStart, c.x - forkW), fromY: lanes[from].railY, toX: c.x, toY: c.y }];
+  });
   const placed = placeCommits(m, lanes, at, nowX, forkW);
-  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, ...placed };
+  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, moves, ...placed };
 }
 
 /** Smooth horizontal S-curve between two points (level at both ends). */

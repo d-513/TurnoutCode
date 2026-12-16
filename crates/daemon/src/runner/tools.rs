@@ -107,9 +107,8 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
     if !local || headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let chat = get(header::AUTHORIZATION)
-        .and_then(|a| a.strip_prefix("Bearer "))
-        .and_then(|t| s.chats.lock().unwrap().get(t).copied());
+    let token = get(header::AUTHORIZATION).and_then(|a| a.strip_prefix("Bearer "));
+    let chat = token.and_then(|t| s.chats.lock().unwrap().get(t).copied());
     let Some((chat, ask)) = chat else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -121,7 +120,11 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             "protocolVersion": version(&req["params"]),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!("{INSTRUCTIONS} {}", super::credentials::INSTRUCTIONS),
+            "instructions": format!(
+                "{INSTRUCTIONS} {} {}",
+                super::agents::INSTRUCTIONS,
+                super::credentials::INSTRUCTIONS
+            ),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools(ask) })),
@@ -132,7 +135,17 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 Some(_) if name == "ask" && !ask => {
                     Err(anyhow::anyhow!("there is no tool \"ask\""))
                 }
-                Some(r) => call(&r, chat, name, &p["arguments"]).await,
+                Some(r) => {
+                    // A repeated call carries the same id; a new agent process starts counting
+                    // again, which is what its token tells apart.
+                    let who = token
+                        .unwrap_or_default()
+                        .chars()
+                        .take(8)
+                        .collect::<String>();
+                    let call_id = format!("{who}:{id}");
+                    call(&r, chat, call_id, name, &p["arguments"]).await
+                }
                 None => Err(anyhow::anyhow!("Turnout is shutting down")),
             };
             let (text, failed) = match out {
@@ -170,6 +183,7 @@ fn tools(ask: bool) -> Value {
     }
     if let Some(list) = all.as_array_mut() {
         list.extend(super::credentials::definitions());
+        list.extend(super::agents::definitions());
     }
     for t in all.as_array_mut().into_iter().flatten() {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
@@ -303,7 +317,13 @@ fn definitions() -> Value {
     ])
 }
 
-async fn call(r: &Runner, chat: BlockId, name: &str, args: &Value) -> anyhow::Result<String> {
+async fn call(
+    r: &Runner,
+    chat: BlockId,
+    call_id: String,
+    name: &str,
+    args: &Value,
+) -> anyhow::Result<String> {
     let arg = |k: &str| {
         let v = args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
         v.map(str::to_owned)
@@ -325,6 +345,7 @@ async fn call(r: &Runner, chat: BlockId, name: &str, args: &Value) -> anyhow::Re
         "move_to_node" => r.move_to_node(chat, need("node")?).await,
         "show" => r.show(chat, args).await,
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
+        n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
     }
 }
@@ -377,7 +398,8 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 17);
+        assert!(names.contains(&"spawn"));
         assert!(names.contains(&"verdict"));
         assert!(names.contains(&"ask"));
         let other = s.grant(BlockId::new(), false);
@@ -390,7 +412,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            9,
+            16,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

@@ -14,7 +14,7 @@ use turnout_protocol::{
     ids::{BlockId, NodeId, ProjectId},
     model::{
         Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionEvent,
-        SessionEventType, SessionPayload, StepKind, Work, Workspace, WorkspaceKind,
+        SessionPayload, StepKind, Work, Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{HubRequest, RpcError, StartBlockSpec, rpc_error_codes},
@@ -286,11 +286,12 @@ impl Scheduler {
         now: i64,
     ) -> ApiResult<Action> {
         let db = &self.state.db;
-        let last = db::events::latest_of_type(db, b.id, SessionEventType::UserPrompt).await?;
+        let last = db::events::latest_message(db, b.id).await?;
         let work = last.as_ref().map(|e| Work {
             turn: e.id,
             harness: b.harness,
             since: now,
+            can_steer: None,
         });
         db::blocks::set_work(db, b.id, work.as_ref()).await?;
         let mut spec = self.grant(b, node, lease, now).await?;
@@ -454,7 +455,7 @@ impl Scheduler {
         let step = if block.reconciling {
             Some(StepKind::Reconcile)
         } else {
-            match db::events::latest_of_type(db, block.id, SessionEventType::UserPrompt).await? {
+            match db::events::latest_message(db, block.id).await? {
                 Some(SessionEvent {
                     payload: SessionPayload::UserPrompt { step, .. },
                     ..

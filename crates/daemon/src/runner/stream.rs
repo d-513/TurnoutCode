@@ -13,7 +13,8 @@ use turnout_protocol::{
     cas::BlobHash,
     events::{LivePart, utf16_len},
     ids::SessionEventId,
-    model::{HarnessKind, SessionPayload},
+    model::{HarnessKind, SessionPayload, SubagentState},
+    plans::{PlanEntry, PlanStatus},
 };
 
 /// A live text longer than this is not followed any further (UTF-16 units).
@@ -26,6 +27,8 @@ pub enum Out {
         part: LivePart,
         at: u32,
         text: String,
+        /// The session of the subagent it is from; `None`: the chat's agent.
+        sub: Option<String>,
     },
     Event(SessionEventId, SessionPayload),
     /// Bytes an agent showed, for the vault, before the `Media` event that refers to them
@@ -55,6 +58,7 @@ impl Sent {
                 part,
                 at: self.len,
                 text: piece.to_owned(),
+                sub: None,
             });
             self.len += utf16_len(piece);
         }
@@ -94,13 +98,66 @@ struct Writing {
     held: Option<String>,
 }
 
+/// What one session of the agent has said so far: the chat's agent, or one of its subagents.
+#[derive(Default)]
+struct Track {
+    text: Option<(SessionEventId, Sent)>,
+    thought: Option<(SessionEventId, Sent)>,
+    tools: HashMap<String, Tool>,
+    /// The task lists as the chat was last told, by the agent's id for them.
+    plans: HashMap<String, Vec<PlanEntry>>,
+}
+
+/// Whose words and calls a [`Track`] holds, and what it needs to turn them into events.
+struct Whose<'a> {
+    harness: HarnessKind,
+    /// `None`: the chat's agent. Else the session id of one of its subagents, whose messages and
+    /// calls are events of their own kind (not the chat's, which the Hub reads as answers).
+    sub: Option<&'a str>,
+    places: &'a Places,
+    /// What the model is writing right now: the chat's agent only.
+    writing: Option<&'a HashMap<u64, Writing>>,
+}
+
+/// One of the agent's own subagents (an ACP child session).
+struct Child {
+    track: Track,
+    /// The session that announced it: the chat's, or that of the subagent that started this one.
+    parent_session: String,
+    /// Its parent if that is a subagent too.
+    parent: Option<String>,
+    title: String,
+    description: Option<String>,
+    state: SubagentState,
+    stop_reason: Option<String>,
+    error: Option<String>,
+    prompt: Option<String>,
+    result: Option<String>,
+    can_cancel: bool,
+    /// What the chat was last told.
+    told: Option<SessionPayload>,
+}
+
+/// A message between sessions, as far as it has been reported.
+#[derive(Default)]
+struct Letter {
+    sender: Option<String>,
+    recipient: Option<String>,
+    text: String,
+}
+
+/// The longest prompt or result of a subagent that is kept.
+const LETTER_MAX: usize = 32 * 1024;
+
 pub struct Stream {
     harness: HarnessKind,
     /// With a trailing slash.
     cwd: String,
-    text: Option<(SessionEventId, Sent)>,
-    thought: Option<(SessionEventId, Sent)>,
-    tools: HashMap<String, Tool>,
+    root: Track,
+    /// By the id of its session.
+    children: HashMap<String, Child>,
+    /// By session and message id.
+    letters: HashMap<(String, String), Letter>,
     /// By index in the message being streamed.
     writing: HashMap<u64, Writing>,
     places: Places,
@@ -131,9 +188,9 @@ impl Stream {
                 "{}/",
                 cwd.canonicalize().unwrap_or_else(|_| cwd.into()).display()
             ),
-            text: None,
-            thought: None,
-            tools: HashMap::new(),
+            root: Track::default(),
+            children: HashMap::new(),
+            letters: HashMap::new(),
             writing: HashMap::new(),
             places: Places::new(cwd, None),
         }
@@ -146,27 +203,267 @@ impl Stream {
     }
 
     pub fn title_of(&self, tool_call_id: &str) -> Option<String> {
-        let t = self.tools.get(tool_call_id)?;
+        let tools = std::iter::once(&self.root).chain(self.children.values().map(|c| &c.track));
+        let t = tools.into_iter().find_map(|t| t.tools.get(tool_call_id))?;
         (!t.title.is_empty()).then(|| t.title.clone())
     }
 
-    /// The message so far is complete: store it.
+    /// Updates for this session come from one of the chat's subagents, not from its agent.
+    pub fn is_subagent(&self, session: &str) -> bool {
+        self.children.contains_key(session)
+    }
+
+    /// The message so far is complete: store it. So is what a subagent that is not at work has
+    /// said.
     pub fn flush(&mut self) -> Vec<Out> {
+        let mut out = self.root.flush(self.harness, None);
+        for (id, c) in &mut self.children {
+            if c.state != SubagentState::Running {
+                out.extend(c.track.flush(self.harness, Some(id)));
+            }
+        }
+        out
+    }
+
+    /// An ACP `SessionUpdate` of the chat's agent as JSON (tag `sessionUpdate`).
+    pub fn update(&mut self, v: &Value) -> Vec<Out> {
+        self.update_from("", v)
+    }
+
+    /// An ACP `SessionUpdate` as JSON, sent for `session`: the chat's own, or a subagent's.
+    pub fn update_from(&mut self, session: &str, v: &Value) -> Vec<Out> {
+        match v["sessionUpdate"].as_str() {
+            Some("subagent_update") => return self.subagent_update(session, v),
+            Some("session_message") => return self.letter(session, v, false),
+            Some("session_message_chunk") => return self.letter(session, v, true),
+            _ => {}
+        }
+        let mut who = Whose {
+            harness: self.harness,
+            sub: None,
+            places: &self.places,
+            writing: None,
+        };
+        match self.children.get_mut(session) {
+            Some(c) => {
+                who.sub = Some(session);
+                let mut out = c.track.update(&who, v);
+                for o in &mut out {
+                    if let Out::Live { sub, .. } = o {
+                        *sub = Some(session.to_owned());
+                    }
+                }
+                out
+            }
+            None => {
+                who.writing = Some(&self.writing);
+                self.root.update(&who, v)
+            }
+        }
+    }
+
+    /// A subagent is announced, or something about it changes. The announcement comes before
+    /// anything of its own, and after what its parent said so far.
+    fn subagent_update(&mut self, parent_session: &str, v: &Value) -> Vec<Out> {
+        let Some(id) = v["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if !self.children.contains_key(id) {
+            out.extend(match self.children.get_mut(parent_session) {
+                Some(p) => p.track.flush(self.harness, Some(parent_session)),
+                None => self.root.flush(self.harness, None),
+            });
+            self.children.insert(
+                id.to_owned(),
+                Child {
+                    track: Track::default(),
+                    parent_session: parent_session.to_owned(),
+                    parent: self
+                        .children
+                        .contains_key(parent_session)
+                        .then(|| parent_session.to_owned()),
+                    title: String::new(),
+                    description: None,
+                    state: SubagentState::Unknown,
+                    stop_reason: None,
+                    error: None,
+                    prompt: None,
+                    result: None,
+                    can_cancel: false,
+                    told: None,
+                },
+            );
+        }
+        let Some(c) = self.children.get_mut(id) else {
+            return out;
+        };
+        // Omitted: unchanged. `null`: cleared.
+        if let Some(t) = v.get("title") {
+            c.title = t.as_str().unwrap_or_default().trim().to_owned();
+        }
+        if let Some(d) = v.get("description") {
+            c.description = d
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned);
+        }
+        if let Some(caps) = v.get("capabilities") {
+            c.can_cancel = caps["cancel"].is_object();
+        }
+        if let Some(state) = v.get("state") {
+            (c.state, c.stop_reason, c.error) = parse_state(state);
+        }
+        if c.state != SubagentState::Running {
+            out.extend(c.track.flush(self.harness, Some(id)));
+        }
+        out.extend(self.tell(id));
+        out
+    }
+
+    /// A message between sessions. What a subagent sends its parent is its result; what its
+    /// parent sends it, the task.
+    fn letter(&mut self, session: &str, v: &Value, chunk: bool) -> Vec<Out> {
+        let Some(message) = v["messageId"].as_str() else {
+            return Vec::new();
+        };
+        let l = self
+            .letters
+            .entry((session.to_owned(), message.to_owned()))
+            .or_default();
+        if chunk {
+            l.text.push_str(text_of(&v["content"]).unwrap_or_default());
+        } else {
+            let id = |k: &str| {
+                v.get(k)
+                    .map(|s| s.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            };
+            l.sender = id("senderSessionId").unwrap_or(l.sender.take());
+            l.recipient = id("recipientSessionId").unwrap_or(l.recipient.take());
+            if let Some(blocks) = v["content"].as_array() {
+                let texts = blocks.iter().filter_map(text_of);
+                l.text = texts.collect::<Vec<_>>().join("\n");
+            }
+        }
+        let (sender, recipient) = (l.sender.clone(), l.recipient.clone());
+        let text: String = l.text.chars().take(LETTER_MAX).collect();
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        let mut told = Vec::new();
+        if let Some(s) = &sender
+            && let Some(c) = self.children.get_mut(s)
+            && recipient.as_ref().is_none_or(|r| *r == c.parent_session)
+        {
+            c.result = Some(text.clone());
+            told.push(s.clone());
+        }
+        if let Some(r) = &recipient
+            && let Some(c) = self.children.get_mut(r)
+            && sender.as_ref().is_none_or(|s| *s == c.parent_session)
+        {
+            c.prompt = Some(text);
+            told.push(r.clone());
+        }
+        told.iter().filter_map(|id| self.tell(id)).collect()
+    }
+
+    /// What the chat should hear about this subagent, unless it has already.
+    fn tell(&mut self, id: &str) -> Option<Out> {
+        let c = self.children.get_mut(id)?;
+        let now = SessionPayload::Subagent {
+            session_id: id.to_owned(),
+            parent: c.parent.clone(),
+            title: c.title.clone(),
+            description: c.description.clone(),
+            state: c.state,
+            stop_reason: c.stop_reason.clone(),
+            error: c.error.clone(),
+            prompt: c.prompt.clone(),
+            result: c.result.clone(),
+            can_cancel: c.can_cancel,
+            harness: self.harness,
+        };
+        if c.told.as_ref() == Some(&now) {
+            return None;
+        }
+        c.told = Some(now.clone());
+        Some(Out::Event(SessionEventId::new(), now))
+    }
+
+    /// A message of Claude's SDK. Only tool input is taken from it, the rest comes as updates.
+    pub fn raw_message(&mut self, m: &Value) -> Vec<Out> {
+        let mut out = Vec::new();
+        // Subagents' calls are not shown on their own.
+        if m["type"] != "stream_event" || m["parent_tool_use_id"].is_string() {
+            return out;
+        }
+        let e = &m["event"];
+        let index = e["index"].as_u64().unwrap_or_default();
+        match e["type"].as_str() {
+            Some("message_start") => self.writing.clear(),
+            Some("content_block_start") if e["content_block"]["type"] == "tool_use" => {
+                let b = &e["content_block"];
+                let field = |k: &str| b[k].as_str().unwrap_or_default().to_owned();
+                self.writing.insert(
+                    index,
+                    Writing {
+                        tool_id: field("id"),
+                        name: field("name"),
+                        json: StringFields::default(),
+                        headline: None,
+                        held: None,
+                    },
+                );
+            }
+            Some("content_block_delta") => {
+                if let Some(w) = self.writing.get_mut(&index)
+                    && let Some(json) = e["delta"]["partial_json"].as_str()
+                    && let Some(t) = self.root.tools.get_mut(&w.tool_id)
+                {
+                    for (key, piece) in w.json.push(json) {
+                        w.take(&self.cwd, &key, piece, t, &mut out);
+                    }
+                }
+            }
+            Some("content_block_stop") => {
+                // All written, and the agent has not named it.
+                if let Some(w) = self.writing.remove(&index)
+                    && let Some(t) = self.root.tools.get_mut(&w.tool_id)
+                    && t.name_it()
+                {
+                    out.push(t.event(&w.tool_id, t.raw.clone(), None));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+impl Track {
+    /// The message so far is complete: store it.
+    fn flush(&mut self, harness: HarnessKind, sub: Option<&str>) -> Vec<Out> {
         self.thought = None;
         match self.text.take() {
-            Some((id, t)) if !t.text.trim().is_empty() => vec![Out::Event(
-                id,
-                SessionPayload::AgentMsg {
-                    text: t.text,
-                    harness: self.harness,
-                },
-            )],
+            Some((id, t)) if !t.text.trim().is_empty() => {
+                let text = t.text;
+                let payload = match sub {
+                    None => SessionPayload::AgentMsg { text, harness },
+                    Some(s) => SessionPayload::SubagentMsg {
+                        session_id: s.to_owned(),
+                        text,
+                        harness,
+                    },
+                };
+                vec![Out::Event(id, payload)]
+            }
             _ => Vec::new(),
         }
     }
 
-    /// An ACP `SessionUpdate` as JSON (tag `sessionUpdate`).
-    pub fn update(&mut self, v: &Value) -> Vec<Out> {
+    fn update(&mut self, who: &Whose, v: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         match v["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
@@ -174,16 +471,28 @@ impl Stream {
                     self.thought = None;
                     let (id, sent) = self.text.get_or_insert_with(Default::default);
                     sent.push(&id.to_string(), LivePart::Text, t, &mut out);
-                } else {
+                } else if who.sub.is_none() {
                     // An image or a file between pieces of text.
-                    let shown = media::of_block(&v["content"], &self.places, None);
+                    let shown = media::of_block(&v["content"], who.places, None);
                     if !shown.is_empty() {
-                        out.extend(self.flush());
+                        out.extend(self.flush(who.harness, who.sub));
                         out.extend(shown);
                     }
                 }
             }
-            Some("agent_thought_chunk") => {
+            // The agent's task list: `plan` is the whole list of the session (older agents and
+            // clients), `plan_update` one by id; markdown plans are not task lists.
+            Some("plan") => self.plan(who, "plan", Some(&v["entries"]), &mut out),
+            Some("plan_update") if v["plan"]["type"] == "items" => {
+                let id = v["plan"]["planId"].as_str().unwrap_or("plan");
+                self.plan(who, id, Some(&v["plan"]["entries"]), &mut out);
+            }
+            Some("plan_removed") => {
+                let id = v["planId"].as_str().unwrap_or("plan");
+                self.plan(who, id, None, &mut out);
+            }
+            // A subagent's thoughts are not followed: the chat's own "Thinking" is the agent's.
+            Some("agent_thought_chunk") if who.sub.is_none() => {
                 if let Some(t) = text_of(&v["content"]) {
                     let (id, sent) = self.thought.get_or_insert_with(Default::default);
                     sent.push(&id.to_string(), LivePart::Thought, t, &mut out);
@@ -198,33 +507,91 @@ impl Stream {
                     return out;
                 }
                 if first {
-                    out.extend(self.flush());
+                    out.extend(self.flush(who.harness, who.sub));
                 }
-                self.tool(id, v, first, over, &mut out);
+                self.tool(who, id, v, first, over, &mut out);
             }
             _ => {}
         }
         out
     }
 
+    /// A task list was sent whole (`None`: removed). It is told to the chat only if it changed.
+    fn plan(&mut self, who: &Whose, id: &str, entries: Option<&Value>, out: &mut Vec<Out>) {
+        let entries: Vec<PlanEntry> = entries
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let content = e["content"].as_str()?.trim();
+                let status = match e["status"].as_str() {
+                    Some("completed") => PlanStatus::Completed,
+                    Some("in_progress") => PlanStatus::InProgress,
+                    _ => PlanStatus::Pending,
+                };
+                (!content.is_empty()).then(|| PlanEntry {
+                    content: content.to_owned(),
+                    status,
+                })
+            })
+            .collect();
+        if self.plans.get(id).map(Vec::as_slice).unwrap_or_default() == entries.as_slice() {
+            return;
+        }
+        // What was said before the list comes before it.
+        out.extend(self.flush(who.harness, who.sub));
+        if entries.is_empty() {
+            self.plans.remove(id);
+        } else {
+            self.plans.insert(id.to_owned(), entries.clone());
+        }
+        out.push(Out::Event(
+            SessionEventId::new(),
+            SessionPayload::Plan {
+                plan_id: id.to_owned(),
+                session_id: who.sub.map(str::to_owned),
+                entries,
+            },
+        ));
+    }
+
     /// Files in the call's results are shown after it, and only their hashes stay in it.
-    fn tool(&mut self, id: String, v: &Value, first: bool, over: bool, out: &mut Vec<Out>) {
+    fn tool(
+        &mut self,
+        who: &Whose,
+        id: String,
+        v: &Value,
+        first: bool,
+        over: bool,
+        out: &mut Vec<Out>,
+    ) {
         let mut v = v.clone();
         let mut shown = Vec::new();
         if let Some(o) = v.as_object_mut() {
             for (k, field) in o.iter_mut().filter(|(k, _)| *k != "_meta") {
                 if k == "content" {
                     let t = self.tools.entry(id.clone()).or_default();
-                    shown = media::take_from_tool(field, &self.places, &id, &mut t.shown);
+                    shown = media::take_from_tool(field, who.places, &id, &mut t.shown);
                 }
                 media::strip(field);
             }
         }
-        self.tool_call(id, &v, first, over, out);
-        out.extend(shown);
+        self.tool_call(who, id, &v, first, over, out);
+        // A subagent's files stay with its call: they can't be shown on the chat's own track.
+        if who.sub.is_none() {
+            out.extend(shown);
+        }
     }
 
-    fn tool_call(&mut self, id: String, v: &Value, first: bool, over: bool, out: &mut Vec<Out>) {
+    fn tool_call(
+        &mut self,
+        who: &Whose,
+        id: String,
+        v: &Value,
+        first: bool,
+        over: bool,
+        out: &mut Vec<Out>,
+    ) {
         let t = self.tools.entry(id.clone()).or_default();
         for (k, v) in v.as_object().into_iter().flatten() {
             if !matches!(
@@ -240,7 +607,10 @@ impl Stream {
         }
         // While the input is being written there is nothing to name the call after yet, and the
         // agent sends a placeholder ("Terminal", "Preparing file…").
-        let writing = first && self.writing.values().any(|w| w.tool_id == id);
+        let writing = first
+            && who
+                .writing
+                .is_some_and(|w| w.values().any(|w| w.tool_id == id));
         let title = v["title"].as_str().filter(|s| !s.is_empty() && !writing);
         let renamed = title.is_some_and(|s| s != t.title);
         if let Some(s) = title {
@@ -287,59 +657,10 @@ impl Stream {
                 raw.remove("rawInput");
             }
         }
-        out.push(t.event(&id, raw));
+        out.push(t.event(&id, raw, who.sub));
         if over {
             self.tools.remove(&id);
         }
-    }
-
-    /// A message of Claude's SDK. Only tool input is taken from it, the rest comes as updates.
-    pub fn raw_message(&mut self, m: &Value) -> Vec<Out> {
-        let mut out = Vec::new();
-        // Subagents' calls are not shown on their own.
-        if m["type"] != "stream_event" || m["parent_tool_use_id"].is_string() {
-            return out;
-        }
-        let e = &m["event"];
-        let index = e["index"].as_u64().unwrap_or_default();
-        match e["type"].as_str() {
-            Some("message_start") => self.writing.clear(),
-            Some("content_block_start") if e["content_block"]["type"] == "tool_use" => {
-                let b = &e["content_block"];
-                let field = |k: &str| b[k].as_str().unwrap_or_default().to_owned();
-                self.writing.insert(
-                    index,
-                    Writing {
-                        tool_id: field("id"),
-                        name: field("name"),
-                        json: StringFields::default(),
-                        headline: None,
-                        held: None,
-                    },
-                );
-            }
-            Some("content_block_delta") => {
-                if let Some(w) = self.writing.get_mut(&index)
-                    && let Some(json) = e["delta"]["partial_json"].as_str()
-                    && let Some(t) = self.tools.get_mut(&w.tool_id)
-                {
-                    for (key, piece) in w.json.push(json) {
-                        w.take(&self.cwd, &key, piece, t, &mut out);
-                    }
-                }
-            }
-            Some("content_block_stop") => {
-                // All written, and the agent has not named it.
-                if let Some(w) = self.writing.remove(&index)
-                    && let Some(t) = self.tools.get_mut(&w.tool_id)
-                    && t.name_it()
-                {
-                    out.push(t.event(&w.tool_id, t.raw.clone()));
-                }
-            }
-            _ => {}
-        }
-        out
     }
 }
 
@@ -356,15 +677,45 @@ impl Tool {
         unnamed
     }
 
-    fn event(&self, id: &str, raw: Map<String, Value>) -> Out {
-        let payload = SessionPayload::ToolCall {
-            tool_call_id: id.to_owned(),
-            title: self.title.clone(),
-            status: self.status.clone(),
-            raw: Value::Object(raw),
+    fn event(&self, id: &str, raw: Map<String, Value>, sub: Option<&str>) -> Out {
+        let (tool_call_id, title, status, raw) = (
+            id.to_owned(),
+            self.title.clone(),
+            self.status.clone(),
+            Value::Object(raw),
+        );
+        let payload = match sub {
+            None => SessionPayload::ToolCall {
+                tool_call_id,
+                title,
+                status,
+                raw,
+            },
+            Some(s) => SessionPayload::SubagentTool {
+                session_id: s.to_owned(),
+                tool_call_id,
+                title,
+                status,
+                raw,
+            },
         };
         Out::Event(SessionEventId::new(), payload)
     }
+}
+
+/// A subagent's `state` as ACP sends it: what it is, why it stopped, and what failed.
+fn parse_state(v: &Value) -> (SubagentState, Option<String>, Option<String>) {
+    let state = match v["state"].as_str() {
+        Some("running") => SubagentState::Running,
+        Some("requires_action") => SubagentState::RequiresAction,
+        Some("idle") => SubagentState::Idle,
+        _ => SubagentState::Unknown,
+    };
+    if state != SubagentState::Idle {
+        return (state, None, None);
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    (state, text(&v["stopReason"]), text(&v["error"]["message"]))
 }
 
 /// `mcp__turnout__switch_branch` -> `turnout: switch branch`
@@ -541,18 +892,18 @@ mod tests {
             match o {
                 Out::Event(_, p) => events.push(p),
                 Out::Blob { .. } => {}
-                Out::Live { id, part, at, text } => {
-                    match live.iter_mut().find(|l| l.0 == id && l.1 == part) {
-                        Some(l) => {
-                            assert_eq!(utf16_len(&l.2), at);
-                            l.2.push_str(&text);
-                        }
-                        None => {
-                            assert_eq!(at, 0);
-                            live.push((id, part, text));
-                        }
+                Out::Live {
+                    id, part, at, text, ..
+                } => match live.iter_mut().find(|l| l.0 == id && l.1 == part) {
+                    Some(l) => {
+                        assert_eq!(utf16_len(&l.2), at);
+                        l.2.push_str(&text);
                     }
-                }
+                    None => {
+                        assert_eq!(at, 0);
+                        live.push((id, part, text));
+                    }
+                },
             }
         }
         (live.into_iter().map(|l| (l.1, l.2)).collect(), events)
@@ -859,5 +1210,454 @@ mod tests {
         let (live, events) = collect(out);
         assert_eq!(live, [(LivePart::ToolOutput, "a\nb".into())]);
         assert!(events.is_empty());
+    }
+
+    // What claude-agent-acp sends for an Agent call (native-subagents.ts: `announceNativeSubagent`,
+    // `linkedSessionMessages`), and what codex-acp's contract says: updates for the child carry
+    // its own session id.
+    fn from(s: &mut Stream, session: &str, update: Value) -> Vec<Out> {
+        s.update_from(session, &update)
+    }
+
+    fn announce(s: &mut Stream, parent: &str, child: &str) -> Vec<Out> {
+        from(
+            s,
+            parent,
+            json!({"sessionUpdate": "subagent_update", "sessionId": child,
+                "title": "Find the parser", "description": "explore",
+                "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+        )
+    }
+
+    fn said(text: &str) -> Value {
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+    }
+
+    #[test]
+    fn a_subagent_has_its_own_track() {
+        let mut s = stream();
+        let mut out = from(&mut s, "root", said("I'll look."));
+        out.extend(announce(&mut s, "root", "child"));
+        assert!(s.is_subagent("child") && !s.is_subagent("root"));
+        out.extend(from(&mut s, "child", said("Looking at ")));
+        out.extend(from(&mut s, "child", said("src/lib.rs")));
+        out.extend(from(
+            &mut s,
+            "child",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read src/lib.rs",
+                "kind": "read", "status": "in_progress"}),
+        ));
+        out.extend(from(
+            &mut s,
+            "child",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        ));
+        out.extend(from(&mut s, "child", said("It is in lib.rs.")));
+        out.extend(from(
+            &mut s,
+            "child",
+            json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+                "state": {"state": "idle", "stopReason": "end_turn"}}),
+        ));
+        out.extend(from(&mut s, "root", said("Found it.")));
+        out.extend(s.flush());
+
+        // The children's texts are live under their own ids, as the chat's are.
+        let (live, events) = collect(out);
+        assert_eq!(live.len(), 4);
+        assert!(live.contains(&(LivePart::Text, "Looking at src/lib.rs".into())));
+        let kinds: Vec<_> = events
+            .iter()
+            .map(|e| match e {
+                SessionPayload::AgentMsg { text, .. } => format!("agent {text}"),
+                SessionPayload::Subagent { state, .. } => format!("subagent {state}"),
+                SessionPayload::SubagentMsg {
+                    session_id, text, ..
+                } => {
+                    format!("{session_id} said {text}")
+                }
+                SessionPayload::SubagentTool {
+                    session_id,
+                    title,
+                    status,
+                    ..
+                } => {
+                    format!("{session_id} tool {title} {status}")
+                }
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // What the chat's agent had said comes before the subagent, its words never as the chat's.
+        assert_eq!(
+            kinds,
+            [
+                "agent I'll look.",
+                "subagent running",
+                "child said Looking at src/lib.rs",
+                "child tool Read src/lib.rs in_progress",
+                "child tool Read src/lib.rs completed",
+                "child said It is in lib.rs.",
+                "subagent idle",
+                "agent Found it.",
+            ]
+        );
+        let SessionPayload::Subagent {
+            session_id,
+            parent,
+            title,
+            description,
+            can_cancel,
+            ..
+        } = &events[1]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                session_id.as_str(),
+                parent,
+                title.as_str(),
+                description.as_deref(),
+                can_cancel
+            ),
+            ("child", &None, "Find the parser", Some("explore"), &true)
+        );
+        let SessionPayload::Subagent { stop_reason, .. } = &events[6] else {
+            panic!()
+        };
+        assert_eq!(stop_reason.as_deref(), Some("end_turn"));
+    }
+
+    #[test]
+    fn the_task_and_the_result_are_the_messages_between_sessions() {
+        let mut s = stream();
+        announce(&mut s, "root", "child");
+        // Both views of one message, as the adapter reports them; the second adds nothing.
+        let launch = |extra: (&str, &str)| {
+            json!({"sessionUpdate": "session_message", "messageId": "toolu_1",
+                "senderSessionId": "root", "recipientSessionId": "child",
+                "content": [{"type": "text", "text": "Where is the parser?"}], extra.0: extra.1})
+        };
+        let (out_a, out_b) = (
+            from(&mut s, "root", launch(("recipientMessageId", "toolu_1"))),
+            from(&mut s, "child", launch(("senderMessageId", "toolu_1"))),
+        );
+        assert_eq!(collect(out_a).1.len(), 1);
+        assert!(out_b.is_empty());
+        let answer = json!({"sessionUpdate": "session_message", "messageId": "toolu_1:result",
+            "senderSessionId": "child", "recipientSessionId": "root",
+            "content": [{"type": "text", "text": "In lib.rs."}]});
+        let (_, events) = collect(from(&mut s, "root", answer));
+        let [
+            SessionPayload::Subagent {
+                prompt,
+                result,
+                state,
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (prompt.as_deref(), result.as_deref(), state.as_str()),
+            (Some("Where is the parser?"), Some("In lib.rs."), "running")
+        );
+    }
+
+    #[test]
+    fn a_subagent_update_changes_only_what_it_names() {
+        let mut s = stream();
+        announce(&mut s, "root", "child");
+        let patch = |u: Value| {
+            let mut v = json!({"sessionUpdate": "subagent_update", "sessionId": "child"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(u.as_object().unwrap().clone());
+            v
+        };
+        let (_, events) = collect(from(
+            &mut s,
+            "root",
+            patch(json!({"state": {"state": "requires_action"}})),
+        ));
+        let [
+            SessionPayload::Subagent {
+                title,
+                state,
+                can_cancel,
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (title.as_str(), state.as_str(), can_cancel),
+            ("Find the parser", "requires_action", &true)
+        );
+        // The same again is nothing new.
+        assert!(
+            from(
+                &mut s,
+                "root",
+                patch(json!({"state": {"state": "requires_action"}}))
+            )
+            .is_empty()
+        );
+        // `null` clears: a title, the right to stop it, what it was doing.
+        let (_, events) = collect(from(
+            &mut s,
+            "root",
+            patch(json!({"title": null, "capabilities": null, "state": null})),
+        ));
+        let [
+            SessionPayload::Subagent {
+                title,
+                state,
+                can_cancel,
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (title.as_str(), state.as_str(), can_cancel),
+            ("", "unknown", &false)
+        );
+        // A failure says what failed.
+        let (_, events) = collect(from(
+            &mut s,
+            "root",
+            patch(json!({"state": {"state": "idle", "stopReason": "error",
+                "error": {"code": -32603, "message": "rate limited"}}})),
+        ));
+        let [
+            SessionPayload::Subagent {
+                stop_reason, error, ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (stop_reason.as_deref(), error.as_deref()),
+            (Some("error"), Some("rate limited"))
+        );
+    }
+
+    #[test]
+    fn a_subagent_of_a_subagent_knows_its_parent() {
+        let mut s = stream();
+        announce(&mut s, "root", "child");
+        let (_, events) = collect(announce(&mut s, "child", "grandchild"));
+        let [SessionPayload::Subagent { parent, .. }] = &events[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(parent.as_deref(), Some("child"));
+        // What it says to its parent is its result; what the child told it, the task.
+        let to_parent = json!({"sessionUpdate": "session_message", "messageId": "m",
+            "senderSessionId": "grandchild", "recipientSessionId": "child",
+            "content": [{"type": "text", "text": "done"}]});
+        let (_, events) = collect(from(&mut s, "child", to_parent));
+        let [
+            SessionPayload::Subagent {
+                session_id, result, ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (session_id.as_str(), result.as_deref()),
+            ("grandchild", Some("done"))
+        );
+    }
+
+    #[test]
+    fn a_subagent_shows_no_files_on_the_chats_own_track() {
+        let mut s = stream();
+        announce(&mut s, "root", "child");
+        let out = from(
+            &mut s,
+            "child",
+            json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "image", "mimeType": "image/png", "data": PNG}}),
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn live_text_says_whose_it_is() {
+        let mut s = stream();
+        announce(&mut s, "root", "child");
+        let whose = |out: Vec<Out>| -> Vec<Option<String>> {
+            out.into_iter()
+                .filter_map(|o| match o {
+                    Out::Live { sub, .. } => Some(sub),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            whose(from(&mut s, "child", said("a"))),
+            [Some("child".to_owned())]
+        );
+        assert_eq!(whose(from(&mut s, "root", said("b"))), [None]);
+        // Its thoughts are not the chat's.
+        let thought = json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "hmm"}});
+        assert!(from(&mut s, "child", thought).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stream() -> Stream {
+        Stream::new(HarnessKind::ClaudeCode, std::path::Path::new("/w/repo"))
+    }
+
+    /// (id, session, entries)
+    type Listed = (String, Option<String>, Vec<(String, PlanStatus)>);
+
+    fn plans(out: Vec<Out>) -> Vec<Listed> {
+        out.into_iter()
+            .filter_map(|o| match o {
+                Out::Event(
+                    _,
+                    SessionPayload::Plan {
+                        plan_id,
+                        session_id,
+                        entries,
+                    },
+                ) => Some((
+                    plan_id,
+                    session_id,
+                    entries.into_iter().map(|e| (e.content, e.status)).collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn items(id: &str, entries: Value) -> Value {
+        json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id, "entries": entries}})
+    }
+
+    fn entry(content: &str, status: &str) -> Value {
+        json!({"content": content, "priority": "medium", "status": status})
+    }
+
+    #[test]
+    fn a_plan_update_is_recorded_whole() {
+        let mut s = stream();
+        let list = json!([
+            entry("Read", "completed"),
+            entry("Write", "in_progress"),
+            entry("Test", "pending")
+        ]);
+        let got = plans(s.update(&items("plan", list)));
+        assert_eq!(
+            got,
+            [(
+                "plan".to_owned(),
+                None,
+                vec![
+                    ("Read".to_owned(), PlanStatus::Completed),
+                    ("Write".to_owned(), PlanStatus::InProgress),
+                    ("Test".to_owned(), PlanStatus::Pending),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn the_legacy_plan_has_the_id_plan() {
+        let mut s = stream();
+        let out = s.update(&json!({"sessionUpdate": "plan", "entries": [entry("a", "pending")]}));
+        assert_eq!(plans(out)[0].0, "plan");
+    }
+
+    #[test]
+    fn the_same_list_is_not_recorded_twice() {
+        let mut s = stream();
+        let list = json!([entry("a", "pending")]);
+        assert_eq!(plans(s.update(&items("p", list.clone()))).len(), 1);
+        assert!(plans(s.update(&items("p", list))).is_empty());
+        // Nor is the legacy form of the same list another one, but another id is.
+        let out = s.update(&items("q", json!([entry("a", "pending")])));
+        assert_eq!(plans(out).len(), 1);
+        // A change of status is.
+        let out = s.update(&items("p", json!([entry("a", "completed")])));
+        assert_eq!(plans(out).len(), 1);
+    }
+
+    #[test]
+    fn a_removal_is_recorded_once_and_only_for_a_list_that_was_there() {
+        let mut s = stream();
+        let removed = json!({"sessionUpdate": "plan_removed", "planId": "p"});
+        assert!(plans(s.update(&removed)).is_empty());
+        s.update(&items("p", json!([entry("a", "pending")])));
+        let got = plans(s.update(&removed));
+        assert_eq!(got, [("p".to_owned(), None, vec![])]);
+        assert!(plans(s.update(&removed)).is_empty());
+        // An empty list is a removal too, and a list can come back.
+        s.update(&items("p", json!([entry("a", "pending")])));
+        assert_eq!(plans(s.update(&items("p", json!([])))).len(), 1);
+        assert_eq!(
+            plans(s.update(&items("p", json!([entry("a", "pending")])))).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn markdown_plans_and_entries_without_words_are_not_task_lists() {
+        let mut s = stream();
+        let md = json!({"sessionUpdate": "plan_update",
+            "plan": {"type": "markdown", "planId": "plan-mode", "content": "# Plan"}});
+        assert!(plans(s.update(&md)).is_empty());
+        let got = plans(s.update(&items(
+            "p",
+            json!([entry("  ", "pending"), entry(" b ", "weird")]),
+        )));
+        assert_eq!(got[0].2, [("b".to_owned(), PlanStatus::Pending)]);
+    }
+
+    #[test]
+    fn what_was_said_before_a_list_comes_first() {
+        let mut s = stream();
+        let mut out = s.update(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Plan: "}}));
+        out.extend(s.update(&items("p", json!([entry("a", "pending")]))));
+        let kinds: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event(_, SessionPayload::AgentMsg { .. }) => Some("text"),
+                Out::Event(_, SessionPayload::Plan { .. }) => Some("plan"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["text", "plan"]);
+    }
+
+    #[test]
+    fn a_subagents_list_is_its_own() {
+        let mut s = stream();
+        s.update_from(
+            "root",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+                "state": {"state": "running"}}),
+        );
+        let list = json!([entry("a", "pending")]);
+        let main = plans(s.update_from("root", &items("plan", list.clone())));
+        let child = plans(s.update_from("child", &items("plan", list)));
+        assert_eq!(
+            (main[0].1.clone(), child[0].1.clone()),
+            (None, Some("child".to_owned()))
+        );
     }
 }

@@ -226,6 +226,17 @@ impl AgentMemory {
         Ok(())
     }
 
+    /// Send now: the agent took these into the turn it is working on. There is no cursor before
+    /// them, so a session can't be forked there.
+    pub async fn steered(&self, input: &Input) -> anyhow::Result<()> {
+        for m in &input.messages {
+            self.cache
+                .add_agent_prompt(self.block_id, self.harness, m.event_id, None)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// The agent says something or does something.
     pub async fn answering(&self) -> anyhow::Result<()> {
         let before = std::mem::replace(&mut *self.now.lock().unwrap(), Now::End(None));

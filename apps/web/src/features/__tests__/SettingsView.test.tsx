@@ -99,6 +99,7 @@ describe("SettingsView — Hub", () => {
     origin_poll_secs: 60,
     default_branch: "main",
     endpoint_id: "hubep123",
+    agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
   };
 
   it("updates global Hub settings with only the changed fields", async () => {
@@ -118,8 +119,34 @@ describe("SettingsView — Hub", () => {
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50 });
+    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, agent_limits: null });
     expect(save.disabled).toBe(true);
+  });
+
+  it("sets the limits of chats that agents start, all four together, and refuses nonsense", async () => {
+    const fetch = mockFetch({
+      "GET /settings": () => hub,
+      "GET /git-hosts": () => [],
+      "PATCH /settings": (b) => ({ ...hub, agent_limits: (b as { agent_limits: HubSettings["agent_limits"] }).agent_limits }),
+    });
+    render(<SettingsView tab="hub" />);
+    const depth = (await screen.findByLabelText("Depth")) as HTMLInputElement;
+    expect(depth.value).toBe("3");
+    expect((screen.getByLabelText("Turns before it asks you") as HTMLInputElement).value).toBe("200");
+    const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
+
+    await userEvent.clear(depth);
+    expect(save.disabled).toBe(true);
+    expect(screen.getAllByText("A whole number from 1 to 10000").length).toBeGreaterThan(0);
+    await userEvent.type(depth, "5");
+    await userEvent.click(save);
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
+    expect(callBody(fetch, "PATCH /settings")).toEqual({
+      preview_domain: null,
+      default_branch: null,
+      origin_poll_secs: null,
+      agent_limits: { max_depth: 5, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
+    });
   });
 
   it("adds, checks and removes Git hosts; tokens are never shown", async () => {

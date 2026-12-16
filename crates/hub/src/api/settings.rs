@@ -5,7 +5,9 @@ use crate::{
     db,
     error::{ApiErr, ApiResult},
     scheduler::ops::validate_branch,
-    settings::{self, DEFAULT_BRANCH, MIN_POLL_SECS, ORIGIN_POLL_SECS, PREVIEW_DOMAIN},
+    settings::{
+        self, AGENT_LIMITS, DEFAULT_BRANCH, MIN_POLL_SECS, ORIGIN_POLL_SECS, PREVIEW_DOMAIN,
+    },
     state::AppState,
 };
 use axum::{
@@ -47,6 +49,16 @@ pub async fn update(
         let b = b.trim().to_owned();
         validate_branch(&b)?;
         writes.push((DEFAULT_BRANCH, b));
+    }
+    if let Some(l) = req.agent_limits {
+        if !l.valid() {
+            return Err(ApiErr::BadRequest(format!(
+                "every agent limit must be between 1 and {}",
+                turnout_protocol::agents::AgentLimits::MAX
+            )));
+        }
+        let json = serde_json::to_string(&l).map_err(|e| ApiErr::Internal(e.into()))?;
+        writes.push((AGENT_LIMITS, json));
     }
     if !writes.is_empty() {
         let now = now_ms();

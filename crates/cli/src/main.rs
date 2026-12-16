@@ -766,6 +766,9 @@ mod tests {
             reconciling: false,
             task: None,
             reviewer: false,
+            started_by: None,
+            family_paused: false,
+            plan: None,
         };
         let m = merge_request(&src, None);
         assert_eq!(m.step, Some(StepKind::Reconcile));

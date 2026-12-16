@@ -9,6 +9,10 @@ use turnout_protocol::{
 };
 
 const COLS: &str = "id, block_id, seq, event_type, payload_json, created_at, turn";
+/// What an agent is given as a message: the user's, and what other chats wrote to it. (What it
+/// wrote itself, in the same payload, is only a record.)
+const MESSAGE: &str = "(event_type = 'user_prompt' OR (event_type = 'agent_message' AND \
+                       json_extract(payload_json, '$.to') = block_id))";
 
 fn from_row(r: &SqliteRow) -> Result<SessionEvent, sqlx::Error> {
     Ok(SessionEvent {
@@ -180,7 +184,40 @@ pub async fn list_of_type(
     .collect()
 }
 
-/// The user's messages after `seq`, oldest first.
+/// The newest message the agent is given: see [`MESSAGE`].
+pub async fn latest_message(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+) -> Result<Option<SessionEvent>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM session_events WHERE block_id = ? AND {MESSAGE} \
+         ORDER BY seq DESC LIMIT 1"
+    ))
+    .bind(block_id.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
+/// Rewrites what an event says (not what kind it is).
+pub async fn set_payload(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+    id: SessionEventId,
+    payload: &SessionPayload,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE session_events SET payload_json = ? WHERE id = ? AND block_id = ?")
+        .bind(to_json(payload)?)
+        .bind(id.to_string())
+        .bind(block_id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// The messages to the agent after `seq`, oldest first: see [`MESSAGE`].
 pub async fn prompts_after(
     e: impl SqliteExecutor<'_>,
     block_id: BlockId,
@@ -188,7 +225,7 @@ pub async fn prompts_after(
 ) -> Result<Vec<SessionEvent>, sqlx::Error> {
     sqlx::query(&format!(
         "SELECT {COLS} FROM session_events \
-         WHERE block_id = ? AND event_type = 'user_prompt' AND seq > ? ORDER BY seq"
+         WHERE block_id = ? AND {MESSAGE} AND seq > ? ORDER BY seq"
     ))
     .bind(block_id.to_string())
     .bind(seq)
@@ -206,7 +243,9 @@ pub async fn given(
 ) -> Result<Option<SessionEventId>, sqlx::Error> {
     let id = sqlx::query_scalar(
         "SELECT e.id FROM session_events e JOIN blocks b ON b.id = e.block_id \
-         WHERE b.id = ? AND e.event_type = 'user_prompt' AND e.seq <= b.delivered_seq \
+         WHERE b.id = ? AND (e.event_type = 'user_prompt' OR (e.event_type = 'agent_message' \
+               AND json_extract(e.payload_json, '$.to') = e.block_id)) \
+           AND e.seq <= b.delivered_seq \
          ORDER BY e.seq DESC LIMIT 1",
     )
     .bind(block_id.to_string())

@@ -12,18 +12,18 @@ import type { DiffRow } from "../code/parsePatch";
 import "../code/code.css";
 
 /** Sits on the track, level with the line (the same as `EventStream`'s `Mark`). */
-function Tick({ children }: { children: ReactNode }) {
+export function Tick({ children }: { children: ReactNode }) {
   return (
     <span aria-hidden className="track-mark h-7 pointer-coarse:h-10">
       {children}
     </span>
   );
 }
-const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
+export const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
 
-const LINE =
+export const LINE =
   "group/tool flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-left text-[13px] text-muted transition-colors hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-10";
-const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
+export const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
 
 export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean }) {
   const p = it.payload;

@@ -37,7 +37,7 @@ use agent_client_protocol::{
             CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest,
             NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest,
             RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-            SelectedPermissionOutcome, SetSessionModeRequest, TextContent,
+            SelectedPermissionOutcome, SessionId, SetSessionModeRequest, TextContent,
         },
     },
 };
@@ -57,7 +57,7 @@ use turnout_protocol::{
     },
     now_ms,
     questions::{Answer, AnswerAction},
-    rpc::{DaemonEvent, Json, Turn},
+    rpc::{DaemonEvent, Json, Turn, UserMessage},
 };
 
 // ---------------------------------------------------------------------------
@@ -125,6 +125,16 @@ impl SessionEmitter {
         *self.turn.lock().unwrap()
     }
 
+    /// Whether the agent takes messages into the turn that starts now (Send now).
+    async fn steering(&self, supported: bool) {
+        let block_id = self.block_id;
+        let ev = DaemonEvent::Steering {
+            block_id,
+            supported,
+        };
+        self.link.emit(ev).await;
+    }
+
     /// What is reported from now on is about this message.
     async fn begin_turn(&self, turn: Turn) -> anyhow::Result<()> {
         *self.turn.lock().unwrap() = turn;
@@ -157,6 +167,7 @@ impl SessionEmitter {
             part,
             at,
             text,
+            subagent: None,
         };
         let turn = self.turn();
         self.link.emit(DaemonEvent::Live { chunk, turn }).await;
@@ -263,8 +274,13 @@ fn instruction_params(
 fn init_params(harness: HarnessKind) -> serde_json::Value {
     let mut p =
         serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1)).unwrap_or_default();
+    // Subagents come as sessions of their own, which the chat shows (`stream.rs`). Without it
+    // they are one opaque tool call.
+    p["clientCapabilities"]["subagents"] = serde_json::json!({});
     // Have it name the points it can go back to.
     p["clientCapabilities"]["session"]["cursors"] = serde_json::json!({});
+    // The agent's task lists (`stream.rs`): plans by id, instead of one per session.
+    p["clientCapabilities"]["plan"] = serde_json::json!({});
     // Questions for the user (`questions.rs`). Without forms claude-agent-acp turns
     // AskUserQuestion off.
     p["clientCapabilities"]["elicitation"] = serde_json::json!({"form": {}, "url": {}});
@@ -509,6 +525,14 @@ pub enum AcpCmd {
     Prompt(Input),
     Configure(AgentConfig),
     Cancel,
+    /// `session/cancel` for one of the agent's subagents, by its session id.
+    CancelSubagent(String),
+    /// Send now: give the agent this in the turn that is running (`_session/steering`). The
+    /// answer says whether it took it.
+    Steer {
+        input: Input,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -785,6 +809,35 @@ impl AcpManager {
         self.send(block_id, AcpCmd::Cancel)
     }
 
+    /// Send now: the agent takes `messages` into the turn it is working on, at its next tool
+    /// boundary. `Err` says why it did not (then nothing was sent).
+    pub async fn steer(&self, block_id: BlockId, messages: Vec<UserMessage>) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        {
+            let map = self.sessions.lock().unwrap();
+            let h = map
+                .get(&block_id)
+                .ok_or("The agent is not running on this computer.")?;
+            if !h.busy.load(Ordering::SeqCst) {
+                return Err("The agent is not working on a turn.".into());
+            }
+            let input = Input::new(messages);
+            h.cmd
+                .send(AcpCmd::Steer { input, reply })
+                .map_err(|_| "The agent has stopped.")?;
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(15), answer).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("The agent stopped before it took the message.".into()),
+            Err(_) => Err("The agent did not answer in time.".into()),
+        }
+    }
+
+    /// Stops one of the agent's subagents, not the chat's agent.
+    pub fn cancel_subagent(&self, block_id: BlockId, session_id: String) -> anyhow::Result<()> {
+        self.send(block_id, AcpCmd::CancelSubagent(session_id))
+    }
+
     pub fn resolve_permission(
         &self,
         block_id: BlockId,
@@ -1001,19 +1054,35 @@ async fn deliver(emitter: &SessionEmitter, out: Vec<Out>) {
         match o {
             Out::Event(id, payload) => emitter.emit_as(id, payload).await,
             Out::Blob { hash, bytes } => emitter.keep(&hash, &bytes).await,
-            Out::Live { id, part, at, text } => {
+            Out::Live {
+                id,
+                part,
+                at,
+                text,
+                sub,
+            } => {
                 let chunk = LiveChunk {
                     block_id: emitter.block_id,
                     id,
                     part,
                     at,
                     text,
+                    subagent: sub,
                 };
                 let turn = emitter.turn();
                 emitter.link.emit(DaemonEvent::Live { chunk, turn }).await;
             }
         }
     }
+}
+
+/// `session/cancel` for a subagent that the agent announced: its work stops, the chat's goes on.
+fn cancel_subagent(cx: &ConnectionTo<Agent>, state: &Mutex<Stream>, id: String) {
+    if !state.lock().unwrap().is_subagent(&id) {
+        tracing::warn!(%id, "asked to stop a subagent that is not known");
+        return;
+    }
+    let _ = cx.send_notification(CancelNotification::new(SessionId::new(id)));
 }
 
 /// Note where the agent could go back to, see [`super::memory`].
@@ -1048,6 +1117,58 @@ struct Run {
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
     movable: Arc<Mutex<Option<bool>>>,
     place: Arc<Mutex<Option<Place>>>,
+}
+
+/// `_session/steering`: the message joins the running turn (Claude takes it at its next tool
+/// boundary). The agent must not start a turn of its own for it: that is Turnout's to do, when
+/// this one ends.
+async fn steer(
+    cx: &ConnectionTo<Agent>,
+    sid: &SessionId,
+    supported: bool,
+    input: &Input,
+    artifacts: Option<&std::path::Path>,
+    caps: &serde_json::Value,
+) -> Result<(), String> {
+    if !supported {
+        return Err("This agent can't take a message while it works.".into());
+    }
+    let attached: Vec<String> = input
+        .messages
+        .iter()
+        .flat_map(|m| m.attachments.iter().cloned())
+        .collect();
+    let (mut text, blocks) = match artifacts {
+        Some(dir) => super::artifacts::prompt_blocks(dir, &attached, caps).await,
+        None => Default::default(),
+    };
+    text.insert_str(0, &input.text());
+    let mut prompt = vec![serde_json::json!({"type": "text", "text": text})];
+    prompt.extend(blocks);
+    let req = UntypedMessage::new(
+        "_session/steering",
+        serde_json::json!({
+            "sessionId": sid,
+            "prompt": prompt,
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let sent = cx.send_request(req).block_task();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), sent).await;
+    match answer {
+        Err(_) => Err("The agent did not answer in time.".into()),
+        Ok(Err(e)) => Err(format!("The agent refused it: {e}")),
+        Ok(Ok(r)) => match r["outcome"].as_str() {
+            Some("injected") => Ok(()),
+            Some("promptRequired") => Err("The agent's turn is over. It gets it next.".into()),
+            Some("startedNewTurn") => Err("The agent started a turn of its own for it.".into()),
+            other => Err(format!(
+                "The agent answered {}.",
+                other.unwrap_or("nothing")
+            )),
+        },
+    }
 }
 
 /// Run one agent process. `Some`: go on with another one, in another folder.
@@ -1099,11 +1220,14 @@ async fn run_session(
                 let p = n.params();
                 let out = match n.method() {
                     "session/update" => {
-                        let u = &p["update"];
-                        if let Err(e) = remember(&n_memory, &p["sessionId"], u).await {
+                        let (session, u) = (&p["sessionId"], &p["update"]);
+                        let session_id = session.as_str().unwrap_or_default();
+                        // Points to go back to are the chat's own, not a subagent's.
+                        let own = !n_state.lock().unwrap().is_subagent(session_id);
+                        if own && let Err(e) = remember(&n_memory, session, u).await {
                             tracing::warn!(error = %e, "remembering a point to go back to failed");
                         }
-                        n_state.lock().unwrap().update(u)
+                        n_state.lock().unwrap().update_from(session_id, u)
                     }
                     "_claude/sdkMessage" => n_state.lock().unwrap().raw_message(&p["message"]),
                     _ => return Ok(()),
@@ -1336,6 +1460,8 @@ async fn run_session(
                 params["additionalDirectories"] = serde_json::json!(dirs);
             }
             let prompt_caps = caps["promptCapabilities"].clone();
+            // `_session/steering`: claude-agent-acp and codex-acp.
+            let can_steer = init["_meta"]["steering"]["supported"] == true;
             let method = match &from {
                 Start::Resume(id) => {
                     params["sessionId"] = id.as_str().into();
@@ -1422,6 +1548,14 @@ async fn run_session(
                                 continue;
                             }
                             Some(AcpCmd::Cancel) => continue,
+                            Some(AcpCmd::CancelSubagent(id)) => {
+                                cancel_subagent(&cx, &state, id);
+                                continue;
+                            }
+                            Some(AcpCmd::Steer { reply, .. }) => {
+                                let _ = reply.send(Err("The agent is not working on a turn.".into()));
+                                continue;
+                            }
                             Some(AcpCmd::Shutdown) | None => break,
                         }
                     }
@@ -1510,6 +1644,7 @@ async fn run_session(
                 }
                 // The Hub records every user prompt itself (create / `POST .../prompt`);
                 // re-emitting it here would duplicate it in the timeline.
+                emitter.steering(can_steer).await;
                 emitter.status(BlockStatus::Running, None).await;
                 memory.asking(&input).await.map_err(internal)?;
                 let attached: Vec<String> = input
@@ -1543,6 +1678,25 @@ async fn run_session(
                             Some(AcpCmd::Configure(c)) => config = Some(c),
                             Some(AcpCmd::Cancel) => {
                                 let _ = cx.send_notification(CancelNotification::new(sid.clone()));
+                            }
+                            Some(AcpCmd::CancelSubagent(id)) => cancel_subagent(&cx, &state, id),
+                            Some(AcpCmd::Steer { input, reply }) => {
+                                // Inline: until the agent has said it took the message, the turn's
+                                // end must not be reported, or the Hub would see it before the
+                                // message it now belongs to.
+                                if can_steer {
+                                    // What it has said so far is about the message before.
+                                    let out = state.lock().unwrap().flush();
+                                    deliver(&emitter, out).await;
+                                }
+                                let taken = steer(
+                                    &cx, &sid, can_steer, &input, start.artifacts.as_deref(), &prompt_caps,
+                                ).await;
+                                if taken.is_ok() {
+                                    let said = emitter.begin_turn(input.turn).await;
+                                    let _ = said.and(memory.steered(&input).await);
+                                }
+                                let _ = reply.send(taken);
                             }
                             Some(AcpCmd::Shutdown) | None => { shutdown = true; break None; }
                         }

@@ -866,6 +866,7 @@ async fn settings_get_and_patch() {
             "origin_poll_secs": 45,
             "default_branch": "main",
             "endpoint_id": "hub-test-endpoint",
+            "agent_limits": {"max_depth": 3, "max_running_per_chat": 10, "max_per_family": 40, "max_agent_turns": 200},
         })
     );
     let (st, _) = h
@@ -2430,6 +2431,25 @@ async fn cancel_releases_lease_and_notifies_node() {
         .unwrap();
     assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
     assert_eq!(h.mock.starts().len(), 1);
+}
+
+#[tokio::test]
+async fn stopping_a_subagent_goes_to_the_node_and_leaves_the_chat_alone() {
+    let h = harness().await;
+    let node = h.runner("n").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/sub", Some(node)).await;
+    h.mock.take();
+    let after = h.sched.stop_subagent(b.id, "child-1".into()).await.unwrap();
+    assert_eq!(after.status, BlockStatus::Running);
+    assert!(h.mock.take().iter().any(|(n, r)| *n == node
+        && matches!(r, HubRequest::CancelSubagent { block_id, session_id }
+            if *block_id == b.id && session_id == "child-1")));
+    assert_eq!(h.lease(p, "feat/sub").await.active_count, 1);
+
+    // The node is not reachable: the user is told.
+    h.mock.fail.lock().unwrap().insert(node);
+    assert!(h.sched.stop_subagent(b.id, "child-1".into()).await.is_err());
 }
 
 #[tokio::test]
@@ -4940,6 +4960,7 @@ async fn live_text_is_there_until_its_event_is() {
             part,
             at,
             text: text.into(),
+            subagent: None,
         },
         turn: None,
     };
@@ -4973,8 +4994,8 @@ async fn live_text_is_there_until_its_event_is() {
     let live = srv.get(&format!("/blocks/{}", b.id)).await.1["live"].clone();
     assert_eq!(
         live,
-        json!([{"id": msg, "part": "text", "text": "Zażółć 👍!"},
-               {"id": "t1", "part": "tool_output", "text": "ok"}])
+        json!([{"id": msg, "part": "text", "text": "Zażółć 👍!", "subagent": null},
+               {"id": "t1", "part": "tool_output", "text": "ok", "subagent": null}])
     );
     let turn = h.turn(b.id).await;
 
@@ -6847,6 +6868,7 @@ async fn going_back_stops_the_agent_and_removes_the_rest() {
         part: LivePart::Text,
         at: 0,
         text: text.into(),
+        subagent: None,
     };
     let live = |turn| DaemonEvent::Live {
         chunk: chunk("typing"),
@@ -7060,6 +7082,7 @@ async fn taking_back_a_waiting_message_leaves_the_agent_alone() {
         part: LivePart::Text,
         at: 0,
         text: "typing".into(),
+        subagent: None,
     };
     let live = DaemonEvent::Live { chunk, turn: first };
     h.sched.on_event(n, live).await;
@@ -8908,4 +8931,620 @@ async fn graph_commits_per_lane() {
     assert_eq!(st, 200);
     assert_eq!(out[0]["commits"].as_array().unwrap().len(), 1);
     assert_eq!(out[0]["more"], true);
+}
+
+#[tokio::test]
+async fn a_task_list_is_summarised_on_the_chat_and_not_recorded_twice() {
+    use turnout_protocol::plans::{PlanEntry, PlanStatus, PlanSummary};
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let p = h.project().await;
+    let b = h.new_block(p, "feat/plan", Some(node)).await;
+    assert_eq!(h.block(b.id).await.plan, None);
+
+    let list = |plan_id: &str, session: Option<&str>, done: usize| SessionPayload::Plan {
+        plan_id: plan_id.into(),
+        session_id: session.map(str::to_owned),
+        entries: ["a", "b", "c"]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| PlanEntry {
+                content: (*c).into(),
+                status: match i.cmp(&done) {
+                    std::cmp::Ordering::Less => PlanStatus::Completed,
+                    std::cmp::Ordering::Equal => PlanStatus::InProgress,
+                    std::cmp::Ordering::Greater => PlanStatus::Pending,
+                },
+            })
+            .collect(),
+    };
+    let send = |payload: SessionPayload| {
+        let ev = SessionEvent {
+            id: SessionEventId::new(),
+            block_id: b.id,
+            seq: 0,
+            event_type: SessionEventType::Plan,
+            payload,
+            turn: None,
+            created_at: now_ms(),
+        };
+        h.sched.on_event(node, DaemonEvent::SessionEvent(Json(ev)))
+    };
+    send(list("plan", None, 1)).await;
+    send(list("plan", None, 1)).await; // the same again
+    let plans = || db::events::list_of_type(&h.state.db, b.id, SessionEventType::Plan);
+    assert_eq!(plans().await.unwrap().len(), 1);
+    assert_eq!(
+        h.block(b.id).await.plan,
+        Some(PlanSummary {
+            done: 1,
+            total: 3,
+            current: Some("b".into())
+        })
+    );
+    // A subagent's list is not the chat's.
+    send(list("plan:toolu_1", None, 0)).await;
+    send(list("plan", Some("child"), 0)).await;
+    assert_eq!(h.block(b.id).await.plan.unwrap().done, 1);
+    send(list("plan", None, 2)).await;
+    assert_eq!(h.block(b.id).await.plan.unwrap().done, 2);
+    assert_eq!(plans().await.unwrap().len(), 4);
+    // Removed: nothing left.
+    send(SessionPayload::Plan {
+        plan_id: "plan".into(),
+        session_id: None,
+        entries: vec![],
+    })
+    .await;
+    assert_eq!(h.block(b.id).await.plan, None);
+}
+
+// ---------------------------------------------------------------------------
+// Chats that agents start (subagents, detached chats, messages between chats)
+// ---------------------------------------------------------------------------
+
+/// As the agent of `chat` calls one of Turnout's tools (on `node`, where it works).
+async fn tool(
+    h: &H,
+    node: NodeId,
+    chat: BlockId,
+    name: &str,
+    call: &str,
+    args: Value,
+) -> Result<String, RpcError> {
+    let req = DaemonRequest::AgentTool {
+        block_id: chat,
+        tool: name.into(),
+        call: call.into(),
+        args: Json(args),
+    };
+    match h.sched.on_request(node, req).await? {
+        HubResponse::Overview(s) => Ok(s),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The id in "Started chat <id> ...".
+fn started(text: &str) -> BlockId {
+    let id = text
+        .split("chat ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    id.parse().unwrap()
+}
+
+async fn running_chat(h: &H, p: ProjectId, node: NodeId, branch: &str) -> Block {
+    let b = h.new_block(p, branch, Some(node)).await;
+    h.next_start().await;
+    assert_eq!(h.block(b.id).await.status, BlockStatus::Running);
+    b
+}
+
+async fn prompts_of(h: &H, id: BlockId) -> Vec<String> {
+    for _ in 0..300 {
+        let starts = h.mock.starts();
+        if let Some((_, s)) = starts.into_iter().find(|(_, s)| s.block.id == id) {
+            return s.prompts.into_iter().map(|m| m.text).collect();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{id} was not started");
+}
+
+#[tokio::test]
+async fn a_subagent_works_beside_its_parent_and_reports_when_the_parent_is_idle() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "c1",
+        json!({"task": "look at the parser", "title": "Parser"}),
+    )
+    .await
+    .unwrap();
+    let child = started(&said);
+    let c = h.block(child).await;
+    assert_eq!(c.branch, "feat/x", "the same branch and folder: {said}");
+    assert_eq!(
+        c.started_by.as_ref().map(|s| (s.chat, s.detached)),
+        Some((parent.id, false))
+    );
+    assert_eq!(c.title, "Parser");
+    assert_eq!(c.harness, parent.harness);
+    // Its first message is the task, from the chat that started it, and not the user's.
+    let starts = h.mock.starts();
+    let spec = &starts.iter().find(|(_, s)| s.block.id == child).unwrap().1;
+    assert_eq!(spec.prompts.len(), 1);
+    assert!(
+        spec.prompts[0].text.contains("look at the parser"),
+        "{:?}",
+        spec.prompts
+    );
+    assert!(spec.prompts[0].text.contains("Not from the user"));
+    let seen = |e: &SessionEvent| matches!(&e.payload, SessionPayload::AgentMessage { from, to, .. } if *from == parent.id && *to == child);
+    assert!(h.events(child).await.iter().any(seen));
+    assert!(
+        h.events(parent.id).await.iter().any(seen),
+        "recorded in both"
+    );
+
+    // The same call starts no second chat.
+    let again = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "c1",
+        json!({"task": "look at the parser"}),
+    )
+    .await
+    .unwrap();
+    assert!(again.starts_with("Started already"), "{again}");
+    assert!(!h.block(parent.id).await.family_paused);
+
+    // It answers. The parent is at work: the report waits for the end of its turn.
+    h.answers(node, child, HarnessKind::ClaudeCode, "found it: line 12")
+        .await;
+    h.status(node, child, BlockStatus::Completed).await;
+    assert!(h.mock.starts().is_empty());
+    assert!(!h.events(parent.id).await.iter().any(|e| matches!(
+        &e.payload,
+        SessionPayload::AgentMessage {
+            kind: turnout_protocol::model::AgentMessageKind::Report,
+            ..
+        }
+    )));
+
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    let said = prompts_of(&h, parent.id).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("found it: line 12") && said[0].contains("Report from the chat"),
+        "{said:?}"
+    );
+    assert_eq!(
+        h.block(parent.id).await.status,
+        BlockStatus::Running,
+        "woken"
+    );
+}
+
+#[tokio::test]
+async fn wait_wakes_the_parent_once_with_everything() {
+    let h = harness().await;
+    h.sched
+        .set_agent_wait(std::time::Duration::from_millis(100));
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let a = started(
+        &tool(&h, node, parent.id, "spawn", "a", json!({"task": "A"}))
+            .await
+            .unwrap(),
+    );
+    let b = started(
+        &tool(
+            &h,
+            node,
+            parent.id,
+            "spawn",
+            "b",
+            json!({"task": "B", "agent": "other"}),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_ne!(
+        h.block(a).await.harness,
+        h.block(b).await.harness,
+        "another agent"
+    );
+    h.mock.take();
+
+    let out = tool(&h, node, parent.id, "wait", "w", json!({}))
+        .await
+        .unwrap();
+    assert!(out.contains("End your turn"), "{out}");
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    assert_eq!(
+        h.block(parent.id).await.status,
+        BlockStatus::Completed,
+        "waits for them"
+    );
+
+    h.answers(node, a, HarnessKind::ClaudeCode, "A is done")
+        .await;
+    h.status(node, a, BlockStatus::Completed).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        h.mock.starts().iter().all(|(_, s)| s.block.id != parent.id),
+        "not woken for one of two"
+    );
+    assert_eq!(h.block(parent.id).await.status, BlockStatus::Completed);
+
+    h.answers(node, b, HarnessKind::Codex, "B is done").await;
+    h.status(node, b, BlockStatus::Completed).await;
+    let said = prompts_of(&h, parent.id).await;
+    assert_eq!(said.len(), 2, "one wake-up, both reports: {said:?}");
+    assert!(said[0].contains("A is done") && said[1].contains("B is done"));
+}
+
+#[tokio::test]
+async fn wait_hands_over_what_is_done_and_it_is_not_told_twice() {
+    let h = harness().await;
+    h.sched
+        .set_agent_wait(std::time::Duration::from_millis(100));
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let a = started(
+        &tool(&h, node, parent.id, "spawn", "a", json!({"task": "A"}))
+            .await
+            .unwrap(),
+    );
+    h.answers(node, a, HarnessKind::ClaudeCode, "A is done")
+        .await;
+    h.status(node, a, BlockStatus::Completed).await;
+    let out = tool(
+        &h,
+        node,
+        parent.id,
+        "wait",
+        "w",
+        json!({"chats": [a.to_string()]}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("A is done"), "{out}");
+    h.mock.take();
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    assert_eq!(
+        h.block(parent.id).await.status,
+        BlockStatus::Completed,
+        "nothing is left to tell"
+    );
+    assert!(h.mock.starts().is_empty());
+    let none = tool(&h, node, parent.id, "wait", "w2", json!({})).await;
+    assert!(none.is_err() || none.unwrap().contains("no subagents"));
+}
+
+#[tokio::test]
+async fn an_agent_writes_to_idle_and_working_chats_and_reads_any_chat_of_the_project() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let me = running_chat(&h, p, node, "feat/x").await;
+    // The user's chats: one finished, one at work.
+    let idle = h.new_block(p, "main", Some(node)).await;
+    h.next_start().await;
+    h.answers(
+        node,
+        idle.id,
+        HarnessKind::ClaudeCode,
+        "the docs are updated",
+    )
+    .await;
+    h.status(node, idle.id, BlockStatus::Completed).await;
+    let busy = running_chat(&h, p, node, "feat/y").await;
+
+    let seen = tool(
+        &h,
+        node,
+        me.id,
+        "read",
+        "r",
+        json!({"chat": idle.id.to_string()}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        seen.contains("the docs are updated") && seen.contains("Started by: the user"),
+        "{seen}"
+    );
+    let full = tool(
+        &h,
+        node,
+        me.id,
+        "read",
+        "r2",
+        json!({"chat": idle.id.to_string(), "full": true}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        full.contains("Conversation") && full.contains("do it"),
+        "{full}"
+    );
+    let list = tool(&h, node, me.id, "chats", "l", json!({}))
+        .await
+        .unwrap();
+    assert!(
+        list.contains(&idle.id.to_string()) && list.contains(&busy.id.to_string()),
+        "{list}"
+    );
+    assert!(!list.contains(&me.id.to_string()), "not itself");
+
+    let out = tool(
+        &h,
+        node,
+        me.id,
+        "message",
+        "m1",
+        json!({"to": idle.id.to_string(), "text": "please also fix the readme"}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("started a turn"), "{out}");
+    let said = prompts_of(&h, idle.id).await;
+    assert!(
+        said[0].contains("please also fix the readme") && said[0].contains("Not from the user"),
+        "{said:?}"
+    );
+
+    let out = tool(
+        &h,
+        node,
+        me.id,
+        "message",
+        "m2",
+        json!({"to": busy.id.to_string(), "text": "heads up: parser moved"}),
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("queued") || out.contains("steered"), "{out}");
+    if out.contains("queued") {
+        h.status(node, busy.id, BlockStatus::Completed).await;
+        let said = prompts_of(&h, busy.id).await;
+        assert!(said[0].contains("heads up: parser moved"), "{said:?}");
+    }
+    // It never answers a question for the user: an unanswered one is still open.
+    let bad = tool(
+        &h,
+        node,
+        me.id,
+        "message",
+        "m3",
+        json!({"to": "nonsense", "text": "x"}),
+    )
+    .await;
+    assert!(bad.is_err());
+    let own = tool(
+        &h,
+        node,
+        me.id,
+        "message",
+        "m4",
+        json!({"to": "parent", "text": "x"}),
+    )
+    .await;
+    assert!(own.is_err(), "nobody started it");
+}
+
+#[tokio::test]
+async fn a_subagent_on_a_new_branch_and_a_detached_chat() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "n",
+        json!({"task": "try the other approach", "title": "Other approach", "branch": "new"}),
+    )
+    .await
+    .unwrap();
+    let child = h.block(started(&said)).await;
+    assert_eq!(child.branch, "feat/x-other-approach");
+    assert_eq!(child.parent_branch.as_deref(), Some("feat/x"));
+    assert!(
+        h.state.repos.tip(p, &child.branch).await.unwrap().is_some(),
+        "a branch of Turnout's"
+    );
+
+    let said = tool(
+        &h,
+        node,
+        parent.id,
+        "spawn",
+        "d",
+        json!({"task": "a chat of its own", "detached": true, "branch": "feat/z"}),
+    )
+    .await
+    .unwrap();
+    let det = h.block(started(&said)).await;
+    assert_eq!(det.branch, "feat/z");
+    assert_eq!(det.started_by.as_ref().map(|s| s.detached), Some(true));
+    assert!(said.contains("chat of its own"));
+    // Its end is nobody's report.
+    h.answers(node, det.id, HarnessKind::ClaudeCode, "done")
+        .await;
+    h.status(node, det.id, BlockStatus::Completed).await;
+    h.status(node, parent.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(parent.id).await.status, BlockStatus::Completed);
+    // Both are in the project's graph.
+    let g = turnout_hub::branches::graph(
+        &h.state,
+        &db::projects::get(&h.state.db, p).await.unwrap().unwrap(),
+    )
+    .await
+    .unwrap();
+    let all: Vec<_> = g.lanes.iter().flat_map(|l| l.blocks.iter()).collect();
+    assert!(all.iter().any(|b| b.id == det.id) && all.iter().any(|b| b.id == child.id));
+}
+
+#[tokio::test]
+async fn stopping_a_chat_stops_what_it_started() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let child = started(
+        &tool(&h, node, parent.id, "spawn", "c", json!({"task": "A"}))
+            .await
+            .unwrap(),
+    );
+    h.mock.take();
+    let grand = started(
+        &tool(&h, node, child, "spawn", "g", json!({"task": "B"}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(h.block(grand).await.started_by.unwrap().chat, child);
+    // Only what it started.
+    let other = running_chat(&h, p, node, "feat/y").await;
+    let no = tool(
+        &h,
+        node,
+        parent.id,
+        "stop",
+        "s0",
+        json!({"chat": other.id.to_string()}),
+    )
+    .await;
+    assert!(no.is_err());
+
+    h.sched.cancel(parent.id).await.unwrap();
+    for id in [parent.id, child, grand] {
+        assert_eq!(h.block(id).await.status, BlockStatus::Stopped, "{id}");
+    }
+    assert_eq!(h.block(other.id).await.status, BlockStatus::Running);
+    // A parent stops one of its own.
+    let parent2 = running_chat(&h, p, node, "feat/q").await;
+    let kid = started(
+        &tool(&h, node, parent2.id, "spawn", "k", json!({"task": "A"}))
+            .await
+            .unwrap(),
+    );
+    tool(
+        &h,
+        node,
+        parent2.id,
+        "stop",
+        "s",
+        json!({"chat": kid.to_string()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.block(kid).await.status, BlockStatus::Stopped);
+    assert_eq!(h.block(parent2.id).await.status, BlockStatus::Running);
+}
+
+#[tokio::test]
+async fn limits_come_from_the_settings_and_a_busy_family_pauses() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    let srv = h.serve().await;
+    let (st, set) = srv.get("/settings").await;
+    assert_eq!(st, 200);
+    assert_eq!(set["agent_limits"]["max_depth"], 3);
+    assert_eq!(set["agent_limits"]["max_agent_turns"], 200);
+    let (st, _) = srv
+        .patch("/settings", json!({"agent_limits": {"max_depth": 1, "max_running_per_chat": 2, "max_per_family": 40, "max_agent_turns": 6}}))
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = srv.patch("/settings", json!({"agent_limits": {"max_depth": 0, "max_running_per_chat": 2, "max_per_family": 40, "max_agent_turns": 6}})).await;
+    assert_eq!(st, 400);
+
+    let parent = running_chat(&h, p, node, "feat/x").await;
+    let a = started(
+        &tool(&h, node, parent.id, "spawn", "a", json!({"task": "A"}))
+            .await
+            .unwrap(),
+    );
+    tool(&h, node, parent.id, "spawn", "b", json!({"task": "B"}))
+        .await
+        .unwrap();
+    let e = tool(&h, node, parent.id, "spawn", "c", json!({"task": "C"}))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("2 chats working"), "{}", e.message);
+    // Depth 1: what it started can't start more.
+    let e = tool(&h, node, a, "spawn", "d", json!({"task": "D"}))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("deep"), "{}", e.message);
+
+    // Turns that agents start (two spawns so far): four messages more, then it pauses.
+    let user = h.new_block(p, "main", Some(node)).await;
+    h.next_start().await;
+    h.status(node, user.id, BlockStatus::Completed).await;
+    for i in 0..4 {
+        tool(
+            &h,
+            node,
+            parent.id,
+            "message",
+            &format!("m{i}"),
+            json!({"to": user.id.to_string(), "text": format!("hello {i}")}),
+        )
+        .await
+        .unwrap();
+    }
+    let e = tool(
+        &h,
+        node,
+        parent.id,
+        "message",
+        "m9",
+        json!({"to": user.id.to_string(), "text": "once more"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.message.contains("paused"), "{}", e.message);
+    for id in [parent.id, a] {
+        assert!(h.block(id).await.family_paused, "every chat of the family");
+    }
+    assert!(!h.block(user.id).await.family_paused);
+
+    // The user lets it go on, from any chat of the family.
+    let (st, b) = srv
+        .post(&format!("/blocks/{a}/family/continue"), json!({}))
+        .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["family_paused"], false);
+    assert!(!h.block(parent.id).await.family_paused);
+    tool(
+        &h,
+        node,
+        parent.id,
+        "message",
+        "m10",
+        json!({"to": user.id.to_string(), "text": "and on"}),
+    )
+    .await
+    .unwrap();
 }

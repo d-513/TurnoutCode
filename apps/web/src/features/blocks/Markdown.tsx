@@ -51,6 +51,7 @@ const LANGS: Record<string, string> = {
   csharp: "cs",
   kotlin: "kt",
   jsonc: "json",
+  docker: "dockerfile",
 };
 
 /** The code scrolls sideways under its own bar, so the button never covers any of it. One line needs no bar. */

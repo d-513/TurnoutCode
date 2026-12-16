@@ -1,6 +1,6 @@
 // Going back to an earlier message: write it anew, or take it out. Both drop what came after, so that is dimmed
 // (`.track > li[data-cut]` in index.css) while the user decides.
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BlockId, ProjectId, RewindPreview, SessionEventId } from "../../bindings";
 import { api } from "../../api/client";
 import { rewind } from "../../store/app";
@@ -8,6 +8,7 @@ import type { ItemOf } from "../../lib/timeline";
 import { Button } from "../../components/ui";
 import { Checkbox, PromptArea } from "../../components/form";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
+import { MicButton } from "../voice/MicButton";
 import { changeDraft, dropDraft, useDraft, type DraftKey } from "./drafts";
 
 export type Cut = {
@@ -66,6 +67,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
   const key: DraftKey = `edit:${it.id}`;
   const { text, attachments, uploads } = useDraft(key);
   const files = useAttach(projectId, key);
+  const field = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [restore, setRestore] = useState(false);
   // Before the first paint, so the text is there when the field takes the focus.
@@ -83,6 +85,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
     <>
       <div {...files.drop} className="relative rounded-md bg-field outline outline-field-line -outline-offset-1 focus-within:outline-faint">
         <PromptArea
+          ref={field}
           autoFocus
           aria-label="Edit message"
           value={text}
@@ -105,6 +108,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
           actions={
             <>
               {files.menu}
+              <MicButton field={field} value={text} onValue={(v) => changeDraft(key, { text: v })} />
               <Button size="sm" variant="ghost" onClick={onDone}>
                 Cancel
               </Button>

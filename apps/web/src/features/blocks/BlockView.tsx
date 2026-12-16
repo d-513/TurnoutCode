@@ -4,8 +4,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, BlockAction, BlockDetail, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
-import { blockAction, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
+import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
+import { useFamily, useProjectChats } from "../../store/chats";
 import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
@@ -22,6 +23,8 @@ import {
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
 import { MoveControls } from "./MoveControls";
+import { StartedBy, StartedChats } from "./ChatFamily";
+import { PlanPanel } from "./Plan";
 import type { Revising } from "./MessageActions";
 import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
@@ -42,6 +45,8 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const detail = useApp((s) => s.details[blockId]);
   const events = useApp((s) => s.events[blockId] ?? EMPTY);
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
+  const family = useFamily(detail?.block.project_id);
+  const chats = useProjectChats(detail?.block.project_id);
   const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
@@ -82,6 +87,8 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const writing = work?.harness ?? b.harness;
   const working = b.status === "running" || (b.status === "needs_approval" && pending.length > 0);
   const gate = sessionGate(b, pending.length > 0);
+  // The agent takes a message into the turn it is on, if it is the one the message is for.
+  const canSteer = working && work?.can_steer === true && writing === b.harness;
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
@@ -135,6 +142,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
         </div>
       </header>
 
+      {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}
       {b.status === "needs_approval" && tab !== "session" ? <ApprovalBanner blockId={blockId} /> : null}
       {error ? <ErrorLine error={error} className="mx-4 mt-3 mb-0" /> : null}
 
@@ -152,16 +160,19 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 working={working}
                 since={work?.since}
                 waiting={waiting}
+                canSteer={canSteer}
                 waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
                 readOnly={b.status === "merged"}
                 pins={detail.pins}
                 revising={revising}
                 onRevise={setRevising}
-                tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : null}
+                tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
                 task={b.task}
               />
               </MediaScope>
-              <Composer detail={detail} working={working} writing={writing} onEditLast={mine ? editLast : undefined} />
+              <StartedChats block={b} family={family} />
+              <PlanPanel key={blockId} block={b} events={events} />
+              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} />
             </>
           ) : working || b.status === "queued_for_lease" || detail.workspace ? (
             <Suspense fallback={<Centered><Spinner /></Centered>}>
@@ -255,6 +266,30 @@ function GateCard({ block }: { block: Block }) {
             Reject
           </Button>
         </>
+      }
+    />
+  );
+}
+
+/** The chats that agents started under this one used up their turns: nothing goes on until the user says so. */
+function FamilyPaused({ block }: { block: Block }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Gate
+      label="Needs you"
+      title="The chats that agents started here have used up their turns since you last wrote. They wait until you let them go on."
+      actions={
+        <Button
+          variant="primary"
+          busy={busy}
+          onClick={async () => {
+            setBusy(true);
+            await continueFamily(block.id).catch(() => {});
+            setBusy(false);
+          }}
+        >
+          Continue
+        </Button>
       }
     />
   );

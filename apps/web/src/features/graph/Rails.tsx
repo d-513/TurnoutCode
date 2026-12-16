@@ -89,6 +89,26 @@ export function Rails({
         );
       })}
 
+      {/* Chats that moved: dashed, from the line they left to where they are, in the colour of their new branch */}
+      {layout.moves.map((m) => {
+        const to = lanes[layout.chats[m.chat].lane];
+        if (!inView({ left: m.fromX, right: m.toX }, view)) return null;
+        const w = railWidth(layout);
+        const dim = !!family && !family.has(m.from) && !family.has(to.index);
+        return (
+          <path
+            key={layout.chats[m.chat].block.id}
+            data-testid="chat-move"
+            d={railCurve(m.fromX, lineAt(m.fromY, w, r), m.toX, lineAt(m.toY, w, r))}
+            fill="none"
+            stroke={laneColor(to)}
+            strokeWidth={strokeWidth(w, r)}
+            strokeDasharray="4 3"
+            opacity={dim ? 0.25 : lit === m.from || lit === to.index ? 1 : 0.85}
+          />
+        );
+      })}
+
       {byId
         ? layout.model.deps.map((d) => {
             const a = byId.get(d.parent_block_id)!;
@@ -144,8 +164,10 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
   };
   for (const i of l.chats) {
     const c = layout.chats[i];
-    if (c.sheet && !(c.settled && !c.live)) continue;
-    const kind: MarkKind = c.block.status === "needs_approval" ? "warn" : c.settled && !c.live ? "settled" : c.block.status === "failed" ? "err" : "plain";
+    // A subagent is a mark even while it works, a solid one; finished or settled ones are hollow.
+    const hollow = c.compact && !c.live;
+    if (c.sheet && !c.compact) continue;
+    const kind: MarkKind = c.block.status === "needs_approval" || c.subs.some((b) => b.status === "needs_approval") ? "warn" : hollow ? "settled" : c.block.status === "failed" ? "err" : "plain";
     if (kind === "settled") {
       const s = Math.max(3, Math.min(h, c.w));
       marks.settled += box(c.x + (c.w - s) / 2, c.y, s, s, settledStroke / 2);
@@ -246,7 +268,7 @@ function Waits({ dep, a, b, half, marker }: { dep: BlockDependency; a: ChatLayou
 }
 
 function waitPath(a: ChatLayout, b: ChatLayout, h: number): string {
-  const half = (c: ChatLayout) => (c.settled ? SETTLED_W / 2 : h);
+  const half = (c: ChatLayout) => (c.compact ? SETTLED_W / 2 : h);
   const right = a.x + a.w;
   if (a.y === b.y) {
     if (b.x - right < 80) return `M${right + 1},${a.y} L${b.x - 1},${b.y}`;

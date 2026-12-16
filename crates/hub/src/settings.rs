@@ -4,11 +4,13 @@
 //! instead of `state.config`.
 
 use crate::{db, state::AppState};
-use turnout_protocol::api::HubSettings;
+use turnout_protocol::{agents::AgentLimits, api::HubSettings};
 
 pub const PREVIEW_DOMAIN: &str = "preview_domain";
 pub const ORIGIN_POLL_SECS: &str = "origin_poll_secs";
 pub const DEFAULT_BRANCH: &str = "default_branch";
+/// JSON of [`AgentLimits`].
+pub const AGENT_LIMITS: &str = "agent_limits";
 
 /// Built-in default branch when neither the request, the origin nor the settings say.
 pub const FALLBACK_DEFAULT_BRANCH: &str = "main";
@@ -34,6 +36,10 @@ pub async fn effective(state: &AppState) -> Result<HubSettings, sqlx::Error> {
             .cloned()
             .unwrap_or_else(|| FALLBACK_DEFAULT_BRANCH.to_owned()),
         endpoint_id: state.nodes.hub_endpoint_id(),
+        agent_limits: o
+            .get(AGENT_LIMITS)
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -64,4 +70,14 @@ pub async fn default_branch(state: &AppState) -> String {
         .ok()
         .flatten()
         .unwrap_or_else(|| FALLBACK_DEFAULT_BRANCH.to_owned())
+}
+
+/// What chats that agents start may do.
+pub async fn agent_limits(state: &AppState) -> AgentLimits {
+    db::settings::get(&state.db, AGENT_LIMITS)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }

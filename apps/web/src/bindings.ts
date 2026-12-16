@@ -44,6 +44,33 @@ export type AgentEntryContent = {
 
 export type AgentEntryKind = "variable" | "file" | "mcp_server" | "instructions";
 
+/**
+ *  Limits for chats that agents start. In the Hub's settings (`GET`/`PATCH /settings`); the
+ *  Hub enforces them, and an agent that hits one is told which and not to retry.
+ */
+export type AgentLimits = {
+	/**  How deep chats started by chats go: the user's chat is 0, what it starts is 1. */
+	max_depth: number,
+	/**  Subagents of one chat that are working or waiting to at the same time. */
+	max_running_per_chat: number,
+	/**
+	 *  Chats that agents started in one family (the user's chat at the top and all that came
+	 *  from it), working or not, not counting those that were stopped.
+	 */
+	max_per_family: number,
+	/**
+	 *  Turns that agents started (a subagent, a message that wakes a chat) in one family since
+	 *  the user last wrote in it. Then the family pauses until the user says it may go on.
+	 */
+	max_agent_turns: number,
+};
+
+/**
+ *  What an [`SessionPayload::AgentMessage`] is: words one chat wrote to another, what Turnout
+ *  tells a chat when a chat it started has finished, or a note about the same.
+ */
+export type AgentMessageKind = "message" | "report" | "notice";
+
 /**  One agent on one node. */
 export type AgentNodeSync = {
 	node_id: NodeId,
@@ -238,28 +265,43 @@ export type Block = {
 	 *  user's chats, so not listed with them.
 	 */
 	reviewer: boolean,
+	/**  Another chat started it ([`crate::agents`]). `None`: the user did. */
+	started_by?: StartedBy | null,
+	/**
+	 *  The chat belongs to a family of chats that agents started and that is paused: it has
+	 *  started 200 turns (the limit in the settings) since the user last wrote in it. It needs the
+	 *  user: `POST /blocks/{id}/family/continue`.
+	 */
+	family_paused: boolean,
+	/**  How far the chat's own task list is ([`SessionPayload::Plan`]); `None`: it has none. */
+	plan?: PlanSummary | null,
 };
 
 export type BlockAction = 
 /**  Move `planned` -> scheduling (DAG + lease). */
-({ action: "run" }) & { choice?: never; request_id?: never } | ({ action: "cancel" }) & { choice?: never; request_id?: never } | 
+({ action: "run" }) & { choice?: never; request_id?: never; session_id?: never } | ({ action: "cancel" }) & { choice?: never; request_id?: never; session_id?: never } | 
 /**  Resolve a `needs_approval` gate / pending ACP permission request. */
-{ action: "approve"; request_id?: string | null; choice?: string | null } | ({ action: "reject"; request_id?: string | null }) & { choice?: never } | 
+({ action: "approve"; request_id?: string | null; choice?: string | null }) & { session_id?: never } | ({ action: "reject"; request_id?: string | null }) & { choice?: never; session_id?: never } | 
 /**  Answer a question of the agent ([`crate::model::SessionPayload::Question`]). */
 {
 	action: "answer",
 } & AnswerQuestion | 
 /**  Force a Git + CAS snapshot on the running node. */
-({ action: "snapshot" }) & { choice?: never; request_id?: never } | 
+({ action: "snapshot" }) & { choice?: never; request_id?: never; session_id?: never } | 
 /**  Create an Agent-Managed Rebase block onto `origin/<default>`. */
-({ action: "rebase" }) & { choice?: never; request_id?: never } | 
+({ action: "rebase" }) & { choice?: never; request_id?: never; session_id?: never } | 
 /**
  *  Go on with the chat on another branch and/or node. A working agent is stopped and
  *  continues there.
  */
 {
 	action: "move",
-} & MoveChat;
+} & MoveChat | 
+/**
+ *  Stop one of the agent's own subagents ([`crate::model::SessionPayload::Subagent`]) without
+ *  stopping the chat.
+ */
+({ action: "stop_subagent"; session_id: string }) & { choice?: never; request_id?: never };
 
 export type BlockActionRequest = BlockAction;
 
@@ -1015,6 +1057,8 @@ export type HubSettings = {
 	default_branch: string,
 	/**  Hub iroh `EndpointId`. */
 	endpoint_id: string,
+	/**  What chats that agents start may do ([`crate::agents`]). */
+	agent_limits: AgentLimits,
 };
 
 export type ImportAgentConfigRequest = {
@@ -1135,6 +1179,11 @@ export type LiveChunk = {
 	/**  Length of the text before this piece, in UTF-16 units (JavaScript's `length`). */
 	at: number,
 	text: string,
+	/**
+	 *  The session of one of the agent's own subagents that this text is from ([`crate::model::SessionPayload::Subagent`]);
+	 *  `None`: the chat's agent.
+	 */
+	subagent?: string | null,
 };
 
 /**  A live text so far. */
@@ -1142,6 +1191,7 @@ export type LiveItem = {
 	id: string,
 	part: LivePart,
 	text: string,
+	subagent?: string | null,
 };
 
 /**
@@ -1335,6 +1385,21 @@ export type PendingCommit = {
 
 /**  `blocks.permission_mode`. Defaults: `sandboxed` -> `bypass`, `host` -> `auto`. */
 export type PermissionMode = "auto" | "bypass" | "ask";
+
+export type PlanEntry = {
+	content: string,
+	status: PlanStatus,
+};
+
+export type PlanStatus = "pending" | "in_progress" | "completed";
+
+/**  How far the chat's own list is: for the sidebar and the timeline. */
+export type PlanSummary = {
+	done: number,
+	total: number,
+	/**  The entry that is being worked on, the first one if there are several. */
+	current?: string | null,
+};
 
 export type PrAction = 
 /**  Push branch to `origin` and open a PR drafted from the block summary/diff. */
@@ -1759,7 +1824,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media" | "subagent" | "subagent_msg" | "subagent_tool" | "agent_message" | "plan";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -1845,7 +1910,69 @@ name: string; bytes?: number | null; source: MediaSource;
 /**  The agent's words about it. */
 caption?: string | null; 
 /**  Came with the result of this tool call. */
-tool_call_id?: string | null };
+tool_call_id?: string | null } | 
+/**
+ *  One of the agent's own subagents (Claude's Agent/Task tool, Codex's spawned threads: an ACP
+ *  child session). Reported again, in full, whenever something about it changes; the latest
+ *  row with the same `session_id` is how it is now. What the subagent says and does comes as
+ *  `SubagentMsg` / `SubagentTool` with its `session_id`: these are not the chat's own
+ *  messages, so the Hub never takes them for the answer to a prompt.
+ */
+{ type: "subagent"; session_id: string; 
+/**  The subagent that started this one, `None`: the chat's agent. */
+parent?: string | null; 
+/**  The agent's own name for it; may be empty. */
+title: string; description?: string | null; state: SubagentState; 
+/**  Why a subagent that went `idle` stopped: `end_turn`, `cancelled`, `error`, ... */
+stop_reason?: string | null; error?: string | null; 
+/**  What the agent told it to do. */
+prompt?: string | null; 
+/**  What it told the agent when it was done, if the agent shares that. */
+result?: string | null; 
+/**  The agent lets the user stop it ([`crate::api::BlockAction::StopSubagent`]). */
+can_cancel: boolean; harness: HarnessKind } | 
+/**  A message a subagent wrote. */
+{ type: "subagent_msg"; session_id: string; text: string; harness: HarnessKind } | 
+/**  A tool call of a subagent; like `ToolCall`, reported again while it goes on. */
+{ type: "subagent_tool"; session_id: string; tool_call_id: string; title: string; status: string; raw: unknown } | 
+/**
+ *  A message from one chat to another, recorded in both. In the chat it is for (`to`) it is a
+ *  message like the user's: it waits for the end of the running turn unless `steered`, and
+ *  starts a turn if the chat is idle. The chat that wrote it (`from`) has it as a record.
+ *  Never the user's consent: it answers no approval, question or credential request.
+ */
+{ type: "agent_message"; from: BlockId; to: BlockId; 
+/**  Titles when it was written; chats are renamed and deleted. */
+from_title: string; to_title: string; text: string; kind: AgentMessageKind; 
+/**  It went into the turn that was running instead of waiting for its end. */
+steered: boolean } | 
+/**
+ *  The agent's task list ([`crate::plans`]), whole, each time it changed. The latest event of
+ *  a `plan_id` (and `session_id`) is how the list is now; no `entries`: it was removed.
+ */
+{ type: "plan"; 
+/**  The agent's id for the list; a chat may have several (a subagent's has its own). */
+plan_id: string; 
+/**  The subagent (ACP child session) whose list it is; `None`: the chat's agent. */
+session_id?: string | null; entries: PlanEntry[] };
+
+/**  Who started a chat, if it wasn't the user ([`crate::agents`]). */
+export type StartedBy = {
+	chat: BlockId,
+	/**
+	 *  A chat of its own: listed with the user's chats, its first message is the one the other
+	 *  chat wrote. `false`: a subagent, shown under the chat that started it.
+	 */
+	detached: boolean,
+};
+
+/**  `POST /blocks/{block_id}/messages/{event_id}/steer`: Send now. */
+export type SteerResponse = {
+	/**  The agent has the message (and every earlier one that was waiting) in its running turn. */
+	delivered: boolean,
+	/**  Why not: the message goes on waiting for the turn to end. */
+	reason?: string | null,
+};
 
 /**
  *  What a message asks of the agent beyond a plain answer: a step of the chat, for this message
@@ -1858,6 +1985,12 @@ tool_call_id?: string | null };
  *    message stays on its branch and waits for the user after each turn.
  */
 export type StepKind = "plan" | "build" | "review" | "reconcile";
+
+/**
+ *  What one of the agent's own subagents (an ACP child session) is doing, as it reports itself.
+ *  `idle` is not the end: the agent may give it more work. See [`SessionPayload::Subagent`].
+ */
+export type SubagentState = "running" | "requires_action" | "idle" | "unknown";
 
 export type SuggestCommitRequest = {
 	branch: string,
@@ -2075,6 +2208,7 @@ export type UpdateHubSettingsRequest = {
 	preview_domain?: string | null,
 	origin_poll_secs?: number | null,
 	default_branch?: string | null,
+	agent_limits?: AgentLimits | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */
@@ -2148,6 +2282,11 @@ export type Work = {
 	/**  Not necessarily `Block::harness`, which is the one for the next message. */
 	harness: HarnessKind,
 	since: number,
+	/**
+	 *  Its agent takes a message into the turn that is running (`_session/steering`), which makes
+	 *  Send now possible. `None`: its node has not said yet.
+	 */
+	can_steer?: boolean | null,
 };
 
 /**  `workspaces` row (see `migrations/hub/0002_foundation_aux.sql`). */

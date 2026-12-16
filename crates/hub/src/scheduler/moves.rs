@@ -493,6 +493,27 @@ impl Scheduler {
         Ok(())
     }
 
+    /// A new branch for a chat that an agent starts, made from `from` (with a copy of its
+    /// uncommitted work if asked to).
+    pub(super) async fn branch_for_agent(
+        &self,
+        project: &Project,
+        branch: &str,
+        from: &str,
+        with_changes: bool,
+    ) -> ApiResult<()> {
+        let plan = Plan {
+            project: project.clone(),
+            branch: branch.to_owned(),
+            new_from: Some(from.to_owned()),
+            with_changes,
+            from_node: None,
+            node: None,
+            sandbox_only: false,
+        };
+        self.branch_off(&plan, from).await
+    }
+
     // ---- asked for by the agent itself (`daemon/src/runner/tools.rs`) ------------------------
 
     /// The chat, if its agent is working on `node` right now. Agents in a sandbox can speak as
@@ -822,6 +843,7 @@ impl Scheduler {
             };
             s.push_str(&format!("- {} ({kind}, {})\n", n.name, n.status));
         }
+        s.push_str(&self.family_text(&b).await?);
         Ok(s)
     }
 

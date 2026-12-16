@@ -6,7 +6,7 @@ export function applyChunk(items: LiveItem[], c: LiveChunk): LiveItem[] | null {
   const i = items.findIndex((x) => x.id === c.id && x.part === c.part);
   if (i < 0) {
     if (c.at !== 0) return null;
-    return [...items.filter((x) => x.part !== "thought"), { id: c.id, part: c.part, text: c.text }];
+    return [...items.filter((x) => x.part !== "thought"), { id: c.id, part: c.part, text: c.text, subagent: c.subagent }];
   }
   const it = items[i];
   if (c.at > it.text.length) return null;
@@ -21,7 +21,7 @@ export function applyChunk(items: LiveItem[], c: LiveChunk): LiveItem[] | null {
 export function settle(items: LiveItem[], e: SessionEvent): LiveItem[] {
   const p = e.payload;
   const done =
-    p.type === "tool_call" && (p.status === "completed" || p.status === "failed")
+    (p.type === "tool_call" || p.type === "subagent_tool") && (p.status === "completed" || p.status === "failed")
       ? p.tool_call_id
       : p.type === "check" && p.state !== "running"
         ? p.check_id

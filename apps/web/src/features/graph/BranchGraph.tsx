@@ -459,7 +459,7 @@ export function BranchGraph({
                   if (!c.sheet || !inView({ left: c.x, right: c.x + c.w }, view) || !nearY(c.y - 20, c.y + 20)) {
                     return on(i) ? <span key={c.block.id} className="absolute z-20 outline-2 outline-fg" style={{ left: c.x - 3, width: c.w + 6, top: c.y - layout.chatH / 2 - 3, height: layout.chatH + 6 }} /> : null;
                   }
-                  return c.settled && !c.live ? (
+                  return c.compact ? (
                     <SettledChat key={c.block.id} chat={c} focused={on(i)} onUnsettle={unsettle} />
                   ) : (
                     <ChatSheet

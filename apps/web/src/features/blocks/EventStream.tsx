@@ -25,6 +25,10 @@ import { roundOf } from "../../lib/tasks";
 import { CheckRun } from "./CheckRun";
 import { CredentialRequest } from "./CredentialRequest";
 import { MediaFiles } from "./Media";
+import { Subagent } from "./Subagent";
+import { AgentMessage } from "./AgentMessage";
+import { SendNow } from "./SendNow";
+import { PlanLine } from "./Plan";
 
 export function EventStream({
   projectId,
@@ -36,6 +40,7 @@ export function EventStream({
   since,
   waiting,
   waitingFor,
+  canSteer,
   readOnly,
   pins,
   revising,
@@ -57,6 +62,8 @@ export function EventStream({
   waiting: number;
   /** What to say about them. */
   waitingFor: string;
+  /** The running agent takes a waiting message into its turn (Send now). */
+  canSteer: boolean;
   /** Nothing can be said here any more. */
   readOnly: boolean;
   pins: SessionEventId[];
@@ -146,6 +153,7 @@ export function EventStream({
       pin={pinOf.get(r.it.id)}
       readOnly={readOnly}
       waitingFor={i >= now ? waitingFor : undefined}
+      canSteer={i >= now && canSteer}
       revise={i === cutAt ? revising!.mode : undefined}
       more={i === cutAt && i < items.length - 1}
       working={i === cutAt && working}
@@ -230,7 +238,7 @@ function layout(items: TimelineItem[]): Placed[] {
   return items.map((it, i) => {
     if (it.kind === "user") step = it.payload.step ?? null;
     const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false, step };
-    if (it.kind === "user") fresh = true;
+    if (it.kind === "user" || it.kind === "agent_message") fresh = true;
     else if (it.kind === "handoff") {
       who = it.payload.to;
       fresh = true;
@@ -263,7 +271,9 @@ function gap(it: TimelineItem, prev: TimelineItem | undefined): string {
   if (!prev) return "[--gap:0px]";
   if (it.kind === "user") return "[--gap:2.5rem]";
   if (it.kind === "tool" && prev.kind === "tool") return "[--gap:0px]";
-  if (it.kind === "tool" || prev.kind === "tool" || it.kind === "check") return "[--gap:0.75rem]";
+  if (it.kind === "subagent" && prev.kind === "subagent") return "[--gap:0px]";
+  if (it.kind === "plan" || prev.kind === "plan") return "[--gap:0.5rem]";
+  if (it.kind === "tool" || prev.kind === "tool" || it.kind === "subagent" || prev.kind === "subagent" || it.kind === "check") return "[--gap:0.75rem]";
   return "[--gap:1.25rem]";
 }
 
@@ -279,13 +289,14 @@ type RowProps = Placed & {
   readOnly: boolean;
   /** No agent has got it yet: what to say about that. */
   waitingFor: string | undefined;
+  canSteer: boolean;
   revise: Revising["mode"] | undefined;
   onRevise: (r: Revising | null) => void;
   onDone: () => void;
 } & Omit<Cut, "waits">;
 
 /** Memoised: while text streams in, only its own row is drawn again. */
-const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, running, pin, readOnly, waitingFor, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
+const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, running, pin, readOnly, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
   const [hover, setHover] = useState(false);
   const message = it.kind === "user" || it.kind === "agent";
   const cut = { more, working, waits: !!waitingFor };
@@ -333,7 +344,10 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
           {revise === "delete" ? (
             <ConfirmDelete blockId={blockId} it={it} cut={cut} onDone={onDone} />
           ) : waitingFor ? (
-            <p className="mt-1.5 text-[13px] leading-5 text-muted">{waitingFor}</p>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-3 text-[13px] leading-5 text-muted">
+              {waitingFor}
+              {canSteer ? <SendNow blockId={blockId} eventId={it.id} /> : null}
+            </p>
           ) : null}
         </>
       )}
@@ -403,6 +417,10 @@ function Item({
       return <CheckRun blockId={blockId} it={it} readOnly={readOnly} />;
     case "tool":
       return <ToolCall it={it} running={running} />;
+    case "subagent":
+      return <Subagent blockId={blockId} it={it} />;
+    case "plan":
+      return <PlanLine it={it} />;
     case "handoff":
       return <Took icon={<IconSwap size={13} />}>{harnessLabel(it.payload.to)} took over</Took>;
     case "moved":
@@ -421,6 +439,8 @@ function Item({
       return <Question blockId={blockId} it={it} />;
     case "verdict":
       return <Verdict it={it} />;
+    case "agent_message":
+      return <AgentMessage projectId={projectId} blockId={blockId} it={it} />;
     case "media":
       return (
         <Took icon={<IconCamera size={13} />}>
@@ -545,7 +565,7 @@ export function MessageText({ text }: { text: string }) {
 }
 
 /** A reminder of what is answered to, not the message itself: long ones are cut short until you press them. */
-function Quoted({ text }: { text: string }) {
+export function Quoted({ text }: { text: string }) {
   const [whole, setWhole] = useState(false);
   const long = text.length > 320 || text.split("\n").length > 4;
   return (

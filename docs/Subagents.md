@@ -1,6 +1,6 @@
 # Subagents: agents that start and talk to other agents
 
-Research and proposal, 16 December 2026. Nothing here is built. It replaces the subagent parts of `docs/Turnout_MCP.md` (§2 `start_chat`…`take_work`,
+Research and proposal, 16 December 2026. Built so far: showing and stopping the harnesses' native subagents (see "What Turnout does today" and UI → "Native subagents"); everything else here is a proposal. It replaces the subagent parts of `docs/Turnout_MCP.md` (§2 `start_chat`…`take_work`,
 §4, §6), which were written before ACP shipped subagent sessions and before the adapters shipped mid-turn steering.
 **[unverified]** marks claims I could not check against a source or the code.
 
@@ -34,8 +34,13 @@ Research and proposal, 16 December 2026. Nothing here is built. It replaces the 
 | codex-acp does the same for Codex threads (`spawnAgent`, `sendInput`, `followupTask`), reading Codex's rollout for messages; cancel only while the child's turn is interruptible | [codex-acp docs/subagent-sessions.md](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/subagent-sessions.md) |
 | opencode and Antigravity: subagents over ACP **[unverified]** | – |
 
-**What Turnout does today:** it does not advertise `subagents`, so Claude's subagents arrive as one opaque tool call; `runner/stream.rs::raw_message` drops raw SDK
-messages with a `parent_tool_use_id`. It does not use `_session/steering`: a message written during a turn waits at the Hub (`blocks.delivered_seq`).
+**What Turnout does today:** it advertises `subagents` (`runner/acp.rs::init_params`) and shows each child as a nested entry (see UI → Native subagents). Checked
+against the adapters' sources: both send `subagent_update` before any child traffic, with the parent's `title`/`description` (Codex: `description` is the role, never the
+task), `capabilities.cancel` while the child can be stopped and `state` (`running`, `requires_action`, `idle` + `stopReason`, with the SDK's error text on failure).
+Messages are whole `session_message`s, no chunks. For Claude the Agent/Task call is not shown at all: its prompt is the parent→child message (id = the launch's tool use
+id), the foreground child's answer the child→parent one. Background children outlive the parent's turn and keep sending. A child that is still working when Claude
+Code starts a new conversation (`/clear`) is `unknown` and can no longer be stopped. `runner/stream.rs::raw_message` still drops raw SDK messages with a `parent_tool_use_id`.
+It does not use `_session/steering`: a message written during a turn waits at the Hub (`blocks.delivered_seq`).
 
 ## Frontier: what works, what doesn't
 
@@ -192,8 +197,9 @@ settled; its branch goes through normal clean-up. Rewind of the parent message t
 - Helper chat: "Started by *X*" under the title; messages from agents labelled with the sender, not styled as the user's.
 - Sidebar: helpers indented under their parent, folded when settled; a helper's Needs you lifts the parent's.
 - Timeline: helper branches fork off the parent's lane; nothing new to learn.
-- **Native subagents** (step 1): advertise `subagents: {}`; `stream.rs` keeps child events with their child session id; the chat shows each child as a collapsible
-  nested track with its state and a Stop (`session/cancel` on the child). Not resumable, not promptable (ACP forbids it). Catch-up transcripts omit child traffic.
+- **Native subagents** (built): `stream.rs` keeps child events with their child session id; the chat shows each child as a collapsible nested track with its state and a
+  Stop (`session/cancel` on the child). Not resumable, not promptable (ACP forbids it). Catch-up transcripts carry one line per child with its result, no traffic.
+  Not built: the launching tool call is not linked to the child (the adapters hide it); `unknown` children after `/clear` show "State unknown".
 - Family controls: Stop all, Pause/Continue, limits left.
 
 ### Phases

@@ -212,6 +212,9 @@ impl Scheduler {
                 {
                     return Ok(());
                 }
+                if self.plan_unchanged(b.id, &ev.payload).await? {
+                    return Ok(());
+                }
                 let Some(stored) =
                     db::events::append(db, ev.id, b.id, &ev.payload, ev.created_at, ev.turn)
                         .await?
@@ -293,6 +296,7 @@ impl Scheduler {
                             self.task_checked(b.id, checked);
                         }
                     }
+                    SessionPayload::Plan { .. } => self.emit_block(b.id).await,
                     SessionPayload::Verdict { ok, problems, pick } => {
                         self.verdict(b.id, *ok, problems, pick.as_deref()).await?
                     }
@@ -354,6 +358,21 @@ impl Scheduler {
                 db::workspaces::delete_slot_conflict(&mut *tx, &w).await?;
                 db::workspaces::upsert(&mut *tx, &w).await?;
                 tx.commit().await?;
+            }
+            DaemonEvent::Steering {
+                block_id,
+                supported,
+            } => {
+                if self.owns_block(node_id, block_id).await? {
+                    let _g = self.lock.lock().await;
+                    if let Some(mut w) = self.block(block_id).await?.work
+                        && w.can_steer != Some(supported)
+                    {
+                        w.can_steer = Some(supported);
+                        db::blocks::set_work(db, block_id, Some(&w)).await?;
+                        self.emit_block(block_id).await;
+                    }
+                }
             }
             DaemonEvent::CheckSkipped { block_id, passed } => {
                 if self.owns_block(node_id, block_id).await? {
@@ -534,6 +553,10 @@ impl Scheduler {
         if changed && b_reviewer(db, bid).await? {
             self.reviewer_ended(bid).await?;
         }
+        if changed {
+            // Whoever started it hears how it went, and it hears from those it started.
+            self.turn_ended(bid).await?;
+        }
         if finish {
             // Asks the node that is waiting for this very event to be handled.
             self.finish_merge_soon(bid, Duration::ZERO);
@@ -619,6 +642,16 @@ impl Scheduler {
                 .map_err(api_to_rpc),
             DaemonRequest::Overview { block_id } => self
                 .overview(node_id, block_id)
+                .await
+                .map(HubResponse::Overview)
+                .map_err(api_to_rpc),
+            DaemonRequest::AgentTool {
+                block_id,
+                tool,
+                call,
+                args,
+            } => self
+                .agent_tool(node_id, block_id, &tool, &call, args.0)
                 .await
                 .map(HubResponse::Overview)
                 .map_err(api_to_rpc),

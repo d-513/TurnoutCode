@@ -47,6 +47,18 @@ pub(super) fn message(e: SessionEvent) -> Option<UserMessage> {
             text,
             attachments,
         }),
+        SessionPayload::AgentMessage {
+            from,
+            to,
+            from_title,
+            text,
+            kind,
+            ..
+        } if to == e.block_id => Some(UserMessage {
+            event_id: e.id,
+            text: super::agents::told(from, &from_title, kind, &text),
+            attachments: Vec::new(),
+        }),
         _ => None,
     }
 }
@@ -126,6 +138,8 @@ impl Scheduler {
             };
             let ev = self.append_event(id, said).await?;
             self.task_message(id, ev.id).await?;
+            // Whatever agents started goes on from here.
+            self.user_wrote(id).await?;
             (ev, idle)
         };
         self.decline_questions(id).await?;
@@ -339,9 +353,12 @@ impl Scheduler {
         let mut before = db::events::conversation(db, id).await?;
         let at = before.iter().position(|e| e.id == ev.id);
         let removed = before.split_off(at.unwrap_or(before.len()));
-        let began = before
-            .iter()
-            .any(|e| matches!(e.payload, SessionPayload::UserPrompt { .. }));
+        let began = before.iter().any(|e| {
+            matches!(
+                e.payload,
+                SessionPayload::UserPrompt { .. } | SessionPayload::AgentMessage { .. }
+            )
+        });
         let agent = match removed.iter().find_map(|e| match e.payload {
             SessionPayload::Handoff { from, .. } => Some(from),
             _ => None,

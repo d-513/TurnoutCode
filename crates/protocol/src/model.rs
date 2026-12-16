@@ -151,6 +151,30 @@ string_enum!(
         CredentialReq = "credential_req",
         CredentialRes = "credential_res",
         Media = "media",
+        Subagent = "subagent",
+        SubagentMsg = "subagent_msg",
+        SubagentTool = "subagent_tool",
+        AgentMessage = "agent_message",
+        Plan = "plan",
+    }
+);
+string_enum!(
+    /// What an [`SessionPayload::AgentMessage`] is: words one chat wrote to another, what Turnout
+    /// tells a chat when a chat it started has finished, or a note about the same.
+    AgentMessageKind {
+        Message = "message",
+        Report = "report",
+        Notice = "notice",
+    }
+);
+string_enum!(
+    /// What one of the agent's own subagents (an ACP child session) is doing, as it reports itself.
+    /// `idle` is not the end: the agent may give it more work. See [`SessionPayload::Subagent`].
+    SubagentState {
+        Running = "running",
+        RequiresAction = "requires_action",
+        Idle = "idle",
+        Unknown = "unknown",
     }
 );
 string_enum!(
@@ -334,6 +358,23 @@ pub struct Block {
     /// Turnout started it to review a task or compare the attempts of a Try: not one of the
     /// user's chats, so not listed with them.
     pub reviewer: bool,
+    /// Another chat started it ([`crate::agents`]). `None`: the user did.
+    pub started_by: Option<StartedBy>,
+    /// The chat belongs to a family of chats that agents started and that is paused: it has
+    /// started 200 turns (the limit in the settings) since the user last wrote in it. It needs the
+    /// user: `POST /blocks/{id}/family/continue`.
+    pub family_paused: bool,
+    /// How far the chat's own task list is ([`SessionPayload::Plan`]); `None`: it has none.
+    pub plan: Option<crate::plans::PlanSummary>,
+}
+
+/// Who started a chat, if it wasn't the user ([`crate::agents`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct StartedBy {
+    pub chat: BlockId,
+    /// A chat of its own: listed with the user's chats, its first message is the one the other
+    /// chat wrote. `false`: a subagent, shown under the chat that started it.
+    pub detached: bool,
 }
 
 /// What an agent is doing in a chat right now. Messages of the user after `turn` wait until it is
@@ -346,6 +387,9 @@ pub struct Work {
     pub harness: HarnessKind,
     #[specta(type = specta_typescript::Number)]
     pub since: i64,
+    /// Its agent takes a message into the turn that is running (`_session/steering`), which makes
+    /// Send now possible. `None`: its node has not said yet.
+    pub can_steer: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -498,6 +542,69 @@ pub enum SessionPayload {
         /// Came with the result of this tool call.
         tool_call_id: Option<String>,
     },
+    /// One of the agent's own subagents (Claude's Agent/Task tool, Codex's spawned threads: an ACP
+    /// child session). Reported again, in full, whenever something about it changes; the latest
+    /// row with the same `session_id` is how it is now. What the subagent says and does comes as
+    /// `SubagentMsg` / `SubagentTool` with its `session_id`: these are not the chat's own
+    /// messages, so the Hub never takes them for the answer to a prompt.
+    Subagent {
+        session_id: String,
+        /// The subagent that started this one, `None`: the chat's agent.
+        parent: Option<String>,
+        /// The agent's own name for it; may be empty.
+        title: String,
+        description: Option<String>,
+        state: SubagentState,
+        /// Why a subagent that went `idle` stopped: `end_turn`, `cancelled`, `error`, ...
+        stop_reason: Option<String>,
+        error: Option<String>,
+        /// What the agent told it to do.
+        prompt: Option<String>,
+        /// What it told the agent when it was done, if the agent shares that.
+        result: Option<String>,
+        /// The agent lets the user stop it ([`crate::api::BlockAction::StopSubagent`]).
+        can_cancel: bool,
+        harness: HarnessKind,
+    },
+    /// A message a subagent wrote.
+    SubagentMsg {
+        session_id: String,
+        text: String,
+        harness: HarnessKind,
+    },
+    /// A tool call of a subagent; like `ToolCall`, reported again while it goes on.
+    SubagentTool {
+        session_id: String,
+        tool_call_id: String,
+        title: String,
+        status: String,
+        #[specta(type = specta_typescript::Unknown)]
+        raw: serde_json::Value,
+    },
+    /// A message from one chat to another, recorded in both. In the chat it is for (`to`) it is a
+    /// message like the user's: it waits for the end of the running turn unless `steered`, and
+    /// starts a turn if the chat is idle. The chat that wrote it (`from`) has it as a record.
+    /// Never the user's consent: it answers no approval, question or credential request.
+    AgentMessage {
+        from: BlockId,
+        to: BlockId,
+        /// Titles when it was written; chats are renamed and deleted.
+        from_title: String,
+        to_title: String,
+        text: String,
+        kind: AgentMessageKind,
+        /// It went into the turn that was running instead of waiting for its end.
+        steered: bool,
+    },
+    /// The agent's task list ([`crate::plans`]), whole, each time it changed. The latest event of
+    /// a `plan_id` (and `session_id`) is how the list is now; no `entries`: it was removed.
+    Plan {
+        /// The agent's id for the list; a chat may have several (a subagent's has its own).
+        plan_id: String,
+        /// The subagent (ACP child session) whose list it is; `None`: the chat's agent.
+        session_id: Option<String>,
+        entries: Vec<crate::plans::PlanEntry>,
+    },
 }
 
 /// One answer an agent offers with a request.
@@ -528,6 +635,11 @@ impl SessionPayload {
             SessionPayload::CredentialRes { .. } => SessionEventType::CredentialRes,
             SessionPayload::Check { .. } => SessionEventType::Check,
             SessionPayload::Media { .. } => SessionEventType::Media,
+            SessionPayload::Subagent { .. } => SessionEventType::Subagent,
+            SessionPayload::SubagentMsg { .. } => SessionEventType::SubagentMsg,
+            SessionPayload::SubagentTool { .. } => SessionEventType::SubagentTool,
+            SessionPayload::AgentMessage { .. } => SessionEventType::AgentMessage,
+            SessionPayload::Plan { .. } => SessionEventType::Plan,
         }
     }
 }

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use turnout_protocol::{
     ids::SessionEventId,
     model::{Block, CheckState, HarnessKind, SessionEvent, SessionPayload},
+    plans::PlanStatus,
     questions::{self, AnswerAction, QuestionField},
 };
 
@@ -37,6 +38,21 @@ struct Entry {
     last_turn: bool,
 }
 
+/// A message to the agent: the user's, or another chat's.
+pub(super) fn is_message(e: &SessionEvent) -> bool {
+    match &e.payload {
+        SessionPayload::UserPrompt { .. } => true,
+        SessionPayload::AgentMessage { to, .. } => *to == e.block_id,
+        _ => false,
+    }
+}
+
+/// The whole conversation of a chat in words, for another chat that reads or forks it, within
+/// the same budget as a transcript for an agent that has to go on with it.
+pub(super) fn digest(events: &[SessionEvent], pins: &HashSet<SessionEventId>) -> String {
+    render(entries(events, pins, &[]), None)
+}
+
 pub(super) fn label(h: HarnessKind) -> &'static str {
     match h {
         HarnessKind::ClaudeCode => "Claude Code",
@@ -64,7 +80,7 @@ pub(super) fn missed(
     for e in events {
         if next.contains(&e.id) {
             seen = true;
-        } else if seen && matches!(e.payload, SessionPayload::UserPrompt { .. }) {
+        } else if seen && is_message(e) {
             next.push(e.id);
         }
     }
@@ -76,7 +92,7 @@ pub(super) fn missed(
             let after = &events[at + 1..];
             // What follows is the session's own answer, up to where somebody else comes in.
             let news = after.iter().position(|e| match &e.payload {
-                SessionPayload::UserPrompt { .. } => !next.contains(&e.id),
+                _ if is_message(e) => !next.contains(&e.id),
                 SessionPayload::Handoff { .. } => true,
                 SessionPayload::Moved { context, .. } => !context.is_empty(),
                 SessionPayload::Check { state, .. } => finished(*state),
@@ -90,7 +106,7 @@ pub(super) fn missed(
     if entries.is_empty() || (known.is_empty() && !said) {
         return None;
     }
-    let text = render(entries, reader);
+    let text = render(entries, Some(reader));
     Some(if known.is_empty() {
         format!(
             "You are continuing a chat that is well under way, with the same user. You can't see \
@@ -116,9 +132,7 @@ fn entries(
     pins: &HashSet<SessionEventId>,
     next: &[SessionEventId],
 ) -> Vec<Entry> {
-    let is_prompt = |e: &&SessionEvent| {
-        matches!(e.payload, SessionPayload::UserPrompt { .. }) && !next.contains(&e.id)
-    };
+    let is_prompt = |e: &&SessionEvent| is_message(e) && !next.contains(&e.id);
     let first = events.iter().find(is_prompt).map(|e| e.id);
     let last = events.iter().rposition(|e| is_prompt(&e));
     let last_move = events
@@ -137,8 +151,22 @@ fn entries(
     let mut answers: HashMap<&str, &str> = HashMap::new();
     let mut granted = HashMap::new();
     let mut asked: HashMap<&str, &[QuestionField]> = HashMap::new();
+    // A subagent is told once, where it began, as it ended up.
+    let mut subs: HashMap<&str, &SessionPayload> = HashMap::new();
+    // Of each task list only the latest counts.
+    let mut lists: HashMap<(Option<&str>, &str), SessionEventId> = HashMap::new();
     for e in events {
         match &e.payload {
+            SessionPayload::Plan {
+                plan_id,
+                session_id,
+                ..
+            } => {
+                lists.insert((session_id.as_deref(), plan_id), e.id);
+            }
+            SessionPayload::Subagent { session_id, .. } => {
+                subs.insert(session_id, &e.payload);
+            }
             SessionPayload::ToolCall {
                 tool_call_id,
                 title,
@@ -208,6 +236,31 @@ fn entries(
                 }
                 push(Speaker::User, text, false, pinned || Some(e.id) == first);
             }
+            // What another chat said to this one counts like what the user said; what this one
+            // wrote to others is something it did.
+            SessionPayload::AgentMessage {
+                from,
+                to,
+                from_title,
+                to_title,
+                text,
+                kind,
+                ..
+            } => {
+                if *to == e.block_id {
+                    if !next.contains(&e.id) {
+                        let told = super::agents::told(*from, from_title, *kind, text);
+                        push(Speaker::User, told, false, pinned || Some(e.id) == first);
+                    }
+                } else {
+                    let line = format!(
+                        "- wrote to the chat \"{}\" ({to}): {}",
+                        truncate(to_title, TITLE),
+                        shorten(text.trim(), OUTPUT)
+                    );
+                    push(by_agent, line, true, false);
+                }
+            }
             SessionPayload::AgentMsg { text, harness } => {
                 agent = Some(*harness);
                 if !text.trim().is_empty() {
@@ -244,6 +297,56 @@ fn entries(
                 }
                 push(by_agent, line, true, false);
             }
+            // What a subagent said and did stays in its own track; only its result counts.
+            SessionPayload::Subagent { session_id, .. } => {
+                let Some(SessionPayload::Subagent {
+                    title,
+                    state,
+                    stop_reason,
+                    result,
+                    ..
+                }) = subs.remove(session_id.as_str())
+                else {
+                    continue;
+                };
+                let title = match title.trim().is_empty() {
+                    true => "a subagent",
+                    false => title.trim(),
+                };
+                let mut line = format!("- subagent {} [{state}", truncate(title, TITLE));
+                if let Some(r) = stop_reason {
+                    line.push_str(&format!(", {}", r.replace('_', " ")));
+                }
+                line.push(']');
+                if let Some(r) = result.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    line.push_str(" and said:");
+                    for l in shorten(r, OUTPUT).lines() {
+                        line.push_str("\n    ");
+                        line.push_str(l);
+                    }
+                }
+                push(by_agent, line, true, false);
+            }
+            SessionPayload::SubagentMsg { .. } | SessionPayload::SubagentTool { .. } => {}
+            SessionPayload::Plan {
+                plan_id,
+                session_id,
+                entries,
+            } if !entries.is_empty()
+                && lists.get(&(session_id.as_deref(), plan_id.as_str())) == Some(&e.id) =>
+            {
+                let mut line = "- task list:".to_owned();
+                for item in entries {
+                    let mark = match item.status {
+                        PlanStatus::Completed => "x",
+                        PlanStatus::InProgress => "~",
+                        PlanStatus::Pending => " ",
+                    };
+                    line.push_str(&format!("\n  [{mark}] {}", truncate(&item.content, TITLE)));
+                }
+                push(by_agent, line, true, false);
+            }
+            SessionPayload::Plan { .. } => {}
             SessionPayload::ApprovalReq {
                 request_id,
                 title,
@@ -388,7 +491,7 @@ fn entries(
     out
 }
 
-fn render(entries: Vec<Entry>, reader: HarnessKind) -> String {
+fn render(entries: Vec<Entry>, reader: Option<HarnessKind>) -> String {
     let size = |e: &Entry| e.text.chars().count() + 2;
     let kept: usize = entries.iter().filter(|e| e.keep).map(size).sum();
     let budget = BUDGET.saturating_sub(kept).max(RECENT);
@@ -427,7 +530,10 @@ fn render(entries: Vec<Entry>, reader: HarnessKind) -> String {
             });
             match e.speaker {
                 Speaker::User => s.push_str("## User\n\n"),
-                Speaker::Agent(h) if h == reader => s.push_str("## You\n\n"),
+                Speaker::Agent(h) if Some(h) == reader => s.push_str("## You\n\n"),
+                Speaker::Agent(h) if reader.is_none() => {
+                    s.push_str(&format!("## {}\n\n", label(h)))
+                }
                 Speaker::Agent(h) => s.push_str(&format!("## {} (another agent)\n\n", label(h))),
                 Speaker::Turnout => {}
             }
@@ -531,6 +637,9 @@ mod tests {
             reconciling: false,
             task: None,
             reviewer: false,
+            started_by: None,
+            family_paused: false,
+            plan: None,
         }
     }
 
@@ -641,6 +750,54 @@ mod tests {
         );
         assert!(
             s.contains("- wrote plans/login.md in the artifacts\n\nThe plan"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_subagent_is_told_by_its_result_only() {
+        use turnout_protocol::model::SubagentState;
+        let mut c = Chat::default();
+        c.user("Where is the parser?");
+        let sub = |state, result: Option<&str>| SessionPayload::Subagent {
+            session_id: "child".into(),
+            parent: None,
+            title: "Find the parser".into(),
+            description: None,
+            state,
+            stop_reason: Some("end_turn".into()),
+            error: None,
+            prompt: Some("Look in src".into()),
+            result: result.map(Into::into),
+            can_cancel: false,
+            harness: CLAUDE,
+        };
+        c.add(sub(SubagentState::Running, None));
+        c.add(SessionPayload::SubagentMsg {
+            session_id: "child".into(),
+            text: "reading files".into(),
+            harness: CLAUDE,
+        });
+        c.add(SessionPayload::SubagentTool {
+            session_id: "child".into(),
+            tool_call_id: "c1".into(),
+            title: "Read src/lib.rs".into(),
+            status: "completed".into(),
+            raw: json!({ "rawOutput": "fn main" }),
+        });
+        c.add(sub(SubagentState::Idle, Some("It is in src/lib.rs.")));
+        c.agent(CLAUDE, "Found it.");
+        let next = c.user("Thanks, now fix it");
+        let s = c.tell(CODEX, &[], &[], &[next]).unwrap();
+        assert!(
+            s.contains(
+                "- subagent Find the parser [idle, end turn] and said:\n    It is in src/lib.rs."
+            ),
+            "{s}"
+        );
+        assert_eq!(s.matches("Find the parser").count(), 1, "{s}");
+        assert!(
+            !s.contains("reading files") && !s.contains("fn main"),
             "{s}"
         );
     }

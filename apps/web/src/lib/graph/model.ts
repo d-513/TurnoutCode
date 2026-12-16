@@ -8,6 +8,7 @@
 // Lines are packed into tracks once, at the starting zoom. Zooming scales all distances alike, so a
 // branch never changes places with another one while the user zooms (layout.ts turns this into pixels).
 import type { Block, BlockDependency, BranchGraph, BranchLane, ChatMove, GraphCommit } from "../../bindings";
+import { buildFamily, foldedInto } from "../family";
 import { firstActivity, isLive, lastActivity, laneState, OPEN_MS, splitBranches, topoBlocks, type LaneState } from "./branches";
 import { gap, IDLE_MAX, makeScale, ZOOM_START, type Scale } from "./scale";
 
@@ -49,6 +50,12 @@ export interface ModelChat {
   /** 0 = on the rail, 1… = next to it, because the rows before were taken. */
   row: number;
   settled: boolean;
+  /** Drawn as a mark, not a sheet: settled and not at work, or a subagent (which is small even while it works). */
+  compact: boolean;
+  /** Started by a chat on another line: it has a mark of its own. Those on the line of their parent are in `subs`. */
+  sub: boolean;
+  /** Subagents on this chat's line, folded into it (any depth). They have no sheet; the sheet says what they do. */
+  subs: Block[];
   live: boolean;
   from: number;
   /** When it ended; `Infinity` while it is going on. */
@@ -266,18 +273,28 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
   });
 
   // --- chats ------------------------------------------------------------------------------
-  const blocks = source.flatMap((l) => l.blocks.filter((b) => !(opts.hideSettled && settledSet.has(b.id))).map((b) => ({ b, lane: byBranch.get(l.branch)! })));
+  const family = buildFamily(all.flatMap((l) => l.blocks));
+  const folded = foldedInto(family);
+  const carried = new Map<string, Block[]>();
+  for (const [id, to] of folded) carried.set(to.id, [...(carried.get(to.id) ?? []), blockAt.get(id)!]);
+  const blocks = source.flatMap((l) =>
+    l.blocks.filter((b) => !folded.has(b.id) && !(opts.hideSettled && settledSet.has(b.id))).map((b) => ({ b, lane: byBranch.get(l.branch)! })),
+  );
   const laneOf = new Map(blocks.map((x) => [x.b.id, x.lane]));
   const chats: ModelChat[] = topoBlocks(blocks.map((x) => x.b), graph.dependencies).map((block) => {
     const live = isLive(block);
     const waits = block.status === "planned" || block.status === "blocked";
     const m = arrived.get(block.id);
     const from = Math.max(block.created_at, m?.at ?? 0);
+    const sub = family.parent.has(block.id);
     return {
       block,
       lane: laneOf.get(block.id)!,
       row: 0,
       settled: settledSet.has(block.id),
+      compact: (settledSet.has(block.id) && !live) || sub,
+      sub,
+      subs: carried.get(block.id) ?? [],
       live,
       from,
       to: live ? Infinity : waits ? from : Math.max(from, block.updated_at),
@@ -440,14 +457,14 @@ export function walk(m: Model, zoom: number): Walk {
       x = Math.max(x, startX[e.lane] + ROOM.lead * k, rowX.get(key) ?? 0);
       chatX[e.chat] = x;
       if (c.to > c.from) alive++;
-      rowX.set(key, x + (c.settled ? ROOM.settled : ROOM.next) * k);
-      sheetsEnd[e.lane] = Math.max(sheetsEnd[e.lane], x + (c.settled ? ROOM.settled : ROOM.sheet) * k);
-      need = Math.max(need, x + (c.settled ? ROOM.settled : c.live ? ROOM.live : ROOM.next) * k);
+      rowX.set(key, x + (c.compact ? ROOM.settled : ROOM.next) * k);
+      sheetsEnd[e.lane] = Math.max(sheetsEnd[e.lane], x + (c.compact ? ROOM.settled : ROOM.sheet) * k);
+      need = Math.max(need, x + (c.compact ? ROOM.settled : c.live ? ROOM.live : ROOM.next) * k);
     } else if (e.kind === "end") {
       endX[e.chat] = x;
       alive--;
     } else if (e.kind === "merge") {
-      for (const i of l.chats) x = Math.max(x, chatX[i] + ((m.chats[i].settled ? ROOM.settled : ROOM.next) + (m.chats[i].row ? ROOM.loop : 0)) * k);
+      for (const i of l.chats) x = Math.max(x, chatX[i] + ((m.chats[i].compact ? ROOM.settled : ROOM.next) + (m.chats[i].row ? ROOM.loop : 0)) * k);
       x = Math.max(x, startX[e.lane] + ROOM.lead * k);
       mergeX[e.lane] = x;
       need = Math.max(need, x + ROOM.fork * k);

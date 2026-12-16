@@ -128,9 +128,11 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             get(blocks::rewind_preview).post(blocks::rewind),
         )
         .route(routes::BLOCK_PIN, put(blocks::pin).delete(blocks::unpin))
+        .route(routes::BLOCK_STEER, post(blocks::steer))
         .route(routes::BLOCK_MEDIA, get(media::get))
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
+        .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
         .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
         .route(routes::TRIAL, get(tasks::get))
         .route(routes::TRIAL_KEEP, post(tasks::keep))

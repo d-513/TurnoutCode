@@ -6,6 +6,7 @@
 //! `PtyResize`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
+pub mod agents;
 pub mod artifacts;
 pub mod cas_sync;
 pub mod check;
@@ -915,6 +916,21 @@ impl Runner {
                     .map_err(not_found)?;
                 Ok(DaemonResponse::Ack)
             }
+            HubRequest::CancelSubagent {
+                block_id,
+                session_id,
+            } => {
+                self.acp
+                    .cancel_subagent(block_id, session_id)
+                    .map_err(not_found)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::Steer { block_id, messages } => self
+                .acp
+                .steer(block_id, messages)
+                .await
+                .map(|()| DaemonResponse::Ack)
+                .map_err(|why| rpc_err(codes::BUSY, why)),
             HubRequest::CancelBlock { block_id } => {
                 let _ = self.acp.cancel(block_id);
                 if let Some(b) = self.block(block_id) {

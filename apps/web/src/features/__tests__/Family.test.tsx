@@ -1,0 +1,177 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { BlockView } from "../blocks/BlockView";
+import { Layout } from "../../components/Layout";
+import { setToken } from "../../api/client";
+import { appStore, resetAppStore } from "../../store/app";
+import type { Route } from "../../lib/router";
+import { block, callBody, event, graph, lane, mockFetch, project } from "../../test/fixtures";
+
+beforeEach(() => {
+  setToken("t");
+  resetAppStore();
+});
+
+const under = (chat: string) => ({ started_by: { chat, detached: false } });
+const parent = block({ id: "par", title: "Build the importer", status: "running", created_at: 1 });
+const helper = block({ id: "h1", title: "Write the parser", status: "running", created_at: 2, harness: "codex", ...under("par") });
+const checker = block({ id: "h2", title: "Check the fixtures", status: "completed", created_at: 3, branch: "feat/fixtures", ...under("par") });
+const detached = block({ id: "det", title: "Update the docs", status: "completed", created_at: 4, started_by: { chat: "par", detached: true } });
+
+function store(blocks = [parent, helper, checker, detached]) {
+  appStore.set((s) => ({
+    ...s,
+    projects: [project()],
+    nodes: [],
+    graphs: {
+      p1: graph([
+        lane({ branch: "main", blocks: blocks.filter((b) => b.branch === "main") }),
+        lane({ branch: "feat/fixtures", parent_branch: "main", blocks: blocks.filter((b) => b.branch === "feat/fixtures") }),
+      ]),
+    },
+  }));
+}
+
+function chat(b: typeof parent, events: ReturnType<typeof event>[] = []) {
+  return mockFetch({
+    [`GET /blocks/${b.id}`]: () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [] }),
+    [`GET /blocks/${b.id}/events`]: () => events,
+    "GET /projects": () => [project()],
+    "GET /nodes": () => [],
+    [`POST /blocks/${b.id}/family/continue`]: () => ({ ...b, family_paused: false }),
+  });
+}
+
+describe("chats that agents started", () => {
+  it("shows the subagents below the conversation, the parent as the one they belong to", async () => {
+    store();
+    chat(parent);
+    render(<BlockView blockId="par" tab="session" />);
+    const section = await screen.findByRole("region", { name: "Subagents" });
+    const rows = within(section).getAllByRole("link");
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("Write the parser"), expect.stringContaining("Check the fixtures")]);
+    expect(rows[0].getAttribute("href")).toBe("#/blocks/h1");
+    // What runs says so, the branch of one that is elsewhere is named, a detached chat is not among them.
+    expect(section.textContent).toContain("1 running");
+    expect(within(section).getByText("feat/fixtures")).toBeTruthy();
+    expect(within(section).queryByText("Update the docs")).toBeNull();
+    expect(section.querySelector(".shimmer")?.textContent).toBe("Write the parser");
+    expect(screen.queryByTestId("started-by")).toBeNull();
+  });
+
+  it("lifts what a subagent needs to the section, in words", async () => {
+    store([parent, { ...helper, status: "needs_approval" }, checker]);
+    chat(parent);
+    render(<BlockView blockId="par" tab="session" />);
+    expect((await screen.findByRole("region", { name: "Subagents" })).textContent).toContain("1 needs you");
+  });
+
+  it("a subagent and a detached chat both say who started them, with a link", async () => {
+    store();
+    chat(helper);
+    const { unmount } = render(<BlockView blockId="h1" tab="session" />);
+    const line = await screen.findByTestId("started-by");
+    expect(line.textContent).toBe("Started by Build the importer");
+    expect(within(line).getByRole("link").getAttribute("href")).toBe("#/blocks/par");
+    expect(screen.queryByRole("region", { name: "Subagents" })).toBeNull();
+    unmount();
+
+    chat(detached);
+    render(<BlockView blockId="det" tab="session" />);
+    expect((await screen.findByTestId("started-by")).textContent).toBe("Started by Build the importer");
+  });
+
+  it("a paused family needs the user, who lets it go on", async () => {
+    const paused = { ...parent, family_paused: true, status: "completed" as const };
+    store([paused, helper]);
+    const fetch = chat(paused);
+    render(<BlockView blockId="par" tab="session" />);
+    expect(await screen.findByText("Needs you")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(callBody(fetch, "POST /blocks/par/family/continue")).toBeUndefined());
+  });
+});
+
+describe("messages between chats", () => {
+  const from = { from: "h1", to: "par", from_title: "Write the parser", to_title: "Build the importer" } as const;
+
+  it("names the chat that wrote, never looks like a prompt, and folds a report", async () => {
+    store();
+    chat(parent, [
+      event("par", 1, { type: "user_prompt", text: "Build it", attachments: [] }),
+      event("par", 2, { type: "agent_message", ...from, text: "Which date format?", kind: "message", steered: true }),
+      event("par", 3, { type: "agent_message", ...from, text: "# Done\n\nThe parser reads all three formats.\n\nMore detail.", kind: "report", steered: false }),
+      event("par", 4, { type: "agent_message", ...from, text: "Write the parser finished.", kind: "notice", steered: false }),
+    ]);
+    const { container } = render(<BlockView blockId="par" tab="session" />);
+    const items = await screen.findAllByTestId("agent-message");
+    expect(items).toHaveLength(2);
+    const [message, report] = items;
+    expect(message.textContent).toContain("From Write the parser");
+    expect(message.textContent).toContain("into the turn that was running");
+    expect(within(message).getByRole("link", { name: "Write the parser" }).getAttribute("href")).toBe("#/blocks/h1");
+    expect(within(message).getByText("Which date format?")).toBeTruthy();
+    // What the user wrote is a raised box with the "You" label; this is neither.
+    expect(container.querySelectorAll(".msg-sent")).toHaveLength(1);
+
+    expect(report.textContent).toContain("Report from Write the parser");
+    expect(within(report).queryByText(/reads all three formats/)).toBeNull();
+    await userEvent.click(within(report).getByRole("button", { name: "Show the text" }));
+    expect(within(report).getByText(/reads all three formats/)).toBeTruthy();
+    expect(screen.getByText("Write the parser finished.")).toBeTruthy();
+  });
+
+  it("in the chat that wrote it, it is a record of what went to whom", async () => {
+    store();
+    chat(helper, [event("h1", 1, { type: "agent_message", ...from, text: "Which date format?", kind: "message", steered: false })]);
+    render(<BlockView blockId="h1" tab="session" />);
+    const m = await screen.findByTestId("agent-message");
+    expect(m.getAttribute("data-direction")).toBe("sent");
+    expect(m.textContent).toContain("To Build the importer");
+  });
+});
+
+describe("sidebar", () => {
+  function mount(start: Route = { name: "project", projectId: "p1" }) {
+    store();
+    const { rerender } = render(
+      <Layout route={start}>
+        <div>page</div>
+      </Layout>,
+    );
+    const side = within(document.querySelector("aside")! as HTMLElement);
+    return { side, go: (route: Route) => rerender(<Layout route={route}><div>page</div></Layout>) };
+  }
+
+  it("folds subagents under their parent; a detached chat stays a chat of its own", async () => {
+    const { side } = mount();
+    expect(side.getByText("Build the importer")).toBeTruthy();
+    expect(side.getByText("Update the docs")).toBeTruthy();
+    expect(side.queryByText("Write the parser")).toBeNull();
+
+    await userEvent.click(side.getByRole("button", { name: "2 subagents, 1 running" }));
+    const row = side.getByText("Write the parser").closest("li")!;
+    expect(row.getAttribute("data-depth")).toBe("1");
+    expect(side.getByText("Check the fixtures")).toBeTruthy();
+    // Under the parent in the list.
+    const order = [...document.querySelectorAll("aside li")].map((li) => li.textContent ?? "");
+    expect(order.findIndex((t) => t.includes("Write the parser"))).toBeGreaterThan(order.findIndex((t) => t.includes("Build the importer")));
+  });
+
+  it("opens folded subagents when one of them is the chat that is open", () => {
+    const { side } = mount({ name: "block", blockId: "h2", tab: "session" });
+    expect(side.getByText("Check the fixtures").closest("li")?.getAttribute("data-depth")).toBe("1");
+  });
+
+  it("a subagent's Needs you is the parent's, which is the chat to open", () => {
+    store([parent, { ...helper, status: "needs_approval" }, checker]);
+    render(
+      <Layout route={{ name: "project", projectId: "p1" }}>
+        <div />
+      </Layout>,
+    );
+    const row = within(document.querySelector("aside")! as HTMLElement).getByText("Build the importer").closest("li")!;
+    expect(within(row).getByText("Needs you")).toBeTruthy();
+  });
+});

@@ -4,7 +4,11 @@ use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
     ids::{BlockId, NodeId, ProjectId},
-    model::{Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, Work},
+    model::{
+        Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, SessionPayload,
+        StartedBy, Work,
+    },
+    plans::PlanSummary,
 };
 
 const COLS: &str = "id, project_id, branch, parent_branch, title, status, harness, \
@@ -15,7 +19,17 @@ const WORK: &str = "CASE WHEN EXISTS(SELECT 1 FROM lease_holds h WHERE h.block_i
                     THEN work END AS work, \
                     EXISTS(SELECT 1 FROM reconciles r WHERE r.block_id = blocks.id) AS reconciling, \
                     (SELECT t.json FROM tasks t WHERE t.block_id = blocks.id) AS task, \
-                    EXISTS(SELECT 1 FROM reviews r WHERE r.block_id = blocks.id) AS reviewer";
+                    EXISTS(SELECT 1 FROM reviews r WHERE r.block_id = blocks.id) AS reviewer, \
+                    (SELECT a.parent FROM agent_chats a WHERE a.block_id = blocks.id) AS started_by, \
+                    (SELECT a.detached FROM agent_chats a WHERE a.block_id = blocks.id) AS detached, \
+                    COALESCE((SELECT f.paused FROM agent_families f WHERE f.root = \
+                        COALESCE((SELECT a.root FROM agent_chats a WHERE a.block_id = blocks.id), \
+                                 blocks.id)), 0) AS family_paused, \
+                    (SELECT e.payload_json FROM session_events e WHERE e.block_id = blocks.id \
+                        AND e.event_type = 'plan' \
+                        AND json_extract(e.payload_json, '$.session_id') IS NULL \
+                        AND json_extract(e.payload_json, '$.plan_id') NOT LIKE 'plan:%' \
+                        ORDER BY e.seq DESC LIMIT 1) AS plan";
 
 fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
     Ok(Block {
@@ -47,6 +61,22 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
             .map(|t| json_col("task", &t))
             .transpose()?,
         reviewer: r.try_get("reviewer")?,
+        started_by: match parse_opt("started_by", r.try_get("started_by")?)? {
+            Some(chat) => Some(StartedBy {
+                chat,
+                detached: r.try_get::<Option<bool>, _>("detached")?.unwrap_or(false),
+            }),
+            None => None,
+        },
+        family_paused: r.try_get("family_paused")?,
+        plan: r
+            .try_get::<Option<String>, _>("plan")?
+            .map(|p| json_col::<SessionPayload>("plan", &p))
+            .transpose()?
+            .and_then(|p| match p {
+                SessionPayload::Plan { entries, .. } => PlanSummary::of(&entries),
+                _ => None,
+            }),
     })
 }
 

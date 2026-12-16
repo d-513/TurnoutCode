@@ -9,6 +9,7 @@ import { StatusMark } from "../../components/status";
 import { IconMinus, IconPlus } from "../../components/icons";
 import { branchFate, chats } from "./BranchLabel";
 import { DiffCount, duration, tookMs } from "./ChatSheet";
+import { subagentWords, summarise } from "../../lib/family";
 import { laneColor } from "./Rails";
 import { BranchCheckMark } from "./BranchCheck";
 import type { TimelineView } from "./useTimeline";
@@ -69,12 +70,15 @@ function Readout({ layout: l, hit, nodes, now }: { layout: TimelineLayout; hit: 
   const chat = hit.chat === null ? undefined : l.chats[hit.chat];
   if (chat) {
     const b = chat.block;
-    const waiting = b.status === "needs_approval";
+    const subs = summarise(chat.subs);
+    const waiting = b.status === "needs_approval" || subs.needsYou > 0;
     return (
       <>
         <StatusMark status={b.status} label={false} />
         <span className="min-w-0 shrink-[0.2] truncate text-sm text-fg">{b.title}</span>
-        <span className={cx("shrink-0", waiting && "font-medium text-warn", b.status === "failed" && "text-err")}>{chat.settled && !chat.live ? "Settled" : STATUS_LABEL[b.status]}</span>
+        <span className={cx("shrink-0", waiting && "font-medium text-warn", b.status === "failed" && "text-err")}>{chat.settled && !chat.live ? "Settled" : subs.needsYou && b.status !== "needs_approval" ? "Needs you" : STATUS_LABEL[b.status]}</span>
+        {chat.sub ? <span className="shrink-0">Subagent</span> : null}
+        {chat.subs.length ? <span className="shrink-0">{subagentWords(subs)}</span> : null}
         <span className="shrink-0 tabular-nums">
           {duration(tookMs(b, now))}
           {chat.live ? "" : `, ${relativeTime(b.updated_at, now)}`}

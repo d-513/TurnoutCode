@@ -3,6 +3,7 @@
 
 mod real;
 
+mod agents_tests;
 mod artifacts_tests;
 mod check_tests;
 mod cleanup_tests;
@@ -12,5 +13,6 @@ mod history_tests;
 mod integration_tests;
 mod observe_tests;
 mod sandbox_tests;
+mod steer_tests;
 mod unfinished_tests;
 mod voice_tests;

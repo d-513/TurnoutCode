@@ -112,6 +112,8 @@ TurnoutCode/
 │   ├── hub/0024_tasks.sql           # tasks (JSON per chat), trials (Try N×), reviews (hidden reviewer chats)
 │   ├── hub/0025_reconcile.sql       # reconciles (Reconcile steps: one per receiving branch, queue, approve; replaces merge_requests), branch_follows
 │   ├── hub/0026_credential_removals.sql # credentials taken back while a chat's node was offline; resent each tick once it is back
+│   ├── hub/0033_agent_chats.sql     # agent_chats (who started a chat), agent_families (agent-started turn count, paused), agent_waits, held_reports
+│   ├── hub/0034_plans.sql           # index session_events(block_id, event_type, seq): finding a chat's latest task list
 │   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
 │   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
 │   ├── hub/0032_sandbox_backends.sql # sandbox_backends (Incus/Proxmox configured on the Hub, sealed secrets), nodes.sandbox_backend
@@ -131,7 +133,7 @@ TurnoutCode/
 │   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,edit,gc,live,branches,voice}.rs   # voice = transcription through the Hub; edit = writing files without a node; gc = unused blobs; settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
 │   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches,deleted,edits,pins}.rs
-│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches
+│   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup,agents}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
 │   │   ├── src/git/{mod,browse,refs}.rs                     # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching
 │   │   ├── src/forge/{mod,origin,http,github,gitlab,gitea,hosts,sync,actions}.rs   # git hosts: PR/MR + CI sync and actions (reqwest)
@@ -163,7 +165,7 @@ User-facing copy says **chat / session / branch / node**, never "block" or "mach
 `#/blocks/…` routes keep the protocol names). The project page is a **timeline you scroll through time**.
 **Timeline** (`lib/graph/`, pure, tested): `branches.ts` (state of a branch; `isDeleted` = only its chats are left), `model.ts` (events in order, forks,
 rows for parallel chats, tracks; independent of zoom), `scale.ts` (log-compressed time, `placeAt`/`xOf` = anchoring), `layout.ts` (pixels at one zoom,
-`hitTest`, `neighbour`, `placeIn`), `ruler.ts`. Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
+`hitTest`, `neighbour`, `placeIn`; `moves` = a dashed curve in the new branch's colour from the line a chat left to where it is now), `ruler.ts`. Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
 fill reserved places, nothing else. Drawing in `features/graph/`: `BranchGraph` (composition, keys), `useTimeline` (scroll, drag, zoom; localStorage
 `turnout.timeline.zoom.<project>`), `Rails` (one SVG; pass plain values to `Rail`, never the layout: React's dev build diffs props), `ChatSheet`,
 `BranchLabel` (what fits is calculated, most important first), `Ruler`, `TimelineBar` (read-out, overview, zoom). What goes on ends at Now; its actions
@@ -219,6 +221,16 @@ tickable steps, HTML in a sandboxed frame through a view URL, whiteboard, Mermai
 under `/excalidraw/fonts/` (Vite plugin); Mermaid → whiteboard via `@excalidraw/mermaid-to-excalidraw`; `lib/diagram.ts` expands the short form agents write.
 Attachments in the composer: `blocks/{Attachments.tsx,attach.ts}` (disk upload → `uploads/`, or from the artifacts), `?attach=`.
 **Questions**: `blocks/Question.tsx` (a `Gate`), pure `answers.ts`; `timeline.ts::waitingForUser`.
+**Chats that started chats** (UI; contract `Block.started_by {chat, detached}`, `Block.family_paused`, `SessionPayload::AgentMessage`, `HubSettings.agent_limits`): pure `lib/family.ts`
+(`buildFamily`, `descendants`, `summarise`/`subagentWords`/`stateWords`, `needsYouInFamily`, `foldedInto`, `nest`; a subagent = `started_by` set and not `detached`, a detached chat is a
+chat of its own). `store/chats.ts` (`useProjectChats`, `useFamily`, `useChat`) is where the sidebar and chat page get the chats. Chat page: `blocks/ChatFamily.tsx` = `StartedChats`
+(the "Subagents" section between the conversation and the composer, all depths, running rows shimmer) and `StartedBy` ("Started by <chat>" under the header, also for detached chats);
+`BlockView` shows a Continue gate (`continueFamily`, `POST /blocks/{id}/family/continue`) while `family_paused`. `blocks/AgentMessage.tsx` draws `agent_message` items (timeline kind
+`agent_message`): "From/To <chat>" with the other chat's logo, never the raised user box; reports and long texts are a line until pressed; `steered` is a quiet note; notices are a plain line.
+Sidebar (`Layout.tsx::ProjectContents`): subagents are folded under their parent (toggle with count, opens by itself when one of them is the open chat), indented by depth, and their
+Needs you lifts to the parent's row; settled follows the top-level chat. Timeline: subagents on the parent's branch are folded into the parent's `ModelChat.subs` (no sheet, no loop;
+the sheet and readout say "N subagents, M running" and lift Needs you); one on another branch is a compact mark (`ModelChat.compact`/`sub`, a solid mark while it works, hollow after) with
+no settle button. Layout still depends on data + zoom only. Settings → Hub has the four limits (`SettingsView.tsx::LIMITS`, saved together in `PATCH /settings`).
 **Media** (what agents show): `blocks/Media.tsx` (`MediaFiles`: thumbnail, click to enlarge, audio/video, or one line that opens the artifact / Code page / page;
 `ChatImage` + `MediaScope`: Markdown images that point into the artifacts), pure `shownFiles.ts`; bytes fetched with the login into object URLs.
 **Voice** (`features/voice/`, Settings → Voice `#/settings/voice`): `MicButton` is the whole hook-in for a message bar (`field` ref, `value`, `onValue`; in
@@ -230,6 +242,7 @@ device mode `hub` = Hub's cloud → local model → browser Web Speech; `cloud`/
 `transformers-cache`; the service worker must never delete it) in `whisper.worker.ts` via `@huggingface/transformers` on onnxruntime-web's CPU WebAssembly,
 served by us at `/voice/ort/` (`vite.config.ts::ortWasm`), never a CDN. Needs a secure context (https or localhost). Apple Speech (macOS 26) would be another
 `Engine` in `select.ts` backed by a Tauri command; not built.
+**Syntax colouring** (`features/code/highlight.ts`, tested in `features/__tests__/highlight.test.ts`): regex tables per extension (comments, strings, numbers, words, plus per-language `extra` patterns: tags, keys, headings, preprocessor); chat code blocks and diffs use it too. A new language is one `Lang` + its extensions in `BY_EXT`.
 **Code page** (`features/code/`, `#/projects/:id/code?branch=&view=&version=&commit=&path=`; the address is the active tab): `Workbench.tsx` is the page;
 `commit=` opens a `commit` tab (`CommitPane.tsx`: message + `PatchList`);
 the side bar is only `Explorer` (file icons: `FileIcon.tsx`, `iconTheme.ts`, Material Icon Theme via the Vite plugin `apps/web/fileIcons.ts`); `Changes.tsx` is a tab (commit, conflicts, diffs; Ctrl+Shift+G); `FilePane` picks what a tab shows. `workspace.ts` (one `Workspace` per project + branch,
@@ -385,7 +398,15 @@ message it belongs to (`SessionEvent.turn`; a message: itself), and the order of
 never reused. `Block.work` (`turn`, `harness`, `since`; null = nobody is at work) says what the agent is on; live text belongs there, later messages wait.
 `PATCH harness` is always allowed and is for the next message; when that agent starts, the `Handoff` is recorded with it. `POST /blocks/{id}/rewind` removes a
 message, later ones and all that belongs to them (files stay), optionally with new text; only an agent at work on one of them is stopped.
-`PUT|DELETE /blocks/{id}/pins/{event_id}`. No agent is handed a context: before a message its node sends `DaemonRequest::CatchUp {known, next}` and gets
+`PUT|DELETE /blocks/{id}/pins/{event_id}`. Send now (`scheduler/steer.rs`, UI `blocks/SendNow.tsx` + Ctrl/⌘+Enter in the composer): `POST /blocks/{id}/messages/{event_id}/steer` →
+`SteerResponse {delivered, reason}`; `Scheduler::try_steer(block, event) -> bool` is the same for other callers. Under the scheduler lock the Hub sends
+`HubRequest::Steer {messages}` (the waiting ones up to and including that message, in order) to the node, which sends `_session/steering` with
+`idleBehavior: promptRequired` (`acp.rs::steer`, inline in the turn's select loop so the turn end can't overtake it). Only for agents whose `initialize`
+says `_meta.steering.supported` (claude-agent-acp, codex-acp): the node reports it each turn as `DaemonEvent::Steering` → `Work.can_steer` (the UI hides the
+button unless `true`). On `Ack` the Hub sets `delivered_seq` to the message and `Work.turn` to it, and the node's emitter begins that turn (`begin_turn`), so
+everything the agent says afterwards belongs to the message (`db::events::given`) and sits right behind it in `in_order`, and the turn's end is reported
+for it (the Hub ignores a `Completed` for an earlier turn once a later message is delivered). Anything else (another agent picked, no turn, adapter says
+`promptRequired`/`startedNewTurn`, no steering support) leaves it waiting and the reason goes to the user. Test `hub-tests/tests/hub/steer_tests.rs`. No agent is handed a context: before a message its node sends `DaemonRequest::CatchUp {known, next}` and gets
 `{kept, missed}` (`scheduler/transcript.rs`, pure: budget, first message and pins always in full). The node remembers per chat and agent which messages a
 session was given and the cursor before each (`daemon/src/runner/memory.rs`): resume, `session/fork` at a cursor, or a new session with the transcript. What
 nodes report about a message that was removed is ignored.
@@ -519,6 +540,16 @@ Followers in memory (`FollowArtifacts`, forgotten on disconnect); changes go to 
 exactly one chat of the project was busy; flushed at turn end. `AGENT_NOTE` goes with the session or the first prompt; in sandboxes into instruction files.
 Attachments (`PromptRequest`/`CreateBlockRequest`/`RewindRequest.attachments`, must exist, else 400): `resource_link` always, image / embedded text per the
 agent's `promptCapabilities`, plus a line naming the absolute paths. Plans = `.md` in `plans/` (or front matter `kind: plan`). CLI `turnout artifacts ls|cat|put|rm`.
+Task lists (`protocol/src/plans.rs`, daemon `runner/stream.rs::Track::plan`, Hub `scheduler/plans.rs` + `db/blocks.rs`, web `lib/plans.ts` + `blocks/Plan.tsx`): the daemon advertises
+the client `plan` capability, so agents send `plan_update {plan:{type:"items", planId, entries}}` / `plan_removed {planId}` (Claude's TodoWrite/Task tools = `plan`, a
+subagent's checklist `plan:<parent tool call>`; Codex's `update_plan` = `codex-structured-plan`; the legacy `plan` update, one list per session, is id `plan`). Markdown plans
+(`type: "markdown"`: ExitPlanMode, Codex plan mode) are not task lists and are ignored. `SessionPayload::Plan {plan_id, session_id, entries}` is the whole list (`session_id` = a
+native subagent's child session; empty `entries` = removed), recorded only when it changed (`Stream` and the Hub, `Scheduler::plan_unchanged`); the latest event per
+(session, id) is how a list is now (`lib/plans.ts::currentPlans`). `Block.plan: Option<PlanSummary {done, total, current}>` is the chat's own list (session none, id not
+`plan:`), read with the block from the latest `plan` event (so rewinding keeps it right), no extra table. Catch-up transcripts hold only the latest of each list. UI: `PlanPanel`
+pinned above the message bar ("Plan 3/7 · entry", `.shimmer` while the chat works; opens into all entries: dash = done, moving bar = being done, open square = to do), one
+`PlanLine` per change on the track ("Plan: 4/7", opens into that snapshot), a native subagent's list on its own track, other lists (no track to show them on) as closed rows under
+the panel; "3/7" in the sidebar row and on the timeline sheet of working chats. Questions use number keys (the first choice field) and Enter (Ctrl+Enter in a text area).
 Questions (`protocol/src/questions.rs`, Hub `scheduler/questions.rs`, daemon `runner/questions.rs`): the daemon advertises `elicitation.form/url` at initialize;
 `elicitation/create` → `SessionPayload::Question` (choice with `other`, text, number, boolean; or a `url`); the user's `BlockAction::Answer` → `HubRequest::AnswerQuestion`
 (second answer 409); a node that was away asks with `DaemonRequest::Answers`. While one is open the chat is `needs_approval`; a message written meanwhile declines
@@ -529,6 +560,16 @@ resource links become `SessionPayload::Media {hash, mime, name, source: sent|art
 which the emitter puts in the local store and the vault (`media::keep`); base64 never stays in a tool call's `raw` (`media::strip`). Turnout's `show(path,
 caption)` tool does the same for any file. `GET /blocks/{id}/media/{hash}` serves only hashes of that chat's media events, images/audio/video sandboxed,
 anything else as a download; `gc.rs` keeps them.
+Native subagents (the harness's own: Claude's Agent/Task, Codex threads; `docs/Subagents.md`): the daemon advertises `clientCapabilities.subagents` at initialize
+(`acp.rs::init_params`). A `subagent_update` announces a child session (title, description, `capabilities.cancel`, `state`); `stream.rs::Stream::update_from(session, …)` keeps
+a `Child` per session id: its own `Track` (text, tool calls; thoughts are dropped), `parent` (nested children), prompt and result from `session_message`s between it
+and its parent. Nothing of a child is an `AgentMsg`/`ToolCall` (the Hub reads `AgentMsg` as "prompt answered"): `SessionPayload::Subagent` (the whole state, re-sent
+when it changes; the latest row per `session_id` counts), `SubagentMsg`, `SubagentTool`; live text carries `LiveChunk/LiveItem.subagent`; media of a child is dropped.
+Adapters announce a child before its traffic, send whole `session_message`s, hide the launching Agent call, and children may outlive the parent's turn (their events come
+after it). Stop: `BlockAction::StopSubagent {session_id}` → `Scheduler::stop_subagent` → `HubRequest::CancelSubagent` → `AcpCmd::CancelSubagent` → `session/cancel` on the
+child (only ids the stream knows). Children are never prompted (ACP forbids it). Catch-up transcripts (`transcript.rs`) say one line per child with its result, no traffic.
+UI: `lib/timeline.ts` makes one `subagent` item with `inner` (`SubItem`: agent, tool, nested subagent; `withLive` routes live text there), `blocks/Subagent.tsx` draws
+it as a closed line (logo, title, state word, Stop) that opens into a nested `.track`; tests `__tests__/Subagents.test.tsx`.
 Git hosts (`hub/src/forge/`): GitHub, GitLab (incl. self-hosted) and Gitea/Forgejo over reqwest; `Project.forge`/`repo` derived from origin; `PullRequest`
 replaces `GithubPr`; `/git-hosts` routes (UI `GitHosts.tsx`, `lib/forge.ts`); `origin` is the real upstream, `DaemonEvent::OriginMoved`. Poll: `TURNOUT_ORIGIN_POLL_SECS`.
 
@@ -605,6 +646,30 @@ Reviewers are read-only by permission: Review steps run in plan mode, the daemon
 (`acp.rs::refusal`), and `runner/readonly.rs` notes a reviewer's folder at turn start and puts it back at turn end (reset, clean, re-apply the snapshot;
 ignored files stay) with a note. Reviewer turns don't run the check (`BlockState.reviewer`). Timeline and chat header show rounds with
 `features/tasks/Rounds.tsx`.
+
+Subagents and orchestration (`protocol/src/agents.rs`, Hub `scheduler/agents.rs` + `db/agents.rs`, daemon `runner/agents.rs`; plan and research in
+`docs/Subagents.md`, whose roles/read-only/depth-1 parts the user overruled): a subagent is **just a chat started by another chat**; no roles, no read-only
+modes, and working in the same folder as the parent is allowed. `Block.started_by {chat, detached}` (`agent_chats`; `detached` = a normal top-level chat,
+labelled as started by that chat; else shown under its parent: the UI builds the tree from `started_by` over the graph's blocks); `Block.family_paused`.
+Tools in the per-chat MCP server (`runner/agents.rs` definitions + `INSTRUCTIONS`, which tell agents to use these instead of their harness's own subagents,
+git worktrees or hidden folders) → `DaemonRequest::AgentTool {block_id, tool, call, args}` → `Scheduler::agent_tool`: `spawn {task, title?, agent? ("other" =
+another vendor, `reviewer_for`), effort?, branch? ("this" default | "new" = `<parent>-<title>` made by `moves.rs::branch_for_agent` | a name, made if missing),
+uncommitted?, node?, context? ("brief" | "fork" = parent's transcript via `agent_chats.fork_*`), detached?}`, `wait {chats?, any?}` (holds ≤ 45 s, then "end your turn,
+you are woken once"), `message {to: id|parent|subagents|family, text}`, `read {chat, full?}`, `chats {filter?}`, `stop {chat}` (own descendants only), `report {text}`;
+`status` also prints family and limits left. `spawn` is idempotent per (parent, `<token>:<JSON-RPC id>`); branch/node follow the golden rule (a branch is on one node;
+holder wins, a conflicting `node` is refused); child permissions = the parent's, `sandbox_only` inherited and enforced. No `model` argument: Turnout has no per-chat model.
+Messages are `SessionPayload::AgentMessage {from, to, from_title, to_title, text, kind: message|report|notice, steered}` recorded in **both** chats. In the
+recipient it is a message like the user's (`db::events` `MESSAGE` filter: `prompts_after`, `given`, `latest_message`; `conversation::message` turns it into a
+`UserMessage` headed "[Message from the chat … Not from the user.]"; `append_event` gives it its own turn), so it is delivered with `StartBlock`, idle chats start
+(`reach`), working ones get `try_steer` (`scheduler/steer.rs`; `steered` is set on the event afterwards) else it waits for the turn end. Never the user's consent:
+no tool answers approvals, questions or credential requests. Reports: when a non-detached subagent's turn ends (`apply_block_status` → `turn_ended` → `child_ended`),
+its `report` text or last answer + diff stat is a `held_reports` row; `flush_reports` turns held rows into events when the parent is idle and not still waiting for
+other children (`agent_waits`; a satisfied wait fires once; `wait` itself consumes held reports it hands over), waking the parent once with all of them. A user
+stop (`ops.rs::cancel_with`) cascades to non-detached children (`stop_below`) and tells the parent unless it was the parent that stopped it. Chats of a sandbox only see
+and write to their own family (`may_reach`). Limits (`AgentLimits`, Hub setting `agent_limits` via `GET/PATCH /settings`, defaults depth 3, 10 running per chat, 40
+per family, 200 agent-started turns): enforced in `spawn`/`message`; at the turn limit the family is paused (`agent_families.paused` → `Block.family_paused` on every
+chat of it, tools refuse, nothing is woken) until the user writes in any chat of it or `POST /blocks/{id}/family/continue` (any member). Tests: `core_tests.rs` (end),
+`hub-tests/tests/hub/agents_tests.rs` (real node, scripted agent calling the tool server with curl).
 
 **Change policy:** change whatever needs changing (see the rule at the top). After
 changing anything UI-facing, register new types in `turnout_protocol::specta_types()`, run

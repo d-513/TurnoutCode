@@ -6,7 +6,7 @@
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
 //  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { HubSettings } from "../../bindings";
+import type { AgentLimits, HubSettings } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { PageHeader } from "../../components/Layout";
 import {
@@ -328,16 +328,44 @@ function BrowserLocalCard() {
 
 // --- hub -------------------------------------------------------------------
 
+const MAX_LIMIT = 10_000;
+type LimitsDraft = Record<keyof AgentLimits, number | null>;
+const LIMITS: { key: keyof AgentLimits; label: string; unit: string; hint: string }[] = [
+  { key: "max_depth", label: "Depth", unit: "levels", hint: "How far down chats can start chats: yours is level 0, what it starts is 1." },
+  { key: "max_running_per_chat", label: "Running at once per chat", unit: "chats", hint: "Subagents of one chat that work or wait to work at the same time." },
+  { key: "max_per_family", label: "Chats per family", unit: "chats", hint: "All that agents started from one of your chats, stopped ones not counted." },
+  { key: "max_agent_turns", label: "Turns before it asks you", unit: "turns", hint: "Turns agents start in a family after you last wrote in it. Then it waits for Continue." },
+];
+const validLimit = (n: number | null): n is number => n !== null && Number.isInteger(n) && n >= 1 && n <= MAX_LIMIT;
+const limitsDraft = (l: AgentLimits | null): LimitsDraft => ({
+  max_depth: l?.max_depth ?? null,
+  max_running_per_chat: l?.max_running_per_chat ?? null,
+  max_per_family: l?.max_per_family ?? null,
+  max_agent_turns: l?.max_agent_turns ?? null,
+});
+/** The four limits, or `null` while one of them isn't a good number. */
+function limitsOf(d: LimitsDraft): AgentLimits | null {
+  const { max_depth, max_running_per_chat, max_per_family, max_agent_turns } = d;
+  return validLimit(max_depth) && validLimit(max_running_per_chat) && validLimit(max_per_family) && validLimit(max_agent_turns)
+    ? { max_depth, max_running_per_chat, max_per_family, max_agent_turns }
+    : null;
+}
+
 function HubGlobalSettings() {
   const version = useApp((s) => s.hubVersion);
   const [hub, setHub] = useState<HubSettings | null>(null);
-  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; origin_poll_secs: number | null }>({ preview_domain: "", default_branch: "", origin_poll_secs: null });
+  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; origin_poll_secs: number | null; limits: LimitsDraft }>({
+    preview_domain: "",
+    default_branch: "",
+    origin_poll_secs: null,
+    limits: limitsDraft(null),
+  });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const apply = (h: HubSettings) => {
     setHub(h);
-    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, origin_poll_secs: h.origin_poll_secs });
+    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, origin_poll_secs: h.origin_poll_secs, limits: limitsDraft(h.agent_limits) });
   };
   useEffect(() => {
     api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
@@ -357,12 +385,15 @@ function HubGlobalSettings() {
 
   const poll = draft.origin_poll_secs;
   const pollBad = poll === null || !Number.isInteger(poll) || poll < 10;
+  const limits = limitsOf(draft.limits);
+  const limitsBad = !limits;
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
     origin_poll_secs: !pollBad && poll !== hub.origin_poll_secs ? poll : null,
+    agent_limits: limits && LIMITS.some((l) => limits[l.key] !== hub.agent_limits[l.key]) ? limits : null,
   };
-  const dirty = poll !== hub.origin_poll_secs || Object.values(changed).some((v) => v !== null);
+  const dirty = poll !== hub.origin_poll_secs || LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) || Object.values(changed).some((v) => v !== null);
 
   const save = async () => {
     setSaving(true);
@@ -382,7 +413,7 @@ function HubGlobalSettings() {
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty && !pollBad && !saving) void save();
+        if (dirty && !pollBad && !limitsBad && !saving) void save();
       }}
     >
       <ErrorLine error={error} />
@@ -415,13 +446,29 @@ function HubGlobalSettings() {
             onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
           />
         </FieldRow>
+      </Group>
+
+      <Group title="Chats that agents start" description="An agent can start other chats, on its branch or another one. The Hub holds them to these limits and tells the agent which one it hit.">
+        {LIMITS.map((l) => (
+          <FieldRow key={l.key} label={l.label} hint={l.hint} error={!validLimit(draft.limits[l.key]) ? `A whole number from 1 to ${MAX_LIMIT}` : null}>
+            <NumberInput
+              label={l.label.toLowerCase()}
+              className="sm:max-w-40"
+              unit={l.unit}
+              min={1}
+              max={MAX_LIMIT}
+              value={draft.limits[l.key]}
+              onValue={(v) => setDraft((d) => ({ ...d, limits: { ...d.limits, [l.key]: v } }))}
+            />
+          </FieldRow>
+        ))}
         <FormActions className="py-3" status={dirty ? "Unsaved changes" : null}>
           {dirty ? (
             <Button variant="ghost" disabled={saving} onClick={() => apply(hub)}>
               Discard
             </Button>
           ) : null}
-          <Button variant="primary" type="submit" busy={saving} disabled={!dirty || pollBad}>
+          <Button variant="primary" type="submit" busy={saving} disabled={!dirty || pollBad || limitsBad}>
             Save Hub settings
           </Button>
         </FormActions>

@@ -83,6 +83,7 @@ import type {
   PullRequest,
   PushBranchResponse,
   RewindRequest,
+  SteerResponse,
   SaveFilesResponse,
   SessionEvent,
   SessionEventId,
@@ -282,8 +283,12 @@ export const api = {
     request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments, ...(step ? { step } : {}) }),
   /** What to do about a task that needs you. */
   taskAction: (id: BlockId, action: TaskAction) => request<Block>("POST", `/blocks/${enc(id)}/task`, action),
+  /** A paused family of chats that agents started goes on. */
+  continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),
   /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
   rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),
+  /** Send now: steer a waiting message into the running turn, or say why it keeps waiting. */
+  steer: (id: BlockId, event: SessionEventId) => request<SteerResponse>("POST", `/blocks/${enc(id)}/messages/${enc(event)}/steer`),
   /** Both return all pins of the chat. */
   pin: (id: BlockId, event: SessionEventId) => request<SessionEventId[]>("PUT", `/blocks/${enc(id)}/pins/${enc(event)}`),
   unpin: (id: BlockId, event: SessionEventId) => request<SessionEventId[]>("DELETE", `/blocks/${enc(id)}/pins/${enc(event)}`),

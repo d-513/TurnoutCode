@@ -33,6 +33,9 @@ pub struct LiveChunk {
     /// Length of the text before this piece, in UTF-16 units (JavaScript's `length`).
     pub at: u32,
     pub text: String,
+    /// The session of one of the agent's own subagents that this text is from ([`crate::model::SessionPayload::Subagent`]);
+    /// `None`: the chat's agent.
+    pub subagent: Option<String>,
 }
 
 /// A live text so far.
@@ -41,6 +44,7 @@ pub struct LiveItem {
     pub id: String,
     pub part: LivePart,
     pub text: String,
+    pub subagent: Option<String>,
 }
 
 pub fn utf16_len(s: &str) -> u32 {

@@ -482,6 +482,8 @@ describe("messages", () => {
     await userEvent.type(screen.getByLabelText("Prompt"), "{ArrowUp}");
     const field = screen.getByLabelText("Edit message") as HTMLTextAreaElement;
     expect(field.value).toBe("Add login");
+    // Dictation works while editing, too.
+    expect(screen.getAllByRole("button", { name: /Dictate/ })).toHaveLength(2); // the bar's and the edit's
     expect(screen.getByText(/Everything after this message goes.*Files stay as they are/)).toBeTruthy();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByLabelText("Edit message")).toBeNull();

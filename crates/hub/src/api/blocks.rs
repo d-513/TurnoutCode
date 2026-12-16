@@ -159,6 +159,7 @@ pub async fn action(
         BlockAction::Snapshot => sched.snapshot(b.id).await?,
         BlockAction::Rebase => sched.rebase(b.id).await?,
         BlockAction::Move(to) => sched.move_chat(b.id, to).await?,
+        BlockAction::StopSubagent { session_id } => sched.stop_subagent(b.id, session_id).await?,
     };
     Ok(Json(out))
 }
@@ -209,6 +210,28 @@ pub async fn pin(
     Ok(Json(
         sched.pin(b.id, parse_id(&event, "event")?, true).await?,
     ))
+}
+
+/// Send now: steer a waiting message into the running turn.
+pub async fn steer(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, event)): Path<(String, String)>,
+) -> ApiResult<Json<turnout_protocol::api::SteerResponse>> {
+    let b = block(&state, &id).await?;
+    Ok(Json(
+        sched.steer_now(b.id, parse_id(&event, "event")?).await?,
+    ))
+}
+
+/// `POST /blocks/{id}/family/continue`: the user lets a paused family of chats go on.
+pub async fn continue_family(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Block>> {
+    let b = block(&state, &id).await?;
+    Ok(Json(sched.continue_family(b.id).await?))
 }
 
 pub async fn unpin(

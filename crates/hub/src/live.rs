@@ -32,6 +32,7 @@ impl Live {
             id: c.id.clone(),
             part: c.part,
             text: c.text.clone(),
+            subagent: c.subagent.clone(),
         });
         true
     }
@@ -40,6 +41,11 @@ impl Live {
     pub fn settle(&self, e: &SessionEvent) {
         let done = match &e.payload {
             SessionPayload::ToolCall {
+                tool_call_id,
+                status,
+                ..
+            }
+            | SessionPayload::SubagentTool {
                 tool_call_id,
                 status,
                 ..
@@ -90,6 +96,7 @@ mod tests {
             part,
             at,
             text: text.into(),
+            subagent: None,
         };
         assert!(live.append(&chunk("m", LivePart::Text, 0, "hi")));
         assert!(live.append(&chunk("c", LivePart::Check, 0, "running ")));

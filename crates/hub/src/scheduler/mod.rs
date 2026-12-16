@@ -24,6 +24,7 @@
 //! call back into `CommitCasSnapshot`). Daemon RPCs go through the [`Dispatch`] trait so
 //! tests can inject a recorder instead of the iroh `NodeRegistry`.
 
+mod agents;
 mod cleanup;
 mod collab;
 mod commit;
@@ -35,8 +36,10 @@ pub mod engine;
 mod merge;
 mod moves;
 pub mod ops;
+mod plans;
 mod questions;
 mod sandboxes;
+mod steer;
 mod tasks;
 mod transcript;
 mod undo;
@@ -129,6 +132,10 @@ pub struct Scheduler {
     pub(crate) artifacts: Arc<crate::artifacts::Artifacts>,
     /// Tasks and Tries that Turnout is moving on right now ([`tasks`]).
     advancing: Arc<std::sync::Mutex<HashSet<tasks::Busy>>>,
+    /// One chat that an agent starts at a time, so that the limits hold ([`agents`]).
+    agent_lock: Arc<Mutex<()>>,
+    /// How long a `wait` of an agent holds the call (ms).
+    agent_wait_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -170,6 +177,8 @@ impl Scheduler {
             removal_tries: Default::default(),
             artifacts: Default::default(),
             advancing: Default::default(),
+            agent_lock: Default::default(),
+            agent_wait_ms: Arc::new(agents::WAIT_MS.into()),
         }
     }
 

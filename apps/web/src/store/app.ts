@@ -352,6 +352,13 @@ export async function sendPrompt(id: BlockId, text: string, attachments: string[
   return ev;
 }
 
+/** Send now. The Hub says why a message that could not be steered keeps waiting. */
+export async function steerMessage(id: BlockId, event: SessionEventId) {
+  const r = await guarded(api.steer(id, event), "Send now");
+  if (!r.delivered) notify("info", r.reason ?? "The message waits for the turn to end.");
+  return r.delivered;
+}
+
 export async function blockAction(id: BlockId, action: BlockAction) {
   const block = await guarded(api.blockAction(id, action), `Action ${action.action}`);
   handleServerEvent({ type: "block_upserted", block });
@@ -361,6 +368,13 @@ export async function blockAction(id: BlockId, action: BlockAction) {
 /** What to do about a task that needs you. */
 export async function taskAction(id: BlockId, action: TaskAction) {
   const block = await guarded(api.taskAction(id, action), "Task");
+  handleServerEvent({ type: "block_upserted", block });
+  return block;
+}
+
+/** The chats that agents started under this one have used up their turns: let them go on. */
+export async function continueFamily(id: BlockId) {
+  const block = await guarded(api.continueFamily(id), "Continue");
   handleServerEvent({ type: "block_upserted", block });
   return block;
 }

@@ -232,6 +232,12 @@ pub enum DaemonEvent {
         lines_added: i64,
         lines_deleted: i64,
     },
+    /// Whether the chat's agent takes messages into a running turn (`Work::can_steer`). Sent
+    /// when each turn starts.
+    Steering {
+        block_id: BlockId,
+        supported: bool,
+    },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
         chunk: LiveChunk,
@@ -339,6 +345,16 @@ pub enum DaemonRequest {
     },
     /// Branches, nodes and who works where, as text for the agent.
     Overview { block_id: BlockId },
+    /// The agent calls one of Turnout's tools for working with other chats (`spawn`, `wait`,
+    /// `message`, `read`, `chats`, `stop`, `report`). `call`: names this very call, so that a
+    /// repeated one does not start another chat. May take up to a minute. Answered with
+    /// [`HubResponse::Overview`] (the text for the agent).
+    AgentTool {
+        block_id: BlockId,
+        tool: String,
+        call: String,
+        args: Json<serde_json::Value>,
+    },
     /// The answers the user has given to these questions of a chat, e.g. while this node was
     /// offline. Answered with [`HubResponse::Answers`].
     Answers {
@@ -489,6 +505,19 @@ pub enum HubRequest {
     },
     CancelBlock {
         block_id: BlockId,
+    },
+    /// Send now: give the running agent these waiting messages in its turn (`_session/steering`),
+    /// at its next tool boundary. `Ack`: it has them. An error says why not (the Hub keeps them
+    /// waiting): the agent can't, or has no turn running.
+    Steer {
+        block_id: BlockId,
+        messages: Vec<UserMessage>,
+    },
+    /// `session/cancel` for a subagent of the chat's agent. `NOT_FOUND`: no such agent process
+    /// (any more).
+    CancelSubagent {
+        block_id: BlockId,
+        session_id: String,
     },
     /// Run a Git + CAS snapshot now.
     Snapshot {

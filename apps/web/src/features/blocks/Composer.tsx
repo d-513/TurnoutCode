@@ -4,7 +4,7 @@
 // OWNER: W5 (Team B — session workspace).
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
-import { blockAction, forceUnlock, sendPrompt, updateBlock, useApp } from "../../store/app";
+import { blockAction, forceUnlock, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
 import { effortOptions, EFFORTS, HARNESSES, harnessLabel } from "../../lib/format";
 import { withQuotes } from "../../lib/timeline";
 import { AgentLogo } from "../../components/AgentLogo";
@@ -31,6 +31,7 @@ export function Composer({
   detail,
   working,
   writing,
+  canSteer,
   onEditLast,
 }: {
   detail: BlockDetail;
@@ -38,6 +39,8 @@ export function Composer({
   working: boolean;
   /** The agent of that turn, which may not be the one picked for the next. */
   writing: HarnessKind;
+  /** The agent takes a message into its running turn (Send now). */
+  canSteer: boolean;
   /** Undefined: there is no message to edit. */
   onEditLast?: () => void;
 }) {
@@ -72,10 +75,13 @@ export function Composer({
     await run().catch(() => {});
     setBusy(null);
   };
-  const send = async () => {
+  /** `now`: Send now, into the turn that is running. */
+  const send = async (now = false) => {
     if (!canSend) return;
-    await sendPrompt(b.id, withQuotes(quotes, text.trim()), attachments, step);
+    const ev = await sendPrompt(b.id, withQuotes(quotes, text.trim()), attachments, step);
     changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [], step: null });
+    // If it can't go now it keeps waiting, and the Hub says why.
+    if (now) await steerMessage(b.id, ev.id).catch(() => {});
   };
   const stop = () => doing("stop", () => blockAction(b.id, { action: "cancel" }));
   const submit = (e?: FormEvent) => {
@@ -90,7 +96,11 @@ export function Composer({
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (e.key === "Enter" && !e.shiftKey && !canSend) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canSteer && canSend && !start) {
+      // While the agent works: send it into the turn, not after it.
+      e.preventDefault();
+      void doing("send", () => send(true));
+    } else if (e.key === "Enter" && !e.shiftKey && !canSend) {
       // Starting or retrying takes the button: an empty Enter is a slip.
       e.preventDefault();
     } else if (e.key === "ArrowUp" && !text && !quotes.length && !attachments.length && onEditLast) {
@@ -191,7 +201,13 @@ export function Composer({
                   shortcut="↵"
                   busy={busy === "send"}
                   disabled={!canSend}
-                  title={uploading ? "Waiting for the files to upload" : "Send with Enter, new line with Shift+Enter"}
+                  title={
+                    uploading
+                      ? "Waiting for the files to upload"
+                      : canSteer
+                        ? "Send when the turn ends with Enter, now with Ctrl/⌘+Enter, new line with Shift+Enter"
+                        : "Send with Enter, new line with Shift+Enter"
+                  }
                 >
                   Send
                 </Button>
