@@ -218,8 +218,9 @@ export function EventStream({
       </div>
       {readOnly ? null : <SelectionQuote within={list} onQuote={onQuote} />}
       {detached ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-          <Button size="sm" onClick={toEnd} className="pointer-events-auto bg-overlay shadow-pop outline-none!">
+        // The conversation fades out under it, so the button never sits on top of words.
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-bg from-55% to-transparent pt-12 pb-3">
+          <Button size="sm" onClick={toEnd} className="pointer-events-auto bg-overlay! shadow-pop outline-none! hover:text-fg">
             Jump to latest
           </Button>
         </div>
