@@ -62,7 +62,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string;
     return l ? highlight(`code.${LANGS[l] ?? l}`, code) : [{ text: code }];
   }, [code, lang]);
   return (
-    <div className={cx("flex min-w-0 rounded-lg border border-line bg-surface", !short && "flex-col")}>
+    <div className={cx("flex min-w-0 rounded-xl border border-line bg-surface", !short && "flex-col")}>
       <div
         className={cx(
           "flex shrink-0 items-center text-xs text-faint select-none",
@@ -106,7 +106,7 @@ export type MarkdownExtras = {
   onOpenWhiteboard?(code: string): void;
 };
 
-export const Markdown = memo(function Markdown({ text, components, rehypePlugins, onOpenWhiteboard }: { text: string } & MarkdownExtras) {
+export const Markdown = memo(function Markdown({ text, components, rehypePlugins, onOpenWhiteboard, className }: { text: string; className?: string } & MarkdownExtras) {
   // Text that streams in is parsed again with every piece; scrolling and typing go first.
   const shown = useDeferredValue(text);
   const math = useMemo(() => mathMarkdown(shown), [shown]);
@@ -118,7 +118,7 @@ export const Markdown = memo(function Markdown({ text, components, rehypePlugins
   );
   return (
     <OpenWhiteboard.Provider value={onOpenWhiteboard}>
-      <div className="prose-chat">
+      <div className={cx("prose-chat", className)}>
         {math === null ? (
           plain
         ) : (

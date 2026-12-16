@@ -7,7 +7,7 @@ import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
 import { splitInlineCode, splitMessage, type ItemOf, type TimelineItem } from "../../lib/timeline";
 import { foldable } from "../../lib/tools";
-import { ToolCall, ToolGroup } from "./ToolCall";
+import { Elapsed, ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
 import { Question } from "./Question";
@@ -133,6 +133,10 @@ export function EventStream({
   }, [onRevise]);
   const onQuote = useCallback((text: string) => quote(blockId, text), [blockId]);
 
+  // The turn runs and the last thing is a call that runs: it carries the open end of the track, "Working" would say it twice.
+  const last = items.at(-1);
+  const ending = running && !tail && !thought && waiting === 0 && last?.kind === "tool" && (last.payload.status === "pending" || last.payload.status === "in_progress") ? last.id : null;
+
   const cutAt = revising ? items.findIndex((i) => i.id === revising.id) : -1;
   const now = items.length - waiting;
   const units = useMemo(() => fold(rows), [rows]);
@@ -150,6 +154,8 @@ export function EventStream({
       round={task ? roundOf(task, r.it.id) : undefined}
       limit={task?.limit ?? 0}
       running={running && r.it.kind === "tool"}
+      ending={ending === r.it.id}
+      since={ending === r.it.id ? since : undefined}
       pin={pinOf.get(r.it.id)}
       readOnly={readOnly}
       waitingFor={i >= now ? waitingFor : undefined}
@@ -172,7 +178,7 @@ export function EventStream({
         {tail}
       </li>
     ) : null,
-    running ? (
+    running && !ending ? (
       <li key="working" className="[--gap:1rem]">
         <Working since={since} thought={thought} />
       </li>
@@ -198,7 +204,10 @@ export function EventStream({
       >
         <div className="mx-auto max-w-[47rem] px-4 pt-8 pb-10 text-[15px] leading-6 md:px-6">
           {items.length === 0 && !tail && !running ? (
-            <p className="text-muted">No messages yet. Write the first one below.</p>
+            <div className="flex flex-col items-center gap-1 pt-[12vh] text-center">
+              <p className="text-fg">No messages yet</p>
+              <p className="text-sm text-muted">Write the first one below.</p>
+            </div>
           ) : (
             <ol ref={list} className="track">
               {[...lines.slice(0, at), ...ends, ...lines.slice(at)]}
@@ -229,15 +238,31 @@ type Placed = {
   named: boolean;
   /** Part of a step: from a message that starts one up to the next message. */
   step: StepKind | null;
+  /** The agent says this on its way: it goes on with tool calls afterwards, so it is not the answer. */
+  aside: boolean;
+  /** A tool call that was followed by more work in its turn. */
+  wentOn: boolean;
 };
+
+/** Whether an item is the agent working, as opposed to saying something or noting something about it. */
+const works = (it: TimelineItem) => (it.kind === "tool" && !(isNote(it))) || it.kind === "subagent";
+const isNote = (it: ItemOf<"tool">) => typeof (it.payload.raw as { turnout?: unknown } | null)?.turnout === "string";
 
 function layout(items: TimelineItem[]): Placed[] {
   let who: HarnessKind | null = null;
   let fresh = true;
   let step: StepKind | null = null;
+  // From the end: does the agent work further on in this turn? (A message you wrote ends the turn above it.)
+  const more: boolean[] = [];
+  for (let i = items.length - 1, later = false; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "user" || it.kind === "agent_message") later = false;
+    more[i] = later;
+    if (works(it)) later = true;
+  }
   return items.map((it, i) => {
     if (it.kind === "user") step = it.payload.step ?? null;
-    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false, step };
+    const placed: Placed = { it, gap: gap(it, items[i - 1]), logo: false, named: false, step, aside: it.kind === "agent" && more[i], wentOn: it.kind === "tool" && more[i] };
     if (it.kind === "user" || it.kind === "agent_message") fresh = true;
     else if (it.kind === "handoff") {
       who = it.payload.to;
@@ -284,6 +309,10 @@ type RowProps = Placed & {
   limit: number;
   blockId: BlockId;
   running: boolean;
+  /** This is the last thing in the chat and it runs: it says how long the turn has taken, and the track ends here. */
+  ending: boolean;
+  /** When the turn began, said while it ends here. */
+  since: number | undefined;
   /** The pinned event in this message. */
   pin: SessionEventId | undefined;
   readOnly: boolean;
@@ -296,14 +325,14 @@ type RowProps = Placed & {
 } & Omit<Cut, "waits">;
 
 /** Memoised: while text streams in, only its own row is drawn again. */
-const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, running, pin, readOnly, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
+const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, aside, wentOn, running, ending, since, pin, readOnly, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
   const [hover, setHover] = useState(false);
   const message = it.kind === "user" || it.kind === "agent";
   const cut = { more, working, waits: !!waitingFor };
   if (!message) {
     return (
       <li data-id={it.id} data-step={step ?? undefined} className={gap}>
-        <Item projectId={projectId} blockId={blockId} it={it} running={running} readOnly={readOnly} />
+        <Item projectId={projectId} blockId={blockId} it={it} running={running} wentOn={wentOn} ending={ending} since={since} readOnly={readOnly} />
       </li>
     );
   }
@@ -328,7 +357,7 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
             </Mark>
           ) : null}
           <span className={named ? "mb-0.5 block text-sm leading-6 text-muted" : "sr-only"}>{harnessLabel(it.payload.harness)}</span>
-          <Markdown text={it.payload.text} />
+          <Markdown text={it.payload.text} className={aside ? "text-muted transition-colors" : "transition-colors"} />
         </>
       ) : revise === "edit" ? (
         <>
@@ -387,7 +416,7 @@ function UserMessage({
 }) {
   const files = it.payload.attachments;
   return (
-    <div className="msg-sent relative rounded-lg bg-raised px-3.5 py-2.5">
+    <div className="msg-sent relative rounded-2xl bg-raised px-3.5 py-2.5">
       <Mark className="-left-8">
         <Stop className={waits ? OPEN : "bg-fg"} />
       </Mark>
@@ -404,19 +433,25 @@ function Item({
   blockId,
   it,
   running,
+  wentOn,
+  ending,
+  since,
   readOnly,
 }: {
   projectId: ProjectId;
   blockId: BlockId;
   it: Exclude<TimelineItem, { kind: "user" | "agent" }>;
   running: boolean;
+  wentOn: boolean;
+  ending: boolean;
+  since: number | undefined;
   readOnly: boolean;
 }) {
   switch (it.kind) {
     case "check":
       return <CheckRun blockId={blockId} it={it} readOnly={readOnly} />;
     case "tool":
-      return <ToolCall it={it} running={running} />;
+      return <ToolCall it={it} running={running} wentOn={wentOn} ending={ending} since={since} />;
     case "subagent":
       return <Subagent blockId={blockId} it={it} />;
     case "plan":
@@ -497,11 +532,6 @@ function Verdict({ it }: { it: ItemOf<"verdict"> }) {
 
 /** The open end of the track, and how long this turn has taken. */
 function Working({ since, thought }: { since: number | undefined; thought: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
   return (
     <div className="pb-4 text-sm leading-6 text-muted">
       <span aria-hidden className="track-end" />
@@ -509,7 +539,7 @@ function Working({ since, thought }: { since: number | undefined; thought: strin
       {/* Hidden from the live region, which would read every second aloud. */}
       {since ? (
         <span aria-hidden className="ml-2 text-faint tabular-nums">
-          {elapsed(now - since)}
+          <Elapsed since={since} />
         </span>
       ) : null}
       {thought ? <Tail className="mt-1 max-h-24 text-faint">{thought}</Tail> : null}
@@ -530,12 +560,6 @@ function Tail({ className, children }: { className?: string; children: string })
   );
 }
 
-export function elapsed(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(s / 60);
-  if (m < 1) return `${s}s`;
-  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
-}
 
 /** What the user typed, as typed: only code and quotes are set apart. */
 export function MessageText({ text }: { text: string }) {
@@ -584,7 +608,7 @@ export function Quoted({ text }: { text: string }) {
 
 // --- tool calls: ToolCall.tsx ----------------------------------------------------------
 
-const OUTPUT = "overflow-auto rounded-lg border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
+const OUTPUT = "overflow-auto rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
 
 // --- where and by whom the chat goes on ---------------------------------------------------
 

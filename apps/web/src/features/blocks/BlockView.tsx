@@ -92,9 +92,9 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <header className="flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2">
+      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2">
         <TabBar
-          className="-mb-px self-end border-transparent! max-md:order-last [&>a]:h-11"
+          className="-mb-px shrink-0 self-end border-transparent! [&>a]:h-11 max-md:[&>a]:h-10"
           tabs={[
             {
               label: "Chat",
@@ -106,7 +106,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
           ]}
         />
         {/* Most important first: on a phone the end of this line is what you scroll to. */}
-        <div className="scrollbar-none flex min-h-10 min-w-0 items-center gap-4 overflow-x-auto px-2 text-xs text-muted max-md:w-full max-md:border-b max-md:border-line-soft md:ml-auto">
+        <div className="scrollbar-none flex min-h-10 min-w-0 flex-1 items-center gap-4 overflow-x-auto px-2 text-xs text-muted md:flex-none md:ml-auto">
           <span className="shrink-0">
             <StatusDot status={b.status} showLabel />
           </span>

@@ -2,10 +2,11 @@
 // closed until pressed. A run of finished calls folds into one line ("Read 5 files, ran 2 commands"). What failed stays
 // in view; what runs now has ink passing along its line. Opened: real diffs, the file that was read, what a command
 // printed, each coloured and cut short with a way to see all.
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cx, Spinner } from "../../components/ui";
 import { IconChevron } from "../../components/icons";
 import { toolOutput, type ItemOf } from "../../lib/timeline";
+import { elapsed } from "../../lib/format";
 import { ansi, commandOutput, describeTool, editRows, readContent, shortPath, summarize, type AnsiSpan } from "../../lib/tools";
 import { highlight, paint, TOKEN } from "../code/highlight";
 import type { DiffRow } from "../code/parsePatch";
@@ -21,11 +22,26 @@ export function Tick({ children }: { children: ReactNode }) {
 }
 export const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
 
+/** A line is a little wider than its text on both sides, so that what you point at has a ground without the text moving. */
 export const LINE =
-  "group/tool flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-left text-[13px] text-muted transition-colors hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-10";
+  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-10";
 export const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
 
-export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean }) {
+export function ToolCall({
+  it,
+  running,
+  wentOn = true,
+  ending = false,
+  since,
+}: {
+  it: ItemOf<"tool">;
+  running: boolean;
+  /** More work followed in its turn: a failure it caused was not the end of it. */
+  wentOn?: boolean;
+  /** The last thing in the chat, and it runs: the end of the track, and how long the turn has taken. */
+  ending?: boolean;
+  since?: number;
+}) {
   const p = it.payload;
   // Turnout's own entries (setup, why an agent stopped): `SessionEmitter::note` in the daemon.
   const note = p.raw as { turnout?: string; output?: string } | null;
@@ -35,7 +51,8 @@ export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean
   // Some agents never move a call past `pending`, so whether it runs depends on the chat.
   const active = unfinished && running;
   const [toggled, setOpen] = useState<boolean | null>(null);
-  const open = toggled ?? failed;
+  // A failure is open until the agent has gone on: then it is a red line with its exit code, and a press away.
+  const open = toggled ?? (failed && !wentOn);
   const line = useMemo(() => describeTool(it, active), [it, active]);
   const state = failed ? "Failed" : unfinished && !running ? "No result" : null;
   const exit = line.exit !== undefined && line.exit !== 0 ? line.exit : undefined;
@@ -61,6 +78,7 @@ export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean
 
   return (
     <>
+      {ending ? <span aria-hidden className="track-end" /> : null}
       <Tick>
         {failed ? (
           <span className="size-[7px] bg-err outline-4 outline-bg" />
@@ -84,7 +102,16 @@ export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean
         ) : null}
         {exit !== undefined ? <span className="shrink-0 text-xs text-err">exit {exit}</span> : null}
         <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
-        {state ? <span className={cx("ml-auto shrink-0 pl-2 text-xs", failed ? "text-err" : "text-faint")}>{state}</span> : <span className="sr-only">{active ? "Running" : "Done"}</span>}
+        {state ? (
+          <span className={cx("ml-auto shrink-0 pl-2 text-xs", failed ? "text-err" : "text-faint")}>{state}</span>
+        ) : ending && since ? (
+          // Hidden from the live region, which would read every second aloud.
+          <span aria-hidden className="ml-auto shrink-0 pl-2 text-xs text-faint tabular-nums">
+            <Elapsed since={since} />
+          </span>
+        ) : (
+          <span className="sr-only">{active ? "Running" : "Done"}</span>
+        )}
       </button>
       {open ? (
         <ToolBody it={it} line={line} own={own} active={active} />
@@ -93,6 +120,16 @@ export function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean
       ) : null}
     </>
   );
+}
+
+/** How long this has gone on, to the second. */
+export function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <>{elapsed(now - since)}</>;
 }
 
 /** A run of finished calls, as one line until opened; then each is a line of its own. */
@@ -121,7 +158,7 @@ export const ToolGroup = memo(
 
 // --- opened ------------------------------------------------------------------------------
 
-const BOX = "mt-0.5 mb-2 overflow-hidden rounded-lg border border-line bg-surface";
+const BOX = "mt-0.5 mb-2 overflow-hidden rounded-xl border border-line bg-surface";
 
 function ToolBody({ it, line, own, active }: { it: ItemOf<"tool">; line: ReturnType<typeof describeTool>; own: boolean; active: boolean }) {
   const raw = it.payload.raw;
@@ -290,7 +327,7 @@ function LiveTail({ text }: { text: string }) {
   return (
     <pre
       ref={ref}
-      className="scrollbar-none mt-0.5 mb-2 max-h-[6.6rem] overflow-hidden rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-faint"
+      className="scrollbar-none mt-0.5 mb-2 max-h-[6.6rem] overflow-hidden rounded-xl border border-line bg-surface px-3 py-1.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-faint"
     >
       <Spans spans={spans} />
     </pre>

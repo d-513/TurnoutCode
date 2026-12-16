@@ -5,7 +5,7 @@ import { BlockView } from "../blocks/BlockView";
 import { moveWarnings } from "../blocks/MoveControls";
 import { waitReason } from "../blocks/Composer";
 import { drafts } from "../blocks/drafts";
-import { elapsed } from "../blocks/EventStream";
+import { elapsed } from "../../lib/format";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";

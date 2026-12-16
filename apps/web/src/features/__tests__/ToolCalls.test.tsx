@@ -68,6 +68,26 @@ describe("tool calls in a chat", () => {
   });
 });
 
+describe("what the agent says on its way", () => {
+  it("is quieter than the answer, and a failure it went on from is closed", async () => {
+    chat([
+      { type: "agent_msg", text: "Trying the build first.", harness: "claude_code" },
+      call("t1", "make", { kind: "execute", exitCode: 2, rawOutput: "no rule" }, "failed"),
+      call("t2", "Edit src/a.rs", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.rs", oldText: "a", newText: "b" }] }),
+      { type: "agent_msg", text: "Fixed it.", harness: "claude_code" },
+    ]);
+    const failed = await screen.findByRole("button", { name: /Ran make/ });
+    expect(failed.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Trying the build first.").closest(".prose-chat")!.className).toContain("text-muted");
+    expect(screen.getByText("Fixed it.").closest(".prose-chat")!.className).not.toContain("text-muted");
+  });
+
+  it("is not muted when only a note about it comes after", async () => {
+    chat([{ type: "agent_msg", text: "All done.", harness: "claude_code" }, call("t1", "Set up", { turnout: "setup", output: "ok" })]);
+    expect((await screen.findByText("All done.")).closest(".prose-chat")!.className).not.toContain("text-muted");
+  });
+});
+
 describe("one tool call", () => {
   it("is closed, and opens into a real diff with highlighting", async () => {
     const { container } = render(
@@ -107,6 +127,12 @@ describe("one tool call", () => {
     await userEvent.click(screen.getByRole("button", { name: /Read src\/a.rs/ }));
     const rows = screen.getAllByText((_, el) => el?.getAttribute("data-kind") === "ctx");
     expect(rows.map((r) => r.textContent)).toEqual(["4fn a() {}", "5}"]);
+  });
+
+  it("that ends the chat while it runs holds the open end of the track and says how long it has taken", () => {
+    const { container } = render(<ToolCall it={item("sleep 100", { kind: "execute" }, "in_progress")} running ending since={Date.now() - 84_000} />);
+    expect(container.querySelector(".track-end")).toBeTruthy();
+    expect(screen.getByText("1m 24s")).toBeTruthy();
   });
 
   it("runs with ink passing along its line and its output's end in view", () => {

@@ -65,7 +65,7 @@ describe("the check after a turn", () => {
     setup([check("running"), check("passed", { output: "ok" })]);
     render(<BlockView blockId="b1" tab="session" />);
     const stop = await screen.findByRole("group", { name: "Check passed: make test" });
-    expect(stop.textContent).toContain("Check passed·make test·42s");
+    expect(stop.textContent).toContain("Check passedmake test42s");
     expect(within(stop).queryByText("ok")).toBeNull();
     await userEvent.click(within(stop).getByRole("button", { name: /Check passed/ }));
     expect(within(stop).getByText("ok")).toBeTruthy();

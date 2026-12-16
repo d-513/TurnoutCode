@@ -6,6 +6,7 @@ import type { ItemOf } from "../../lib/timeline";
 import { Button, CopyButton, cx, Spinner } from "../../components/ui";
 import { IconCheck, IconChevron, IconX } from "../../components/icons";
 import { quote } from "./drafts";
+import { CHEVRON, LINE } from "./ToolCall";
 
 const WORDS: Record<CheckState, string> = {
   running: "Checking",
@@ -64,18 +65,12 @@ export function CheckRun({ blockId, it, readOnly }: { blockId: BlockId; it: Item
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="group/check flex h-7 w-full min-w-0 items-center gap-1.5 text-left text-[13px] text-muted transition-colors hover:text-fg pointer-coarse:h-10"
+        className={LINE}
       >
         <span className={cx("shrink-0", p.state === "passed" ? "text-ok" : bad ? "text-err" : "")}>{WORDS[p.state]}</span>
-        <span aria-hidden className="shrink-0 text-faint">
-          ·
-        </span>
         <span className="min-w-0 truncate font-mono">{p.command}</span>
-        <span aria-hidden className="shrink-0 text-faint">
-          ·
-        </span>
         <span className="shrink-0 text-faint tabular-nums">{running ? <Since at={it.at} /> : took(p.duration_ms)}</span>
-        <IconChevron size={11} className={cx("shrink-0 text-ghost transition-transform duration-150 group-hover/check:text-muted", open && "rotate-90")} />
+        <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
       </button>
       {open && running ? (
         live ? (
@@ -115,7 +110,7 @@ function Growing({ className, children }: { className?: string; children: string
   return (
     <pre
       ref={ref}
-      className={cx("overflow-auto rounded-md border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-muted", className)}
+      className={cx("overflow-auto rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-muted", className)}
     >
       {children}
     </pre>

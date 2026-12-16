@@ -58,7 +58,7 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
     <div data-testid="agent-message" data-kind={p.kind} data-direction={sent ? "sent" : "received"}>
       <Tick>{chat ? <span className="bg-bg py-1"><AgentLogo agent={chat.harness} size={15} /></span> : DASH}</Tick>
       {long ? (
-        <div className={cx(LINE, "text-sm")}>
+        <div className={cx(LINE, "text-sm hover:bg-transparent")}>
           <span className="shrink-0">
             {label} {who}
             {quiet}

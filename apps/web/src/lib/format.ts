@@ -89,3 +89,11 @@ export function shortId(id: string | null | undefined, n = 8): string {
 export function isQuarantineBranch(branch: string): boolean {
   return /-offline-[^/]+$/.test(branch);
 }
+
+/** How long something has gone on: "59s", "1m 24s", "1h 2m". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60);
+  if (m < 1) return `${s}s`;
+  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}

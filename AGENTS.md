@@ -193,7 +193,7 @@ localStorage `turnout.composer.v1`; the node defaults to this computer, `lib/loc
 **Chat** (`features/blocks/EventStream.tsx`): one track (`.track` in `index.css`), no bubbles or cards; each `<li>` sets `--gap`, `Mark` puts a stop on
 the line, `Gate` is anything waiting for the user. Agent text is `Markdown.tsx` (react-markdown + GFM, no raw HTML, images become links); prompts are
 shown as typed. `lib/timeline.ts`: items carry `id`, `ids` (a pin goes to the first) and `rev`, `buildTimeline(events, previous)` reuses unchanged ones;
-`toolOutput` turns a tool call's raw ACP payload into readable text. **Tool calls** (`blocks/ToolCall.tsx`, pure `lib/tools.ts`): one closed line each
+`toolOutput` turns a tool call's raw ACP payload into readable text. `EventStream::layout` marks a message `aside` (more tool calls or subagents follow in its turn: drawn in `muted`; the answer is ink) and a tool call `wentOn` (a failure is open by default only while nothing followed it); the last call, while it runs, takes `ending`/`since` (open end of the track + `Elapsed`, from `lib/format.ts::elapsed`) in place of the "Working" row. **Tool calls** (`blocks/ToolCall.tsx`, pure `lib/tools.ts`): one closed line each
 (`describeTool`: verb + target + facts, from ACP `kind`, title, `diff` content, `locations`, `exitCode`), runs of finished calls folded by
 `EventStream::fold` (`foldable`, `summarize`); edits are real diffs (`diffLines`/`editRows` → `CodeRows`, painted by `code/highlight.ts::paint`),
 reads show the file (`readContent`), commands their output (`ansi`); the running call has `.shimmer` + `Spinner`. Code in replies is coloured by
