@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BlockView } from "../blocks/BlockView";
 import { Layout } from "../../components/Layout";
@@ -49,6 +49,10 @@ describe("chats that agents started", () => {
     chat(parent);
     render(<BlockView blockId="par" tab="session" />);
     const section = await screen.findByRole("region", { name: "Subagents" });
+    // Closed until asked: the line says what goes on.
+    expect(within(section).queryAllByRole("link")).toHaveLength(0);
+    expect(section.textContent).toContain("1 running");
+    fireEvent.click(within(section).getByRole("button", { expanded: false }));
     const rows = within(section).getAllByRole("link");
     expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("Write the parser"), expect.stringContaining("Check the fixtures")]);
     expect(rows[0].getAttribute("href")).toBe("#/blocks/h1");

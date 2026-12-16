@@ -10,15 +10,12 @@ import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
 import { IconChevron } from "../../components/icons";
 
-/** All subagents of `block`, however deep, in a list that opens folded when they are many and nothing is going on. */
+/** All subagents of `block`, however deep, in a list that starts closed: its line says in words what runs and what needs you. */
 export function StartedChats({ block, family }: { block: Block; family: Family<Block> }) {
   const below = descendants(family, block.id);
   const sum = summarise(below.map((d) => d.block));
-  // Something that runs or waits is shown; a long list of finished ones is not in the way.
-  const busy = sum.running + sum.needsYou + sum.failed > 0;
-  const [open, setOpen] = useState<boolean | null>(null);
+  const [shown, setOpen] = useState(false);
   if (!below.length) return null;
-  const shown = open ?? (busy || below.length <= 3);
   return (
     <section aria-label="Subagents" className="shrink-0 border-t border-line bg-surface">
       <div className="mx-auto w-full max-w-[47rem] px-4 md:px-6">

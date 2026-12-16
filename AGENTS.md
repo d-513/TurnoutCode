@@ -227,7 +227,7 @@ Attachments in the composer: `blocks/{Attachments.tsx,attach.ts}` (disk upload â
 **Chats that started chats** (UI; contract `Block.started_by {chat, detached}`, `Block.family_paused`, `SessionPayload::AgentMessage`, `HubSettings.agent_limits`): pure `lib/family.ts`
 (`buildFamily`, `descendants`, `summarise`/`subagentWords`/`stateWords`, `needsYouInFamily`, `foldedInto`, `nest`; a subagent = `started_by` set and not `detached`, a detached chat is a
 chat of its own). `store/chats.ts` (`useProjectChats`, `useFamily`, `useChat`) is where the sidebar and chat page get the chats. Chat page: `blocks/ChatFamily.tsx` = `StartedChats`
-(the "Subagents" section between the conversation and the composer, all depths, running rows shimmer) and `StartedBy` ("Started by <chat>" under the header, also for detached chats);
+(the "Subagents" section between the conversation and the composer, closed until opened: its line says what runs and needs you; all depths, running rows shimmer) and `StartedBy` ("Started by <chat>" under the header, also for detached chats);
 `BlockView` shows a Continue gate (`continueFamily`, `POST /blocks/{id}/family/continue`) while `family_paused`. `blocks/AgentMessage.tsx` draws `agent_message` items (timeline kind
 `agent_message`): "From/To <chat>" with the other chat's logo, never the raised user box; reports and long texts are a line until pressed; `steered` is a quiet note; notices are a plain line.
 Sidebar (`Layout.tsx::ProjectContents`): subagents are folded under their parent (toggle with count, opens by itself when one of them is the open chat), indented by depth, and their
