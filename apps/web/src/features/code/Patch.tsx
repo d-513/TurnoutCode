@@ -3,8 +3,8 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import type { CodeDiff, FileDiff } from "../../bindings";
 import { Button, cx } from "../../components/ui";
 import { IconChevron } from "../../components/icons";
-import { highlight, type Token } from "./highlight";
-import { parsePatch, type DiffRow } from "./parsePatch";
+import { paint, TOKEN } from "./highlight";
+import { parsePatch } from "./parsePatch";
 import { FileIcon } from "./FileIcon";
 import { ChangeMark, CopyIcon, DiffStat, plural } from "./parts";
 
@@ -12,45 +12,6 @@ import { ChangeMark, CopyIcon, DiffStat, plural } from "./parts";
 const LARGE = 400;
 /** So do the files after this many changed lines in total. */
 const BUDGET = 2000;
-
-const TOKEN: Record<NonNullable<Token["kind"]>, string> = {
-  comment: "text-[var(--syntax-comment)]",
-  string: "text-[var(--syntax-string)]",
-  number: "text-[var(--syntax-number)]",
-  keyword: "text-[var(--syntax-keyword)]",
-};
-
-/** Colour each side of a hunk as one text, so that comments and strings over several lines work. */
-function paint(path: string, rows: DiffRow[]): Token[][] {
-  const out: Token[][] = rows.map((r) => [{ text: r.text }]);
-  const side = (kinds: string, into: DiffRow["kind"][]) => {
-    let at: number[] = [];
-    const flush = () => {
-      if (at.length) {
-        let line = 0;
-        const lines: Token[][] = at.map(() => []);
-        for (const t of highlight(path, at.map((i) => rows[i].text).join("\n"))) {
-          t.text.split("\n").forEach((text, n) => {
-            if (n) line++;
-            if (text) lines[line].push({ text, kind: t.kind });
-          });
-        }
-        at.forEach((i, n) => {
-          if (into.includes(rows[i].kind)) out[i] = lines[n];
-        });
-      }
-      at = [];
-    };
-    rows.forEach((r, i) => {
-      if (r.kind === "hunk") flush();
-      else if (kinds.includes(r.kind)) at.push(i);
-    });
-    flush();
-  };
-  side("ctx del", ["del"]);
-  side("ctx add", ["ctx", "add"]);
-  return out;
-}
 
 export const Patch = memo(function Patch({ patch, path = "" }: { patch: string; path?: string }) {
   const rows = useMemo(() => parsePatch(patch), [patch]);

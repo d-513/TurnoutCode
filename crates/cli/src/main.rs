@@ -753,7 +753,7 @@ mod tests {
             parent_branch: Some("main".into()),
             title: "t".into(),
             status: BlockStatus::Completed,
-            harness: HarnessKind::Gemini,
+            harness: HarnessKind::Antigravity,
             permission_mode: PermissionMode::Auto,
             effort: None,
             target_node_id: None,
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(m.step, Some(StepKind::Reconcile));
         assert_eq!(m.branch, "feat/x");
         assert_eq!(m.parent_branch.as_deref(), Some("main"));
-        assert_eq!(m.harness, HarnessKind::Gemini);
+        assert_eq!(m.harness, HarnessKind::Antigravity);
         assert_eq!(m.depends_on[0].block_id, id);
         assert_eq!(
             merge_request(&src, Some(HarnessKind::Codex)).harness,

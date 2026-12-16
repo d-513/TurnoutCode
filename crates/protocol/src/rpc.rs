@@ -18,7 +18,7 @@
 //! carried inside [`Json<T>`], which encodes them as a JSON string.
 
 use crate::{
-    api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, FileEdit, ProviderDiagnostic},
+    api::{AgentConfigItem, AgentEntryContent, AgentEntryKind, FileEdit},
     artifacts::{ArtifactChange, ArtifactFiles},
     cas::{BlobHash, CasManifest},
     config::RepoConfig,
@@ -27,9 +27,10 @@ use crate::{
     ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockStatus, Effort, HarnessKind, IsolationTier, NodeCapabilities, NodeStatus,
-        PermissionMode, Project, ProviderKind, SessionEvent, StepKind, Workspace,
+        PermissionMode, Project, SessionEvent, StepKind, Workspace,
     },
     questions::Answer,
+    sandboxes::{GuestBootstrap, SandboxBackendKind},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -92,6 +93,10 @@ pub enum StreamHeader {
         branch: String,
         port: u16,
     },
+    /// Raw bytes to a sandbox backend's API (hub -> daemon): `host:port` or a Unix socket path.
+    /// The node only connects to targets in its last [`HubRequest::ForwardTargets`] (or
+    /// [`Welcome::forward_targets`]) and closes the stream on anything else. Sandboxes refuse all.
+    Forward { target: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +171,8 @@ pub struct Welcome {
     pub node_id: NodeId,
     pub parent_node_id: Option<NodeId>,
     pub hub_version: String,
+    /// Sandbox backend APIs this node routes to ([`StreamHeader::Forward`]).
+    pub forward_targets: Vec<String>,
 }
 
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
@@ -247,7 +254,7 @@ pub enum DaemonEvent {
         block_id: BlockId,
         passed: bool,
     },
-    /// Provider role: lifecycle of a child node it manages.
+    /// Executor role: lifecycle of a sandbox it runs.
     ChildNodeStatus {
         child_node_id: NodeId,
         status: NodeStatus,
@@ -456,7 +463,7 @@ pub struct StartMerge {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProviderOp {
+pub enum InstanceOp {
     Start,
     Stop,
     Destroy,
@@ -512,20 +519,26 @@ pub enum HubRequest {
         cols: u16,
         rows: u16,
     },
-    /// Provider role: create a child VM/container whose guest `turnoutd` joins with
-    /// `join_token` and nests under this node.
-    Provision {
+    /// Executor role: create a sandbox whose guest `turnoutd` joins with `guest` and nests
+    /// under this node. Answered with `Provisioned`.
+    ExecutorProvision {
         child_node_id: NodeId,
-        provider: ProviderKind,
+        kind: SandboxBackendKind,
         name: String,
         template: Option<String>,
-        join_token: String,
-        hub_endpoint_id: String,
+        vm: bool,
+        guest: GuestBootstrap,
     },
-    ProviderOp {
+    /// Executor role: act on one of its sandboxes. `Status` answers `InstanceStatus`.
+    ExecutorOp {
         child_node_id: NodeId,
-        provider_instance: String,
-        op: ProviderOp,
+        kind: SandboxBackendKind,
+        instance: String,
+        op: InstanceOp,
+    },
+    /// The sandbox backend APIs this node routes to (replaces the list it had).
+    ForwardTargets {
+        targets: Vec<String>,
     },
     /// Commit everything in the branch's (idle) worktree and push it to the Hub. No-op for a
     /// clean worktree. Concludes a merge whose conflicts are all resolved; refused
@@ -563,8 +576,6 @@ pub enum HubRequest {
         lease_epoch: i64,
         manifest: CasManifest,
     },
-    /// Which compute providers work on this node, and why the others don't.
-    ProviderDiagnostics,
     /// Known agent config files in this node's home directory (no contents).
     ScanAgentConfig,
     /// Contents of some of them, for storing in the Hub's encrypted profiles.
@@ -661,9 +672,9 @@ pub enum DaemonResponse {
         seq: i64,
     },
     Provisioned {
-        provider_instance: String,
+        instance: String,
     },
-    ProviderStatus {
+    InstanceStatus {
         status: NodeStatus,
     },
     /// `commit`: branch tip after the commit (`""` on an unborn branch).
@@ -676,7 +687,6 @@ pub enum DaemonResponse {
     Edited {
         stale: Vec<String>,
     },
-    ProviderDiagnostics(Vec<ProviderDiagnostic>),
     AgentConfig(Vec<AgentConfigItem>),
     AgentConfigFiles(SecretFiles),
     AgentSetup(AgentSetupScan),

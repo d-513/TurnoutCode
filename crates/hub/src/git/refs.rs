@@ -17,14 +17,17 @@
 use super::{RepoStore, browse::parse_log, check_branch, git_in, local_repo_path};
 use futures::{StreamExt, TryStreamExt};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::io::AsyncWriteExt;
-use turnout_protocol::{api::CommitInfo, ids::ProjectId};
+use turnout_protocol::{
+    api::{CommitInfo, GraphCommit},
+    ids::ProjectId,
+};
 
 /// Longest a fetch or push may take.
 const NET_TIMEOUT: Duration = Duration::from_secs(300);
@@ -200,6 +203,79 @@ impl RepoStore {
             }
         }
         Ok(true)
+    }
+
+    /// `tip` and the commits before it along first parents, at most `max`: the line a branch
+    /// went along, without what merges brought in.
+    pub async fn first_parents(
+        &self,
+        project_id: ProjectId,
+        tip: &str,
+        max: u32,
+    ) -> anyhow::Result<HashSet<String>> {
+        let max = format!("--max-count={max}");
+        let args = [
+            "rev-list",
+            "--first-parent",
+            &max,
+            "--end-of-options",
+            tip,
+            "--",
+        ];
+        let out = self.git(project_id, &args).await?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// A branch's own commits, newest first: from `tip` along first parents until a commit in
+    /// `stop` (the line of the branch it left), at most `limit`. `true`: there are more.
+    pub async fn lane_commits(
+        &self,
+        project_id: ProjectId,
+        tip: &str,
+        stop: &HashSet<String>,
+        limit: u32,
+    ) -> anyhow::Result<(Vec<GraphCommit>, bool)> {
+        let max = format!("--max-count={}", limit + 1);
+        let out = self
+            .git_raw(
+                project_id,
+                None,
+                &[
+                    "log",
+                    "-z",
+                    "--first-parent",
+                    "--no-patch",
+                    "--no-color",
+                    "--no-show-signature",
+                    "--no-notes",
+                    "--encoding=UTF-8",
+                    "--format=tformat:%H%x00%P%x00%an%x00%ct%x00%s",
+                    &max,
+                    "--end-of-options",
+                    tip,
+                    "--",
+                ],
+                None,
+            )
+            .await?;
+        let fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();
+        let mut commits = Vec::new();
+        for c in fields.chunks_exact(5).map(parse_log) {
+            if stop.contains(&c.sha) {
+                return Ok((commits, false));
+            }
+            if commits.len() as u32 == limit {
+                return Ok((commits, true));
+            }
+            commits.push(GraphCommit {
+                sha: c.sha,
+                parents: c.parents,
+                author: c.author,
+                subject: c.subject,
+                at: c.committed_at,
+            });
+        }
+        Ok((commits, false))
     }
 
     /// Latest commit of the Hub's copy, else of origin's.
@@ -707,5 +783,77 @@ mod tests {
         ] {
             assert_eq!(name_clash(&names, n).map(String::as_str), clash, "{n}");
         }
+    }
+
+    /// A lane's commits stop where it left its parent's line, also once it was merged back.
+    #[tokio::test]
+    async fn lane_commits_stop_at_the_parents_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let c = |m: &str| {
+            git(&["commit", "-q", "--allow-empty", "-m", m]);
+            git(&["rev-parse", "HEAD"])
+        };
+        c("one");
+        c("two");
+        git(&["switch", "-q", "-c", "feat"]);
+        let f1 = c("f1");
+        let f2 = c("f2");
+        git(&["switch", "-q", "main"]);
+        c("three");
+        let store = RepoStore::new(tmp.path().join("repos"));
+        let p = ProjectId::new();
+        store
+            .init_bare(p, Some(work.to_str().unwrap()))
+            .await
+            .unwrap();
+        store.fetch_origin(p).await.unwrap();
+        let tip = |b: &str| format!("refs/remotes/origin/{b}");
+
+        let main = store.first_parents(p, &tip("main"), 100).await.unwrap();
+        let (feat, more) = store
+            .lane_commits(p, &tip("feat"), &main, 10)
+            .await
+            .unwrap();
+        let shas: Vec<_> = feat.iter().map(|c| c.sha.clone()).collect();
+        assert_eq!(shas, [f2.clone(), f1.clone()]);
+        assert!(!more);
+        assert_eq!(feat[0].subject, "f2");
+        assert_eq!(feat[0].author, "T");
+
+        // Merged: main's line now goes through the merge, feat keeps its own two.
+        git(&["merge", "-q", "--no-ff", "-m", "Merge feat", "feat"]);
+        store.fetch_origin(p).await.unwrap();
+        let main = store.first_parents(p, &tip("main"), 100).await.unwrap();
+        let (feat, _) = store
+            .lane_commits(p, &tip("feat"), &main, 10)
+            .await
+            .unwrap();
+        assert_eq!(feat.len(), 2);
+        let (spine, more) = store
+            .lane_commits(p, &tip("main"), &HashSet::new(), 3)
+            .await
+            .unwrap();
+        assert_eq!(spine[0].subject, "Merge feat");
+        assert_eq!(spine[0].parents[1], f2);
+        assert_eq!(spine.len(), 3);
+        assert!(more);
     }
 }

@@ -28,10 +28,12 @@ pub mod nodes;
 pub mod pins;
 pub mod projects;
 pub mod prs;
+pub mod sandboxes;
 pub mod sessions;
 pub mod settings;
 pub mod tasks;
 pub mod undo;
+pub mod voice;
 pub mod workspaces;
 
 use sqlx::{

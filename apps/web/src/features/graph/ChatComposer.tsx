@@ -1,5 +1,5 @@
 // The message bar that starts a chat. One component, two places:
-//  * `inline`: opens at a branch's tip on the timeline (`+`), anchored to that branch;
+//  * `inline`: floats next to a branch's "+" on the timeline (`FloatingComposer.tsx`), anchored to that branch;
 //  * `page`: the New chat page (`NewChatView`).
 // Both define the chat right in the bar: step, branch (existing, or a new one and where it
 // starts from), agent, access and node.
@@ -14,6 +14,7 @@ import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
+import { MicButton } from "../voice/MicButton";
 import { Uncommitted, uncommittedText } from "../../components/status";
 import { EffortMark, IconArrowRight, IconBranch, IconCpu, IconLock, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
@@ -115,9 +116,9 @@ export const lastAgent = (): HarnessKind => remembered().harness;
 
 const isUp = (n: Node) => n.status === "online";
 
-/** Where a chat can run: computers themselves first, then sandboxes by provider. */
+/** Where a chat can run: computers themselves first, then sandboxes. */
 export function runnerOptions(nodes: Node[]): PickerOption<string>[] {
-  const { runners, providers, orphans } = groupNodes(nodes);
+  const { runners, orphans: sandboxes } = groupNodes(nodes);
   const option = (n: Node, where: string, icon: ReactNode) => ({
     value: n.id,
     label: n.name,
@@ -128,8 +129,7 @@ export function runnerOptions(nodes: Node[]): PickerOption<string>[] {
   const sandbox = (n: Node, where: string) => (n.capabilities.runner ? [option(n, where, <IconCpu size={13} />)] : []);
   return [
     ...runners.map((n) => option(n, `Directly on ${n.name}, no isolation`, <IconMonitor size={13} />)),
-    ...providers.flatMap((p) => p.sandboxes.flatMap((n) => sandbox(n, `Sandbox on ${p.node.name}`))),
-    ...orphans.flatMap((n) => sandbox(n, "Sandbox")),
+    ...sandboxes.flatMap((n) => sandbox(n, "Sandbox, apart from your files")),
   ];
 }
 
@@ -212,7 +212,8 @@ export function ChatComposer({
   }, [initialBranch]);
   useEffect(() => {
     ref.current?.focus();
-    ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    // On the timeline it floats where it can be seen.
+    if (page) ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [initialBranch, focusKey]);
 
   const forkCb = useRef(onForkChange);
@@ -275,7 +276,6 @@ export function ChatComposer({
         {...files.drop}
         className={cx(
           "relative flex flex-col rounded-xl bg-field outline -outline-offset-1 outline-field-line transition-[outline-color] focus-within:outline-faint",
-          !page && "h-full",
           className,
         )}
       >
@@ -286,7 +286,7 @@ export function ChatComposer({
           onSubmit={() => void submit()}
           onKeyDown={onKey}
           onPaste={files.onPaste}
-          maxHeight={page ? 360 : 60}
+          maxHeight={page ? 360 : 200}
           rows={page ? 3 : 2}
           placeholder="Ask for a change, a fix or an explanation, or type /plan"
           className={page ? "px-4 pt-3.5 pb-1 text-base" : "min-h-0 flex-1 px-3 pt-2.5 text-sm"}
@@ -406,6 +406,7 @@ export function ChatComposer({
               <IconX size={13} />
             </IconButton>
           ) : null}
+          <MicButton field={ref} value={prompt} onValue={setPrompt} />
           <Button
             type="submit"
             size="sm"

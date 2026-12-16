@@ -14,7 +14,7 @@
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
-//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `gemini` -> `gemini --experimental-acp` | npx, `antigravity` -> `agy acp`,
+//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`,
 //! `ollama` / `llama_cpp` / `lm_studio` -> `opencode acp`.
 
 use crate::{
@@ -74,6 +74,8 @@ pub struct SessionEmitter {
     turn: Arc<Mutex<Turn>>,
     link: HubLink,
     cache: LocalCache,
+    /// Where files the agent shows are kept before they go to the Hub ([`super::media`]).
+    store: Option<turnout_cas::BlobStore>,
 }
 
 impl SessionEmitter {
@@ -86,7 +88,17 @@ impl SessionEmitter {
             turn: Arc::new(Mutex::new(cache.turn(block_id).await?)),
             link,
             cache,
+            store: None,
         })
+    }
+
+    /// Bytes the agent showed: kept here and sent to the Hub's vault, before the event that refers
+    /// to them. If the Hub can't be reached the chat says the file is missing.
+    async fn keep(&self, hash: &turnout_protocol::cas::BlobHash, bytes: &[u8]) {
+        let Some(store) = &self.store else { return };
+        if let Err(e) = super::media::keep(&self.link, store, hash, bytes).await {
+            tracing::warn!(%hash, error = %e, "keeping a file the agent showed failed");
+        }
     }
 
     pub async fn emit(&self, payload: SessionPayload) {
@@ -293,10 +305,6 @@ pub fn harness_command(kind: HarnessKind) -> String {
             "npx -y @agentclientprotocol/claude-agent-acp",
         ),
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
-        HarnessKind::Gemini => first(
-            &["gemini --experimental-acp"],
-            "npx -y @google/gemini-cli --experimental-acp",
-        ),
         HarnessKind::Antigravity => "agy acp".into(),
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
             "opencode acp".into()
@@ -307,7 +315,7 @@ pub fn harness_command(kind: HarnessKind) -> String {
 /// Session mode ids to request for a permission profile (first one the agent offers wins).
 ///
 /// Claude: `default acceptEdits plan auto bypassPermissions`; codex: `read-only
-/// workspace-write agent agent-full-access`; gemini: `default autoEdit yolo plan`;
+/// workspace-write agent agent-full-access`;
 /// agy: `default accept-edits auto plan`; opencode: `build plan`.
 pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'static str] {
     if plan_mode {
@@ -571,6 +579,7 @@ pub struct AcpManager {
     cache: LocalCache,
     sessions: Mutex<HashMap<BlockId, Handle>>,
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
+    store: Option<turnout_cas::BlobStore>,
 }
 
 impl AcpManager {
@@ -584,7 +593,14 @@ impl AcpManager {
             cache,
             sessions: Default::default(),
             turn_tx,
+            store: None,
         }
+    }
+
+    /// Where files that agents show are kept ([`super::media`]).
+    pub fn with_store(mut self, store: turnout_cas::BlobStore) -> Self {
+        self.store = Some(store);
+        self
     }
 
     pub fn is_running(&self, block_id: BlockId) -> bool {
@@ -607,8 +623,9 @@ impl AcpManager {
     /// Start (or restart) the ACP session of a block.
     pub async fn start(self: &Arc<Self>, start: AcpStart) -> anyhow::Result<()> {
         self.stop(start.block_id);
-        let emitter =
+        let mut emitter =
             SessionEmitter::new(start.block_id, self.link.clone(), self.cache.clone()).await?;
+        emitter.store = self.store.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let broker = PermissionBroker::default();
         let questions = Waiting::default();
@@ -950,11 +967,6 @@ pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         .arg(parsed.command().display().to_string())
         .args(parsed.arguments().iter().cloned())
         .envs(parsed.environment().clone());
-    if start.harness == HarnessKind::Gemini {
-        // Else it silently ignores the project's GEMINI.md and every MCP server in a folder
-        // nobody has "trusted" in its terminal UI.
-        cfg = cfg.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
-    }
     if runs_local_models(start.harness) {
         // Without a configured model opencode falls back to a free *cloud* one, so a chat the
         // user believes to be local would send the code away.
@@ -988,6 +1000,7 @@ async fn deliver(emitter: &SessionEmitter, out: Vec<Out>) {
     for o in out {
         match o {
             Out::Event(id, payload) => emitter.emit_as(id, payload).await,
+            Out::Blob { hash, bytes } => emitter.keep(&hash, &bytes).await,
             Out::Live { id, part, at, text } => {
                 let chunk = LiveChunk {
                     block_id: emitter.block_id,
@@ -1056,7 +1069,8 @@ async fn run_session(
         place,
     } = run;
     let agent = build_agent(&start)?;
-    let state = Arc::new(Mutex::new(Stream::new(start.harness, &start.cwd)));
+    let stream = Stream::new(start.harness, &start.cwd).with_artifacts(start.artifacts.as_deref());
+    let state = Arc::new(Mutex::new(stream));
     let harness = start.harness;
     // Shared with the handler of permission requests.
     let mode = Arc::new(Mutex::new(start.config.permission_mode));
@@ -1726,7 +1740,7 @@ mod tests {
         // SAFETY: test-only env mutation of a variable no other test reads.
         unsafe { std::env::set_var("TURNOUT_HARNESS_CMD_LM_STUDIO", "my-agent --acp") };
         assert_eq!(harness_command(HarnessKind::LmStudio), "my-agent --acp");
-        assert!(harness_command(HarnessKind::Gemini).ends_with(" --experimental-acp"));
+        assert_eq!(harness_command(HarnessKind::Antigravity), "agy acp");
         assert!(crate::capabilities::detect_harnesses().contains(&HarnessKind::LmStudio));
     }
 }

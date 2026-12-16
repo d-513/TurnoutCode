@@ -231,9 +231,10 @@ pub fn nodes(ns: &[Node], now: i64) -> String {
     let mut push = |n: &Node, depth: usize| {
         let providers: Vec<_> = n
             .capabilities
-            .providers
+            .executors
             .iter()
-            .map(|p| p.kind.as_str())
+            .filter(|e| e.available)
+            .map(|e| e.kind.as_str())
             .collect();
         rows.push(vec![
             n.id.to_string(),
@@ -302,11 +303,19 @@ pub fn node(n: &Node, now: i64) -> String {
             h.join(",")
         ));
     }
-    for p in &n.capabilities.providers {
+    if let Some(b) = &n.sandbox_backend {
+        s.push_str(&format!("backend:   {b}\n"));
+    }
+    for e in &n.capabilities.executors {
         s.push_str(&format!(
-            "provider:  {} {}\n",
-            p.kind,
-            p.detail.as_deref().unwrap_or("")
+            "executor:  {} {} {}\n",
+            e.kind,
+            if e.available {
+                "available"
+            } else {
+                "unavailable"
+            },
+            e.detail
         ));
     }
     s
@@ -460,6 +469,12 @@ pub fn event(e: &SessionEvent) -> String {
             }
             s
         }
+        SessionPayload::Media {
+            name, hash, mime, ..
+        } => match hash {
+            Some(h) => format!("media {name} ({mime}, {h})"),
+            None => format!("media {name}"),
+        },
         SessionPayload::Handoff { from, to, .. } => format!("handoff {from} -> {to}"),
         SessionPayload::Moved {
             to_branch, to_node, ..
@@ -677,11 +692,15 @@ mod tests {
             },
             capabilities: NodeCapabilities {
                 runner: Some(RunnerCapabilities::default()),
-                providers: vec![ProviderCapability {
-                    kind: ProviderKind::Incus,
-                    detail: None,
+                executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
+                    kind: turnout_protocol::sandboxes::SandboxBackendKind::Firecracker,
+                    available: true,
+                    capabilities: Default::default(),
+                    detail: String::new(),
+                    hint: None,
                 }],
             },
+            sandbox_backend: None,
             provider_instance: None,
             status: NodeStatus::Online,
             last_seen_at: 1,
@@ -697,7 +716,7 @@ mod tests {
         assert!(lines[0].starts_with("ID"));
         assert!(lines[1].contains("laptop") && lines[1].contains("host"));
         assert!(lines[2].contains("└ vm1") && lines[2].contains("sandboxed"));
-        assert!(lines[1].contains("incus"));
+        assert!(lines[1].contains("firecracker"));
     }
 
     #[test]

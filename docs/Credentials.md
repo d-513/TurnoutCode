@@ -24,7 +24,7 @@ Colab                       colab      ask   · computers            · all proj
 ```
 
 ## Why it is messy today
-- Variables belong to **an agent**, not to a tool or project. `CLOUDFLARE_API_TOKEN` has to be entered for Claude, Codex and Gemini separately.
+- Variables belong to **an agent**, not to a tool or project. `CLOUDFLARE_API_TOKEN` has to be entered for Claude, Codex and Antigravity separately.
 - Every chat of that agent gets all of them, in every project, from the start.
 - Login files are copied from a fixed list that knows agents, not `gh` or `wrangler`.
 - In sandboxes `XDG_CONFIG_HOME` points at the agent's private folder. `gh auth login` in the terminal therefore works for that chat, then is gone.
@@ -93,7 +93,7 @@ deleted when the chat leaves the node), and a credential arrives in it in three 
 |---|---|---|
 | Claude Code | at once | next command |
 | Codex | at once | when sourced; from the next turn by itself. Codex may filter variables named like `*TOKEN*` or `*KEY*` out of its commands (`shell_environment_policy`): check against the installed version |
-| Gemini, Antigravity, opencode | at once | when sourced; from the next turn by itself |
+| Antigravity, opencode | at once | when sourced; from the next turn by itself |
 | Terminals | at once | new ones at once, open ones when sourced |
 
 **Git** needs none of this. In sandboxes Turnout sets a credential helper in the folder's Git config that reads the chat's folder, and Git asks the

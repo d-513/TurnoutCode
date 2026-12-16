@@ -55,6 +55,7 @@ impl DaemonHandler for MockHandler {
             node_id: self.node_id,
             parent_node_id: None,
             hub_version: "test".into(),
+            forward_targets: Vec::new(),
         })
     }
     async fn node_disconnected(&self, node_id: NodeId) {
@@ -105,6 +106,8 @@ async fn start_hub() -> Hub {
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],
         iroh_port: 0,
+        guest_url: None,
+        guest_daemon_dir: None,
     };
     let state = AppState {
         config: Arc::new(config),
@@ -547,6 +550,7 @@ async fn git_stateless_rpc_over_iroh() {
         endpoint_id: None,
         isolation_tier: IsolationTier::Host,
         capabilities: NodeCapabilities::default(),
+        sandbox_backend: None,
         provider_instance: None,
         status: NodeStatus::Online,
         last_seen_at: 0,

@@ -78,3 +78,19 @@ pub async fn delete_expired(e: impl SqliteExecutor<'_>, now: i64) -> Result<u64,
         .await?
         .rows_affected())
 }
+
+/// Is this an unused, unexpired token? (A sandbox fetching `turnoutd` before it joins.)
+pub async fn is_usable(
+    e: impl SqliteExecutor<'_>,
+    token_hash: &str,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM join_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+    )
+    .bind(token_hash)
+    .bind(now)
+    .fetch_one(e)
+    .await?;
+    Ok(n > 0)
+}

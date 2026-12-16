@@ -30,7 +30,6 @@ struct Known {
 
 const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
-const GEMINI: &[HarnessKind] = &[HarnessKind::Gemini];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
 /// Local models run through opencode.
 const OPENCODE: &[HarnessKind] = &[
@@ -58,12 +57,7 @@ const KNOWN: &[Known] = &[
     known(CLAUDE, ".claude/commands/", "Command"),
     known(CODEX, ".codex/AGENTS.md", "Instructions"),
     known(CODEX, ".codex/config.toml", "Settings"),
-    known(
-        &[HarnessKind::Gemini, HarnessKind::Antigravity],
-        ".gemini/GEMINI.md",
-        "Instructions",
-    ),
-    known(GEMINI, ".gemini/settings.json", "Settings"),
+    known(ANTIGRAVITY, ".gemini/GEMINI.md", "Instructions"),
     known(
         ANTIGRAVITY,
         ".gemini/antigravity-cli/settings.json",
@@ -428,7 +422,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let h = tmp.path();
         put(h, ".gemini/GEMINI.md", "be nice");
-        put(h, ".gemini/oauth_creds.json", "{\"t\":\"hunter2\"}");
         put(
             h,
             ".gemini/config/mcp_config.json",
@@ -455,13 +448,13 @@ mod tests {
         assert_eq!(got.entries[0].hash, content_hash(&nonce, "be nice"));
         assert!(got.signed_in);
         assert!(!inspect_in(h, HarnessKind::Antigravity, &nonce, vec![]).signed_in);
-        assert!(inspect_in(h, HarnessKind::Gemini, &nonce, vec![]).signed_in);
         // Logins are credentials: never read as agent config.
+        put(h, ".gemini/antigravity-cli/antigravity-oauth-token", "tok");
         let login = read_entry(
             h,
-            HarnessKind::Gemini,
+            HarnessKind::Antigravity,
             AgentEntryKind::File,
-            ".gemini/oauth_creds.json",
+            ".gemini/antigravity-cli/antigravity-oauth-token",
         );
         assert!(login.is_err());
     }

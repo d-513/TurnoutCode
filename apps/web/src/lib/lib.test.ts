@@ -150,8 +150,9 @@ describe("tool output", () => {
     expect(toolOutput({ rawOutput: "total 8\n", content })).toBe("total 8");
     expect(toolOutput({ content })).toBe("total 8");
   });
-  it("shows edits as added and removed lines", () => {
-    expect(toolOutput({ content: [{ type: "diff", path: "a.ts", oldText: "x", newText: "y\nz\n" }] })).toBe("a.ts\n-x\n+y\n+z");
+  it("leaves edits to the diff view and drops longer fences too", () => {
+    expect(toolOutput({ content: [{ type: "diff", path: "a.ts", oldText: "x", newText: "y\nz\n" }] })).toBeNull();
+    expect(toolOutput({ content: [{ type: "content", content: { type: "text", text: "````\n```js\nx\n```\n````" } }] })).toBe("```js\nx\n```");
   });
   it("is null when there is nothing to read", () => {
     for (const raw of [null, "x", {}, { rawOutput: " " }, { rawOutput: { code: 1 } }]) expect(toolOutput(raw)).toBeNull();

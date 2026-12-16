@@ -840,6 +840,7 @@ mod tests {
                 node_id,
                 parent_node_id: None,
                 hub_version: "t".into(),
+                forward_targets: Vec::new(),
             }),
         )
         .await
@@ -1003,6 +1004,7 @@ mod tests {
                 node_id,
                 parent_node_id: None,
                 hub_version: "t".into(),
+                forward_targets: Vec::new(),
             }),
         )
         .await

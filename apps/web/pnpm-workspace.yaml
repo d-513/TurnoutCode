@@ -1,3 +1,8 @@
+# Voice input runs Whisper in the page (@huggingface/transformers, onnxruntime-web). Its Node-only
+# dependencies are never used, so their install scripts (native downloads) don't run.
+allowBuilds:
+  onnxruntime-node: false
+  protobufjs: false
 # One Mermaid for the diagrams in chats and for the whiteboard's converter. Newer ones name subgraphs in a way
 # @excalidraw/mermaid-to-excalidraw 2.x cannot find, and such diagrams only become a picture.
 overrides:

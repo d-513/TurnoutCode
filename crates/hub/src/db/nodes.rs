@@ -8,7 +8,7 @@ use turnout_protocol::{
 };
 
 const COLS: &str = "id, parent_node_id, name, endpoint_id, isolation_tier, capabilities_json, \
-                    provider_instance, status, last_seen_at";
+                    sandbox_backend, provider_instance, status, last_seen_at";
 
 fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
     Ok(Node {
@@ -21,6 +21,7 @@ fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
             "capabilities_json",
             &r.try_get::<String, _>("capabilities_json")?,
         )?,
+        sandbox_backend: r.try_get("sandbox_backend")?,
         provider_instance: r.try_get("provider_instance")?,
         status: parse_col("status", &r.try_get::<String, _>("status")?)?,
         last_seen_at: r.try_get("last_seen_at")?,
@@ -31,11 +32,12 @@ fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
 pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO nodes (id, parent_node_id, name, endpoint_id, isolation_tier, \
-         capabilities_json, provider_instance, status, last_seen_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         capabilities_json, sandbox_backend, provider_instance, status, last_seen_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET parent_node_id = excluded.parent_node_id, \
          name = excluded.name, endpoint_id = excluded.endpoint_id, \
          isolation_tier = excluded.isolation_tier, capabilities_json = excluded.capabilities_json, \
+         sandbox_backend = excluded.sandbox_backend, \
          provider_instance = excluded.provider_instance, status = excluded.status, \
          last_seen_at = excluded.last_seen_at",
     )
@@ -45,6 +47,7 @@ pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Er
     .bind(&n.endpoint_id)
     .bind(n.isolation_tier.as_str())
     .bind(to_json(&n.capabilities)?)
+    .bind(&n.sandbox_backend)
     .bind(&n.provider_instance)
     .bind(n.status.as_str())
     .bind(n.last_seen_at)
@@ -181,4 +184,16 @@ pub async fn delete(e: impl SqliteExecutor<'_>, id: NodeId) -> Result<bool, sqlx
         .await?
         .rows_affected()
         > 0)
+}
+
+/// Sandboxes made by a backend that still exist.
+pub async fn count_for_backend(
+    e: impl SqliteExecutor<'_>,
+    backend: &str,
+) -> Result<u32, sqlx::Error> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes WHERE sandbox_backend = ?")
+        .bind(backend)
+        .fetch_one(e)
+        .await?;
+    Ok(n as u32)
 }

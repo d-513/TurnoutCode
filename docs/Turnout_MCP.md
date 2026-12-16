@@ -8,7 +8,7 @@ Agents in Turnout chats get a small set of Turnout tools. They can look at branc
 read and merge the results, ask you something, and switch model or branch.
 
 - **How it connects.** Each node runs one small local web endpoint. Turnout hands its address and a one-chat password to the agent when the
-  chat starts. Claude, Antigravity and opencode connected this way in a test. Codex and Gemini say they support it, but need a login to prove it.
+  chat starts. Claude, Antigravity and opencode connected this way in a test. Codex says it supports it, but needs a login to prove it.
 - **Subagents are ordinary chats.** Each gets its own branch and shows up on the timeline. It can be another agent, on another node.
 - **Parents don't sit and wait.** The parent finishes its turn. Turnout wakes it when the helpers are done. This avoids tool timeouts and
   branch deadlocks, and it survives restarts.
@@ -53,18 +53,17 @@ Build B only if an agent without HTTP appears. Revisit C when it leaves draft.
 | Antigravity (`agy acp` 1.5.30) | **tested** | **tested** | no | yes | both | **tested**: `model`, `thought_level`, `mode` |
 | opencode (2.5.1) | **tested** | **tested** | no | yes | both | **tested**: `model`, `mode` |
 | Codex (`codex-acp` 2.14.1) | in README | advertised | advertised | yes | both | in its source: `model`, effort, `mode` |
-| Gemini (`gemini-cli` 0.73.0) | required by ACP | advertised | no | not advertised | load only | in its source, not tried |
 
 - "Tested" for MCP: the agent connected during `session/new`, sent our `Authorization` header or variable, and listed the tools. For switching:
   `session/set_config_option` was accepted **between** turns. ACP allows it [during a turn](https://agentclientprotocol.com/protocol/session-config-options) too; I did not test that.
-- Codex and Gemini refuse `session/new` without a login. Verify both before shipping. An agent can also advertise something and
+- Codex refuses `session/new` without a login. Verify it before shipping. An agent can also advertise something and
   [ignore it](https://forum.cursor.com/t/acp-agent-silently-ignores-mcpservers-in-session-new/153623), as Cursor users report.
 - All three tested clients first tried MCP `2026-07-28` (stateless, `server/discover`) and then fell back to `2025-11-25` (`initialize`). **Support both.**
   `rmcp` 3.13 is the likely Rust library. I could not confirm which versions its server side speaks.
 
 ### Tool calls must be short
 Codex stops a tool call after [60 s by default](https://learn.chatgpt.com/docs/extend/mcp.md). Claude expects an HTTP server to start answering within 60 s and moves
-calls over two minutes [to the background](https://code.claude.com/docs/en/mcp). Limits for agy, opencode and Gemini are unknown.
+calls over two minutes [to the background](https://code.claude.com/docs/en/mcp). Limits for agy and opencode are unknown.
 **Rule: every tool answers within 45 s.** Longer work returns `pending` and an id.
 
 ### Which chat is calling
@@ -246,8 +245,8 @@ Files: `runner/acp.rs`, `rpc.rs`, `scheduler/ops.rs`, web `ChatComposer.tsx`, `B
 stdio bridge or MCP over ACP if needed. Sandboxes currently contain only the Claude agent, so other agents there depend on `docs/Environments.md`.
 
 ## 8. Not confirmed
-- Codex and Gemini really connecting to an HTTP server from `session/new` (no login here).
-- Actual tool **calls** and their time limits in agy, opencode and Gemini. The test ended at listing tools.
+- Codex really connecting to an HTTP server from `session/new` (no login here).
+- Actual tool **calls** and their time limits in agy and opencode. The test ended at listing tools.
 - Changing the model in the middle of a turn. Resuming a session from another folder.
 - Which MCP versions the `rmcp` server supports. Test it first in phase 1; it decides between using it and writing a small handler.
 - Whether MCP's own question feature (elicitation) reaches Turnout through the adapters. Claude, agy and opencode advertise it. `ask_user` doesn't depend on it.

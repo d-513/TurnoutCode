@@ -1,4 +1,4 @@
-//! `branch_merges` (merges performed by the Hub), `reconciles` (unfinished Reconcile steps) and
+//! `branch_merges` (merges the Hub made or saw in Git history), `seen_heads`, `reconciles` (unfinished Reconcile steps) and
 //! `branch_follows` (branches kept up to date with another).
 
 use super::{json_col, parse_col, parse_opt, to_json};
@@ -14,6 +14,7 @@ pub struct Recorded {
     pub head_commit: String,
 }
 
+/// A merge the Hub made. It replaces one that was seen in Git history first.
 pub async fn insert(
     e: impl SqliteExecutor<'_>,
     project_id: ProjectId,
@@ -21,8 +22,11 @@ pub async fn insert(
     m: &BranchMerge,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO branch_merges (project_id, head, base, head_commit, commit_sha, merged_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO branch_merges (project_id, head, base, head_commit, commit_sha, merged_at, \
+         block_id) VALUES (?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (project_id, head, base, head_commit) DO UPDATE SET \
+         commit_sha = excluded.commit_sha, merged_at = excluded.merged_at, \
+         block_id = coalesce(excluded.block_id, branch_merges.block_id)",
     )
     .bind(project_id.to_string())
     .bind(&m.head)
@@ -30,9 +34,51 @@ pub async fn insert(
     .bind(head_commit)
     .bind(&m.commit)
     .bind(m.merged_at)
+    .bind(m.block_id.map(|b| b.to_string()))
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// A merge seen in Git history; `false` if it was known.
+pub async fn insert_seen(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    head_commit: &str,
+    m: &BranchMerge,
+) -> Result<bool, sqlx::Error> {
+    let r = sqlx::query(
+        "INSERT INTO branch_merges (project_id, head, base, head_commit, commit_sha, merged_at, \
+         block_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+    )
+    .bind(project_id.to_string())
+    .bind(&m.head)
+    .bind(&m.base)
+    .bind(head_commit)
+    .bind(&m.commit)
+    .bind(m.merged_at)
+    .bind(m.block_id.map(|b| b.to_string()))
+    .execute(e)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// Whether `head` at `head_commit` is known to have gone into some branch.
+pub async fn merged_at_tip(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    head: &str,
+    head_commit: &str,
+) -> Result<bool, sqlx::Error> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM branch_merges WHERE project_id = ? AND head = ? AND head_commit = ?",
+    )
+    .bind(project_id.to_string())
+    .bind(head)
+    .bind(head_commit)
+    .fetch_one(e)
+    .await?;
+    Ok(n > 0)
 }
 
 /// Every merge of a project, oldest first.
@@ -40,7 +86,7 @@ pub async fn list_for_project(
     e: impl SqliteExecutor<'_>,
     project_id: ProjectId,
 ) -> Result<Vec<Recorded>, sqlx::Error> {
-    sqlx::query("SELECT * FROM branch_merges WHERE project_id = ? ORDER BY id")
+    sqlx::query("SELECT * FROM branch_merges WHERE project_id = ? ORDER BY merged_at, id")
         .bind(project_id.to_string())
         .fetch_all(e)
         .await?
@@ -53,10 +99,44 @@ pub async fn list_for_project(
                     base: r.try_get("base")?,
                     commit: r.try_get("commit_sha")?,
                     merged_at: r.try_get("merged_at")?,
+                    block_id: parse_opt("block_id", r.try_get("block_id")?)?,
                 },
             })
         })
         .collect()
+}
+
+/// `seen_heads`: where the branches were when the Hub last looked.
+pub async fn seen_heads(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+) -> Result<std::collections::BTreeMap<String, String>, sqlx::Error> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT branch, sha FROM seen_heads WHERE project_id = ?")
+            .bind(project_id.to_string())
+            .fetch_all(e)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn set_seen_heads(
+    tx: &mut sqlx::SqliteConnection,
+    project_id: ProjectId,
+    heads: &std::collections::BTreeMap<String, String>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM seen_heads WHERE project_id = ?")
+        .bind(project_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    for (branch, sha) in heads {
+        sqlx::query("INSERT INTO seen_heads (project_id, branch, sha) VALUES (?, ?, ?)")
+            .bind(project_id.to_string())
+            .bind(branch)
+            .bind(sha)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// What a Reconcile step brings into its branch.

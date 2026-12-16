@@ -26,6 +26,8 @@ export type TimelineItem = Base &
     | { kind: "verdict"; payload: P<"verdict"> }
     /** The repo's check after a turn: its start and its end are one item. `live`: what it printed so far. */
     | { kind: "check"; payload: P<"check">; live?: string }
+    /** Images and other files the agent showed one after the other (`features/blocks/Media.tsx`). */
+    | { kind: "media"; payload: P<"media">; files: P<"media">[] }
   );
 export type ItemOf<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
@@ -149,6 +151,12 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
       case "verdict":
         items.push({ kind: "verdict", ...base, payload: p });
         break;
+      case "media": {
+        const last = items[items.length - 1];
+        if (last?.kind === "media") items[items.length - 1] = { ...last, ids: [...last.ids, ev.id], rev: ev.seq, files: [...last.files, p] };
+        else items.push({ kind: "media", ...base, payload: p, files: [p] });
+        break;
+      }
       case "question":
         questions.set(p.request_id, items.length);
         items.push({ kind: "question", ...base, payload: p, answer: early.get(p.request_id) ?? null });
@@ -231,7 +239,7 @@ function rawKind(raw: unknown): string | undefined {
 
 /**
  * What a tool call printed, as text: ACP `rawOutput`, else its text `content` (without the code fence agents
- * wrap it in), plus edits as -/+ lines. Null when the agent reported nothing readable.
+ * wrap it in). Null when the agent reported nothing readable. Edits, reads and commands: `lib/tools.ts`.
  */
 export function toolOutput(raw: unknown): string | null {
   if (!isObject(raw)) return null;
@@ -243,14 +251,8 @@ export function toolOutput(raw: unknown): string | null {
           .map((c) => (c.type === "content" && isObject(c.content) && typeof c.content.text === "string" ? c.content.text : ""))
           .filter(Boolean)
           .join("\n")
-          .replace(/^```[^\n]*\n([\s\S]*?)\n?```\s*$/, "$1");
-  const prefixed = (text: unknown, sign: string) =>
-    typeof text === "string" && text ? text.replace(/\n$/, "").split("\n").map((l) => sign + l) : [];
-  const edits = content
-    .filter((c) => c.type === "diff")
-    .map((c) => [String(c.path ?? ""), ...prefixed(c.oldText, "-"), ...prefixed(c.newText, "+")].join("\n"));
-  const out = [...edits, printed.trimEnd()].filter(Boolean).join("\n\n");
-  return out || null;
+          .replace(/^(`{3,})[^\n]*\n([\s\S]*?)\n?\1\s*$/, "$2");
+  return printed.trimEnd() || null;
 }
 
 /** `raw` of the Hub's note "the agent stopped waiting for a credential": that request's id. */

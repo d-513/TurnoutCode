@@ -43,7 +43,7 @@ interface Anchor {
 
 export function useTimeline(
   model: Model,
-  o: { project: string; composing: string | null; coarse: boolean; onTap: (x: number, y: number, e: { ctrlKey: boolean; metaKey: boolean; target: Element }) => void },
+  o: { project: string; coarse: boolean; onTap: (x: number, y: number, e: { ctrlKey: boolean; metaKey: boolean; target: Element }) => void },
 ) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [measured, setView] = useState<TimelineView>({ left: 0, top: 0, width: 0, height: 0, zoom: 0 });
@@ -53,8 +53,8 @@ export function useTimeline(
   const fit = useMemo(() => (measured.width ? fitZoom(model, measured.width) : 0.05), [model, measured.width]);
   const zoom = Math.max(fit, Math.min(ZOOM_MAX, wanted));
   const still = useMemo(
-    () => layout(model, { zoom, minWidth: measured.width, minHeight: measured.height && measured.height - RULER_H - 16, composing: o.composing, coarse: o.coarse }),
-    [model, zoom, measured.width, measured.height, o.composing, o.coarse],
+    () => layout(model, { zoom, minWidth: measured.width, minHeight: measured.height && measured.height - RULER_H - 16, coarse: o.coarse }),
+    [model, zoom, measured.width, measured.height, o.coarse],
   );
   const shown = useSettling(still);
   // While zooming, what is drawn has to match where the view will be, not where it was one step ago.

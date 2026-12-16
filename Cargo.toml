@@ -76,6 +76,7 @@ agent-client-protocol = { version = "5", features = ["process"] }
 portable-pty = "0.9"
 notify = "9"
 blake3 = "1"
+base64 = "0.22"
 
 # --- crypto / misc ---
 chacha20poly1305 = "0.10"

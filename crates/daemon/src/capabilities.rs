@@ -1,13 +1,13 @@
 //! Detect `NodeCapabilities` advertised on handshake (harness CLIs on PATH: `claude`,
-//! `codex`, `gemini`, `ollama`, ...; git version; Xvfb/Weston + WayVNC) plus local host
+//! `codex`, `agy`, `ollama`, ...; git version; Xvfb/Weston + WayVNC) plus local host
 //! facts (CPU / RAM / extra agent CLIs) exposed over the IPC socket. OWNER: W4.
 
-use crate::{config::DaemonConfig, provider::ComputeProvider};
+use crate::config::DaemonConfig;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use turnout_protocol::model::{
-    HarnessKind, NodeCapabilities, ProviderCapability, RunnerCapabilities,
+use turnout_protocol::{
+    model::{HarnessKind, NodeCapabilities, RunnerCapabilities},
+    sandboxes::ExecutorCapability,
 };
 
 /// Executables that indicate a harness is usable (ACP adapter or native CLI).
@@ -15,7 +15,6 @@ pub fn harness_binaries(kind: HarnessKind) -> &'static [&'static str] {
     match kind {
         HarnessKind::ClaudeCode => &["claude-code-acp", "claude-agent-acp", "claude"],
         HarnessKind::Codex => &["codex-acp", "codex"],
-        HarnessKind::Gemini => &["gemini"],
         HarnessKind::Ollama => &["ollama"],
         HarnessKind::LlamaCpp => &["llama-server", "llama-cli"],
         HarnessKind::LmStudio => &["lms"],
@@ -153,21 +152,15 @@ pub async fn runner_capabilities() -> RunnerCapabilities {
     }
 }
 
-/// Full handshake capabilities. `providers` comes from `provider::detect()`.
-pub async fn detect(
-    cfg: &DaemonConfig,
-    providers: &[Arc<dyn ComputeProvider>],
-) -> NodeCapabilities {
+/// Full handshake capabilities. `executors` comes from `executor::detect()`.
+pub async fn detect(cfg: &DaemonConfig, executors: Vec<ExecutorCapability>) -> NodeCapabilities {
     NodeCapabilities {
         runner: if cfg.no_runner {
             None
         } else {
             Some(runner_capabilities().await)
         },
-        providers: providers
-            .iter()
-            .map(|p| p.capability())
-            .collect::<Vec<ProviderCapability>>(),
+        executors,
     }
 }
 
@@ -211,8 +204,8 @@ mod tests {
     async fn no_runner_omits_runner_caps() {
         let mut cfg = DaemonConfig::for_home("/tmp/x");
         cfg.no_runner = true;
-        let caps = detect(&cfg, &[]).await;
+        let caps = detect(&cfg, Vec::new()).await;
         assert!(caps.runner.is_none());
-        assert!(caps.providers.is_empty());
+        assert!(caps.executors.is_empty());
     }
 }

@@ -9,7 +9,7 @@ use turnout_protocol::model::IsolationTier;
 #[command(
     name = "turnoutd",
     version,
-    about = "Turnout Code node daemon (runner + provider)"
+    about = "Turnout Code node daemon (runner + sandbox executor + route)"
 )]
 pub struct DaemonConfig {
     /// Keep settings, state and socket together in this one directory. Unset = the XDG base
@@ -48,17 +48,18 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_NODE_NAME")]
     pub name: Option<String>,
 
-    /// `host` for persistent machines, `sandboxed` inside provider-spawned VMs.
+    /// `host` for persistent machines, `sandboxed` inside sandboxes.
     #[arg(long, env = "TURNOUT_ISOLATION_TIER", default_value = "host", value_parser = parse_tier)]
     pub isolation_tier: IsolationTier,
 
-    /// Provider-only: launch sandboxes, never run chats on this node itself.
+    /// Never run chats on this node itself (it may still run sandboxes or be a route).
     #[arg(long, env = "TURNOUT_NO_RUNNER", value_parser = parse_switch)]
     pub no_runner: bool,
 
-    /// Runner-only: run chats, never launch sandboxes. Always on inside sandboxes.
-    #[arg(long, env = "TURNOUT_NO_PROVIDER", value_parser = parse_switch)]
-    pub no_provider: bool,
+    /// Never run sandboxes here (Firecracker). Always on inside sandboxes. A computer is a route
+    /// to Incus/Proxmox for the Hub either way.
+    #[arg(long, env = "TURNOUT_NO_EXECUTOR", value_parser = parse_switch)]
+    pub no_executor: bool,
 
     /// Anchor repos root on persistent hosts: anchors `~/code/<repo>`, agent worktrees in
     /// sibling `~/code/<repo>-turnout/<branch-slug>`.
@@ -246,7 +247,7 @@ impl DaemonConfig {
                 hub_url: self.hub_url.clone(),
                 cas_debounce_ms: self.cas_debounce_ms,
                 no_runner: self.no_runner,
-                no_provider: self.no_provider,
+                no_executor: self.no_executor,
             })
             .clone();
         self.name = saved.node_name.clone().or(base.name);
@@ -262,27 +263,15 @@ impl DaemonConfig {
             .or(base.worktree_root);
         self.hub_url = saved.hub_url.clone().or(base.hub_url);
         self.cas_debounce_ms = saved.cas_debounce_ms.unwrap_or(base.cas_debounce_ms);
-        (self.no_runner, self.no_provider) = if self.isolation_tier == IsolationTier::Sandboxed {
+        (self.no_runner, self.no_executor) = if self.isolation_tier == IsolationTier::Sandboxed {
             // A sandbox exists to run chats, whatever its flags or settings say.
             (false, true)
         } else {
             (
                 saved.run_chats.map_or(base.no_runner, |on| !on),
-                saved.launch_sandboxes.map_or(base.no_provider, |on| !on),
+                saved.host_sandboxes.map_or(base.no_executor, |on| !on),
             )
         };
-    }
-
-    /// A node must run chats, launch sandboxes, or both.
-    pub fn ensure_has_role(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !(self.no_runner && self.no_provider),
-            "a node has to run chats, launch sandboxes, or both: turn one back on \
-             (--no-runner / --no-provider, TURNOUT_NO_RUNNER / TURNOUT_NO_PROVIDER, or \
-             run_chats / launch_sandboxes in {})",
-            self.settings_path().display()
-        );
-        Ok(())
     }
 
     /// What the user chose: `settings.json`. `$XDG_CONFIG_HOME/turnout` (`~/.config/turnout`).
@@ -430,7 +419,7 @@ pub struct SettingsBase {
     pub hub_url: Option<String>,
     pub cas_debounce_ms: u64,
     pub no_runner: bool,
-    pub no_provider: bool,
+    pub no_executor: bool,
 }
 
 /// Overrides persisted in `<config_dir>/settings.json`. `None` = use env/CLI/default.
@@ -450,9 +439,9 @@ pub struct SavedSettings {
     /// Runner role: chats run on this node (overrides `--no-runner`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_chats: Option<bool>,
-    /// Provider role: this node launches sandboxes (overrides `--no-provider`).
+    /// Executor role: this node runs sandboxes (overrides `--no-executor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_sandboxes: Option<bool>,
+    pub host_sandboxes: Option<bool>,
 }
 
 impl SavedSettings {
@@ -504,8 +493,8 @@ pub struct LocalSettings {
     pub cas_debounce_ms: u64,
     /// Runner role: chats run on this node.
     pub run_chats: bool,
-    /// Provider role: this node launches sandboxes.
-    pub launch_sandboxes: bool,
+    /// Executor role: this node runs sandboxes (Firecracker).
+    pub host_sandboxes: bool,
     /// Node identity, local database and blobs (read-only).
     pub state_dir: String,
     /// `<config_dir>/settings.json` (read-only).
@@ -533,11 +522,11 @@ pub struct LocalSettingsPatch {
     /// `0` clears the override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cas_debounce_ms: Option<u64>,
-    /// At least one of `run_chats` / `launch_sandboxes` must stay on.
+    /// Both may be off: the computer is then only a route for the Hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_chats: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_sandboxes: Option<bool>,
+    pub host_sandboxes: Option<bool>,
 }
 
 /// Expand a leading `~` / `~/` to `$HOME`. Other inputs are returned unchanged.
@@ -632,7 +621,7 @@ impl LocalSettingsPatch {
             };
         }
         saved.run_chats = self.run_chats.or(saved.run_chats);
-        saved.launch_sandboxes = self.launch_sandboxes.or(saved.launch_sandboxes);
+        saved.host_sandboxes = self.host_sandboxes.or(saved.host_sandboxes);
         Ok(())
     }
 }
@@ -644,7 +633,7 @@ struct RestartFields {
     hub_url: Option<String>,
     cas_debounce_ms: u64,
     no_runner: bool,
-    no_provider: bool,
+    no_executor: bool,
 }
 
 impl RestartFields {
@@ -654,7 +643,7 @@ impl RestartFields {
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
             no_runner: cfg.no_runner,
-            no_provider: cfg.no_provider,
+            no_executor: cfg.no_executor,
         }
     }
 }
@@ -721,14 +710,10 @@ impl SettingsStore {
             if let Some(base) = &g.cfg.settings_base {
                 // A switch has no "clear": putting it back where env/CLI has it drops the override.
                 saved.run_chats = saved.run_chats.filter(|on| *on == base.no_runner);
-                saved.launch_sandboxes =
-                    saved.launch_sandboxes.filter(|on| *on == base.no_provider);
+                saved.host_sandboxes = saved.host_sandboxes.filter(|on| *on == base.no_executor);
             }
             let mut cfg = g.cfg.clone();
             cfg.apply_saved(&saved);
-            if patch.run_chats.is_some() || patch.launch_sandboxes.is_some() {
-                cfg.ensure_has_role()?;
-            }
             saved.save(&cfg.config_dir())?;
             g.cfg = cfg;
             g.saved = saved;
@@ -763,7 +748,7 @@ impl SettingsStore {
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
             run_chats: !cfg.no_runner,
-            launch_sandboxes: !cfg.no_provider,
+            host_sandboxes: !cfg.no_executor,
             state_dir: path_string(&cfg.state_dir()),
             settings_path: path_string(&cfg.settings_path()),
             saved: saved.clone(),
@@ -892,7 +877,7 @@ mod tests {
             hub_url: Some("https://hub.example".into()),
             cas_debounce_ms: Some(500),
             run_chats: Some(false),
-            launch_sandboxes: None,
+            host_sandboxes: None,
         };
         saved.save(&home).unwrap();
         assert_eq!(SavedSettings::load(&home).unwrap(), saved);
@@ -913,7 +898,7 @@ mod tests {
         assert_eq!(cfg.worktree_root, Some(tmp.path().join("w")));
         assert_eq!(cfg.hub_url.as_deref(), Some("https://hub.example"));
         assert_eq!(cfg.cas_debounce_ms, 500);
-        assert!(cfg.no_runner && !cfg.no_provider);
+        assert!(cfg.no_runner && !cfg.no_executor);
         // Idempotent; base keeps the env values.
         let again = cfg.clone().with_saved_settings();
         assert_eq!(again.code_root, cfg.code_root);
@@ -1049,14 +1034,14 @@ mod tests {
     fn role_flags_and_env() {
         use clap::CommandFactory;
         let cfg = DaemonConfig::parse_from(["turnoutd", "--no-runner"]);
-        assert!(cfg.no_runner && !cfg.no_provider);
-        let cfg = DaemonConfig::parse_from(["turnoutd", "--no-provider"]);
-        assert!(!cfg.no_runner && cfg.no_provider);
+        assert!(cfg.no_runner && !cfg.no_executor);
+        let cfg = DaemonConfig::parse_from(["turnoutd", "--no-executor"]);
+        assert!(!cfg.no_runner && cfg.no_executor);
 
         let cmd = DaemonConfig::command();
         for (id, env) in [
             ("no_runner", "TURNOUT_NO_RUNNER"),
-            ("no_provider", "TURNOUT_NO_PROVIDER"),
+            ("no_executor", "TURNOUT_NO_EXECUTOR"),
         ] {
             let arg = cmd.get_arguments().find(|a| a.get_id() == id).unwrap();
             assert_eq!(arg.get_env().and_then(|e| e.to_str()), Some(env));
@@ -1071,37 +1056,36 @@ mod tests {
     }
 
     #[test]
-    fn roles_are_saved_need_a_restart_and_one_stays_on() {
+    fn roles_are_saved_and_need_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(&test_cfg(tmp.path()), true);
-        let set = |run_chats, launch_sandboxes| {
+        let set = |run_chats, host_sandboxes| {
             store.update(&LocalSettingsPatch {
                 run_chats,
-                launch_sandboxes,
+                host_sandboxes,
                 ..Default::default()
             })
         };
         let s = store.get();
-        assert!(s.run_chats && s.launch_sandboxes && !s.restart_required);
+        assert!(s.run_chats && s.host_sandboxes && !s.restart_required);
 
         let s = set(Some(false), None).unwrap();
-        assert!(!s.run_chats && s.launch_sandboxes && s.restart_required);
+        assert!(!s.run_chats && s.host_sandboxes && s.restart_required);
         assert_eq!(s.saved.run_chats, Some(false));
         let next_boot = test_cfg(tmp.path()).with_saved_settings();
-        assert!(next_boot.no_runner && !next_boot.no_provider);
+        assert!(next_boot.no_runner && !next_boot.no_executor);
 
-        // Both off, in one step or two, is refused and not written.
-        assert!(set(None, Some(false)).is_err());
-        assert!(set(Some(false), Some(false)).is_err());
-        assert!(store.get().launch_sandboxes);
+        // Both off: only a route.
+        let s = set(None, Some(false)).unwrap();
+        assert!(!s.run_chats && !s.host_sandboxes);
         assert_eq!(
-            SavedSettings::load(tmp.path()).unwrap().launch_sandboxes,
-            None
+            SavedSettings::load(tmp.path()).unwrap().host_sandboxes,
+            Some(false)
         );
 
         // Swapping roles works; going back to the env value drops the override.
         let s = set(Some(true), Some(false)).unwrap();
-        assert!(s.run_chats && !s.launch_sandboxes);
+        assert!(s.run_chats && !s.host_sandboxes);
         let s = set(None, Some(true)).unwrap();
         assert_eq!(s.saved, SavedSettings::default());
         assert!(!s.restart_required);
@@ -1112,25 +1096,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         SavedSettings {
             run_chats: Some(false),
-            launch_sandboxes: Some(true),
+            host_sandboxes: Some(true),
             ..Default::default()
         }
         .save(tmp.path())
         .unwrap();
         let mut host = test_cfg(tmp.path());
-        host.no_provider = true;
+        host.no_executor = true;
         let mut guest = host.clone();
         guest.isolation_tier = IsolationTier::Sandboxed;
         let host = host.with_saved_settings();
-        assert!(host.no_runner && !host.no_provider);
+        assert!(host.no_runner && !host.no_executor);
         let guest = guest.with_saved_settings();
-        assert!(!guest.no_runner && guest.no_provider);
-        assert!(guest.ensure_has_role().is_ok());
-
-        let mut none = test_cfg(&tmp.path().join("other"));
-        none.no_runner = true;
-        none.no_provider = true;
-        assert!(none.ensure_has_role().is_err());
+        assert!(!guest.no_runner && guest.no_executor);
     }
 
     #[test]

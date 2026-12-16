@@ -2,7 +2,8 @@
 //!
 //! One binary, two composable roles over one outbound iroh connection:
 //! * **runner** (`runner::*`): workspaces, Git/CAS sync, ACP harnesses, PTYs, tunnels.
-//! * **provider** (`provider::*`): `ComputeProvider` for Incus / Proxmox / Firecracker.
+//! * **executor** (`executor::*`): sandboxes this computer runs itself (Firecracker), and
+//!   forwarding to Incus / Proxmox APIs the Hub drives through this computer (`forward`).
 //!
 //! Also a library: the Tauri desktop app calls [`smart_attach`] (Desktop Smart Attach).
 //!
@@ -17,15 +18,16 @@
 //! | `ipc`          | W4    | `daemon.sock` local control socket (Smart Attach)            |
 //! | `capabilities` | W4    | detect harness CLIs, git, GUI stack                          |
 //! | `agent_config` | W4    | find/read known agent dotfiles for import into Hub profiles  |
-//! | `node`         | W4    | routes HubRequests/streams to runner + provider; IPC status  |
+//! | `node`         | W4    | routes HubRequests/streams to runner + executor; IPC status  |
 //! | `runner::*`    | W4    | workspace, acp, pty, git_proxy, cas_sync, tunnels, profile   |
-//! | `provider::*`  | W1    | `ComputeProvider` trait + incus / proxmox / firecracker      |
+//! | `executor::*`  | W1    | `Executor` trait + firecracker, `forward` (route to APIs)    |
 
 pub mod agent_config;
 pub mod capabilities;
 pub mod child_env;
 pub mod config;
 pub mod enroll;
+pub mod executor;
 pub mod hub_client;
 pub mod identity;
 pub mod ipc;
@@ -33,7 +35,6 @@ pub mod local_cache;
 pub mod logins;
 pub mod mask;
 pub mod node;
-pub mod provider;
 pub mod runner;
 pub mod tls;
 
@@ -44,13 +45,12 @@ use tokio_util::sync::CancellationToken;
 /// Run the daemon until `shutdown` is cancelled (or an IPC `shutdown` request).
 ///
 /// Boot order: state dir + lock -> IPC socket (fails fast if another daemon owns it) -> local cache
-/// -> `node.key` -> provider detection -> capabilities -> runner (git proxy, CAS, ACP,
+/// -> `node.key` -> executor detection -> capabilities -> runner (git proxy, CAS, ACP,
 /// PTY) -> hub client reconnect loop.
 pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     use std::sync::Arc;
     // In-app settings (`settings.json`) override env/CLI values.
     let cfg = cfg.with_saved_settings();
-    cfg.ensure_has_role()?;
     let _lock = lock_state(&cfg.state_dir())?;
     let settings = Arc::new(config::SettingsStore::new(&cfg, true));
     let ipc_server = ipc::IpcServer::bind(&cfg.socket_path())
@@ -59,11 +59,11 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     let cache = local_cache::LocalCache::open(&cfg.local_cache_path()).await?;
     let secret_key = identity::load_or_create(&cfg.node_key_path()).await?;
     let endpoint_id = secret_key.public().to_string();
-    let provider::Detected {
-        providers,
-        diagnostics,
-    } = provider::detect(&cfg).await;
-    let capabilities = capabilities::detect(&cfg, &providers).await;
+    let executor::Detected {
+        executors,
+        capabilities: executor_caps,
+    } = executor::detect(&cfg).await;
+    let capabilities = capabilities::detect(&cfg, executor_caps).await;
     let host = capabilities::host_info();
     let name = cfg.display_name();
     tracing::info!(
@@ -72,8 +72,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         socket = %cfg.socket_path().display(),
         %endpoint_id,
         runner = !cfg.no_runner,
-        provider = !cfg.no_provider,
-        providers = providers.len(),
+        executors = executors.len(),
         harnesses = ?capabilities.runner.as_ref().map(|r| &r.harnesses),
         cpus = host.cpus,
         "turnoutd starting"
@@ -103,8 +102,10 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         link: link.clone(),
         cache,
         runner,
-        providers,
-        diagnostics,
+        executors,
+        forward: executor::forward::ForwardTargets::new(
+            cfg.isolation_tier == turnout_protocol::model::IsolationTier::Sandboxed,
+        ),
         endpoint_id,
         name: name.clone(),
         capabilities: capabilities.clone(),
@@ -210,7 +211,7 @@ mod tests {
         cfg.hub_endpoint_file = None;
         cfg.hub_url = None;
         cfg.api_token = None;
-        cfg.no_provider = true;
+        cfg.no_executor = true;
         cfg.code_root = home.path().join("code");
 
         let first = smart_attach(cfg.clone()).await.unwrap();
@@ -283,15 +284,5 @@ mod tests {
             again = lock_state(home.path());
         }
         again.unwrap();
-    }
-
-    #[tokio::test]
-    async fn refuses_to_start_without_a_role() {
-        let home = tempfile::tempdir().unwrap();
-        let mut cfg = DaemonConfig::for_home(home.path());
-        cfg.no_runner = true;
-        cfg.no_provider = true;
-        let err = run(cfg, CancellationToken::new()).await.unwrap_err();
-        assert!(err.to_string().contains("run chats"), "{err}");
     }
 }

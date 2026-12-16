@@ -24,6 +24,8 @@ export const onlyOnOrigin = (l: BranchLane) => l.on_hub === false && !!l.on_orig
 
 export interface BranchActions {
   items: (lane: BranchLane, o?: { onShow?: () => void }) => MenuItem[];
+  /** How to go on from the branch's "+" at Now: a chat, a branch, a commit, a merge. */
+  next: (lane: BranchLane) => MenuItem[];
   /** Branch it would be merged into, or null when there is nothing to merge. */
   mergeTarget: (lane: BranchLane) => string | null;
   canPush: (lane: BranchLane) => boolean;
@@ -213,7 +215,18 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     return out;
   };
 
-  return { names, actions: { items, mergeTarget, canPush, merge, create, pull, restack, push, cleanUp } };
+  const next: BranchActions["next"] = (l) => {
+    const size = 14;
+    if (isDeleted(l)) return [];
+    const out: MenuItem[] = [{ label: "New chat", icon: <IconChat size={size} />, shortcut: "C", onSelect: () => onNewChat(l.branch) }];
+    if (inRepo(l)) out.push({ label: "New branch from here…", icon: <IconBranch size={size} />, shortcut: "B", onSelect: () => create(l.branch) });
+    if (!l.pending_commit && canCommit(l)) out.push({ label: agentAtWork(l) ? "Commit after this turn…" : "Commit…", icon: <IconCommit size={size} />, onSelect: () => setOpen({ kind: "commit", lane: l }) });
+    const target = mergeTarget(l);
+    if (target) out.push({ label: `Merge into ${target}…`, icon: <IconMerge size={size} />, onSelect: () => merge([l.branch], target) });
+    return out;
+  };
+
+  return { names, actions: { items, next, mergeTarget, canPush, merge, create, pull, restack, push, cleanUp } };
 }
 
 function UnlockModal({ projectId, lane, node, onClose }: { projectId: string; lane: BranchLane; node?: string; onClose: () => void }) {

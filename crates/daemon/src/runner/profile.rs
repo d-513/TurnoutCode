@@ -4,7 +4,7 @@
 //!   vars are injected; MCP servers and instructions travel over ACP session config.
 //! * `materialize` (ephemeral VMs): write profile files into the chat's private home
 //!   ([`super::credentials`], deleted with the chat's folder), mode `0700`/`0600`, and point
-//!   `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` / `GEMINI_CLI_HOME` at it (`agy` has
+//!   `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` at it (`agy` has
 //!   no such variable: `acp.rs` passes `--gemini_dir`). The instructions are added to each
 //!   agent's own file.
 
@@ -87,7 +87,7 @@ fn write_private_file(p: &Path, contents: &str) -> std::io::Result<()> {
     opts.open(p)?.write_all(contents.as_bytes())
 }
 
-/// Where agents read the user's instructions (Gemini CLI and Antigravity share one).
+/// Where agents read the user's instructions (Antigravity keeps its own under `.gemini`).
 const INSTRUCTION_FILES: &[&str] = &[
     ".claude/CLAUDE.md",
     ".codex/AGENTS.md",
@@ -230,14 +230,6 @@ pub fn materialize(
             }
         }
     }
-    if harness == HarnessKind::Gemini && files.contains_key(".gemini/oauth_creds.json") {
-        default_setting(
-            &mut files,
-            ".gemini/settings.json",
-            &["security", "auth", "selectedType"],
-            "oauth-personal",
-        );
-    }
     if harness == HarnessKind::Antigravity
         && secret.env.contains_key("GEMINI_API_KEY")
         && !files.contains_key(".gemini/antigravity-cli/antigravity-oauth-token")
@@ -265,7 +257,6 @@ pub fn materialize(
         ("CLAUDE_CONFIG_DIR".to_owned(), d(".claude")),
         ("XDG_CONFIG_HOME".to_owned(), d(".config")),
         ("CODEX_HOME".to_owned(), d(".codex")),
-        ("GEMINI_CLI_HOME".to_owned(), dir.display().to_string()),
         ("TURNOUT_PROFILE_DIR".to_owned(), dir.display().to_string()),
     ]);
     // Only when needed: package managers keep their stores under it.
@@ -365,20 +356,16 @@ mod tests {
             json(&p, ".gemini/antigravity-cli/settings.json")["modelProvider"],
             "gemini"
         );
-        let login = (".gemini/oauth_creds.json", "{}");
         let p = run(
-            HarnessKind::Gemini,
-            &[],
-            &[
-                login,
-                (
-                    ".gemini/settings.json",
-                    "{\"ui\":{\"a\":1}, \"security\":{},}",
-                ),
-            ],
+            HarnessKind::Antigravity,
+            &[("GEMINI_API_KEY", "k")],
+            &[(
+                ".gemini/antigravity-cli/settings.json",
+                "{\"ui\":{\"a\":1}, \"security\":{},}",
+            )],
         );
-        let s = json(&p, ".gemini/settings.json");
-        assert_eq!(s["security"]["auth"]["selectedType"], "oauth-personal");
+        let s = json(&p, ".gemini/antigravity-cli/settings.json");
+        assert_eq!(s["modelProvider"], "gemini");
         assert_eq!(s["ui"]["a"], 1);
         let p = run(
             HarnessKind::Ollama,

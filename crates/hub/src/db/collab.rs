@@ -18,6 +18,7 @@ const NAMED: &[(&str, &str)] = &[
     ("workspaces", "branch"),
     ("branch_merges", "head"),
     ("branch_merges", "base"),
+    ("seen_heads", "branch"),
     ("folder_removals", "branch"),
     ("undo_points", "branch"),
     ("message_states", "branch"),

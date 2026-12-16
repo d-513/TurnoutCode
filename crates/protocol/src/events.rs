@@ -84,6 +84,9 @@ pub enum ServerEvent {
     NodeRemoved {
         node_id: NodeId,
     },
+    /// Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
+    /// (executors also change with `NodeUpserted`).
+    SandboxBackendsChanged,
     PrUpdated {
         pr: PullRequest,
     },

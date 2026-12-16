@@ -40,6 +40,8 @@ export interface AppState {
   /** What agents are writing right now, for chats that are open (see `lib/live.ts`). */
   live: Record<BlockId, LiveItem[]>;
   nodes: Node[] | null;
+  /** Goes up when the Hub says sandbox backends changed: reload `GET /sandbox-backends`. */
+  backendsRev: number;
   prs: Record<ProjectId, PullRequest[]>;
   /** When each project was last compared with its origin, as far as this window knows. */
   synced: Record<ProjectId, number>;
@@ -50,6 +52,7 @@ export const initialState = (token: string | null = null): AppState => ({
   token,
   connection: "closed",
   hubVersion: null,
+  backendsRev: 0,
   projects: null,
   graphs: {},
   branchRevs: {},
@@ -221,6 +224,9 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "node_upserted":
       return { ...s, nodes: upsertBy(s.nodes ?? [], ev.node, (n) => n.id === ev.node.id) };
+
+    case "sandbox_backends_changed":
+      return { ...s, backendsRev: s.backendsRev + 1 };
 
     case "node_removed":
       return { ...s, nodes: s.nodes ? s.nodes.filter((n) => n.id !== ev.node_id) : s.nodes };

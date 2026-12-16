@@ -7,8 +7,8 @@
 //
 // Lines are packed into tracks once, at the starting zoom. Zooming scales all distances alike, so a
 // branch never changes places with another one while the user zooms (layout.ts turns this into pixels).
-import type { Block, BlockDependency, BranchGraph, BranchLane } from "../../bindings";
-import { firstActivity, isLive, lastActivity, laneState, splitBranches, topoBlocks, type LaneState } from "./branches";
+import type { Block, BlockDependency, BranchGraph, BranchLane, ChatMove, GraphCommit } from "../../bindings";
+import { firstActivity, isLive, lastActivity, laneState, OPEN_MS, splitBranches, topoBlocks, type LaneState } from "./branches";
 import { gap, IDLE_MAX, makeScale, ZOOM_START, type Scale } from "./scale";
 
 const DAY = 86_400_000;
@@ -55,6 +55,9 @@ export interface ModelChat {
   to: number;
   /** Next chat on the same row. */
   next: number | null;
+  /** The branch it was on before it moved here (the user moved it, or its agent switched), and when. `from` is then
+   *  that moment; `lane` is that branch's line, if it has one. */
+  came: { branch: string; lane: number | null; at: number } | null;
 }
 
 /** Chats `first`…`last` on `row`, next to the rail. */
@@ -111,6 +114,8 @@ export interface Model {
   events: Event[];
   now: number;
   tracks: number;
+  /** Commits of the branches that have a line, newest first. */
+  commits: ReadonlyMap<string, GraphCommit[]>;
 }
 
 export interface ModelOptions {
@@ -125,6 +130,8 @@ export interface ModelOptions {
   /** Tracks of the previous model: a branch keeps its place when others come and go. */
   previous?: ReadonlyMap<string, number>;
   now?: number;
+  /** Commits per branch, newest first (`api.graphCommits`). A line starts no later than its oldest one. */
+  commits?: ReadonlyMap<string, GraphCommit[]>;
 }
 
 /**
@@ -205,7 +212,28 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
   const def = opts.defaultBranch ?? graph.lanes.find((l) => !l.parent_branch)?.branch ?? graph.lanes[0]?.branch ?? "main";
   const all = graph.lanes.some((l) => l.branch === def) ? graph.lanes : [emptyLane(def), ...graph.lanes];
   const now = all.reduce((t, l) => Math.max(t, lastActivity(l)), opts.now ?? Date.now());
-  const { shown, quiet } = splitBranches(all, { defaultBranch: def, pinned: opts.pinned, now });
+  // Chats that moved: a chat is on its branch from when it came, and the branch it left has a line until then.
+  const moves = graph.moves ?? [];
+  const arrived = new Map<string, ChatMove>();
+  const started = new Map<string, number>();
+  const left = new Map<string, number>();
+  const blockAt = new Map(all.flatMap((l) => l.blocks.map((b) => [b.id, b] as const)));
+  for (const m of moves) {
+    const b = blockAt.get(m.block_id);
+    if (!b) continue;
+    if (!arrived.has(m.block_id)) started.set(m.from_branch, Math.min(started.get(m.from_branch) ?? Infinity, b.created_at));
+    arrived.set(m.block_id, m);
+    left.set(m.from_branch, Math.max(left.get(m.from_branch) ?? 0, m.at));
+  }
+  for (const [id, m] of arrived) if (m.to_branch !== blockAt.get(id)?.branch) arrived.delete(id);
+  const pinned = new Set(opts.pinned);
+  for (const [branch, at] of left) if (now - at < OPEN_MS && all.some((l) => l.branch === branch)) pinned.add(branch);
+  const startOf = (lane: BranchLane) => {
+    const seen = [lane.created_at ?? 0, ...lane.blocks.map((b) => arrived.get(b.id)?.at ?? b.created_at), started.get(lane.branch) ?? 0];
+    const known = seen.filter((t) => t > 0);
+    return known.length ? Math.min(...known) : firstActivity(lane);
+  };
+  const { shown, quiet } = splitBranches(all, { defaultBranch: def, pinned, now });
   const source = [...shown].sort((a, b) => Number(b.branch === def) - Number(a.branch === def));
   const byBranch = new Map(source.map((l, i) => [l.branch, i]));
   const parents = source.map((l) => (l.parent_branch && l.parent_branch !== l.branch ? byBranch.get(l.parent_branch) : undefined));
@@ -218,7 +246,7 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     rail: 0,
     parent: null,
     mergeTo: null,
-    from: firstActivity(lane) || now,
+    from: Math.min(startOf(lane) || now, opts.commits?.get(lane.branch)?.at(-1)?.at || Infinity),
     to: 0,
     chats: [],
     loops: [],
@@ -243,15 +271,18 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
   const chats: ModelChat[] = topoBlocks(blocks.map((x) => x.b), graph.dependencies).map((block) => {
     const live = isLive(block);
     const waits = block.status === "planned" || block.status === "blocked";
+    const m = arrived.get(block.id);
+    const from = Math.max(block.created_at, m?.at ?? 0);
     return {
       block,
       lane: laneOf.get(block.id)!,
       row: 0,
       settled: settledSet.has(block.id),
       live,
-      from: block.created_at,
-      to: live ? Infinity : waits ? block.created_at : Math.max(block.created_at, block.updated_at),
+      from,
+      to: live ? Infinity : waits ? from : Math.max(from, block.updated_at),
       next: null,
+      came: m ? { branch: m.from_branch, lane: byBranch.get(m.from_branch) ?? null, at: m.at } : null,
     };
   });
   chats.forEach((c, i) => lanes[c.lane].chats.push(i));
@@ -262,7 +293,7 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     l.chats.sort((a, b) => chats[a].from - chats[b].from || a - b);
     assignRows(l, chats);
     if (l.index > 0) events.push({ t: l.from, order: 0, lane: l.index, chat: -1, kind: "start", rank: depth[l.index] });
-    l.to = lastActivity(l.lane) || now;
+    l.to = Math.max(lastActivity(l.lane) || now, left.get(l.lane.branch) ?? 0);
     if (l.state === "merged") {
       l.to = Math.max(l.lane.merged_into?.merged_at ?? l.to, l.from, ...l.chats.map((i) => chats[i].to));
       events.push({ t: l.to, order: 3, lane: l.index, chat: -1, kind: "merge", rank: 0 });
@@ -314,6 +345,7 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     events,
     now,
     tracks: 1,
+    commits: new Map(source.flatMap((l) => (opts.commits?.has(l.branch) ? [[l.branch, opts.commits.get(l.branch)!]] : []))),
   };
   assignTracks(model, opts.previous);
   return model;

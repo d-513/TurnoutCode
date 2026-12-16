@@ -29,11 +29,14 @@ pub mod credentials;
 pub mod events;
 pub mod framing;
 pub mod ids;
+pub mod media;
 pub mod model;
 pub mod ports;
 pub mod questions;
 pub mod rpc;
+pub mod sandboxes;
 pub mod tasks;
+pub mod voice;
 
 /// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -127,9 +130,10 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::PrAction>()
         .register_mut::<api::PrActionRequest>()
         .register_mut::<api::BranchGraph>()
+        .register_mut::<api::GraphCommitsRequest>()
+        .register_mut::<api::LaneCommits>()
         .register_mut::<api::BranchLane>()
         .register_mut::<api::BlockDetail>()
-        .register_mut::<api::ProvisionRequest>()
         .register_mut::<api::ProjectSyncResponse>()
         .register_mut::<api::HarnessProfileSecretInput>()
         .register_mut::<api::UpsertHarnessProfileRequest>()
@@ -179,12 +183,31 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::BranchUsage>()
         .register_mut::<api::DeleteBranchesRequest>()
         .register_mut::<api::DeleteBranchesResponse>()
-        .register_mut::<api::ProviderDiagnostic>()
         .register_mut::<api::AgentAccess>()
         .register_mut::<api::UpdateAgentAccessRequest>()
         .register_mut::<api::AgentConfigItem>()
         .register_mut::<api::ImportAgentConfigRequest>()
         .register_mut::<api::Page<model::Block>>();
+    // sandboxes
+    t.register_mut::<sandboxes::SandboxBackendKind>()
+        .register_mut::<sandboxes::BackendDriver>()
+        .register_mut::<sandboxes::BackendRoute>()
+        .register_mut::<sandboxes::BackendStatus>()
+        .register_mut::<sandboxes::SandboxCapabilities>()
+        .register_mut::<sandboxes::SandboxBackend>()
+        .register_mut::<sandboxes::CreateSandboxBackendRequest>()
+        .register_mut::<sandboxes::UpdateSandboxBackendRequest>()
+        .register_mut::<sandboxes::BackendTestResult>()
+        .register_mut::<sandboxes::ProvisionSandboxRequest>()
+        .register_mut::<sandboxes::IncusSettings>()
+        .register_mut::<sandboxes::ProxmoxSettings>()
+        .register_mut::<sandboxes::ExecutorCapability>();
+    // voice
+    t.register_mut::<voice::VoiceProvider>()
+        .register_mut::<voice::VoiceProviderInfo>()
+        .register_mut::<voice::VoiceSettings>()
+        .register_mut::<voice::SaveVoiceSettingsRequest>()
+        .register_mut::<voice::TranscribeResponse>();
     // events
     t.register_mut::<events::ServerEvent>();
     t

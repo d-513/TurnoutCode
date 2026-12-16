@@ -1,32 +1,33 @@
-//! Node runtime: routes Hub traffic to the `runner` and `provider` roles and answers the
-//! local IPC socket. OWNER: W4.
+//! Node runtime: routes Hub traffic to the `runner` and `executor` roles, forwards bytes to
+//! sandbox backend APIs (a route), and answers the local IPC socket. OWNER: W4.
 
 use crate::{
     agent_config,
     capabilities::HostInfo,
+    executor::{Executor, ProvisionSpec, forward::ForwardTargets},
     hub_client::{HubHandler, HubLink, rpc_err},
     ipc::IpcHandler,
     local_cache::LocalCache,
-    provider::{ComputeProvider, ProvisionSpec},
     runner::Runner,
 };
 use std::sync::Arc;
 use turnout_protocol::{
-    api::ProviderDiagnostic,
     ids::BlockId,
     model::{NodeCapabilities, NodeStatus},
     rpc::{
-        DaemonEvent, DaemonResponse, HubRequest, ProviderOp, RpcResult, SecretFiles, StreamHeader,
+        DaemonEvent, DaemonResponse, HubRequest, InstanceOp, RpcResult, SecretFiles, StreamHeader,
         Welcome, rpc_error_codes as codes,
     },
+    sandboxes::SandboxBackendKind,
 };
 
 pub struct Node {
     pub link: HubLink,
     pub cache: LocalCache,
     pub runner: Option<Arc<Runner>>,
-    pub providers: Vec<Arc<dyn ComputeProvider>>,
-    pub diagnostics: Vec<ProviderDiagnostic>,
+    pub executors: Vec<Arc<dyn Executor>>,
+    /// Sandbox backend APIs the Hub may reach through this computer.
+    pub forward: ForwardTargets,
     pub endpoint_id: String,
     pub name: String,
     pub capabilities: NodeCapabilities,
@@ -34,104 +35,92 @@ pub struct Node {
 }
 
 impl Node {
-    fn provider_for_instance(
-        &self,
-        kind_hint: Option<turnout_protocol::model::ProviderKind>,
-    ) -> Option<Arc<dyn ComputeProvider>> {
-        match kind_hint {
-            Some(k) => self.providers.iter().find(|p| p.kind() == k).cloned(),
-            None => self.providers.first().cloned(),
-        }
+    fn executor(&self, kind: SandboxBackendKind) -> RpcResult<Arc<dyn Executor>> {
+        self.executors
+            .iter()
+            .find(|e| e.kind() == kind)
+            .cloned()
+            .ok_or_else(|| {
+                rpc_err(
+                    codes::UNSUPPORTED,
+                    format!("{} does not run on this computer", kind.label()),
+                )
+            })
     }
 
-    async fn handle_provider(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
+    async fn child_status(
+        &self,
+        child_node_id: turnout_protocol::ids::NodeId,
+        status: NodeStatus,
+        instance: Option<String>,
+    ) {
+        self.link
+            .emit(DaemonEvent::ChildNodeStatus {
+                child_node_id,
+                status,
+                provider_instance: instance,
+            })
+            .await;
+    }
+
+    async fn handle_executor(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
         let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL, e);
         match req {
-            HubRequest::Provision {
+            HubRequest::ExecutorProvision {
                 child_node_id,
-                provider,
+                kind,
                 name,
                 template,
-                join_token,
-                hub_endpoint_id,
+                vm,
+                guest,
             } => {
-                let p = self.provider_for_instance(Some(provider)).ok_or_else(|| {
-                    rpc_err(
-                        codes::UNSUPPORTED,
-                        format!("provider {provider} not available"),
-                    )
-                })?;
-                self.link
-                    .emit(DaemonEvent::ChildNodeStatus {
-                        child_node_id,
-                        status: NodeStatus::Provisioning,
-                        provider_instance: None,
-                    })
+                let p = self.executor(kind)?;
+                self.child_status(child_node_id, NodeStatus::Provisioning, None)
                     .await;
                 let spec = ProvisionSpec {
                     child_node_id,
                     name,
                     template,
-                    join_token,
-                    hub_endpoint_id,
+                    vm,
+                    guest,
                 };
                 match p.provision(&spec).await {
-                    Ok(instance) => Ok(DaemonResponse::Provisioned {
-                        provider_instance: instance,
-                    }),
+                    Ok(instance) => Ok(DaemonResponse::Provisioned { instance }),
                     Err(e) => {
-                        self.link
-                            .emit(DaemonEvent::ChildNodeStatus {
-                                child_node_id,
-                                status: NodeStatus::Offline,
-                                provider_instance: None,
-                            })
+                        self.child_status(child_node_id, NodeStatus::Offline, None)
                             .await;
                         Err(internal(e))
                     }
                 }
             }
-            HubRequest::ProviderOp {
+            HubRequest::ExecutorOp {
                 child_node_id,
-                provider_instance,
+                kind,
+                instance,
                 op,
             } => {
-                // The instance id does not name its provider; try each until one knows it.
-                let mut last_err = None;
-                for p in &self.providers {
-                    let r = match op {
-                        ProviderOp::Start => p.start(&provider_instance).await.map(|_| None),
-                        ProviderOp::Stop => p.stop(&provider_instance).await.map(|_| None),
-                        ProviderOp::Destroy => p.destroy(&provider_instance).await.map(|_| None),
-                        ProviderOp::Status => p.status(&provider_instance).await.map(Some),
-                    };
-                    match r {
-                        Ok(Some(status)) => return Ok(DaemonResponse::ProviderStatus { status }),
-                        Ok(None) => {
-                            let status = match op {
-                                ProviderOp::Start => Some(NodeStatus::Provisioning),
-                                ProviderOp::Stop => Some(NodeStatus::Offline),
-                                ProviderOp::Destroy => Some(NodeStatus::Destroying),
-                                ProviderOp::Status => None,
-                            };
-                            if let Some(status) = status {
-                                self.link
-                                    .emit(DaemonEvent::ChildNodeStatus {
-                                        child_node_id,
-                                        status,
-                                        provider_instance: Some(provider_instance.clone()),
-                                    })
-                                    .await;
-                            }
-                            return Ok(DaemonResponse::Ack);
-                        }
-                        Err(e) => last_err = Some(e),
+                let p = self.executor(kind)?;
+                let status = match op {
+                    InstanceOp::Status => {
+                        let status = p.status(&instance).await.map_err(internal)?;
+                        return Ok(DaemonResponse::InstanceStatus { status });
                     }
-                }
-                Err(match last_err {
-                    Some(e) => internal(e),
-                    None => rpc_err(codes::UNSUPPORTED, "no compute providers on this node"),
-                })
+                    InstanceOp::Start => {
+                        p.start(&instance).await.map_err(internal)?;
+                        NodeStatus::Provisioning
+                    }
+                    InstanceOp::Stop => {
+                        p.stop(&instance).await.map_err(internal)?;
+                        NodeStatus::Offline
+                    }
+                    InstanceOp::Destroy => {
+                        p.destroy(&instance).await.map_err(internal)?;
+                        NodeStatus::Destroying
+                    }
+                };
+                self.child_status(child_node_id, status, Some(instance))
+                    .await;
+                Ok(DaemonResponse::Ack)
             }
             _ => unreachable!(),
         }
@@ -142,12 +131,13 @@ impl Node {
 impl HubHandler for Node {
     async fn handle_request(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
         match req {
-            HubRequest::Provision { .. } | HubRequest::ProviderOp { .. } => {
-                self.handle_provider(req).await
+            HubRequest::ExecutorProvision { .. } | HubRequest::ExecutorOp { .. } => {
+                self.handle_executor(req).await
             }
-            HubRequest::ProviderDiagnostics => Ok(DaemonResponse::ProviderDiagnostics(
-                self.diagnostics.clone(),
-            )),
+            HubRequest::ForwardTargets { targets } => {
+                self.forward.set(targets);
+                Ok(DaemonResponse::Ack)
+            }
             HubRequest::ScanAgentConfig => Ok(DaemonResponse::AgentConfig(
                 agent_config::home()
                     .map(|h| agent_config::scan(&h))
@@ -197,7 +187,7 @@ impl HubHandler for Node {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(
                     codes::UNSUPPORTED,
-                    "this node only launches sandboxes; it does not run chats",
+                    "this computer does not run chats",
                 )),
             },
         }
@@ -209,6 +199,12 @@ impl HubHandler for Node {
         mut send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
     ) {
+        if let StreamHeader::Forward { target } = header {
+            if let Err(e) = self.forward.serve(target, send, recv).await {
+                tracing::debug!(error = %e, "forward ended");
+            }
+            return;
+        }
         match &self.runner {
             Some(r) => r.handle_stream(header, send, recv).await,
             None => {
@@ -224,7 +220,8 @@ impl HubHandler for Node {
             .unwrap_or_default()
     }
 
-    async fn on_connected(&self, _welcome: &Welcome) {
+    async fn on_connected(&self, welcome: &Welcome) {
+        self.forward.set(welcome.forward_targets.clone());
         if let Some(r) = &self.runner {
             r.on_connected().await;
         }

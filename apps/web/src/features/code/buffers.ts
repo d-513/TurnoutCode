@@ -11,17 +11,21 @@ export type Doc =
   /** What isn't committed in the file. */
   | { kind: "diff"; path: string }
   /** Everything that isn't committed, and committing it. */
-  | { kind: "changes" };
+  | { kind: "changes" }
+  /** What a commit changed. */
+  | { kind: "commit"; sha: string };
 
 /** Saved tabs come from storage that older pages wrote too. */
 export const isDoc = (d: unknown): d is Doc => {
   const o = d as Partial<Record<"kind" | "ref" | "path", unknown>> | null;
   if (o?.kind === "changes") return true;
+  if (o?.kind === "commit") return typeof (o as { sha?: unknown }).sha === "string";
   if (typeof o?.path !== "string") return false;
   return o.kind === "diff" || (o.kind === "file" && (o.ref === "local" || o.ref === "origin"));
 };
 
-export const docId = (d: Doc): string => (d.kind === "changes" ? "changes" : d.kind === "diff" ? `diff:${d.path}` : `file:${d.ref}:${d.path}`);
+export const docId = (d: Doc): string =>
+  d.kind === "changes" ? "changes" : d.kind === "commit" ? `commit:${d.sha}` : d.kind === "diff" ? `diff:${d.path}` : `file:${d.ref}:${d.path}`;
 export const docPath = (d: Doc | undefined): string | undefined => (d && (d.kind === "file" || d.kind === "diff") ? d.path : undefined);
 
 /** `preview`: opened by a single click, replaced by the next one. `used` orders by last use. */

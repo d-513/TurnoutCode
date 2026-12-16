@@ -30,14 +30,15 @@ use turnout_protocol::{
     model::{
         ApprovalKind, ApprovalOption, Block, BlockStatus, Effort, HarnessKind,
         HarnessProfileSecret, IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState,
-        ProviderCapability, ProviderKind, PullRequest, RunnerCapabilities, SessionEvent,
-        SessionEventType, SessionPayload, StepKind, Workspace, WorkspaceKind,
+        PullRequest, RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload, StepKind,
+        Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{
         DaemonEvent, DaemonRequest, DaemonResponse, FolderInfo, Hello, HubRequest, HubResponse,
         Json, ReconcileOutcome, RpcError, RpcResult, StartBlockSpec, Turn, rpc_error_codes,
     },
+    sandboxes::SandboxBackendKind,
 };
 
 // ---------------------------------------------------------------------------
@@ -82,8 +83,8 @@ impl MockDispatch {
 impl Dispatch for MockDispatch {
     async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse> {
         let resp = match &req {
-            HubRequest::Provision { .. } => DaemonResponse::Provisioned {
-                provider_instance: "inst-1".into(),
+            HubRequest::ExecutorProvision { .. } => DaemonResponse::Provisioned {
+                instance: "inst-1".into(),
             },
             HubRequest::Snapshot { .. } => DaemonResponse::Snapshotted { seq: 1 },
             HubRequest::MeasureFolders { branches, .. } => DaemonResponse::Folders(
@@ -183,6 +184,8 @@ async fn harness() -> H {
         preview_domain: "turnout.local".into(),
         cors_origins: vec!["http://localhost:5173".into()],
         iroh_port: 0,
+        guest_url: Some("http://10.0.0.1:7878".into()),
+        guest_daemon_dir: None,
     };
     let (events, _) = tokio::sync::broadcast::channel(1024);
     let state = AppState {
@@ -402,18 +405,29 @@ fn runner_caps() -> NodeCapabilities {
             git_version: Some("2.47".into()),
             gui: false,
         }),
-        providers: vec![],
+        executors: vec![],
     }
 }
 
+/// A computer that only runs sandboxes (Firecracker).
 fn provider_caps() -> NodeCapabilities {
     NodeCapabilities {
         runner: None,
-        providers: vec![ProviderCapability {
-            kind: ProviderKind::Incus,
-            detail: None,
+        executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
+            kind: SandboxBackendKind::Firecracker,
+            available: true,
+            capabilities: turnout_protocol::sandboxes::SandboxCapabilities {
+                containers: false,
+                vms: true,
+            },
+            detail: "/usr/bin/firecracker".into(),
+            hint: None,
         }],
     }
+}
+
+fn fc(host: NodeId) -> String {
+    turnout_protocol::sandboxes::executor_id(host, SandboxBackendKind::Firecracker)
 }
 
 fn hello(
@@ -806,7 +820,7 @@ async fn harness_profile_delete_cascades_bindings() {
         .post(
             "/harness-profiles",
             json!({"name": "keep", "secret": HarnessProfileSecret::default(),
-                   "bind_harnesses": ["gemini"]}),
+                   "bind_harnesses": ["antigravity"]}),
         )
         .await;
     let id = meta["id"].as_str().unwrap();
@@ -820,7 +834,7 @@ async fn harness_profile_delete_cascades_bindings() {
     };
     assert_eq!(
         bindings(h.state.db.clone()).await,
-        ["claude_code", "codex", "gemini"]
+        ["antigravity", "claude_code", "codex"]
     );
 
     let (st, deleted) = srv.delete(&format!("/harness-profiles/{id}")).await;
@@ -830,7 +844,7 @@ async fn harness_profile_delete_cascades_bindings() {
     let (_, list) = srv.get("/harness-profiles").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["id"], keep["id"]);
-    assert_eq!(bindings(h.state.db.clone()).await, ["gemini"]);
+    assert_eq!(bindings(h.state.db.clone()).await, ["antigravity"]);
 
     let (st, e) = srv.delete(&format!("/harness-profiles/{id}")).await;
     assert_eq!((st, e["code"].as_str()), (404, Some("not_found")));
@@ -1295,10 +1309,20 @@ async fn nodes_join_tokens_provision_destroy_api() {
     assert_eq!(jt["hub_endpoint_id"], "hub-test-endpoint");
 
     let host = h.join("pve", None, provider_caps()).await;
+    let (st, list) = srv.get("/sandbox-backends").await;
+    assert_eq!(st, 200);
+    let b = &list.as_array().unwrap()[0];
+    assert_eq!(b["id"], fc(host));
+    assert_eq!(
+        (b["driver"].as_str(), b["status"].as_str()),
+        (Some("node"), Some("ok"))
+    );
+    assert_eq!(b["host_node"], host.to_string());
+    let enc = fc(host).replace('/', "%2F");
     let (st, child) = srv
         .post(
-            &format!("/nodes/{host}/provision"),
-            json!({"provider": "incus", "name": "vm-1", "template": "debian/12"}),
+            &format!("/sandbox-backends/{enc}/provision"),
+            json!({"name": "vm-1", "template": "debian/12", "vm": true}),
         )
         .await;
     assert_eq!(st, 200, "{child}");
@@ -1307,14 +1331,17 @@ async fn nodes_join_tokens_provision_destroy_api() {
     assert_eq!(child["provider_instance"], "inst-1");
     assert_eq!(child["parent_node_id"], host.to_string());
     let sent = h.mock.take();
-    let HubRequest::Provision {
-        join_token,
+    let HubRequest::ExecutorProvision {
+        guest,
         child_node_id,
         ..
     } = &sent[0].1
     else {
         panic!("{sent:?}")
     };
+    let join_token = &guest.join_token;
+    assert_eq!(guest.hub_url, "http://10.0.0.1:7878");
+    assert_eq!(child["sandbox_backend"], fc(host));
     let child_id: NodeId = child["id"].as_str().unwrap().parse().unwrap();
     assert_eq!(*child_node_id, child_id);
 
@@ -1339,16 +1366,16 @@ async fn nodes_join_tokens_provision_destroy_api() {
     assert_eq!(n["status"], "online");
     assert_eq!(n["provider_instance"], "inst-1");
 
-    // Provider without that backend -> 400; offline parent -> 503.
+    // A backend the computer doesn't have -> 404; offline host -> 503.
     let (st, _) = srv
         .post(
-            &format!("/nodes/{host}/provision"),
-            json!({"provider": "proxmox", "name": "x", "template": null}),
+            &format!("/sandbox-backends/{host}%2Fdocker/provision"),
+            json!({"name": "x"}),
         )
         .await;
-    assert_eq!(st, 400);
+    assert_eq!(st, 404);
 
-    // Destroy: ProviderOp::Destroy to the parent, node removed.
+    // Destroy: ExecutorOp::Destroy to the host, node removed.
     let (st, d) = srv
         .post(&format!("/nodes/{child_id}/destroy"), json!(null))
         .await;
@@ -1357,8 +1384,8 @@ async fn nodes_join_tokens_provision_destroy_api() {
     assert!(h.mock.take().iter().any(|(n, r)| *n == host
         && matches!(
             r,
-            HubRequest::ProviderOp {
-                op: turnout_protocol::rpc::ProviderOp::Destroy,
+            HubRequest::ExecutorOp {
+                op: turnout_protocol::rpc::InstanceOp::Destroy,
                 ..
             }
         )));
@@ -1372,8 +1399,8 @@ async fn nodes_join_tokens_provision_destroy_api() {
     h.sched.node_disconnected(host).await;
     let (st, e) = srv
         .post(
-            &format!("/nodes/{host}/provision"),
-            json!({"provider": "incus", "name": "x", "template": null}),
+            &format!("/sandbox-backends/{enc}/provision"),
+            json!({"name": "x"}),
         )
         .await;
     assert_eq!((st, e["code"].as_str()), (503, Some("node_offline")));
@@ -1719,12 +1746,12 @@ async fn child_node_status_from_parent() {
     let host = h.join("pve", None, provider_caps()).await;
     let child = h
         .sched
-        .provision(
-            host,
-            turnout_protocol::api::ProvisionRequest {
-                provider: ProviderKind::Incus,
+        .provision_sandbox(
+            &fc(host),
+            turnout_protocol::sandboxes::ProvisionSandboxRequest {
                 name: "vm".into(),
                 template: None,
+                vm: true,
             },
         )
         .await
@@ -1804,7 +1831,7 @@ async fn harness_capability_filtering() {
     let p = h.project().await;
     let _node = h.runner("laptop").await; // claude_code + codex only
     let mut req = nb(p, "feat/g", None, vec![]);
-    req.harness = HarnessKind::Gemini;
+    req.harness = HarnessKind::Antigravity;
     let b = h.sched.create_block(req).await.unwrap();
     assert_eq!(b.status, BlockStatus::QueuedForLease);
     assert!(h.mock.starts().is_empty());
@@ -2548,10 +2575,11 @@ async fn destroying_a_node_requeues_its_blocks() {
 #[tokio::test]
 async fn failed_destroy_leaves_the_sandbox_as_it_was() {
     let h = harness().await;
-    let parent = h.runner("host").await;
+    let parent = h.join("host", None, provider_caps()).await;
     let child = h.runner("box").await;
     let mut n = db::nodes::get(&h.state.db, child).await.unwrap().unwrap();
     n.parent_node_id = Some(parent);
+    n.sandbox_backend = Some(fc(parent));
     n.provider_instance = Some("inst-1".into());
     db::nodes::upsert(&h.state.db, &n).await.unwrap();
     h.mock.fail.lock().unwrap().insert(parent);
@@ -5809,7 +5837,7 @@ async fn suggesting_a_commit_message() {
 
     // An agent that node doesn't have: the first one it has.
     let mut chat = nb(p, "feat", Some(n), vec![]);
-    chat.harness = HarnessKind::Gemini;
+    chat.harness = HarnessKind::Antigravity;
     h.sched.create_block(chat).await.unwrap();
     h.mock.take();
     let (_, m) = s.post(&url, req).await;
@@ -6627,13 +6655,13 @@ async fn another_agent_takes_the_next_message() {
     h.answers(n, b, CLAUDE, "more done").await;
     h.status(n, b, BlockStatus::Completed).await;
 
-    let (st, e) = pick(&s, b, "gemini").await;
+    let (st, e) = pick(&s, b, "antigravity").await;
     assert_eq!(st, 409);
     assert!(
         e["message"]
             .as_str()
             .unwrap()
-            .contains("Gemini is not installed on laptop")
+            .contains("Antigravity is not installed on laptop")
     );
     pick(&s, b, "codex").await;
     h.mock.take();
@@ -8776,4 +8804,108 @@ async fn logins_are_refused_as_agent_variables() {
         )
         .await;
     assert_eq!(st, 200);
+}
+
+#[tokio::test]
+async fn a_chat_serves_only_the_files_its_agent_showed() {
+    use turnout_protocol::media::MediaSource;
+    let h = harness().await;
+    let srv = h.serve().await;
+    let p = h.project().await;
+    let n = h.runner("n").await;
+    let b = h.new_block(p, "main", Some(n)).await;
+    let turn = h.turn(b.id).await;
+    let png = h.put_blob(b"\x89PNG\r\n\x1a\n").await;
+    let page = h.put_blob(b"<script>alert(1)</script>").await;
+    let other = h.put_blob(b"not shown").await;
+    for (hash, mime) in [(&png, "image/png"), (&page, "text/html")] {
+        let shown = SessionPayload::Media {
+            hash: Some(hash.clone()),
+            mime: mime.into(),
+            name: "x".into(),
+            bytes: None,
+            source: MediaSource::Sent,
+            caption: None,
+            tool_call_id: None,
+        };
+        h.reports(n, b.id, shown, turn).await;
+    }
+    let get = |hash: &BlobHash| {
+        srv.http
+            .get(srv.url(&format!("/blocks/{}/media/{hash}", b.id)))
+            .bearer_auth(STATIC_TOKEN)
+            .send()
+    };
+    let r = get(&png).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let header = |r: &reqwest::Response, k: &str| {
+        r.headers()
+            .get(k)
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    assert_eq!(header(&r, "content-type"), "image/png");
+    assert!(header(&r, "content-security-policy").starts_with("sandbox"));
+    assert_eq!(r.bytes().await.unwrap().as_ref(), b"\x89PNG\r\n\x1a\n");
+    // A page the agent calls HTML is only a download.
+    let r = get(&page).await.unwrap();
+    assert_eq!(header(&r, "content-type"), "application/octet-stream");
+    assert_eq!(header(&r, "content-disposition"), "attachment");
+    // Nothing else of the vault, and not through another chat.
+    assert_eq!(get(&other).await.unwrap().status(), 404);
+    let elsewhere = h.new_block(p, "other", Some(n)).await;
+    let url = srv.url(&format!("/blocks/{}/media/{png}", elsewhere.id));
+    let r = srv
+        .http
+        .get(url)
+        .bearer_auth(STATIC_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // The vault keeps what chats showed.
+    turnout_hub::gc::sweep_vault(&h.state, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(h.state.vault.contains(&png).await);
+    assert!(!h.state.vault.contains(&other).await);
+}
+
+#[tokio::test]
+async fn graph_commits_per_lane() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let tmp = tempfile::tempdir().unwrap();
+    repo(tmp.path()).await;
+    git(tmp.path(), &["checkout", "-q", "-b", "dev"]).await;
+    commit(tmp.path(), "d.txt", "d\n").await;
+    commit(tmp.path(), "e.txt", "e\n").await;
+    git(tmp.path(), &["checkout", "-q", "main"]).await;
+    let p = import(&s, tmp.path()).await;
+    let url = format!("/projects/{p}/graph/commits");
+    // `dev` came from origin: its parent is the default branch.
+    let (st, out) = s
+        .post(
+            &url,
+            json!({"branches": ["dev", "main", "gone"], "limit": null}),
+        )
+        .await;
+    assert_eq!(st, 200, "{out}");
+    let lanes = out.as_array().unwrap();
+    assert_eq!(lanes.len(), 2, "{out}");
+    let dev = lanes.iter().find(|l| l["branch"] == "dev").unwrap();
+    let subjects: Vec<_> = dev["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["edit e.txt", "edit d.txt"]);
+    assert_eq!(dev["more"], false);
+    assert!(dev["commits"][0]["at"].as_i64().unwrap() > 0);
+
+    let (st, out) = s.post(&url, json!({"branches": ["dev"], "limit": 1})).await;
+    assert_eq!(st, 200);
+    assert_eq!(out[0]["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(out[0]["more"], true);
 }

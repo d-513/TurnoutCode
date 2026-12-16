@@ -36,6 +36,12 @@ function sample() {
   return { g, chat, plan, big };
 }
 
+/** The "+" at a branch's Now offers a new chat first. */
+async function newChatOn(branch: string) {
+  await userEvent.click(screen.getByRole("button", { name: `Go on with ${branch}` }));
+  await userEvent.click(within(screen.getByRole("menu", { name: `Go on with ${branch}` })).getByRole("menuitem", { name: /New chat/ }));
+}
+
 describe("BranchGraph", () => {
   it("renders branches, chats, edges, lease, PR/CI, behind and quarantine indicators", () => {
     const { g } = sample();
@@ -129,14 +135,14 @@ describe("BranchGraph", () => {
     localStorage.clear();
     const { g } = sample();
     const runner = node().capabilities.runner;
-    const incus = [{ kind: "incus" as const }];
+    const fc = [{ kind: "firecracker" as const, available: true, capabilities: { containers: false, vms: true }, detail: "/usr/bin/firecracker" }];
     mockFetch({
       "GET /projects": () => [project()],
       "GET /nodes": () => [
-        node({ id: "srv", name: "server", capabilities: { runner: null, providers: incus } }),
-        node({ id: "box", name: "box", isolation_tier: "sandboxed", parent_node_id: "srv" }),
-        node({ id: "new", name: "starting", isolation_tier: "sandboxed", parent_node_id: "srv", status: "provisioning", capabilities: { runner: null, providers: [] } }),
-        node({ id: "pc", name: "pc", capabilities: { runner, providers: incus } }),
+        node({ id: "srv", name: "server", capabilities: { runner: null, executors: fc } }),
+        node({ id: "box", name: "box", isolation_tier: "sandboxed", sandbox_backend: "srv/firecracker" }),
+        node({ id: "new", name: "starting", isolation_tier: "sandboxed", sandbox_backend: "lab", status: "provisioning", capabilities: { runner: null, executors: [] } }),
+        node({ id: "pc", name: "pc", capabilities: { runner, executors: fc } }),
         node({ id: "old", name: "old", status: "offline" }),
       ],
       "GET /projects/p1/graph": () => g,
@@ -148,7 +154,7 @@ describe("BranchGraph", () => {
     expect(options.slice(1).map((o) => o.textContent)).toEqual([
       "pcDirectly on pc, no isolation",
       "oldDirectly on old, no isolation, offline",
-      "boxSandbox on server",
+      "boxSandbox, apart from your files",
     ]);
   });
 
@@ -204,7 +210,7 @@ describe("BranchGraph", () => {
   it("a lane's New chat button starts a chat on that existing branch (no fork)", async () => {
     const fetch = mountProject();
     await screen.findByRole("button", { name: "All branches (3)" });
-    await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
+    await newChatOn("feat/a");
     expect(screen.getByRole("form", { name: "New chat on feat/a" })).toBeTruthy();
     await userEvent.type(screen.getByLabelText("Prompt"), "Fix the login bug{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
@@ -214,7 +220,7 @@ describe("BranchGraph", () => {
   it("a step goes with the first message, its instruction in the text", async () => {
     const fetch = mountProject();
     await screen.findByRole("button", { name: "All branches (3)" });
-    await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
+    await newChatOn("feat/a");
     await pick("Step", /^Plan/);
     const plan = STEPS.find((s) => s.kind === "plan")!.instruction;
     expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe(`${plan}\n\n`);
@@ -226,7 +232,7 @@ describe("BranchGraph", () => {
   it("typing /build chooses the Build step", async () => {
     const fetch = mountProject();
     await screen.findByRole("button", { name: "All branches (3)" });
-    await userEvent.click(screen.getByRole("button", { name: "New chat on feat/a" }));
+    await newChatOn("feat/a");
     await userEvent.type(screen.getByLabelText("Prompt"), "/build ");
     expect(screen.getByRole("button", { name: /^Step: / }).textContent).toContain("Build");
     await userEvent.type(screen.getByLabelText("Prompt"), "the login{Enter}");
@@ -292,7 +298,7 @@ describe("BranchGraph", () => {
     render(<BranchGraph project={project()} graph={g} nodes={[]} panel />);
     expect(screen.getByRole("button", { name: "Branch feat/gone, deleted" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Old try, Completed" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "New chat on feat/gone" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Go on with feat/gone" })).toBeNull();
     expect(screen.getByText("Deleted")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Actions for feat/gone" })).toHaveLength(1); // "Show on the timeline", in the list
   });
@@ -449,6 +455,65 @@ describe("BranchGraph", () => {
     expect(panel.getByText("Only on origin")).toBeTruthy();
     await userEvent.click(panel.getByRole("button", { name: "Show old/321 on the timeline" }));
     expect(screen.getAllByTestId("lane").map((l) => l.dataset.branch)).toEqual(["main", "old/321"]);
+  });
+
+  it("shows each branch's commits below its line; one opens in the Code page, a gathering lists them", async () => {
+    const t = Date.now();
+    const tipOf = (sha: string) => ({ sha, subject: "x", body: "", author: "Ana", committed_at: t - 60_000, parents: [], on_origin: false });
+    const g = graph([
+      lane({ branch: "main", tip: tipOf("m1") }),
+      lane({ branch: "feat/c", parent_branch: "main", created_at: t - 3 * 3_600_000, tip: tipOf("c3"), blocks: [recent({ branch: "feat/c", created_at: t - 2 * 3_600_000 })] }),
+    ]);
+    appStore.set((s) => ({ ...s, graphs: { p1: g } }));
+    const commit = (sha: string, ago: number, subject: string) => ({ sha: `${sha}00000000`, parents: [], author: "Ana", subject, at: t - ago });
+    const fetch = mockFetch({
+      "POST /projects/p1/graph/commits": () => [
+        // Two at once gather; one long before stands alone.
+        { branch: "feat/c", more: false, commits: [commit("c3", 60_000, "Third"), commit("c2", 61_000, "Second"), commit("c1", 2.5 * 3_600_000, "First")] },
+      ],
+    });
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    const one = await screen.findByRole("button", { name: /^Commit on feat\/c: First, Ana/ });
+    expect(callBody(fetch, "POST /projects/p1/graph/commits")).toEqual({ branches: ["main", "feat/c"], limit: null });
+    await userEvent.click(one);
+    expect(location.hash).toBe("#/projects/p1/code?branch=feat%2Fc&commit=c100000000");
+    await userEvent.click(screen.getByRole("button", { name: /^2 commits on feat\/c/ }));
+    const list = within(screen.getByRole("menu", { name: "2 commits on feat/c" }));
+    expect(list.getAllByRole("menuitem").map((b) => b.textContent)).toEqual([expect.stringContaining("Third"), expect.stringContaining("Second"), "Zoom in on them"]);
+    await userEvent.click(list.getByRole("menuitem", { name: /Second/ }));
+    expect(location.hash).toBe("#/projects/p1/code?branch=feat%2Fc&commit=c200000000");
+  });
+
+  it("the + of a branch offers a new chat, a new branch and more", async () => {
+    const fetch = mountProject();
+    await screen.findByRole("button", { name: "All branches (3)" });
+    await userEvent.click(screen.getByRole("button", { name: "Go on with feat/a" }));
+    const menu = within(screen.getByRole("menu", { name: "Go on with feat/a" }));
+    expect(menu.getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["New chatC", "New branch from here…B", "Merge into main…"]);
+    await userEvent.keyboard("b");
+    expect(screen.getByRole("dialog", { name: "New branch" })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Name"), "feat/a2");
+    expect(screen.getByRole("button", { name: "Starts from: feat/a" })).toBeTruthy();
+    expect(() => callBody(fetch, "POST /projects/p1/blocks")).toThrow();
+  });
+
+  it("the message bar floats by the +, takes no room, and Esc closes it with the draft kept", async () => {
+    mountProject();
+    await screen.findByRole("button", { name: "All branches (3)" });
+    const canvas = () => screen.getByRole("region", { name: "Branch timeline" }).firstElementChild as HTMLElement;
+    const before = canvas().style.width;
+    await newChatOn("feat/a");
+    const bar = screen.getByTestId("floating-composer");
+    expect(within(bar).getByRole("form", { name: "New chat on feat/a" })).toBeTruthy();
+    // Outside the canvas: nothing on the timeline moves for it.
+    expect(canvas().contains(bar)).toBe(false);
+    expect(canvas().style.width).toBe(before);
+    await userEvent.type(screen.getByLabelText("Prompt"), "Half a thought");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("floating-composer")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Go on with feat/a" })));
+    await newChatOn("feat/a");
+    expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("Half a thought");
   });
 
   it("refreshes from origin on demand and says when it last did", async () => {

@@ -1,4 +1,4 @@
-// MCP server definitions as people find them in docs (JSON for Claude, Cursor, VS Code, Gemini,
+// MCP server definitions as people find them in docs (JSON for Claude, Cursor, VS Code, Antigravity,
 // opencode or Zed, Codex TOML, `claude mcp add …` lines, a bare command or URL), turned into the one
 // shape Turnout stores: `{command, args, env}` or `{type, url, headers}`, as in
 // crates/protocol/src/agent_setup.rs::canonical_mcp. `${NAME}` in a value is filled in from the
@@ -45,11 +45,11 @@ const dict = (v: unknown): Record<string, string> => (isDict(v) ? Object.fromEnt
 /** Any agent's definition of one server, or `null` when it has neither a command nor a URL. */
 export function normalizeServer(v: unknown): Omit<McpServer, "name"> | null {
   if (!isDict(v)) return null;
-  const { command, args, env, environment, url, httpUrl, serverUrl, headers, http_headers, env_http_headers, bearer_token_env_var, type, transport, cwd, enabled, disabled, ...rest } = v;
+  const { command, args, env, environment, url, serverUrl, headers, http_headers, env_http_headers, bearer_token_env_var, type, transport, cwd, enabled, disabled, ...rest } = v;
   const harmless = ["name", "description", "source"];
   const ignored = Object.keys(rest).filter((k) => !harmless.includes(k));
   const extra: Extra = { ...(cwd ? { cwd: text(cwd) } : {}), ...(disabled === true || enabled === false ? { disabled: true } : {}) };
-  const address = text(url) || text(httpUrl) || text(serverUrl);
+  const address = text(url) || text(serverUrl);
   if (address) {
     const kind = `${text(type)} ${text(transport)}`.toLowerCase();
     const sse = kind.includes("sse") || (!kind.trim() && /\/sse\/?$/.test(address));
@@ -275,7 +275,7 @@ class Toml {
 
 // --- command lines ------------------------------------------------------------------------
 
-const ADD = /^(?:[\w./-]*\/)?(claude|codex|gemini|agy|code|cursor)\s+mcp\s+(add(?:-json)?)\s+/;
+const ADD = /^(?:[\w./-]*\/)?(claude|codex|agy|code|cursor)\s+mcp\s+(add(?:-json)?)\s+/;
 
 function fromCommand(line: string): McpServer | string {
   const m = ADD.exec(line);

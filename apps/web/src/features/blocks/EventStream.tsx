@@ -5,11 +5,13 @@ import type { ApprovalKind, BlockId, HarnessKind, ProjectId, Round, SessionEvent
 import { STEP_LABEL, STEPS } from "../../lib/steps";
 import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
-import { splitInlineCode, splitMessage, toolOutput, type ItemOf, type TimelineItem } from "../../lib/timeline";
+import { splitInlineCode, splitMessage, type ItemOf, type TimelineItem } from "../../lib/timeline";
+import { foldable } from "../../lib/tools";
+import { ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
 import { Question } from "./Question";
-import { IconBranch, IconChevron, IconFile, IconServer, IconSwap } from "../../components/icons";
+import { IconBranch, IconCamera, IconChevron, IconFile, IconServer, IconSwap } from "../../components/icons";
 import { CodeBlock, Markdown } from "./Markdown";
 import { MessageActions, type Revising } from "./MessageActions";
 import { Pins, type Pin } from "./Pins";
@@ -22,6 +24,7 @@ import { RoundLabel } from "../tasks/Task";
 import { roundOf } from "../../lib/tasks";
 import { CheckRun } from "./CheckRun";
 import { CredentialRequest } from "./CredentialRequest";
+import { MediaFiles } from "./Media";
 
 export function EventStream({
   projectId,
@@ -125,7 +128,13 @@ export function EventStream({
 
   const cutAt = revising ? items.findIndex((i) => i.id === revising.id) : -1;
   const now = items.length - waiting;
-  const lines = rows.map((r, i) => (
+  const units = useMemo(() => fold(rows), [rows]);
+  const lines = units.map(({ i, r, group }) =>
+    group ? (
+      <li key={r.it.id} data-id={r.it.id} data-step={r.step ?? undefined} className={r.gap}>
+        <ToolGroup items={group} />
+      </li>
+    ) : (
     <Row
       key={r.it.id}
       projectId={projectId}
@@ -143,7 +152,11 @@ export function EventStream({
       onRevise={onRevise}
       onDone={finish}
     />
-  ));
+    ),
+  );
+  // Where the messages for after this turn begin.
+  const later = units.findIndex((u) => u.i >= now);
+  const at = later < 0 ? units.length : later;
   // One list, so that a message that has waited stays the same element when its turn comes.
   const ends = [
     tail ? (
@@ -180,7 +193,7 @@ export function EventStream({
             <p className="text-muted">No messages yet. Write the first one below.</p>
           ) : (
             <ol ref={list} className="track">
-              {[...lines.slice(0, now), ...ends, ...lines.slice(now)]}
+              {[...lines.slice(0, at), ...ends, ...lines.slice(at)]}
             </ol>
           )}
         </div>
@@ -229,6 +242,20 @@ function layout(items: TimelineItem[]): Placed[] {
     }
     return placed;
   });
+}
+
+/** Runs of finished tool calls fold into one line (`lib/tools.ts::foldable`), within one step. */
+function fold(rows: Placed[]): { i: number; r: Placed; group?: ItemOf<"tool">[] }[] {
+  const out: { i: number; r: Placed; group?: ItemOf<"tool">[] }[] = [];
+  for (let i = 0; i < rows.length; ) {
+    let j = i;
+    while (j < rows.length && foldable(rows[j].it) && rows[j].step === rows[i].step) j++;
+    if (j - i >= 2) {
+      out.push({ i, r: rows[i], group: rows.slice(i, j).map((r) => r.it as ItemOf<"tool">) });
+      i = j;
+    } else out.push({ i, r: rows[i++] });
+  }
+  return out;
 }
 
 /** Space above an item: a new prompt starts a new section, consecutive tool calls form one list. */
@@ -346,7 +373,7 @@ function UserMessage({
 }) {
   const files = it.payload.attachments;
   return (
-    <div className="msg-sent relative rounded-md bg-raised px-3.5 py-2.5">
+    <div className="msg-sent relative rounded-lg bg-raised px-3.5 py-2.5">
       <Mark className="-left-8">
         <Stop className={waits ? OPEN : "bg-fg"} />
       </Mark>
@@ -394,6 +421,12 @@ function Item({
       return <Question blockId={blockId} it={it} />;
     case "verdict":
       return <Verdict it={it} />;
+    case "media":
+      return (
+        <Took icon={<IconCamera size={13} />}>
+          <MediaFiles projectId={projectId} blockId={blockId} files={it.files} />
+        </Took>
+      );
   }
 }
 
@@ -452,7 +485,7 @@ function Working({ since, thought }: { since: number | undefined; thought: strin
   return (
     <div className="pb-4 text-sm leading-6 text-muted">
       <span aria-hidden className="track-end" />
-      {thought ? "Thinking" : "Working"}
+      <span className="shimmer">{thought ? "Thinking" : "Working"}</span>
       {/* Hidden from the live region, which would read every second aloud. */}
       {since ? (
         <span aria-hidden className="ml-2 text-faint tabular-nums">
@@ -529,75 +562,9 @@ function Quoted({ text }: { text: string }) {
   );
 }
 
-// --- tool calls -------------------------------------------------------------------------
+// --- tool calls: ToolCall.tsx ----------------------------------------------------------
 
-const OUTPUT = "overflow-auto rounded-md border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
-
-function ToolCall({ it, running }: { it: ItemOf<"tool">; running: boolean }) {
-  const p = it.payload;
-  // Turnout's own entries (setup, why an agent stopped): `SessionEmitter::note` in the daemon.
-  const note = p.raw as { turnout?: string; output?: string } | null;
-  const own = typeof note?.turnout === "string";
-  const [toggled, setOpen] = useState<boolean | null>(null);
-  const open = toggled ?? (own && p.status === "failed");
-  const failed = p.status === "failed";
-  const unfinished = p.status === "pending" || p.status === "in_progress";
-  const command = !own && it.toolKind === "execute";
-  // No title yet: the agent is still writing what it wants to do.
-  const title = p.title || it.live?.input || (running ? "" : "Stopped before it began");
-  const output = unfinished && running ? it.live?.output : undefined;
-  // Some agents never move a call past `pending`, so whether it runs depends on the chat.
-  const state = failed ? "Failed" : unfinished ? (running ? "Running" : "No result") : null;
-
-  return (
-    <>
-      <Mark className="h-7">
-        {failed ? (
-          <Stop className="bg-err" />
-        ) : unfinished && running ? (
-          <Stop className={OPEN} />
-        ) : (
-          <span className="ml-[7px] w-[7px] border-t border-faint" />
-        )}
-      </Mark>
-      <button
-        type="button"
-        onClick={() => setOpen(!(open || (output && toggled !== false)))}
-        aria-expanded={open || !!(output && toggled !== false)}
-        className="group/tool flex h-7 w-full items-center gap-2 text-left text-[13px] text-muted transition-colors hover:text-fg pointer-coarse:h-10"
-      >
-        <span className={cx("min-w-0 truncate", !own && "font-mono", failed && "text-fg")}>
-          {command ? (
-            <span aria-hidden className="text-faint">
-              ${" "}
-            </span>
-          ) : null}
-          {/* The title on its own, so it can be found and selected as is. */}
-          <span>{title}</span>
-        </span>
-        <IconChevron size={11} className={cx("shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted", open && "rotate-90")} />
-        {state ? <span className={cx("ml-auto shrink-0 text-xs", failed ? "text-err" : "text-faint")}>{state}</span> : <span className="sr-only">Done</span>}
-      </button>
-      {output && toggled !== false ? (
-        <Tail className="mt-0.5 mb-2 max-h-60 rounded-md border border-line bg-surface px-3.5 py-2.5 font-mono! text-xs leading-[1.6] text-muted">{output}</Tail>
-      ) : open ? <ToolDetails it={it} own={own} command={command} running={running && unfinished} /> : null}
-    </>
-  );
-}
-
-function ToolDetails({ it, own, command, running }: { it: ItemOf<"tool">; own: boolean; command: boolean; running: boolean }) {
-  const { raw, title } = it.payload;
-  const json = JSON.stringify(raw, null, 2);
-  const out = own ? (raw as { output?: string }).output : (toolOutput(raw) ?? (running || !json || json === "{}" || json === "null" ? null : json));
-  // The row cuts long commands off; here they are whole.
-  const whole = command && (title.length > 70 || title.includes("\n"));
-  return (
-    <pre className={cx(OUTPUT, "mt-0.5 mb-2 max-h-80 wrap-anywhere whitespace-pre-wrap text-muted")}>
-      {whole ? <span className="mb-2 block text-fg">$ {title}</span> : null}
-      {out || <span className="text-faint">{running ? "Still running" : "The agent reported no output"}</span>}
-    </pre>
-  );
-}
+const OUTPUT = "overflow-auto rounded-lg border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
 
 // --- where and by whom the chat goes on ---------------------------------------------------
 

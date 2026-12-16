@@ -10,4 +10,7 @@ mod core_tests;
 mod editing_tests;
 mod history_tests;
 mod integration_tests;
+mod observe_tests;
+mod sandbox_tests;
 mod unfinished_tests;
+mod voice_tests;

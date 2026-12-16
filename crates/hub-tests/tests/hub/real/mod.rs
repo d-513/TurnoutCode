@@ -57,6 +57,8 @@ pub async fn hub() -> Hub {
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],
         iroh_port: 0,
+        guest_url: None,
+        guest_daemon_dir: None,
     };
     let state = AppState {
         config: Arc::new(config),
@@ -101,6 +103,10 @@ impl Hub {
         let res = req.send().await.unwrap();
         let status = res.status().as_u16();
         (status, res.json().await.unwrap_or(Value::Null))
+    }
+    /// A fresh one-time join token.
+    pub async fn sched_join_token(&self, name: &str) -> String {
+        self.sched.mint_join_token(name, None).await.unwrap().token
     }
     pub async fn get(&self, path: &str) -> Value {
         let (st, v) = self.call("GET", path, None).await;
@@ -164,7 +170,7 @@ pub async fn node(hub: &Hub, name: &str) -> Node {
             git_version: None,
             gui: false,
         }),
-        providers: vec![],
+        executors: vec![],
     };
     let node_id = cache.node_id().await.unwrap();
     let join_token = match node_id {
@@ -187,8 +193,8 @@ pub async fn node(hub: &Hub, name: &str) -> Node {
         link: link.clone(),
         cache,
         runner: Some(runner),
-        providers: vec![],
-        diagnostics: vec![],
+        executors: vec![],
+        forward: turnout_daemon::executor::forward::ForwardTargets::new(false),
         endpoint_id: endpoint.id().to_string(),
         name: name.into(),
         capabilities,

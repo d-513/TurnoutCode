@@ -1,5 +1,6 @@
 // Small, deliberately modest syntax colouring: comments, strings, numbers and keywords only.
 // Output is plain text spans, and anything it doesn't recognise stays uncoloured.
+import type { DiffRow } from "./parsePatch";
 
 export type Token = { text: string; kind?: "comment" | "string" | "number" | "keyword" };
 
@@ -88,5 +89,45 @@ export function highlight(path: string, text: string): Token[] {
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
+/** Classes of the kinds of tokens (`--syntax-*` in index.css). */
+export const TOKEN: Record<NonNullable<Token["kind"]>, string> = {
+  comment: "text-[var(--syntax-comment)]",
+  string: "text-[var(--syntax-string)]",
+  number: "text-[var(--syntax-number)]",
+  keyword: "text-[var(--syntax-keyword)]",
+};
+
+/** Colour each side of a diff's hunk as one text, so that comments and strings over several lines work. */
+export function paint(path: string, rows: DiffRow[]): Token[][] {
+  const out: Token[][] = rows.map((r) => [{ text: r.text }]);
+  const side = (kinds: string, into: DiffRow["kind"][]) => {
+    let at: number[] = [];
+    const flush = () => {
+      if (at.length) {
+        let line = 0;
+        const lines: Token[][] = at.map(() => []);
+        for (const t of highlight(path, at.map((i) => rows[i].text).join("\n"))) {
+          t.text.split("\n").forEach((text, n) => {
+            if (n) line++;
+            if (text) lines[line].push({ text, kind: t.kind });
+          });
+        }
+        at.forEach((i, n) => {
+          if (into.includes(rows[i].kind)) out[i] = lines[n];
+        });
+      }
+      at = [];
+    };
+    rows.forEach((r, i) => {
+      if (r.kind === "hunk") flush();
+      else if (kinds.includes(r.kind)) at.push(i);
+    });
+    flush();
+  };
+  side("ctx del", ["del"]);
+  side("ctx add", ["ctx", "add"]);
   return out;
 }

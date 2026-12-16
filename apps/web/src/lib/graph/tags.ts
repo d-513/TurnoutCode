@@ -6,6 +6,7 @@ export interface TagPlace {
   name: string;
   commit: string;
   x: number;
+  /** Below the rail and its commits. */
   y: number;
 }
 
@@ -17,7 +18,7 @@ export function placeTags(layout: TimelineLayout, tags: GraphTag[]): TagPlace[] 
     const l = i === undefined ? undefined : layout.lanes[i];
     if (!l) continue;
     const x = Math.min(Math.max(layout.scale.at(t.at), l.spanStart), l.spanEnd);
-    out.push({ name: t.name, commit: t.commit, x, y: l.railY });
+    out.push({ name: t.name, commit: t.commit, x, y: l.railY + layout.chatH / 2 + l.band });
   }
   return out;
 }

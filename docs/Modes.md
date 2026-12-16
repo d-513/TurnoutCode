@@ -73,7 +73,7 @@ agent supports:
 | Way | Agents | How |
 |---|---|---|
 | **The agent's own question tool, over ACP** | Claude Code: its `AskUserQuestion` reaches a client as an ACP form elicitation (`elicitation/create`). Others: check what their adapter sends | Turnout says at `initialize` that it shows forms and links (`elicitation.form`, `.url`), so claude-agent-acp turns the tool on (checked in 0.117.1). opencode asks the same way. MCP servers' own questions arrive the same way. **Built** |
-| **Turnout's `ask` tool** | Agents without their own way (Codex, Gemini, Antigravity: `runner/questions.rs::asks_by_itself`) | `ask(questions)`: each with options, one or several to pick, or free text. The tool call returns the answers. **Built** |
+| **Turnout's `ask` tool** | Agents without their own way (Codex, Antigravity: `runner/questions.rs::asks_by_itself`) | `ask(questions)`: each with options, one or several to pick, or free text. The tool call returns the answers. **Built** |
 | **Plain text** | Everyone | A Plan turn that ends with questions and no plan is shown as *Needs you*; your reply is the answer |
 
 **In the chat** a question is a `Gate`, like an approval: the questions with their options as buttons, *Other* for your own words, one *Answer*

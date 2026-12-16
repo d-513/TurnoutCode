@@ -19,9 +19,9 @@ use turnout_protocol::{
     api::{
         BranchCompare, BranchGraph, BranchLane, BranchUsage, CreateBranchRequest,
         CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse, FollowBaseRequest,
-        ForceUnlockRequest, MergeBranchesRequest, MergeBranchesResponse, MergePreviewRequest,
-        PrAction, PrActionRequest, ProjectSyncResponse, PullBranchRequest, PushBranchRequest,
-        PushBranchResponse, UpdateProjectRequest,
+        ForceUnlockRequest, GraphCommitsRequest, LaneCommits, MergeBranchesRequest,
+        MergeBranchesResponse, MergePreviewRequest, PrAction, PrActionRequest, ProjectSyncResponse,
+        PullBranchRequest, PushBranchRequest, PushBranchResponse, UpdateProjectRequest,
     },
     collab::RestackRequest,
     events::{NoticeLevel, ServerEvent},
@@ -308,6 +308,19 @@ pub async fn graph(
     // Answers with what is known; `BranchesChanged` follows if origin has news.
     branches::refresh_soon(&state, &p);
     Ok(Json(branches::graph(&state, &p).await?))
+}
+
+/// The commits of some lanes, for the timeline.
+pub async fn graph_commits(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Result<Json<GraphCommitsRequest>, JsonRejection>,
+) -> ApiResult<Json<Vec<LaneCommits>>> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    Ok(Json(
+        branches::lane_commits(&state, &p, &req.branches, req.limit).await?,
+    ))
 }
 
 /// Create a branch without starting a chat.

@@ -9,16 +9,16 @@ use crate::{
 };
 use std::{collections::BTreeSet, time::Duration};
 use turnout_protocol::{
-    api::{DependsOn, JoinTokenResponse, ProvisionRequest},
+    api::{DependsOn, JoinTokenResponse},
     events::{NoticeLevel, ServerEvent},
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
         ApprovalKind, Block, BlockDependency, BlockStatus, BranchLease, Effort, HarnessKind,
-        IsolationTier, Node, NodeCapabilities, NodeStatus, PermissionMode, Project, SessionEvent,
-        SessionEventType, SessionPayload, StepKind,
+        IsolationTier, Node, NodeStatus, PermissionMode, Project, SessionEvent, SessionEventType,
+        SessionPayload, StepKind,
     },
     now_ms,
-    rpc::{DaemonResponse, HubRequest, ProviderOp},
+    rpc::HubRequest,
 };
 
 /// Join tokens are valid for one hour.
@@ -744,7 +744,7 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::NotFound(format!("no lease for branch {branch}")))
     }
 
-    /// Mint a one-time join token (optionally for a provider child).
+    /// Mint a one-time join token (optionally for a sandbox an executor on `parent_node_id` runs).
     pub async fn mint_join_token(
         &self,
         name: &str,
@@ -779,81 +779,8 @@ impl Scheduler {
         })
     }
 
-    /// `POST /nodes/{id}/provision`: ask a provider node to spawn a sandboxed child.
-    pub async fn provision(&self, parent_id: NodeId, req: ProvisionRequest) -> ApiResult<Node> {
-        let db = &self.state.db;
-        let parent = db::nodes::get(db, parent_id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("node {parent_id}")))?;
-        if parent.status != NodeStatus::Online {
-            return Err(ApiErr::NodeOffline(format!(
-                "node {parent_id} is {}",
-                parent.status
-            )));
-        }
-        if !parent
-            .capabilities
-            .providers
-            .iter()
-            .any(|p| p.kind == req.provider)
-        {
-            return Err(ApiErr::BadRequest(format!(
-                "node {} has no {} provider",
-                parent.name, req.provider
-            )));
-        }
-        let jt = self.mint_join_token(&req.name, Some(parent_id)).await?;
-        let child = Node {
-            id: jt.node_id,
-            parent_node_id: Some(parent_id),
-            name: req.name.trim().to_owned(),
-            endpoint_id: None,
-            isolation_tier: IsolationTier::Sandboxed,
-            capabilities: NodeCapabilities::default(),
-            provider_instance: None,
-            status: NodeStatus::Provisioning,
-            last_seen_at: now_ms(),
-        };
-        db::nodes::upsert(db, &child).await?;
-        self.emit_node(child.id).await;
-        let res = self
-            .dispatch
-            .request(
-                parent_id,
-                HubRequest::Provision {
-                    child_node_id: child.id,
-                    provider: req.provider,
-                    name: child.name.clone(),
-                    template: req.template,
-                    join_token: jt.token,
-                    hub_endpoint_id: jt.hub_endpoint_id,
-                },
-            )
-            .await;
-        match res {
-            Ok(DaemonResponse::Provisioned { provider_instance }) => {
-                db::nodes::set_provider_instance(db, child.id, Some(&provider_instance)).await?;
-                self.emit_node(child.id).await;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                db::join_tokens::delete_for_node(db, child.id).await?;
-                db::nodes::delete(db, child.id).await?;
-                self.state
-                    .emit(ServerEvent::NodeRemoved { node_id: child.id });
-                return Err(ApiErr::NodeOffline(format!(
-                    "provision failed: {}",
-                    e.message
-                )));
-            }
-        }
-        db::nodes::get(db, child.id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("node {}", child.id)))
-    }
-
-    /// `POST /nodes/{id}/destroy`: destroy a provider child (via its parent) or forget a
-    /// root node. Returns the node as last seen (status `destroying`).
+    /// `POST /nodes/{id}/destroy`: destroy a sandbox with the backend that made it, or forget
+    /// a computer. Returns the node as last seen (status `destroying`).
     pub async fn destroy(&self, id: NodeId) -> ApiResult<Node> {
         let db = &self.state.db;
         let mut node = db::nodes::get(db, id)
@@ -862,29 +789,16 @@ impl Scheduler {
         let before = std::mem::replace(&mut node.status, NodeStatus::Destroying);
         db::nodes::set_status(db, id, NodeStatus::Destroying, now_ms()).await?;
         self.emit_node(id).await;
-        if let (Some(parent), Some(instance)) =
-            (node.parent_node_id, node.provider_instance.clone())
-            && let Err(e) = self
-                .dispatch
-                .request(
-                    parent,
-                    HubRequest::ProviderOp {
-                        child_node_id: id,
-                        provider_instance: instance,
-                        op: ProviderOp::Destroy,
-                    },
-                )
-                .await
-        {
+        if let Err(e) = self.destroy_instance(&node).await {
             // Still there, so it must stay usable and destroyable.
             db::nodes::set_status(db, id, before, now_ms()).await?;
             self.emit_node(id).await;
-            return Err(ApiErr::NodeOffline(format!(
-                "destroy failed: {}",
-                e.message
-            )));
+            return Err(e);
         }
         self.remove_node(id).await?;
+        if node.sandbox_backend.is_some() {
+            self.state.emit(ServerEvent::SandboxBackendsChanged);
+        }
         Ok(node)
     }
 

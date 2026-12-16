@@ -212,7 +212,16 @@ fn main() {
                 .inner_size(config.width * zoom, config.height * zoom)
                 .min_inner_size(min.0 * zoom, min.1 * zoom)
                 .on_new_window(|url, _| links::open(url))
+                // Dictation in the message bars (apps/web/src/features/voice). Only the Hub's UI runs in this window.
+                .on_permission_request(|_, kind| match kind {
+                    tauri::webview::PermissionKind::Microphone => {
+                        tauri::webview::PermissionResponse::Allow
+                    }
+                    _ => tauri::webview::PermissionResponse::Default,
+                })
                 .build()?;
+            #[cfg(target_os = "linux")]
+            enable_microphone(&window);
             #[cfg(target_os = "linux")]
             scale::follow(window, min);
             #[cfg(not(target_os = "linux"))]
@@ -275,5 +284,16 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app, None),
         _ => {}
+    });
+}
+
+/// WebKitGTK only offers `getUserMedia` with MediaStream turned on.
+#[cfg(target_os = "linux")]
+fn enable_microphone(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|w| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        if let Some(settings) = WebViewExt::settings(&w.inner()) {
+            settings.set_enable_media_stream(true);
+        }
     });
 }

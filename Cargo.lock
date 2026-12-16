@@ -6866,6 +6866,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "blake3",
  "bytes",
  "clap",
@@ -6913,6 +6914,7 @@ dependencies = [
  "tracing-subscriber",
  "turnout-daemon",
  "turnout-protocol",
+ "webkit2gtk",
 ]
 
 [[package]]
@@ -6932,6 +6934,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
+ "libc",
  "rand 0.10.5",
  "reqwest",
  "serde",

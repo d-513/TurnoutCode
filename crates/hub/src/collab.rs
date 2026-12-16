@@ -169,6 +169,7 @@ pub async fn annotate(
                             base,
                             commit,
                             merged_at,
+                            block_id: None,
                         });
                         break 'found;
                     }

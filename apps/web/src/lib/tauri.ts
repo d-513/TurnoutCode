@@ -11,7 +11,7 @@ export type LocalSettingsSaved = Partial<{
   hub_url: string;
   cas_debounce_ms: number;
   run_chats: boolean;
-  launch_sandboxes: boolean;
+  host_sandboxes: boolean;
 }>;
 
 /** Effective local node (daemon) settings plus where they are stored. */
@@ -24,9 +24,9 @@ export type LocalSettings = {
   worktree_pattern: string;
   hub_url: string | null;
   cas_debounce_ms: number;
-  /** Roles of this node. At least one is on. Missing when the local daemon predates them. */
-  run_chats?: boolean;
-  launch_sandboxes?: boolean;
+  /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Proxmox through. */
+  run_chats: boolean;
+  host_sandboxes: boolean;
   /** Node identity, local database, blobs. */
   state_dir: string;
   settings_path: string;

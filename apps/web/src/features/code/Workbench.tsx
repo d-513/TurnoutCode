@@ -13,6 +13,7 @@ import { Button, cx, EmptyState, IconButton, Modal } from "../../components/ui";
 import { IconArrowDown, IconArrowUp, IconBack, IconSearch } from "../../components/icons";
 import { activeTab, docId, docPath, isDirty, type Doc } from "./buffers";
 import { ChangesPage, discardChange } from "./Changes";
+import { CommitPane } from "./CommitPane";
 import type { EditorCommand } from "./editor/Editor";
 import { Explorer, type ExplorerHandle } from "./Explorer";
 import { DiffPane, FilePane, preloadEditor, type PaneProps } from "./FilePane";
@@ -55,12 +56,15 @@ function locationOf(s: State, branch: string, phone: boolean): CodeLocation {
       return { branch, view: "changes", path: doc.path };
     case "changes":
       return { branch, view: "changes" };
+    case "commit":
+      return { branch, commit: doc.sha };
     default:
       return { branch, version: s.browse };
   }
 }
 
-function docOf({ view, version, path }: CodeLocation): Doc | null {
+function docOf({ view, version, path, commit }: CodeLocation): Doc | null {
+  if (commit) return { kind: "commit", sha: commit };
   if (view === "changes") return path ? { kind: "diff", path } : { kind: "changes" };
   return path ? { kind: "file", ref: version ?? "local", path } : null;
 }
@@ -319,6 +323,8 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
     <FilePane {...pane} doc={doc} />
   ) : doc.kind === "diff" ? (
     <DiffPane {...pane} doc={doc} />
+  ) : doc.kind === "commit" ? (
+    <CommitPane projectId={projectId} sha={doc.sha} />
   ) : (
     <ChangesPage
       ws={ws}

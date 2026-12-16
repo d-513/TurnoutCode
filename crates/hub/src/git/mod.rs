@@ -19,6 +19,7 @@
 pub mod browse;
 pub mod collab;
 pub mod history;
+pub mod observe;
 pub mod refs;
 
 use std::{

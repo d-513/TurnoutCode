@@ -32,7 +32,8 @@ export function Rails({
   /** Branches that belong to the selected one; the others step back. */
   family: ReadonlySet<number> | null;
   height: number;
-  composer: { lane: LaneLayout; x: number; fork: boolean } | null;
+  /** A new branch is being named in the message bar: a stub of it leaves the branch at Now. */
+  composer: { lane: LaneLayout; fork: boolean } | null;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const r = usePixelRatio();
@@ -72,6 +73,22 @@ export function Rails({
         <Rail key={l.lane.branch} {...shape} lit={lit === l.index} dim={!!family && !family.has(l.index)} />
       ))}
 
+      {/* Merge commits that brought in another line: from where that line was, like a merged branch */}
+      {layout.commitMerges.map((m) => {
+        if (!inView({ left: m.fromX, right: m.toX }, view)) return null;
+        const from = lanes[m.from];
+        const w = railWidth(layout);
+        const stop = snap(layout.chatH < 14 ? 4 : 6, r);
+        const color = `color-mix(in oklab, ${laneColor(from)} 55%, var(--color-ghost))`;
+        const dim = !!family && !family.has(m.from) && !family.has(m.to);
+        return (
+          <g key={`${m.sha}-${m.from}`} data-testid="commit-merge" opacity={dim ? 0.25 : lit === m.from || lit === m.to ? 1 : 0.85}>
+            <path d={railCurve(m.fromX, lineAt(m.fromY, w, r), m.toX, lineAt(m.toY, w, r))} fill="none" stroke={lit === m.from ? laneColor(from) : color} strokeWidth={strokeWidth(w, r)} />
+            <rect x={snap(m.toX - stop / 2, r)} y={snap(lineAt(m.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
+          </g>
+        );
+      })}
+
       {byId
         ? layout.model.deps.map((d) => {
             const a = byId.get(d.parent_block_id)!;
@@ -80,11 +97,11 @@ export function Rails({
           })
         : null}
 
-      {composer ? (
+      {composer?.fork ? (
         <path
-          data-testid={composer.fork ? "fork-preview" : undefined}
+          data-testid="fork-preview"
           className="animate-fade-in"
-          d={composer.fork ? railCurve(nowX + TIP_X - 8, railY(composer.lane), composer.x, composer.lane.top + 96) : `M${nowX + TIP_X},${railY(composer.lane)} L${composer.x},${railY(composer.lane)}`}
+          d={railCurve(nowX + TIP_X - 8, railY(composer.lane), nowX + TIP_X + 32, railY(composer.lane) + 22)}
           stroke={laneColor(composer.lane)}
           strokeDasharray="4 4"
           strokeWidth={strokeWidth(2, r)}

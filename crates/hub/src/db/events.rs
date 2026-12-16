@@ -225,3 +225,31 @@ pub async fn answered(e: impl SqliteExecutor<'_>, block_id: BlockId) -> Result<i
     .fetch_one(e)
     .await
 }
+
+/// The type of a file that the chat showed ([`SessionPayload::Media`]); `None`: it showed no
+/// such file, so it isn't served for it.
+pub async fn media_mime(
+    e: impl SqliteExecutor<'_>,
+    block_id: BlockId,
+    hash: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.mime') FROM session_events \
+         WHERE block_id = ? AND event_type = 'media' AND json_extract(payload_json, '$.hash') = ? \
+         LIMIT 1",
+    )
+    .bind(block_id.to_string())
+    .bind(hash)
+    .fetch_optional(e)
+    .await
+}
+
+/// Every blob that a chat showed: the vault keeps them.
+pub async fn media_hashes(e: impl SqliteExecutor<'_>) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(payload_json, '$.hash') FROM session_events \
+         WHERE event_type = 'media' AND json_extract(payload_json, '$.hash') IS NOT NULL",
+    )
+    .fetch_all(e)
+    .await
+}

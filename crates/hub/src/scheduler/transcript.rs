@@ -41,7 +41,6 @@ pub(super) fn label(h: HarnessKind) -> &'static str {
     match h {
         HarnessKind::ClaudeCode => "Claude Code",
         HarnessKind::Codex => "Codex",
-        HarnessKind::Gemini => "Gemini",
         HarnessKind::Antigravity => "Antigravity",
         HarnessKind::Ollama => "Ollama",
         HarnessKind::LlamaCpp => "llama.cpp",
@@ -300,6 +299,20 @@ fn entries(
                 let line = format!("- {did} {} in the artifacts", truncate(path, TITLE));
                 push(by_agent, line, true, false);
             }
+            // What came with a tool's result is part of that call.
+            SessionPayload::Media {
+                name,
+                caption,
+                tool_call_id: None,
+                ..
+            } => {
+                let mut line = format!("- showed the user {}", truncate(name, TITLE));
+                if let Some(c) = caption {
+                    line.push_str(&format!(": {}", truncate(c, TITLE)));
+                }
+                push(by_agent, line, true, false);
+            }
+            SessionPayload::Media { .. } => {}
             SessionPayload::Verdict { ok, problems, .. } => {
                 let line = match ok {
                     true => "- verdict of the review: good".to_owned(),

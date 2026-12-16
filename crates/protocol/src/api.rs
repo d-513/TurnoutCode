@@ -32,6 +32,7 @@
 //! | POST   | `/projects/{project_id}/branches/undo` | `GoBackRequest`      | `Vec<UndoPoint>` (going back is an undo point too) |
 //! | POST   | `/projects/{project_id}/branches/rewritten` | `ResolveRewriteRequest` | `ResolveRewriteResponse` |
 //! | GET    | `/projects/{project_id}/graph`         | –                    | `BranchGraph`           |
+//! | POST   | `/projects/{project_id}/graph/commits` | `GraphCommitsRequest` | `Vec<LaneCommits>` (commits per lane, newest first) |
 //! | GET    | `/projects/{project_id}/blocks`        | `?cursor&limit`      | `Page<Block>`           |
 //! | POST   | `/projects/{project_id}/blocks`        | `CreateBlockRequest` | `Block`                 |
 //! | GET    | `/projects/{project_id}/prs`           | –                    | `Vec<PullRequest>`      |
@@ -45,6 +46,7 @@
 //! | POST   | `/blocks/{block_id}/rewind`            | `RewindRequest`      | `Block` (edit or delete from an earlier message on) |
 //! | GET    | `/blocks/{block_id}/rewind`            | `?event_id`          | `RewindPreview` (what putting the files back undoes) |
 //! | PUT/DELETE | `/blocks/{block_id}/pins/{event_id}` | –                  | `Vec<SessionEventId>` (all pins of the chat) |
+//! | GET    | `/blocks/{block_id}/media/{hash}`      | –                    | bytes of a file the agent showed (images/audio/video inline, sandboxed; else a download) |
 //! | POST   | `/projects/{project_id}/code/edit`     | `OpenEditRequest`    | `EditSession` (409 while a chat works there) |
 //! | POST   | `/projects/{project_id}/code/edit/{session_id}` | `SaveFilesRequest` | `SaveFilesResponse` (no changes = keep it open) |
 //! | DELETE | `/projects/{project_id}/code/edit/{session_id}` | –           | – (204)                 |
@@ -62,10 +64,9 @@
 //! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
 //! | GET    | `/nodes`                               | –                    | `Vec<Node>`             |
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
-//! | POST   | `/nodes/{node_id}/provision`           | `ProvisionRequest`   | `Node` (child, provisioning) |
 //! | POST   | `/nodes/{node_id}/destroy`             | –                    | `Node`                  |
 //! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
-//! | GET    | `/nodes/{node_id}/providers`           | –                    | `Vec<ProviderDiagnostic>` (why VMs are (un)available) |
+//! | *      | `/sandbox-backends…`, `/guest/turnoutd` | see [`crate::sandboxes`] | sandbox backends (Incus, Proxmox, executors) |
 //! | GET    | `/nodes/{node_id}/agent-config`        | –                    | `Vec<AgentConfigItem>` (known config files on that node) |
 //! | POST   | `/nodes/{node_id}/agent-config/import` | `ImportAgentConfigRequest` | `AgentAccess`     |
 //! | GET    | `/agent-access`                        | –                    | `Vec<AgentAccess>` (names only, never values) |
@@ -114,8 +115,8 @@ use crate::{
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockDependency, BranchLease, CheckState, Effort, ForgeKind, HarnessKind,
-        HarnessProfileSecret, Node, PermissionMode, ProviderKind, PullRequest, SessionEvent,
-        StepKind, UndoReason, Workspace,
+        HarnessProfileSecret, Node, PermissionMode, PullRequest, SessionEvent, StepKind,
+        UndoReason, Workspace,
     },
     questions::Answer,
 };
@@ -130,6 +131,8 @@ pub mod routes {
     pub const PROJECTS: &str = "/projects";
     pub const PROJECT: &str = "/projects/{project_id}";
     pub const PROJECT_GRAPH: &str = "/projects/{project_id}/graph";
+    /// `POST`: the commits of some lanes, for the timeline.
+    pub const PROJECT_GRAPH_COMMITS: &str = "/projects/{project_id}/graph/commits";
     pub const PROJECT_BLOCKS: &str = "/projects/{project_id}/blocks";
     pub const PROJECT_PRS: &str = "/projects/{project_id}/prs";
     pub const PROJECT_PR_ACTION: &str = "/projects/{project_id}/prs/action";
@@ -148,7 +151,6 @@ pub mod routes {
     pub const NODE_DRAIN: &str = "/nodes/{node_id}/drain";
     pub const NODES: &str = "/nodes";
     pub const NODE_JOIN_TOKENS: &str = "/nodes/join-tokens";
-    pub const NODE_PROVISION: &str = "/nodes/{node_id}/provision";
     pub const NODE_DESTROY: &str = "/nodes/{node_id}/destroy";
     pub const HARNESS_PROFILES: &str = "/harness-profiles";
     /// `DELETE`: remove one harness profile (its harness bindings cascade).
@@ -203,13 +205,13 @@ pub mod routes {
     pub const BLOCK_REWIND: &str = "/blocks/{block_id}/rewind";
     /// `PUT` / `DELETE`: pin or unpin one message.
     pub const BLOCK_PIN: &str = "/blocks/{block_id}/pins/{event_id}";
+    /// `GET`: a file the chat's agent showed (`SessionPayload::Media.hash`), see `crate::media`.
+    pub const BLOCK_MEDIA: &str = "/blocks/{block_id}/media/{hash}";
     pub const PROJECT_PUSH: &str = "/projects/{project_id}/branches/push";
     /// `GET ?branch`: undo points of a branch, newest first. `POST`: go back to one.
     pub const PROJECT_UNDO: &str = "/projects/{project_id}/branches/undo";
     /// `POST`: what to do about history that was rewritten on origin.
     pub const PROJECT_REWRITTEN: &str = "/projects/{project_id}/branches/rewritten";
-    /// `GET`: every compute provider and why it can('t) be used on this node.
-    pub const NODE_PROVIDERS: &str = "/nodes/{node_id}/providers";
     /// `GET`: known agent config files found on a node (paths and sizes only).
     pub const NODE_AGENT_CONFIG: &str = "/nodes/{node_id}/agent-config";
     pub const NODE_AGENT_CONFIG_IMPORT: &str = "/nodes/{node_id}/agent-config/import";
@@ -230,6 +232,10 @@ pub mod routes {
     pub const PROJECT_TRIALS: &str = "/projects/{project_id}/trials";
     pub const TRIAL: &str = "/trials/{trial_id}";
     pub const TRIAL_KEEP: &str = "/trials/{trial_id}/keep";
+    /// `GET` / `PUT`: the Hub's cloud transcription ([`crate::voice::VoiceSettings`]).
+    pub const VOICE: &str = "/voice";
+    /// `POST ?language=`: transcribe the recording in the body with the Hub's provider.
+    pub const VOICE_TRANSCRIBE: &str = "/voice/transcribe";
     pub const WS: &str = "/ws";
 }
 
@@ -470,7 +476,7 @@ pub struct RewindQuery {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CreateJoinTokenRequest {
     pub name: String,
-    /// Set when minting for a provider-spawned child (then tier = sandboxed).
+    /// Set when minting for a sandbox made by an executor on that node (then tier = sandboxed).
     pub parent_node_id: Option<NodeId>,
 }
 
@@ -482,14 +488,6 @@ pub struct JoinTokenResponse {
     pub hub_endpoint_id: String,
     #[specta(type = specta_typescript::Number)]
     pub expires_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct ProvisionRequest {
-    pub provider: ProviderKind,
-    pub name: String,
-    /// Provider-specific template / image (Incus image, Proxmox template VMID, rootfs path).
-    pub template: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -539,6 +537,20 @@ pub struct BranchGraph {
     /// Tags made in folders, newest first.
     #[serde(default)]
     pub tags: Vec<crate::collab::GraphTag>,
+    /// Chats that went from one branch to another (moved by the user, or the agent switched),
+    /// oldest first.
+    #[serde(default)]
+    pub moves: Vec<ChatMove>,
+}
+
+/// A chat left `from_branch` for `to_branch` at `at`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ChatMove {
+    pub block_id: BlockId,
+    pub from_branch: String,
+    pub to_branch: String,
+    #[specta(type = specta_typescript::Number)]
+    pub at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -598,6 +610,41 @@ pub struct BranchLane {
     /// Kept up to date with another branch by itself.
     #[serde(default)]
     pub follow: Option<FollowBase>,
+}
+
+/// `POST /projects/{project_id}/graph/commits`: the commits of these lanes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GraphCommitsRequest {
+    pub branches: Vec<String>,
+    /// Per branch, newest first (default [`GRAPH_COMMITS_LIMIT`], at most [`GRAPH_COMMITS_MAX`]).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub const GRAPH_COMMITS_LIMIT: u32 = 80;
+pub const GRAPH_COMMITS_MAX: u32 = 1000;
+
+/// A branch's own commits: its first-parent line back to where it left its parent's (the
+/// default branch: its latest ones). A merged branch keeps the commits it had.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LaneCommits {
+    pub branch: String,
+    /// Newest first.
+    pub commits: Vec<GraphCommit>,
+    /// There are older ones than the limit let through.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GraphCommit {
+    pub sha: String,
+    /// The first is the one before it on the branch; more: a merge.
+    pub parents: Vec<String>,
+    pub author: String,
+    pub subject: String,
+    /// Commit time, Unix ms.
+    #[specta(type = specta_typescript::Number)]
+    pub at: i64,
 }
 
 /// A merge into a branch that is not finished: its folder is in the middle of it, and a Reconcile
@@ -699,15 +746,19 @@ pub struct ReconcileWith {
     pub approve: bool,
 }
 
-/// A merge performed by the Hub (`POST …/branches/merge`).
+/// `head` went into `base`: merged by the Hub (`POST …/branches/merge`), or seen in Git history
+/// (an agent's `git merge`, a fast-forward, a merge pushed elsewhere; `observe.rs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct BranchMerge {
     pub head: String,
     pub base: String,
-    /// Commit `base` points at after the merge.
+    /// Commit of `base` that took `head` in.
     pub commit: String,
     #[specta(type = specta_typescript::Number)]
     pub merged_at: i64,
+    /// The chat that did it, when that is known.
+    #[serde(default)]
+    pub block_id: Option<BlockId>,
 }
 
 /// `PATCH /projects/{project_id}`.
@@ -909,19 +960,6 @@ pub struct ResolveRewriteResponse {
     pub kept_on: Option<String>,
     /// `keep_mine`: commits replaced on origin.
     pub replaced: u32,
-}
-
-/// `GET /nodes/{node_id}/providers`: one entry per provider kind. Also an RPC payload.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct ProviderDiagnostic {
-    pub kind: ProviderKind,
-    pub available: bool,
-    /// Can create virtual machines (own kernel), not just containers.
-    pub vms: bool,
-    /// Where it was found, or why it can't be used.
-    pub detail: String,
-    /// What to do about it.
-    pub hint: Option<String>,
 }
 
 /// What one agent gets in every chat. Values are never returned, only names.

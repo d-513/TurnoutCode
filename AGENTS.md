@@ -27,12 +27,12 @@ this file wins.
 
 A **single-user, self-hosted coding-agent control plane** that decouples **state** (chats,
 diffs, dirty files, branch graph, PRs) from **compute** (local PC, servers, Incus, Proxmox,
-Firecracker). You can switch branches, CLI agents (Claude Code, Codex, Gemini, local
+Firecracker). You can switch branches, CLI agents (Claude Code, Codex, Antigravity, local
 models via ACP), machines, and devices (desktop ↔ mobile PWA) without losing state.
 
 ```
- Desktop (Tauri v2) ─┐                                   ┌─ turnoutd (laptop: runner+provider)
- Mobile PWA ─────────┼─ HTTP/JSON + WS ─▶  Hub  ◀─ iroh QUIC (outbound from nodes) ─┼─ turnoutd (Proxmox host: provider)
+ Desktop (Tauri v2) ─┐                                   ┌─ turnoutd (laptop: runner+executor)
+ Mobile PWA ─────────┼─ HTTP/JSON + WS ─▶  Hub  ◀─ iroh QUIC (outbound from nodes) ─┼─ turnoutd (LAN box: route to Incus/Proxmox)
  Browser / CLI ──────┘   /api/v1          (axum,         ALPN turnout/rpc/1         └─ turnoutd (child VM: runner, sandboxed)
                                            sqlx SQLite,
                                            bare Git, BLAKE3 vault, GitHub sync, scheduler)
@@ -40,10 +40,11 @@ models via ACP), machines, and devices (desktop ↔ mobile PWA) without losing s
 
 * **Hub** (`crates/hub`, bin `turnout-hub`): owns SQLite state, bare Git mirrors
   (`<data_dir>/repos/<project-id>.git`), the BLAKE3 CAS vault (`<data_dir>/vault`), GitHub
-  sync (octocrab), DAG + branch-lease scheduler, and HTTP/WS API + reverse proxy.
+  sync (octocrab), DAG + branch-lease scheduler, HTTP/WS API + reverse proxy, and drives the
+  API sandbox backends (Incus, Proxmox) itself.
 * **Node daemon** (`crates/daemon`, bin `turnoutd`): `runner` role (workspaces, Git/CAS
-  sync, ACP harnesses, PTYs, tunnels) + `provider` role (`ComputeProvider` for
-  Incus/Proxmox/Firecracker). Always dials **out** to the Hub over iroh.
+  sync, ACP harnesses, PTYs, tunnels), `executor` role (runs sandboxes itself: Firecracker), and
+  may be a **route** the Hub reaches Incus/Proxmox through. Always dials **out** to the Hub over iroh.
 * **Block**: the one unit of work, a chat; steps (`plan | build | review | reconcile`) are per message.
 * **Two-layer sync**: committed history via Git over iroh (`turnout` remote); dirty working
   tree via BLAKE3 CAS manifests (`seq`, `base_commit`, `files`, `deleted`, `env_files`).
@@ -64,7 +65,7 @@ Out of scope for V1: multi-user/RBAC, extension system, push notifications.
 | GitHub | `octocrab` 0.55 |
 | Git/CAS | system `git` via `tokio::process`, `blake3`, `notify` |
 | PTY | `portable-pty` 0.9 |
-| Providers | Incus REST over its Unix socket (own client), `reqwest` 0.13 (Proxmox), Firecracker+Jailer (CLI) |
+| Sandboxes | Hub: Incus REST and Proxmox API over `reqwest` 0.13 (Unix socket or HTTPS, optionally forwarded through a node); daemon: Firecracker+Jailer (CLI) |
 | HTTP clients | `reqwest` 0.13 (iroh's) with `rustls-no-provider`: make clients with `tls::http()` (hub, daemon; installs iroh's ring provider), or reqwest panics |
 | Desktop | Tauri **v2** (`tauri = "2"`; crates.io latest is a v3 alpha — do not upgrade) |
 | Web | React 19, TypeScript 7, Vite 8, Tailwind CSS 4 (`@tailwindcss/vite`), `@xterm/xterm` 6, vitest; pnpm 11 |
@@ -111,18 +112,23 @@ TurnoutCode/
 │   ├── hub/0024_tasks.sql           # tasks (JSON per chat), trials (Try N×), reviews (hidden reviewer chats)
 │   ├── hub/0025_reconcile.sql       # reconciles (Reconcile steps: one per receiving branch, queue, approve; replaces merge_requests), branch_follows
 │   ├── hub/0026_credential_removals.sql # credentials taken back while a chat's node was offline; resent each tick once it is back
+│   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
+│   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
+│   ├── hub/0032_sandbox_backends.sql # sandbox_backends (Incus/Proxmox configured on the Hub, sealed secrets), nodes.sandbox_backend
+│   ├── hub/0031_no_gemini.sql       # the Gemini CLI agent is gone: its chats go to Claude Code, its bindings and login are dropped (Google's agent is Antigravity, which keeps its files under `~/.gemini/`)
 │   ├── daemon/0003_artifacts.sql    # what each node last had of the artifacts from the Hub
 │   ├── daemon/0002_agent_memory.sql # what each agent's session was given
 │   └── daemon/0001_local_cache.sql  # <state_dir>/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
 │   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup}.rs
-│   │   ├── src/{artifacts,questions}.rs  # artifact kinds/paths/agent note; questions agents ask (fields, answers)
+│   │   ├── src/{artifacts,questions,media}.rs  # artifact kinds/paths/agent note; questions agents ask (fields, answers); files agents show
+│   │   ├── src/voice.rs                  # voice providers (OpenAI, xAI, OpenRouter): endpoints, models, settings DTOs
 │   │   └── examples/export_bindings.rs   # `make bindings`
 │   ├── cas/        # turnout-cas — store (BlobStore, `<root>/<hex[0..2]>/<hex>`), walker (git status -z),
 │   │                 snapshot (worktree -> CasManifest), hydrate (manifest -> worktree), unfinished (merges in progress); tests/{roundtrip,unfinished}.rs
 │   ├── hub/        # turnout-hub (lib + bin)
-│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,edit,gc,live,branches}.rs   # edit = writing files without a node; gc = unused blobs; settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
+│   │   ├── src/{main,lib,config,state,error,auth,crypto,ws,proxy,settings,code,edit,gc,live,branches,voice}.rs   # voice = transcription through the Hub; edit = writing files without a node; gc = unused blobs; settings = effective HubConfig + hub_settings overrides; code = code browser (commit + uncommitted overlay)
 │   │   ├── src/api/{mod,projects,blocks,nodes,harness,settings,access,code}.rs   # axum handlers (router in mod.rs)
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches,deleted,edits,pins}.rs
 │   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches
@@ -131,12 +137,13 @@ TurnoutCode/
 │   │   ├── src/forge/{mod,origin,http,github,gitlab,gitea,hosts,sync,actions}.rs   # git hosts: PR/MR + CI sync and actions (reqwest)
 │   │   ├── src/{artifacts}.rs + api/artifacts.rs + db/artifacts.rs   # artifacts store, conflicts, view tokens
 │   │   ├── src/scheduler/questions.rs                      # questions of agents, answers
+│   │   ├── src/sandboxes/{mod,route,incus,proxmox,guest}.rs + api/sandboxes.rs + db/sandboxes.rs + scheduler/sandboxes.rs   # sandbox backends (see §5 Sandboxes)
 │   ├── hub-tests/  # turnout-hub-tests: the Hub's integration tests, ONE binary `tests/hub/main.rs` (a package of their own so the Hub's unit tests don't wait for the daemon)
-│   │   └── tests/hub/{core,integration,editing,unfinished,cleanup,check,history,artifacts}_tests.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`real/mod.rs`)
+│   │   └── tests/hub/{core,integration,editing,unfinished,cleanup,check,history,artifacts,observe,sandbox}_tests.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`real/mod.rs`)
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
 │   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,readonly,stream,switch,tools,tunnels}.rs,
-│   │       provider/{mod,incus,proxmox,firecracker}.rs
+│   │       executor/{mod,firecracker,forward,uds}.rs   # sandboxes run on this computer; forward = pipes for routes
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
 │   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect,links,titlebar,scale}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
@@ -160,7 +167,13 @@ rows for parallel chats, tracks; independent of zoom), `scale.ts` (log-compresse
 fill reserved places, nothing else. Drawing in `features/graph/`: `BranchGraph` (composition, keys), `useTimeline` (scroll, drag, zoom; localStorage
 `turnout.timeline.zoom.<project>`), `Rails` (one SVG; pass plain values to `Rail`, never the layout: React's dev build diffs props), `ChatSheet`,
 `BranchLabel` (what fits is calculated, most important first), `Ruler`, `TimelineBar` (read-out, overview, zoom). What goes on ends at Now; its actions
-are in the column behind it. **Clean-up** (`CleanUpDialog.tsx`, pure part `cleanup.ts`): one branch or many, only folders or whole branches; polls usage
+are in the column behind it: the "+" opens a menu (`BranchActions.next`: New chat `C`, New branch from here `B`, Commit, Merge into). **Commits**
+(`lib/graph/commits.ts`): `useLaneCommits` (`CommitMarks.tsx`) loads `POST …/graph/commits` for the shown lanes whose tip moved; the model takes them
+(`ModelOptions.commits`; a line starts no later than its oldest one), the layout gives such a lane a `band` below its rail (row-1 chats move below it)
+and `layout.commits` (square stops, gathered with a count when closer than `COMMIT_GAP`, never overlapping) + `commitMerges` (merge commits whose
+other parent is on another line; none where a merged branch has its own curve). One opens `#/projects/:id/code?branch=&commit=`, a gathering lists
+them. **Message bar** on the timeline: `FloatingComposer.tsx` (pure `placeFloating`), outside the canvas, so it takes no room; above the "+" if it
+fits, follows it while scrolling, Esc closes and gives the focus back to the "+"; the draft stays (`drafts.ts`). **Clean-up** (`CleanUpDialog.tsx`, pure part `cleanup.ts`): one branch or many, only folders or whole branches; polls usage
 while sizes are missing; `force` only for branches whose losses the user accepted. A deleted branch with kept chats is a quiet line called "deleted"
 without actions. **Unfinished merges**: `UnfinishedNote.tsx`, prompt in `finishMerge.ts`.
 Everything a branch can do lives in `branchActions.tsx::useBranchActions`, shared by timeline and `BranchPanel.tsx`
@@ -170,12 +183,16 @@ routes selects a branch. Chats start through one component, `ChatComposer.tsx` (
 localStorage `turnout.composer.v1`; the node defaults to this computer, `lib/localNode.ts`): inline on a branch, or on the **New chat** page (`NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`).
 **Pixels** (DESIGN.md "The Pixel Rule"): lines are `border`/`outline`, never `ring-*`, an inset box-shadow or a 1px box; place things by layout, not
 `transform`; SVG lines go through `lib/pixels.ts` (`usePixelRatio`, `lineAt`, `strokeWidth`, `snap`).
-**Type and shape**: Atkinson Hyperlegible Next / Mono, bundled via `@fontsource-variable` (no web fonts from elsewhere); radii 2–8px from the tokens,
+**Type and shape**: Atkinson Hyperlegible Next / Mono, bundled via `@fontsource-variable` (no web fonts from elsewhere); radii 3–12px from the tokens,
 `rounded-full` only for switches. Nothing spins: `Spinner` is a small shunting bar.
 **Chat** (`features/blocks/EventStream.tsx`): one track (`.track` in `index.css`), no bubbles or cards; each `<li>` sets `--gap`, `Mark` puts a stop on
 the line, `Gate` is anything waiting for the user. Agent text is `Markdown.tsx` (react-markdown + GFM, no raw HTML, images become links); prompts are
 shown as typed. `lib/timeline.ts`: items carry `id`, `ids` (a pin goes to the first) and `rev`, `buildTimeline(events, previous)` reuses unchanged ones;
-`toolOutput` turns a tool call's raw ACP payload into readable text. `Composer.tsx` owns Send, Stop, Start, Retry, the agent picker and why a chat waits
+`toolOutput` turns a tool call's raw ACP payload into readable text. **Tool calls** (`blocks/ToolCall.tsx`, pure `lib/tools.ts`): one closed line each
+(`describeTool`: verb + target + facts, from ACP `kind`, title, `diff` content, `locations`, `exitCode`), runs of finished calls folded by
+`EventStream::fold` (`foldable`, `summarize`); edits are real diffs (`diffLines`/`editRows` → `CodeRows`, painted by `code/highlight.ts::paint`),
+reads show the file (`readContent`), commands their output (`ansi`); the running call has `.shimmer` + `Spinner`. Code in replies is coloured by
+`highlight.ts` too. `Composer.tsx` owns Send, Stop, Start, Retry, the agent picker and why a chat waits
 (`waitReason`): nothing of that goes in the header. `MessageActions.tsx` is the only place for what a message can do, `Pins.tsx`, `Revise.tsx` (edit,
 delete), `SelectionQuote.tsx`, `drafts.ts` (text and quotes per chat). Quotes are sent as `> ` lines (`withQuotes`, `splitMessage`). Maths: `lib/math.ts`
 finds it, `MathMarkdown.tsx` (KaTeX) is loaded when needed. Copy only with `lib/clipboard.ts::copyText`. `store/app.ts::loadEvents(id, fresh)` pages, and
@@ -188,9 +205,13 @@ control in a `Field` (or `FieldRow` on settings pages), which wires id, hint, er
 **Agent settings** (`features/settings/agents/`, `#/settings/agents/<agent>[/compare]`): `SetupTab`, `CompareTab` (entries × nodes; only
 files and MCP servers count as "worth a look"), `McpDialog`. Pure and tested: `mcp.ts::parseMcp` (any agent's JSON/TOML/CLI → Turnout's
 shape, mirrors `agent_setup.rs::canonical_mcp`), `compare.ts`. Never save a value containing `•••`. Show agents with `AgentLogo`.
-**Nodes page** (`features/nodes/`, `nodeTree.ts::groupNodes`): a node has one or both roles. *Runners* = computers where chats run
-directly; *Sandbox providers* = computers that launch sandboxes, which are drawn inside them. A computer with both roles is listed in both
-sections, cross-linked. Chats only ever run on runners, so pickers never offer a provider-only node. Offline computers can be removed.
+**Nodes page** (`features/nodes/`, `nodeTree.ts::groupNodes(nodes, backends)`): a computer is a runner, an executor host and/or a route.
+*Runners* = computers where chats run directly. *Sandbox backends* = Incus/Proxmox the Hub drives ("Reached directly" / "Reached via <node>",
+status in words), then executor hosts (`hosts`) with their Firecracker backends nested; each sandbox is drawn inside its backend
+(`Node.sandbox_backend`), the rest under "Sandboxes without a backend". Routes link both ways ("Forwards for X"). `BackendDialog.tsx` adds /
+changes / deletes API backends; its pure half is `backendForm.ts` (draft, `draftErrors`, `createBody`/`updateBody`: secrets write-only, empty =
+keep, `null` = remove, `•••` refused). Route pickers list only online non-sandbox computers (`routeNodes`); forwarding the Incus socket shows a
+root warning. `ProvisionModal` makes a sandbox on a backend (`POST /sandbox-backends/{id}/provision`). Chats only run on runners and sandboxes.
 **Artifacts tab** (`features/artifacts/`, `#/projects/:id/artifacts[/path]`): `ArtifactsView` (folders + Recent with kind filters), `FolderTree`/`FileList`
 (Material file icons from `code/FileIcon.tsx`; plans keep their own glyph), `Viewer`/`Documents.tsx` (a viewer per `ArtifactKind`: Markdown + plans with
 tickable steps, HTML in a sandboxed frame through a view URL, whiteboard, Mermaid, media, CSV, text), `ArtifactPane` (the same beside a chat, `?artifact=`),
@@ -198,7 +219,19 @@ tickable steps, HTML in a sandboxed frame through a view URL, whiteboard, Mermai
 under `/excalidraw/fonts/` (Vite plugin); Mermaid → whiteboard via `@excalidraw/mermaid-to-excalidraw`; `lib/diagram.ts` expands the short form agents write.
 Attachments in the composer: `blocks/{Attachments.tsx,attach.ts}` (disk upload → `uploads/`, or from the artifacts), `?attach=`.
 **Questions**: `blocks/Question.tsx` (a `Gate`), pure `answers.ts`; `timeline.ts::waitingForUser`.
+**Media** (what agents show): `blocks/Media.tsx` (`MediaFiles`: thumbnail, click to enlarge, audio/video, or one line that opens the artifact / Code page / page;
+`ChatImage` + `MediaScope`: Markdown images that point into the artifacts), pure `shownFiles.ts`; bytes fetched with the login into object URLs.
+**Voice** (`features/voice/`, Settings → Voice `#/settings/voice`): `MicButton` is the whole hook-in for a message bar (`field` ref, `value`, `onValue`; in
+`Composer.tsx` and `ChatComposer.tsx`): click to toggle, hold ≥ 400 ms to talk (also `Ctrl+Shift+Space` in the field), Escape drops it; recording = ink-filled
+mic, time and a level line, transcribing = `Spinner`. `useDictation.ts` (state, inserts at the cursor or at the end), pure `select.ts` (`chooseEngine`:
+device mode `hub` = Hub's cloud → local model → browser Web Speech; `cloud`/`local` never fall back; `insertText`) and `audio.ts` (16 kHz, WAV), tested.
+`prefs.ts` = this device's choice (localStorage `turnout.voice.v1`), `hub.ts` = the Hub's settings (loaded once). `capture.ts` records PCM with Web Audio
+(not MediaRecorder: containers differ per engine). Local = Whisper (`models.ts`: tiny/base/small, 8-bit ONNX from Hugging Face, kept in Cache Storage
+`transformers-cache`; the service worker must never delete it) in `whisper.worker.ts` via `@huggingface/transformers` on onnxruntime-web's CPU WebAssembly,
+served by us at `/voice/ort/` (`vite.config.ts::ortWasm`), never a CDN. Needs a secure context (https or localhost). Apple Speech (macOS 26) would be another
+`Engine` in `select.ts` backed by a Tauri command; not built.
 **Code page** (`features/code/`, `#/projects/:id/code?branch=&view=&version=&commit=&path=`; the address is the active tab): `Workbench.tsx` is the page;
+`commit=` opens a `commit` tab (`CommitPane.tsx`: message + `PatchList`);
 the side bar is only `Explorer` (file icons: `FileIcon.tsx`, `iconTheme.ts`, Material Icon Theme via the Vite plugin `apps/web/fileIcons.ts`); `Changes.tsx` is a tab (commit, conflicts, diffs; Ctrl+Shift+G); `FilePane` picks what a tab shows. `workspace.ts` (one `Workspace` per project + branch,
 outside React, localStorage `turnout.code.v1:<project>:<branch>`) owns tabs, drafts and the edit session: first change → `openEdit`, autosave 1 s, keepalive
 20 s, closed after 30 s idle, on leaving or with Done; 404/409 on save → new session, then refused. All writes go through `Workspace.edit` / `run`. Pure and
@@ -217,7 +250,7 @@ Never name two modules alike except for case or extension (`Diff.tsx` + `diff.ts
 (`src/test/fileNames.test.ts`).
 `lib/tauri.ts` = zero-dep desktop IPC bridge (`isTauri()`, `getLocalSettings`, `updateLocalSettings`,
 `inspectLocalDir`, `pickFolder`; tests mock `window.__TAURI_INTERNALS__.invoke`). `#/settings` tabs: **Agents**, **Credentials**
-(login, config files, MCP servers, variables and instructions per agent), **This computer** (desktop only,
+(login, config files, MCP servers, variables and instructions per agent), **Voice**, **This computer** (desktop only,
 Tauri IPC) and **Hub**. `CreateProjectModal` has a `New / Remote` vs `Local folder` source (desktop: picker + live inspection).
 Settled = client-only flag per chat in
 `store/settled.ts` (localStorage `turnout.settled.v1` + `useSettled()`; `clearSettled()` runs in test teardown);
@@ -254,6 +287,8 @@ Dev state lives in `.dev/` (gitignored): `.dev/hub/{hub.db,hub.key,hub.endpoint,
 GTK 3, WebKitGTK 4.1, libsoup 3 and the dlopen'ed tray library; a new native dependency goes there and in the
 Makefile's `DESKTOP_LIBS`. It also puts Nix's *wrapped* `ld.lld` first on PATH: an unwrapped one (e.g. from the user's profile) gives the
 binary no RUNPATH, and it dies with `libwayland-client.so.0: cannot open shared object file`. macOS needs no shell.
+The microphone (dictation): the window allows `PermissionKind::Microphone` and turns on WebKitGTK's MediaStream (`main.rs::enable_microphone`); WebKit
+captures through GStreamer, whose plugins the flake puts on `GST_PLUGIN_SYSTEM_PATH_1_0`. macOS: `crates/desktop/Info.plist` (`NSMicrophoneUsageDescription`).
 
 **Build speed** (keep it; measured: cold `cargo build --all-targets` 58 s, an edit + test build 3–7 s): dev builds have line tables only;
 dependencies are **unoptimized** and without debug info, except `blake3` (`Cargo.toml` profiles: optimizing them doubled a cold build and
@@ -276,7 +311,7 @@ installed — desktop runs via `cargo run -p turnout-desktop`; bundling is out o
 | Module | Contract |
 |---|---|
 | `ids` | UUIDv7 newtypes `ProjectId, NodeId, BlockId, SessionEventId, HarnessProfileId, OpId` (serde = UUID string) |
-| `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`): `IsolationTier, NodeStatus, BlockStatus, StepKind, PermissionMode, HarnessKind, SessionEventType, PrState, CiStatus, WorkspaceKind, ProviderKind, VisualWeight`; row structs `Project, Node(+NodeCapabilities), BranchLease, CasSnapshotMeta, Block, BlockDependency, SessionEvent(+SessionPayload), GithubPr, HarnessProfileMeta, HarnessProfileSecret, Workspace`. All `*_at` = Unix **ms** (`now_ms()`). |
+| `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`): `IsolationTier, NodeStatus, BlockStatus, StepKind, PermissionMode, HarnessKind, SessionEventType, PrState, CiStatus, WorkspaceKind, VisualWeight`; row structs `Project, Node(+NodeCapabilities), BranchLease, CasSnapshotMeta, Block, BlockDependency, SessionEvent(+SessionPayload), GithubPr, HarnessProfileMeta, HarnessProfileSecret, Workspace`. All `*_at` = Unix **ms** (`now_ms()`). |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (blueprint §4 JSON shape) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`) |
 | `ports` | `port_offset(slot) = 10000 + slot*100`, `port_env(slot)` → `PORT, API_PORT, DB_PORT, TURNOUT_PORT_OFFSET` |
@@ -298,7 +333,9 @@ where Bring in would, else merge); conflicts → `BranchLane.follow.conflicts` (
 (dialog; virtualised lists, Add branches = search + tick boxes; every branch end can be dragged onto another lane, the Tip at Now and
 `EndHandle` on branches that ended earlier, by mouse at once or by touch after a 400 ms hold, with the target named while dragging), `Reconcile.tsx` (`ReconcileOptions`, `AgentStarted`), `Rails` draws an unfinished merge as a dotted
 `pending-merge` line.
-Branches (`hub/src/branches.rs`, `git/refs.rs`): the graph has a lane for every Hub branch and every `refs/remotes/origin/*`; the Hub's copy of an
+Branches (`hub/src/branches.rs`, `git/refs.rs`): the graph has a lane for every Hub branch and every `refs/remotes/origin/*`;
+`POST …/graph/commits {branches, limit}` → `LaneCommits[]` (`branches::lane_commits`: first-parent line back to the parent's first-parent line, the
+default branch its latest; `limit` default 80, max 1000, `more` when cut); the Hub's copy of an
 origin-only branch is made on demand (`RepoStore::ensure_local`). `refresh` fetches on project open (background, ≤ every 30 s), `POST …/sync` and
 the poll (also without a GitHub token); `changed` emits `BranchesChanged` (coalesced, 1 s): call it whenever branches or uncommitted work change.
 Origin of a local-folder project = the folder's branches + those only its own remote has (folder wins); the folder is only ever read, except by
@@ -307,6 +344,14 @@ Branches made in a worktree (`daemon/src/runner/publish.rs`) are pushed to `refs
 fast-forwards, never overwrites, never touches one held by another node (the default branch: only from computers, not sandboxes). A worktree that an agent switched pushes only its
 own branch; the other HEAD is kept in `refs/turnout/worktree/<branch>`, and `return_to_branch` switches back at the next session start if clean.
 `POST …/branches/pull {branch, way, reconcile}` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`).
+Merges seen in Git (`hub/src/observe.rs`, `git/observe.rs`): `observe` compares every branch with `seen_heads` and records in `branch_merges` each
+branch whose tip came into a moved one, through a merge commit or a fast-forward of a branch that existed before (agents' `git merge` in folders,
+merges on origin, pushes from anywhere); never the default branch or the receiver's parent coming in, nor a tip that came along with them. A branch
+that arrives after the merge that took it is caught too; the first look reads what is in the default branch. `block_id` = the chat that has the
+branch open, else the one at work on it (none for origin's). Chats of a merged branch become `merged`, as with the Hub's own merges (`insert` upserts
+over a seen one). Runs in `changed`'s task before `BranchesChanged`, at the end of `received`, and at the start of `graph`. `BranchGraph.moves`
+(`ChatMove`, from `Moved` events: user moves and agents' switches) lets the timeline put a chat on its new branch from the move
+(`model.ts`: `ModelChat.came`, the old branch drawn until then).
 Sandboxes are not trusted (agents are root there and can speak as their node), so the Hub enforces: `blocks.sandbox_only` chats are only placed in
 sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
 own side refs (`transport/git_stream.rs::sandbox_may_push`); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
@@ -375,8 +420,8 @@ Effort (`model::Effort`, `Block.effort`, `None` = the agent's default): set thro
 Code browser (`hub/src/code.rs`, `api/code.rs`): `GET /projects/{id}/code/{files,file,commits,diff}` and `POST …/code/refresh` (asks the
 branch's node to sync, waits ≤20 s). `local` = the Hub's branch tip with the latest snapshot laid over it; snapshot entries that were committed
 since are dropped. `origin` = `refs/remotes/origin/*`. Env files are listed, their contents are never returned.
-Node roles: `--no-runner` / `--no-provider`, or `run_chats` / `launch_sandboxes` in `settings.json` (settings win; sandboxes are always
-runner-only; a node with neither refuses to start). `pick_node` ignores a pin to an online node without a runner.
+Node roles: `--no-runner` / `--no-executor`, or `run_chats` / `host_sandboxes` in `settings.json` (settings win; sandboxes are always
+runner-only). A computer with neither still starts: it can be a route. Being a route needs no flag. `pick_node` ignores a pin to an online node without a runner.
 Repo setup (`daemon/src/runner/mod.rs::run_setup`): `setup_cmd` runs in the workspace before the first prompt, once per workspace, again after a
 failure or when the command changes; the agent starts even if it fails. Output, a broken `.turnout.toml` and agent crashes are Turnout **notes**:
 `ToolCall` events with `raw.turnout` (`SessionEmitter::note`), never `AgentMsg` (the Hub reads an `AgentMsg` as "prompt answered").
@@ -393,8 +438,23 @@ an entry) edit the encrypted harness profiles and only ever return names. `GET /
 masking. `GET /agent-access/{harness}/sync` sends `HubRequest::InspectAgentSetup` (hashes keyed with a nonce per node); `GET …/entry` uses
 `ReadAgentEntry`, masked on the node. Import paths may be `mcp:<name>`. Instructions go with the ACP session on computers and into the agent's file
 in sandboxes (`runner/profile.rs`). Local-model chats run opencode with its free cloud models turned off.
-Sandboxes: `GET /nodes/{id}/providers` (`ProviderDiagnostic`: available, can do VMs, why not). The Incus provider (containers and
-`vm:<image>` VMs) installs git, Node, claude-agent-acp and a `turnoutd` (`TURNOUT_GUEST_DAEMON`) into the guest. `PATCH /projects/{id}` renames.
+Sandboxes (`protocol/src/sandboxes.rs` = contract + route table; Hub `sandboxes/`, `scheduler/sandboxes.rs`, `api/sandboxes.rs`, `db/sandboxes.rs`; daemon
+`executor/`; tests `hub-tests/tests/hub/sandbox_tests.rs`): every way to get a sandbox is a `SandboxBackend` (`GET /sandbox-backends`), driven through one
+Hub trait (`sandboxes::SandboxBackend`: probe, create, destroy, status). **API backends** (Incus, Proxmox) are rows in `sandbox_backends`, configured on
+the Hub (`POST|PATCH|DELETE /sandbox-backends[/{id}]`, `POST …/test` → `BackendTestResult`; delete refused while sandboxes exist); secrets
+(`client_cert`, `client_key`, `token_secret`) are sealed (AAD `turnout/sandbox_backend/v1/<id>`) and only their names come back (`secrets_set`). Each has
+a `BackendRoute`: `direct` (the Hub's own socket or URL) or `via_node {node_id, target}` (`route.rs`): the Hub listens on loopback and every connection
+becomes a `StreamHeader::Forward {target}` stream that the node pipes to exactly that `host:port` or unix socket. Nodes refuse every target that no
+backend names (`executor/forward.rs`; the list comes in `Welcome.forward_targets` and `HubRequest::ForwardTargets` whenever backends change);
+sandboxes refuse all. Only computers are routes. An `https` URL with an IP address through a node needs `server_cert` or `insecure_tls`. Status is
+probed (cached 30 s): `ok | unreachable | misconfigured | route_offline`. **Executors** (Firecracker; `docker` is only an enum value) run on a
+computer: nodes advertise `NodeCapabilities.executors`, the Hub lists each as backend `<node>/<kind>` (URL-encoded in paths) and drives it with
+`HubRequest::{ExecutorProvision, ExecutorOp}`. `POST /sandbox-backends/{id}/provision {name, template, vm}` mints a join token, makes the node row
+(`Node.sandbox_backend`, tier sandboxed) and creates the guest. **Guests** get the Hub URL (backend `hub_url`, else `TURNOUT_HUB_GUEST_URL`, else the
+HTTP address if not loopback), the Hub's endpoint and the token in `/etc/turnout/turnoutd.env` (`GuestBootstrap::env_file`; Incus by file push + exec,
+Proxmox through the QEMU guest agent because its API can't upload cloud-init snippets, Firecracker through MMDS) and run `guest.rs::bootstrap_script`,
+which fetches `turnoutd` as a tar (`bin/`, `lib/`, launcher) from public `GET /api/v1/guest/turnoutd?arch=` (Bearer = the unused join token; from
+`TURNOUT_GUEST_DAEMON_DIR`, else the Hub's neighbour for its own arch). `ServerEvent::SandboxBackendsChanged` → UI reloads. `PATCH /projects/{id}` renames.
 Project delete is refused while a chat is running.
 
 Hub-internal seam (`crates/hub/src/state.rs`, frozen): `AppState { config, db, events, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore }` and trait `DaemonHandler` (implemented by `scheduler::Scheduler`, called by `transport`).
@@ -402,7 +462,7 @@ Hub router (`api::router_with(state, Arc<Scheduler>)`): public `/health`, `/auth
 Scheduler seam: trait `scheduler::Dispatch` (prod `RegistryDispatch(NodeRegistry)`, tests `MockDispatch`); handlers reach it via `Extension<Arc<Scheduler>>`. Placement only considers `online` nodes.
 GitHub seam: trait `github::GithubApi` (prod `HttpGithub`, built per call by `github::client_from_state`, `None` without `GITHUB_TOKEN`). PR actions in `api/projects.rs::pr_action` call `github::{draft_pr, push_and_open_pr, address_reviews_context, fix_ci_context}` and fall back to plain `git push` / generic prompts when GitHub isn't configured.
 Git-over-iroh contract: Hub runs `git <svc> --stateless-rpc [--advertise-refs]` (raw protocol v0); daemon `runner/git_proxy.rs` (loopback smart-HTTP, `turnout` remote) prepends `# service=git-<svc>` pkt-line + `0000` flush on `info/refs` and gunzips request bodies.
-Daemon-internal seam (`crates/daemon/src/provider/mod.rs`, frozen): trait `ComputeProvider`, `ProvisionSpec`, `detect()`.
+Daemon-internal seam (`crates/daemon/src/executor/mod.rs`): trait `Executor`, `ProvisionSpec`, `detect()`.
 Block lifecycle (daemon `runner/acp.rs`): each prompt turn → `running`; turn end with an empty queue →
 `completed` (Hub releases the hold, lease stays sticky on the node). `POST /blocks/{id}/prompt` on a completed
 block re-submits it; `Runner::start_block` reuses the block's idle ACP session if alive. The daemon never emits
@@ -464,6 +524,11 @@ Questions (`protocol/src/questions.rs`, Hub `scheduler/questions.rs`, daemon `ru
 (second answer 409); a node that was away asks with `DaemonRequest::Answers`. While one is open the chat is `needs_approval`; a message written meanwhile declines
 it; stop, move and turn end close it with a note. Agents without their own way (`asks_by_itself`: not Claude or opencode) get the `ask` tool (waits 10 min; a later
 answer goes as the next message). Catch-up transcripts carry questions and answers. CLI `turnout block answer`. Daemon `serde_json` uses `preserve_order`.
+Media (`protocol/src/media.rs`, daemon `runner/media.rs`, Hub `api/media.rs`): image/audio/resource blocks of an agent's message or of a tool's result and
+resource links become `SessionPayload::Media {hash, mime, name, source: sent|artifact|file|link, caption, tool_call_id}`; `stream.rs` emits `Out::Blob` first,
+which the emitter puts in the local store and the vault (`media::keep`); base64 never stays in a tool call's `raw` (`media::strip`). Turnout's `show(path,
+caption)` tool does the same for any file. `GET /blocks/{id}/media/{hash}` serves only hashes of that chat's media events, images/audio/video sandboxed,
+anything else as a download; `gc.rs` keeps them.
 Git hosts (`hub/src/forge/`): GitHub, GitLab (incl. self-hosted) and Gitea/Forgejo over reqwest; `Project.forge`/`repo` derived from origin; `PullRequest`
 replaces `GithubPr`; `/git-hosts` routes (UI `GitHosts.tsx`, `lib/forge.ts`); `origin` is the real upstream, `DaemonEvent::OriginMoved`. Poll: `TURNOUT_ORIGIN_POLL_SECS`.
 
@@ -503,6 +568,13 @@ answer goes with the next message (the card turns quiet, `stopped`). Removals th
 (`Scheduler::finish_credential_removals`, each tick). Live text holds back an end that could start a value (`mask.rs`), so values split across pieces never
 show. A request the agent stopped waiting for is replaced by a new one when it asks again (`timeline.ts`: `replaced`). Agent variables refuse logins
 (`credentials::login_variable`): they belong in Credentials.
+
+Voice (`protocol/src/voice.rs`, Hub `voice.rs`, `api/voice.rs`, `db/voice.rs`; tests `hub-tests/tests/hub/voice_tests.rs`): one cloud provider for every
+device, `VoiceProvider::{Openai, Xai, Openrouter}` (endpoints and suggested models in the enum). `GET|PUT /voice` (`VoiceSettings`, `SaveVoiceSettingsRequest`:
+`provider: null` = off; a missing `key` keeps the stored one only while the provider stays; the key is sealed with `TURNOUT_SECRET_KEY`, AAD
+`turnout/voice/v1/<provider>`, and never returned, only `key_set`/`ready`). `POST /voice/transcribe?language=` takes the raw recording (≤ 25 MB, the
+type is sniffed) and forwards it as multipart (`file` last, as xAI wants) with the Hub's key → `TranscribeResponse`; provider errors are 409 with the
+provider's words. Tests point the Hub at a fake provider with `Extension<voice::VoiceBaseUrl>` on the router.
 
 Steps (`model::StepKind`, daemon `runner/steps.rs`, web `lib/steps.ts`, `blocks/StepPicker.tsx`): one per message (`UserPrompt.step`, `step` on
 prompt/create/rewind requests); a plain chat has none. `StartBlockSpec.step` = the last message's step, or `reconcile` for a chat with a reconcile message
@@ -572,13 +644,12 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`; quote values with s
 | `DATABASE_URL` | Hub SQLite (Makefile forces absolute `.dev/hub/hub.db`) |
 | `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_ORIGIN_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub config (`crates/hub/src/config.rs`) |
 | `TURNOUT_HOME` (unset = XDG dirs), `TURNOUT_RUNTIME_DIR`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
-| `TURNOUT_NO_RUNNER`, `TURNOUT_NO_PROVIDER` | daemon role: `1` = never run chats / never launch sandboxes (default: both) |
+| `TURNOUT_NO_RUNNER`, `TURNOUT_NO_EXECUTOR` | daemon role: `1` = never run chats / never run sandboxes here (default: both; neither = route only) |
+| `TURNOUT_HUB_GUEST_URL`, `TURNOUT_GUEST_DAEMON_DIR` | Hub: the address guests reach it at; folder with `turnoutd` per arch (`<arch>/turnoutd` or `turnoutd-<arch>`) |
 | `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`; `runner/acp.rs`) |
-| `TURNOUT_GUEST_DAEMON` | `turnoutd` binary installed into Incus sandboxes (default: the running one or its neighbour) (`provider/incus.rs`) |
-| `TURNOUT_PROXMOX_{URL,TOKEN_ID,TOKEN_SECRET,NODE,TEMPLATE,SNIPPETS,FULL_CLONE,INSECURE_TLS}` | Proxmox provider (`provider/proxmox.rs`; no URL ⇒ local `pvesh`) |
-| `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker provider (`provider/firecracker.rs`; KERNEL + ROOTFS required) |
+| `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker executor (`executor/firecracker.rs`; KERNEL + ROOTFS required) |
 | *(set by daemon in workspaces)* `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_OFFSET`, `TURNOUT_SLOT_ID`, `TURNOUT_PORT_RANGE_START/_END`, `TURNOUT_VNC_PORT`, `TURNOUT_PROFILE_DIR` | per-block env (not configured by users) |
 | `TURNOUT_HUB_URL` | CLI target; desktop: the Hub to connect to (the start page and Settings → This computer override it) |
 | `TURNOUT_DESKTOP_URL` | desktop only: load the UI from here instead of the Hub (`make dev-desktop` sets Vite) |
@@ -586,22 +657,28 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`; quote values with s
 ## 8. Phase 2 workstreams & file ownership
 
 Each workstream only edits files it owns. Shared files (`Cargo.toml` deps, `crates/protocol`,
-`state.rs`, `provider/mod.rs` trait, migrations 0001/0002) are frozen except as noted;
+`state.rs`, `executor/mod.rs` trait, migrations 0001/0002) are frozen except as noted;
 need a new dependency? Add it to the crate's own `Cargo.toml` **and** note it in your
 summary (root `[workspace.dependencies]` edits are allowed).
 
 | WS | Scope | Owns |
 |---|---|---|
-| **W1** | CAS + compute providers + CLI | `crates/cas/**`, `crates/daemon/src/provider/{incus,proxmox,firecracker}.rs` + body of `detect()`, `crates/cli/**` |
+| **W1** | CAS + compute providers + CLI | `crates/cas/**`, `crates/hub/src/sandboxes/**`, `crates/daemon/src/executor/firecracker.rs` + body of `detect()`, `crates/cli/**` |
 | **W2** | Hub core: DB, API, auth, WS, scheduler, crypto | `crates/hub/src/{main,lib,config,error,auth,crypto,ws}.rs`, `crates/hub/src/{api,db,scheduler}/**`, `crates/hub/tests/**`, new `migrations/hub/0003+`, `crates/protocol/src/{api,events}.rs` |
 | **W3** | Hub integrations: iroh transport, bare Git, GitHub, proxy | `crates/hub/src/{transport,git,github}/**`, `crates/hub/src/proxy.rs`, `crates/protocol/src/rpc.rs` (primary owner) |
-| **W4** | Daemon runner + hub client + local cache + IPC | `crates/daemon/src/**` except `provider/{incus,proxmox,firecracker}.rs`, `migrations/daemon/**`, `rpc.rs` (coordinate with W3) |
+| **W4** | Daemon runner + hub client + local cache + IPC | `crates/daemon/src/**` except `executor/firecracker.rs`, `migrations/daemon/**`, `rpc.rs` (coordinate with W3) |
 | **W5** | Web UI (PWA) + Tauri desktop | `apps/web/**` (except generated `bindings.ts`), `crates/desktop/**` |
 
 Only one agent at a time runs `make bindings`; whoever changes `crates/protocol` regenerates
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Sandbox backends**: Incus and Proxmox moved from the daemon into the Hub, configured in the app with sealed secrets, reached directly or
+  through a computer that forwards bytes only to configured targets; Firecracker stays on nodes as an executor; one `SandboxBackend` trait;
+  guests download `turnoutd` from the Hub with their join token. "Provider" role gone (`--no-executor`, `host_sandboxes`). Tested against a fake
+  Incus (unix socket and TCP, direct and through a real node). **Not tested:** a real Incus, Proxmox or Firecracker host, TLS client
+  certificates, the guest bootstrap in a real VM.
 
 * **Faster builds, all tests green on macOS and Linux**: cold `cargo build --all-targets` 129 s → 58 s (CPU 889 → ~310 s), test builds after an
   edit 15–25 % faster. Dependencies unoptimized (BLAKE3 excepted) and never stripped; aws-lc and the second reqwest gone (reqwest 0.13 on

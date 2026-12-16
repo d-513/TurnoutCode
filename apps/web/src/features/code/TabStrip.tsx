@@ -15,6 +15,8 @@ export function tabTitle(t: Tab): { name: string; hint: string } {
   switch (doc.kind) {
     case "changes":
       return { name: "Changes", hint: "" };
+    case "commit":
+      return { name: doc.sha.slice(0, 7), hint: "commit" };
     case "diff":
       return { name: baseName(doc.path), hint: "changes" };
     case "file":

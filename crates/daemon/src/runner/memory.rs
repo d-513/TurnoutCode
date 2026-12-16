@@ -383,6 +383,7 @@ mod tests {
             node_id: Default::default(),
             parent_node_id: None,
             hub_version: "t".into(),
+            forward_targets: Vec::new(),
         });
         write_frame(&mut h_w, &welcome).await.unwrap();
         tokio::spawn(async move {

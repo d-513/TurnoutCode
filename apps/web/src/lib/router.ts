@@ -25,20 +25,23 @@ export type CodeLocation = {
   view?: "files" | "changes";
   version?: "local" | "origin";
   path?: string;
+  /** A commit, shown with all it changed. */
+  commit?: string;
 };
 
-export type SettingsTab = "agents" | "credentials" | "hub" | "local";
-const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "hub", "local"];
+export type SettingsTab = "agents" | "credentials" | "voice" | "hub" | "local";
+const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "local"];
 
 export type BlockTab = "session" | "terminal";
 
 /** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
-function codeQuery({ branch, view, version, path }: CodeLocation): string {
+function codeQuery({ branch, view, version, path, commit }: CodeLocation): string {
   const q = new URLSearchParams();
   if (branch) q.set("branch", branch);
   if (view && view !== "files") q.set("view", view);
   if (version && version !== "local") q.set("version", version);
   if (path) q.set("path", path);
+  if (commit) q.set("commit", commit);
   const s = q.toString();
   return s ? `?${s}` : "";
 }
@@ -62,6 +65,7 @@ export function parseRoute(full: string): Route {
       view: view === "changes" ? view : "files",
       version: q.get("version") === "origin" ? "origin" : "local",
       path: q.get("path") ?? undefined,
+      commit: q.get("commit") ?? undefined,
     };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };

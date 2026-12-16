@@ -80,11 +80,11 @@ typography:
     lineHeight: "1.125rem"
     letterSpacing: "-0.03em"
 rounded:
-  sm: "2px"
-  md: "3px"
-  lg: "4px"
-  xl: "6px"
-  2xl: "8px"
+  sm: "3px"
+  md: "5px"
+  lg: "6px"
+  xl: "8px"
+  2xl: "12px"
 spacing:
   xs: "4px"
   sm: "8px"
@@ -120,7 +120,7 @@ components:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.fg}"
     typography: "{typography.chat}"
-    rounded: "{rounded.md}"
+    rounded: "{rounded.lg}"
     padding: "10px 14px"
 ---
 
@@ -141,7 +141,7 @@ It is used all day next to an editor and, for a minute at a time, on a phone. So
 - Colour is information, never decoration
 - A state is a word or a shape, never a coloured dot
 - Lists divided by lines instead of boxes
-- Nothing spins, glows or blurs
+- Nothing spins, glows or blurs; what runs now has a band of ink passing along its words
 
 ## Colors
 
@@ -205,7 +205,7 @@ Flat. Depth comes from the neutral steps and from lines.
 
 ## Shapes
 
-Edges are only just taken off: 3px on controls, 4px on chats on the timeline, 6 to 8px on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. A dashed line means "not committed yet".
+Edges are softened, never round: 5px on controls, 6px on chats on the timeline, on what you wrote in a chat and on code and tool output, 8 to 12px on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. A dashed line means "not committed yet".
 
 **The Pixel Rule.** A line covers whole screen pixels, at every scale (1, 1.25, 1.5, 2, and the desktop app's zoom). A CSS pixel is often 1.25 or 1.5 screen pixels; a line that falls between them turns into a grey smear two pixels wide.
 - Hairlines are a `border`, or an `outline` when they must not take room (inset: `outline -outline-offset-1`). Never `ring-*`, an inset `box-shadow` or a box 1px high: browsers snap borders and outlines to screen pixels, nothing else. Box shadows are for shadows and the focus ring.
@@ -241,7 +241,9 @@ Branches are lines through time that leave their parent and come back on a merge
 **The Still Rule.** Nothing on the timeline moves or grows because the pointer is over it. Hovering only adds ink, fills places that were kept free, and says more in the bar below. Things move when you scroll, zoom or click, or when there is news.
 
 ### Chat
-One vertical track: a filled square for what you wrote, the agent's logo for its answer, ticks for tool calls. A question from the agent stops the track with an amber square, shows the command in full and offers the agent's own answers once, the least far-reaching first.
+One vertical track: a filled square for what you wrote, the agent's logo for its answer, ticks for tool calls.
+
+A tool call is one quiet line, closed until pressed: a verb in the past and what it was done to ("Read src/a.rs lines 1–40", "Ran `cargo test` exit 1", "Edited a.ts +12 −3"). A run of finished calls folds into one line ("Read 5 files, ran 2 commands"); file changes, failures and Turnout's own notes keep lines of their own, and a failure is open. The call that runs now has the busy mark on the track and ink passing along its words (`.shimmer`, still for reduced motion), with the last lines it printed in a box a few lines high. Opened, a change is a real diff (numbered, coloured as code, removed above added, long unchanged stretches folded), a new file is its numbered lines without a green page, a read is the file with its line numbers, a command's output keeps its red, green, yellow and bold; anything long is cut short with a way to see all. A question from the agent stops the track with an amber square, shows the command in full and offers the agent's own answers once, the least far-reaching first.
 
 What you write while the agent works stands below the open end of the track, with an open square and one quiet line that says when it is sent and to whom. The answer goes on growing above it.
 

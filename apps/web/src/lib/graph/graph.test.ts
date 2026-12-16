@@ -149,6 +149,25 @@ describe("branches and time", () => {
     expect(loop.lanes).toHaveLength(3);
   });
 
+  it("shows a chat that moved: on its new branch from the move, the old branch drawn until then", () => {
+    const moved = chat("feat/other", 5, { updated_at: ago(1) });
+    const lanes = [
+      lane({ branch: "main", blocks: [] }),
+      lane({ branch: "feat/left", parent_branch: "main", blocks: [], created_at: ago(30) }),
+      lane({ branch: "feat/other", parent_branch: "feat/left", blocks: [moved], created_at: ago(3) }),
+    ];
+    const g = { ...graph(lanes), moves: [{ block_id: moved.id, from_branch: "feat/left", to_branch: "feat/other", at: ago(3) }] };
+    const m = buildModel(g, { defaultBranch: "main", now: NOW });
+    const c = m.chats.find((x) => x.block.id === moved.id)!;
+    const left = m.byBranch.get("feat/left")!;
+    expect(left).toBeDefined();
+    expect(c.from).toBe(ago(3));
+    expect(c.came).toEqual({ branch: "feat/left", lane: left, at: ago(3) });
+    expect(m.lanes[m.byBranch.get("feat/other")!].from).toBe(ago(3));
+    expect(m.lanes[left].from).toBeLessThanOrEqual(ago(5));
+    expect(m.lanes[left].to).toBeGreaterThanOrEqual(ago(3));
+  });
+
   it("forks from a quiet parent that had stopped long before", () => {
     const l = lay([
       lane({ branch: "main", blocks: [chat("main", 30)] }),

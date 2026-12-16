@@ -715,7 +715,7 @@ impl Scheduler {
             return Ok(merged);
         };
         if job.kind == Kind::Merge {
-            self.record_merge(job, &theirs, commit).await?;
+            self.record_merge(job, &theirs, commit, None).await?;
         }
         // Bring the folder along. If that isn't possible now, the node catches up when the next
         // chat starts there. A replay has put it there already.
@@ -747,7 +747,13 @@ impl Scheduler {
     }
 
     /// Keep the merge for the graph and mark the chats it settles.
-    async fn record_merge(&self, job: &Job, head_tip: &str, commit: &str) -> ApiResult<()> {
+    async fn record_merge(
+        &self,
+        job: &Job,
+        head_tip: &str,
+        commit: &str,
+        by: Option<BlockId>,
+    ) -> ApiResult<()> {
         let (p, head, base) = (&job.p, job.source.as_str(), job.branch.as_str());
         let db = &self.state.db;
         let now = now_ms();
@@ -756,6 +762,7 @@ impl Scheduler {
             base: base.to_owned(),
             commit: commit.to_owned(),
             merged_at: now,
+            block_id: by,
         };
         db::merges::insert(db, p.id, head_tip, &merge).await?;
         // A branch brought up to date with its parent (or main) is an update, not the parent's end.
@@ -972,7 +979,10 @@ impl Scheduler {
             .await?
             .unwrap_or_default();
         match job.kind {
-            Kind::Merge => self.record_merge(job, &r.theirs, &tip).await?,
+            Kind::Merge => {
+                self.record_merge(job, &r.theirs, &tip, Some(r.block_id))
+                    .await?
+            }
             Kind::Replay => repos.set_seen(p, &r.branch, &r.theirs).await?,
             Kind::Pull => {}
         }

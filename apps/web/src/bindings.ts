@@ -177,6 +177,33 @@ export type ArtifactViewUrl = {
 	expires_at: number,
 };
 
+export type BackendDriver = "hub" | "node";
+
+/**  How the Hub reaches an API backend. */
+export type BackendRoute = 
+/**  The Hub connects itself (the URL in the settings, or Incus' local socket). */
+{ kind: "direct" } | 
+/**
+ *  Through a computer: it forwards bytes to `target` and nothing else. `target` is
+ *  `host:port` (also accepted: `https://host:port`) or a Unix socket path
+ *  (`/var/lib/incus/unix.socket`, also `unix:/…`).
+ */
+{ kind: "via_node"; node_id: NodeId; target: string };
+
+export type BackendStatus = "ok" | 
+/**  Configured, but it doesn't answer (or answers with an error). */
+"unreachable" | 
+/**  Something is missing or invalid in the settings or secrets. */
+"misconfigured" | 
+/**  The node it goes through (or, for executors, the host) is not online. */
+"route_offline";
+
+export type BackendTestResult = {
+	ok: boolean,
+	reason?: string | null,
+	capabilities: SandboxCapabilities,
+};
+
 /**  Content address of a blob: `"blake3:<64 lowercase hex chars>"`. */
 export type BlobHash = string;
 
@@ -306,6 +333,11 @@ export type BranchGraph = {
 	branches?: string[],
 	/**  Tags made in folders, newest first. */
 	tags?: GraphTag[],
+	/**
+	 *  Chats that went from one branch to another (moved by the user, or the agent switched),
+	 *  oldest first.
+	 */
+	moves?: ChatMove[],
 };
 
 export type BranchLane = {
@@ -363,13 +395,18 @@ export type BranchLease = {
 	updated_at: number,
 };
 
-/**  A merge performed by the Hub (`POST …/branches/merge`). */
+/**
+ *  `head` went into `base`: merged by the Hub (`POST …/branches/merge`), or seen in Git history
+ *  (an agent's `git merge`, a fast-forward, a merge pushed elsewhere; `observe.rs`).
+ */
 export type BranchMerge = {
 	head: string,
 	base: string,
-	/**  Commit `base` points at after the merge. */
+	/**  Commit of `base` that took `head` in. */
 	commit: string,
 	merged_at: number,
+	/**  The chat that did it, when that is known. */
+	block_id?: BlockId | null,
 };
 
 export type BranchUsage = {
@@ -424,6 +461,14 @@ export type CasSnapshotMeta = {
 	base_commit: string,
 	created_by_node?: NodeId | null,
 	created_at: number,
+};
+
+/**  A chat left `from_branch` for `to_branch` at `at`. */
+export type ChatMove = {
+	block_id: BlockId,
+	from_branch: string,
+	to_branch: string,
+	at: number,
 };
 
 /**  `POST /credentials/{id}/check`. */
@@ -606,7 +651,7 @@ export type CreateBranchRequest = {
 
 export type CreateJoinTokenRequest = {
 	name: string,
-	/**  Set when minting for a provider-spawned child (then tier = sandboxed). */
+	/**  Set when minting for a sandbox made by an executor on that node (then tier = sandboxed). */
 	parent_node_id?: NodeId | null,
 };
 
@@ -615,6 +660,16 @@ export type CreateProjectRequest = {
 	/**  GitHub/Git origin to mirror into the Hub bare repo. `None` = empty local repo. */
 	origin_url?: string | null,
 	default_branch?: string | null,
+};
+
+export type CreateSandboxBackendRequest = {
+	name: string,
+	/**  `incus` or `proxmox` (executors come from nodes). */
+	kind: SandboxBackendKind,
+	route: BackendRoute,
+	settings: unknown,
+	/**  Secret name → value ([`secrets`]). */
+	secrets?: { [key in string]: string },
 };
 
 /**  `POST /projects/{id}/trials`: `chat` once per agent, each on a branch `<branch>-<n>`. */
@@ -756,6 +811,20 @@ export type EditSession = {
  */
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/**
+ *  What a computer can run sandboxes with by itself (`NodeCapabilities.executors`): one entry per
+ *  executor kind it knows, available or not.
+ */
+export type ExecutorCapability = {
+	kind: SandboxBackendKind,
+	available: boolean,
+	capabilities: SandboxCapabilities,
+	/**  Where it was found, or why it can't be used. */
+	detail: string,
+	/**  What to do about it. */
+	hint?: string | null,
+};
+
 export type FieldInput = 
 /**  One of `options`, or with `multiple` any number of them. */
 { type: "choice"; options: ChoiceOption[]; multiple: boolean; default: string[]; 
@@ -870,6 +939,23 @@ export type GrantId = string;
  */
 export type GrantState = "asked" | "given" | "denied" | "removed";
 
+export type GraphCommit = {
+	sha: string,
+	/**  The first is the one before it on the branch; more: a merge. */
+	parents: string[],
+	author: string,
+	subject: string,
+	/**  Commit time, Unix ms. */
+	at: number,
+};
+
+/**  `POST /projects/{project_id}/graph/commits`: the commits of these lanes. */
+export type GraphCommitsRequest = {
+	branches: string[],
+	/**  Per branch, newest first (default [`GRAPH_COMMITS_LIMIT`], at most [`GRAPH_COMMITS_MAX`]). */
+	limit?: number | null,
+};
+
 /**  A tag made in a folder, with the branch it is on. */
 export type GraphTag = {
 	name: string,
@@ -881,7 +967,7 @@ export type GraphTag = {
 };
 
 /**  `blocks.harness` — external ACP CLI coding agent. */
-export type HarnessKind = "claude_code" | "codex" | "gemini" | "ollama" | "llama_cpp" | "lm_studio" | "antigravity";
+export type HarnessKind = "claude_code" | "codex" | "ollama" | "llama_cpp" | "lm_studio" | "antigravity";
 
 /**  `harness_profiles.id` */
 export type HarnessProfileId = string;
@@ -948,6 +1034,34 @@ export type Incoming = {
 	can_rebase: boolean,
 };
 
+/**
+ *  Incus settings. Without `url` the Hub talks to the Unix socket: `socket` (default
+ *  `/var/lib/incus/unix.socket`, also `/var/lib/incus/unix.socket` of a `via_node` target).
+ */
+export type IncusSettings = {
+	/**  `https://host:8443` (needs the client certificate secrets). */
+	url?: string | null,
+	/**  Local socket for `direct` without `url`. */
+	socket?: string | null,
+	/**  Incus project (default `default`). */
+	project?: string | null,
+	/**
+	 *  Image (default `images:debian/13`). Also: `copy:<instance>[/<snapshot>]`, a local alias
+	 *  or a fingerprint; a request's `template` replaces it.
+	 */
+	image?: string | null,
+	/**  Image for VMs (default: `image`). */
+	vm_image?: string | null,
+	/**  Profile applied to new instances (default `default`). */
+	profile?: string | null,
+	/**  PEM certificate of the server to trust instead of the system roots (self-signed Incus). */
+	server_cert?: string | null,
+	/**  Accept any server certificate. Only for tests on a private network. */
+	insecure_tls?: boolean,
+	/**  The Hub's address as guests reach it (default: the Hub's `TURNOUT_HUB_GUEST_URL`). */
+	hub_url?: string | null,
+};
+
 /**  `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`. */
 export type IsolationTier = "host" | "sandboxed";
 
@@ -980,6 +1094,18 @@ export type Kept = {
 	commit: string,
 	/**  `MERGE_HEAD`, `MERGE_MSG`, … by their names in the Git directory. */
 	files: { [key in string]: string },
+};
+
+/**
+ *  A branch's own commits: its first-parent line back to where it left its parent's (the
+ *  default branch: its latest ones). A merged branch keeps the commits it had.
+ */
+export type LaneCommits = {
+	branch: string,
+	/**  Newest first. */
+	commits: GraphCommit[],
+	/**  There are older ones than the limit let through. */
+	more: boolean,
 };
 
 /**
@@ -1055,6 +1181,17 @@ export type LoginResponse = {
 	expires_at: number,
 };
 
+/**  Where what the agent showed comes from. */
+export type MediaSource = 
+/**  The agent sent the bytes itself, in its message or with a tool's result. */
+{ kind: "sent" } | 
+/**  A file of the project's artifacts ([`crate::artifacts`]), as it was then if `hash` is set. */
+{ kind: "artifact"; path: string } | 
+/**  A file in the chat's branch, relative to its folder. */
+{ kind: "file"; path: string } | 
+/**  Anywhere else (`https:` …). Linked, never loaded. */
+{ kind: "link"; uri: string };
+
 /**
  *  `POST /projects/{project_id}/branches/merge`: bring one or several branches into `base`, one
  *  after the other, fewest conflicts first. It stops at the first that conflicts.
@@ -1129,6 +1266,9 @@ export type Node = {
 	endpoint_id?: string | null,
 	isolation_tier: IsolationTier,
 	capabilities: NodeCapabilities,
+	/**  Sandboxes: the backend that made it (`SandboxBackend.id`). */
+	sandbox_backend?: string | null,
+	/**  Sandboxes: the backend's name for the instance (Incus name, Proxmox VMID, …). */
 	provider_instance?: string | null,
 	status: NodeStatus,
 	last_seen_at: number,
@@ -1138,8 +1278,11 @@ export type Node = {
 export type NodeCapabilities = {
 	/**  `None` when started with `--no-runner`. */
 	runner?: RunnerCapabilities | null,
-	/**  Empty when started with `--no-provider` (or nothing detected). */
-	providers: ProviderCapability[],
+	/**
+	 *  Sandbox executors this computer knows, available or not. Empty when started with
+	 *  `--no-executor` and on sandboxes.
+	 */
+	executors: ExecutorCapability[],
 };
 
 /**  `nodes.id` */
@@ -1257,32 +1400,37 @@ export type PromptRequest = {
 	step?: StepKind | null,
 };
 
-export type ProviderCapability = {
-	kind: ProviderKind,
-	/**  e.g. Incus socket path, Proxmox API URL, Firecracker binary path. */
-	detail?: string | null,
-};
-
-/**  `GET /nodes/{node_id}/providers`: one entry per provider kind. Also an RPC payload. */
-export type ProviderDiagnostic = {
-	kind: ProviderKind,
-	available: boolean,
-	/**  Can create virtual machines (own kernel), not just containers. */
-	vms: boolean,
-	/**  Where it was found, or why it can't be used. */
-	detail: string,
-	/**  What to do about it. */
-	hint?: string | null,
-};
-
-/**  Compute provider backends implemented by `turnoutd`'s `provider` role. */
-export type ProviderKind = "incus" | "proxmox" | "firecracker";
-
-export type ProvisionRequest = {
-	provider: ProviderKind,
+/**  `POST /sandbox-backends/{backend_id}/provision`. */
+export type ProvisionSandboxRequest = {
 	name: string,
-	/**  Provider-specific template / image (Incus image, Proxmox template VMID, rootfs path). */
+	/**
+	 *  Backend-specific image / template (Incus image, Proxmox template VMID, rootfs path).
+	 *  `None`: the backend's default.
+	 */
 	template?: string | null,
+	/**  A virtual machine instead of a container (where the backend can do both). */
+	vm?: boolean,
+};
+
+/**
+ *  Proxmox VE settings. The token secret is the `token_secret` secret. The template needs
+ *  cloud-init and the QEMU guest agent: the Hub sets the guest up through the agent (the API
+ *  can't upload cloud-init snippets).
+ */
+export type ProxmoxSettings = {
+	/**  `https://pve.example:8006`. */
+	url: string,
+	/**  `user@realm!tokenname`. */
+	token_id: string,
+	/**  Proxmox node the VMs are made on (`pve`). */
+	node: string,
+	/**  VMID of the cloud-init template to clone. */
+	template: string,
+	/**  Full clone instead of a linked clone. */
+	full_clone?: boolean,
+	insecure_tls?: boolean,
+	/**  The Hub's address as guests reach it (default: the Hub's `TURNOUT_HUB_GUEST_URL`). */
+	hub_url?: string | null,
 };
 
 /**
@@ -1487,6 +1635,39 @@ export type RunnerCapabilities = {
 	gui: boolean,
 };
 
+export type SandboxBackend = {
+	/**  A UUID for configured backends; [`executor_id`] for executors. */
+	id: string,
+	name: string,
+	kind: SandboxBackendKind,
+	driver: BackendDriver,
+	/**  `None` for executors. */
+	route?: BackendRoute | null,
+	/**  The computer an executor runs on; `None` for API backends. */
+	host_node?: NodeId | null,
+	status: BackendStatus,
+	/**  Why it isn't `ok`, in words a user can act on. */
+	reason?: string | null,
+	capabilities: SandboxCapabilities,
+	/**  Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for executors). */
+	settings: unknown,
+	/**  Names of the secrets that are set, never values. */
+	secrets_set: string[],
+	/**  Sandboxes made with it that still exist. */
+	sandbox_count: number,
+	created_at: number,
+};
+
+export type SandboxBackendKind = "incus" | "proxmox" | "firecracker" | 
+/**  Rootless Podman / Docker on a computer. Not implemented yet. */
+"docker";
+
+export type SandboxCapabilities = {
+	containers: boolean,
+	/**  Virtual machines (own kernel). */
+	vms: boolean,
+};
+
 /**
  *  `POST /credentials`, `PUT /credentials/{id}`. Variables and files: a value sets one, `null`
  *  removes it, a missing name keeps it. With `from_node` they are read from there first
@@ -1519,6 +1700,18 @@ export type SaveFilesResponse = {
 	stale: string[],
 };
 
+/**
+ *  `PUT /voice`. `provider: null` turns cloud transcription off and forgets the key.
+ *  `key`: a new key; missing keeps the stored one (only while the provider stays the same).
+ *  An empty `model` takes the provider's default.
+ */
+export type SaveVoiceSettingsRequest = {
+	provider?: VoiceProvider | null,
+	model?: string,
+	language?: string | null,
+	key?: string | null,
+};
+
 export type SavedFile = {
 	path: string,
 	/**  New [`CodeFile::hash`]. */
@@ -1529,7 +1722,12 @@ export type ServerEvent =
 /**  First frame after connect. */
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | 
 /**  The user went back: these are no longer part of the chat. */
-{ type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | { type: "pr_updated"; pr: PullRequest } | 
+{ type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | 
+/**
+ *  Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
+ *  (executors also change with `NodeUpserted`).
+ */
+{ type: "sandbox_backends_changed" } | { type: "pr_updated"; pr: PullRequest } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
 /**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */
@@ -1561,7 +1759,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -1634,7 +1832,20 @@ commit: string; snapshot?: number | null } |
 /**  The credential's name and tool when it was asked for. */
 name: string; tool: string; 
 /**  What the agent said it needs it for. */
-reason: string } | { type: "credential_res"; request_id: GrantId; allowed: boolean };
+reason: string } | { type: "credential_res"; request_id: GrantId; allowed: boolean } | 
+/**  Something the agent shows the user: an image or another file ([`crate::media`]). */
+{ type: "media"; 
+/**
+ *  The bytes as shown, in the Hub's vault: `GET /blocks/{id}/media/{hash}`. `None`: only
+ *  a reference to `source`, e.g. a page of the artifacts or a file too big to keep.
+ */
+hash?: BlobHash | null; mime: string; 
+/**  File name, or what the agent called it. */
+name: string; bytes?: number | null; source: MediaSource; 
+/**  The agent's words about it. */
+caption?: string | null; 
+/**  Came with the result of this tool call. */
+tool_call_id?: string | null };
 
 /**
  *  What a message asks of the agent beyond a plain answer: a step of the chat, for this message
@@ -1701,6 +1912,13 @@ export type TaskState =
 "needs_you" | 
 /**  The check passed and the reviewer, if asked, agreed. The branch is ready to merge. */
 "done";
+
+/**  `POST /voice/transcribe?language=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A). */
+export type TranscribeResponse = {
+	text: string,
+	provider: VoiceProvider,
+	model: string,
+};
 
 /**  *Try N×*: the same task on several new branches. */
 export type Trial = {
@@ -1864,6 +2082,15 @@ export type UpdateProjectRequest = {
 	name?: string | null,
 };
 
+export type UpdateSandboxBackendRequest = {
+	name?: string | null,
+	route?: BackendRoute | null,
+	/**  Replaces all settings. */
+	settings?: unknown | null,
+	/**  Secret name → new value, or `null` to remove it. Names not listed stay as they are. */
+	secrets?: { [key in string]: string | null },
+};
+
 /**  `POST /git-hosts`: add an account, or replace the one of the same host. */
 export type UpsertGitHostRequest = {
 	kind: ForgeKind,
@@ -1886,6 +2113,29 @@ export type UpsertHarnessProfileRequest = {
 export type Version = {
 	mode: string,
 	oid: string,
+};
+
+export type VoiceProvider = "openai" | "xai" | "openrouter";
+
+/**  One provider as Settings shows it. */
+export type VoiceProviderInfo = {
+	provider: VoiceProvider,
+	label: string,
+	models: string[],
+	keys_url: string,
+};
+
+/**  `GET|PUT /voice`: the Hub's cloud transcription. Never carries the key, only whether it is set. */
+export type VoiceSettings = {
+	/**  None: no cloud provider, devices transcribe locally. */
+	provider?: VoiceProvider | null,
+	model: string,
+	/**  ISO-639-1 (`en`); None: the provider detects it. */
+	language?: string | null,
+	key_set: boolean,
+	/**  `provider` is set and has a key: devices can use the cloud. */
+	ready: boolean,
+	providers: VoiceProviderInfo[],
 };
 
 /**

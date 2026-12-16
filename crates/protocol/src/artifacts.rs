@@ -265,7 +265,8 @@ This project has a shared folder for work that isn't code: `{dir}` (also `$TURNO
 - Plans: `plans/<name>.md`. `- [ ]` and `- [x]` lines are shown as progress.
 - Diagrams the user can open and edit: `<name>.excalidraw`: `{"type":"excalidraw","version":2,"elements":[…]}`. Elements may be short: `{"type":"rectangle","id":"hub","x":0,"y":0,"width":180,"height":70,"label":{"text":"Hub"}}`, `{"type":"arrow","x":180,"y":35,"start":{"id":"hub"},"end":{"id":"node"},"label":{"text":"iroh"}}`; also `ellipse`, `diamond`, `text` (`"text":"…"`), `frame`. Or Mermaid: `<name>.mmd`, or a ```mermaid block in Markdown.
 - HTML pages open in a sandboxed frame; put scripts, styles and images next to them, relative links work.
-- Files the user attaches to a message are here too."#;
+- Files the user attaches to a message are here too.
+- To show the user an image, a screenshot or a page in the chat, call Turnout's `show` tool with its path (also for files outside this folder). Markdown images with an absolute path into this folder are shown in your message."#;
 
 #[cfg(test)]
 mod tests {

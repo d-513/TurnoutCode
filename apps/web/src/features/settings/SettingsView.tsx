@@ -1,6 +1,7 @@
-// Settings, four tabs (`#/settings/<tab>`):
+// Settings, five tabs (`#/settings/<tab>`):
 //  * Agents: dotfiles, MCP servers, variables and instructions per agent (`AgentSettings`).
 //  * Credentials: logins for agents and their tools (`CredentialsSettings`).
+//  * Voice: the Hub's cloud transcription and this device's choice (`features/voice/VoiceSettings`).
 //  * This computer: the local node's `settings.json`, edited over the desktop app's
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
 //  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
@@ -34,6 +35,7 @@ import { logout, notify, useApp } from "../../store/app";
 import { AgentSettings } from "./agents/AgentSettings";
 import { CredentialsSettings } from "./CredentialsSettings";
 import { GitHosts } from "./GitHosts";
+import { VoiceSettings } from "../voice/VoiceSettings";
 
 export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
   return (
@@ -47,12 +49,13 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
         options={[
           { value: "agents", label: "Agents" },
           { value: "credentials", label: "Credentials" },
+          { value: "voice", label: "Voice" },
           { value: "local", label: "This computer" },
           { value: "hub", label: "Hub" },
         ]}
       />
       <div className={cx("mt-6", tab !== "agents" && "max-w-3xl")} role="tabpanel">
-        {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "local" ? <LocalNodeSettings /> : <>
+        {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "voice" ? <VoiceSettings /> : tab === "local" ? <LocalNodeSettings /> : <>
             <HubGlobalSettings />
             <GitHosts />
             <Button className="mt-8" onClick={logout}>
@@ -120,7 +123,7 @@ function LoadingGroup() {
 // --- this computer ---------------------------------------------------------------------
 
 type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null };
-type LocalDraft = ValueDraft & { run_chats: boolean; launch_sandboxes: boolean };
+type LocalDraft = ValueDraft & { run_chats: boolean; host_sandboxes: boolean };
 
 const draftOf = (s: LocalSettings): LocalDraft => ({
   node_name: s.node_name,
@@ -128,8 +131,8 @@ const draftOf = (s: LocalSettings): LocalDraft => ({
   worktree_root: s.worktree_root ?? "",
   hub_url: s.hub_url ?? "",
   cas_debounce_ms: s.cas_debounce_ms,
-  run_chats: s.run_chats ?? true,
-  launch_sandboxes: s.launch_sandboxes ?? true,
+  run_chats: s.run_chats,
+  host_sandboxes: s.host_sandboxes,
 });
 
 /** Only the fields the user changed. Empty string / `0` clears an override (daemon contract). */
@@ -142,7 +145,7 @@ function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
   if (d.hub_url.trim() !== base.hub_url) p.hub_url = d.hub_url.trim();
   if (d.cas_debounce_ms !== base.cas_debounce_ms) p.cas_debounce_ms = d.cas_debounce_ms ?? 0;
   if (d.run_chats !== base.run_chats) p.run_chats = d.run_chats;
-  if (d.launch_sandboxes !== base.launch_sandboxes) p.launch_sandboxes = d.launch_sandboxes;
+  if (d.host_sandboxes !== base.host_sandboxes) p.host_sandboxes = d.host_sandboxes;
   return p;
 }
 
@@ -202,13 +205,13 @@ function LocalNodeSettings() {
     }
   };
 
-  const role = (k: "run_chats" | "launch_sandboxes", other: boolean, label: string, hint: string) => (
+  const role = (k: "run_chats" | "host_sandboxes", label: string, hint: string) => (
     <SwitchRow
       className="py-3.5"
       title={label}
-      description={!other ? `${hint} Stays on while the other is off.` : hint}
+      description={hint}
       checked={draft[k]}
-      disabled={saving || (draft[k] && !other)}
+      disabled={saving}
       onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
     />
   );
@@ -241,12 +244,13 @@ function LocalNodeSettings() {
 
       <ErrorLine error={error} />
 
-      {settings.run_chats === undefined ? null : (
-        <Group title="What this computer does" description="Two separate jobs. The Nodes page lists it under each one that is on.">
-          {role("run_chats", draft.launch_sandboxes, "Run chats", "Agents work directly on this computer, next to your files.")}
-          {role("launch_sandboxes", draft.run_chats, "Launch sandboxes", "Create containers and VMs for agents to work in. Needs Incus, Proxmox or Firecracker.")}
-        </Group>
-      )}
+      <Group
+        title="What this computer does"
+        description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Proxmox: add those on the Nodes page."
+      >
+        {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
+        {role("host_sandboxes", "Run sandboxes", "Start Firecracker microVMs on this computer for agents to work in. Needs Firecracker and KVM.")}
+      </Group>
 
       <Group title="Folders" description="Where project checkouts and branch worktrees live on this device.">
         <FieldRow label="Projects folder" hint="Each project is cloned to <folder>/<repo>." action={reset("code_root")}>

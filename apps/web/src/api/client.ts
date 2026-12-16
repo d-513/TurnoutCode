@@ -26,6 +26,8 @@ import type {
   BlockId,
   BranchCompare,
   BranchGraph,
+  GraphCommitsRequest,
+  LaneCommits,
   BranchLane,
   BranchLease,
   BranchUsage,
@@ -71,8 +73,11 @@ import type {
   Project,
   ProjectId,
   ProjectSyncResponse,
-  ProviderDiagnostic,
-  ProvisionRequest,
+  BackendTestResult,
+  CreateSandboxBackendRequest,
+  ProvisionSandboxRequest,
+  SandboxBackend,
+  UpdateSandboxBackendRequest,
   PullBranchRequest,
   RestackRequest,
   PullRequest,
@@ -88,6 +93,9 @@ import type {
   UpdateProjectRequest,
   UpsertGitHostRequest,
   UpsertHarnessProfileRequest,
+  SaveVoiceSettingsRequest,
+  TranscribeResponse,
+  VoiceSettings,
 } from "../bindings";
 
 export const API_PREFIX = "/api/v1";
@@ -199,6 +207,8 @@ export const api = {
   deleteProject: (id: ProjectId) => request<Project>("DELETE", `/projects/${enc(id)}`),
   syncProject: (id: ProjectId) => request<ProjectSyncResponse>("POST", `/projects/${enc(id)}/sync`),
   getGraph: (id: ProjectId) => request<BranchGraph>("GET", `/projects/${enc(id)}/graph`),
+  /** The commits of these lanes, newest first. */
+  graphCommits: (id: ProjectId, req: GraphCommitsRequest) => request<LaneCommits[]>("POST", `/projects/${enc(id)}/graph/commits`, req),
   /** What bringing `heads` into `base` would do, in the order they would go. */
   mergePreview: (id: ProjectId, req: MergePreviewRequest) => request<BranchCompare[]>("POST", `/projects/${enc(id)}/branches/merge/preview`, req),
   mergeBranches: (id: ProjectId, req: MergeBranchesRequest) =>
@@ -249,6 +259,8 @@ export const api = {
   moveArtifact: (id: ProjectId, from: string, to: string) =>
     request<ArtifactList>("POST", `/projects/${enc(id)}/artifacts/move`, { from, to }),
   /** Prefix for `${url}/${path}`: served sandboxed, without a login, for frames and new tabs. */
+  /** A file a chat's agent showed (`SessionPayload` `media`), by its hash. */
+  blockMedia: (blockId: BlockId, hash: string) => fetchRaw(`/blocks/${enc(blockId)}/media/${enc(hash)}`),
   artifactViewUrl: (id: ProjectId) => request<ArtifactViewUrl>("POST", `/projects/${enc(id)}/artifacts/view`),
   listBlocks: (id: ProjectId, cursor?: string | null, limit?: number) =>
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
@@ -280,11 +292,16 @@ export const api = {
 
   listNodes: () => request<Node[]>("GET", "/nodes"),
   createJoinToken: (req: CreateJoinTokenRequest) => request<JoinTokenResponse>("POST", "/nodes/join-tokens", req),
-  provisionNode: (id: NodeId, req: ProvisionRequest) => request<Node>("POST", `/nodes/${enc(id)}/provision`, req),
   destroyNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/destroy`),
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),
 
-  nodeProviders: (id: NodeId) => request<ProviderDiagnostic[]>("GET", `/nodes/${enc(id)}/providers`),
+  listSandboxBackends: () => request<SandboxBackend[]>("GET", "/sandbox-backends"),
+  createSandboxBackend: (req: CreateSandboxBackendRequest) => request<SandboxBackend>("POST", "/sandbox-backends", req),
+  updateSandboxBackend: (id: string, req: UpdateSandboxBackendRequest) => request<SandboxBackend>("PATCH", `/sandbox-backends/${enc(id)}`, req),
+  deleteSandboxBackend: (id: string) => request<SandboxBackend>("DELETE", `/sandbox-backends/${enc(id)}`),
+  testSandboxBackend: (id: string) => request<BackendTestResult>("POST", `/sandbox-backends/${enc(id)}/test`),
+  /** The node shows up as `provisioning` at once; the request ends when it is ready. */
+  provisionSandbox: (backend: string, req: ProvisionSandboxRequest) => request<Node>("POST", `/sandbox-backends/${enc(backend)}/provision`, req),
   nodeAgentConfig: (id: NodeId) => request<AgentConfigItem[]>("GET", `/nodes/${enc(id)}/agent-config`),
   importAgentConfig: (id: NodeId, req: ImportAgentConfigRequest) =>
     request<AgentAccess>("POST", `/nodes/${enc(id)}/agent-config/import`, req),
@@ -308,6 +325,12 @@ export const api = {
   upsertGitHost: (req: UpsertGitHostRequest) => request<GitHost>("POST", "/git-hosts", req),
   deleteGitHost: (id: string) => request<GitHost>("DELETE", `/git-hosts/${enc(id)}`),
   checkGitHost: (id: string) => request<GitHostCheck>("POST", `/git-hosts/${enc(id)}/check`),
+
+  /** Voice: the Hub's cloud provider (the key is never returned) and transcription through it. */
+  getVoice: () => request<VoiceSettings>("GET", "/voice"),
+  saveVoice: (req: SaveVoiceSettingsRequest) => request<VoiceSettings>("PUT", "/voice", req),
+  transcribe: (audio: Blob, language?: string | null) =>
+    requestRaw<TranscribeResponse>("POST", `/voice/transcribe${query({ language })}`, audio),
 
   /** Credentials for agents: names only, values never come back. */
   listCredentials: () => request<Credential[]>("GET", "/credentials"),

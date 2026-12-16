@@ -2,7 +2,9 @@
 //   branches.ts  what a branch is right now          model.ts   order, forks, parallel chats, tracks
 //   scale.ts     time ↔ pixels, zoom                 layout.ts  pixels at one zoom, hit test, arrow keys
 //   ruler.ts     days and times of day               tags.ts    tags on the lines
+//   commits.ts   commits on the lines, gathered, and merges between them
 export * from "./branches";
+export * from "./commits";
 export * from "./layout";
 export * from "./model";
 export * from "./ruler";

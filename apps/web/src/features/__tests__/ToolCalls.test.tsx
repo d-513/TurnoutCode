@@ -1,0 +1,129 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { SessionPayload } from "../../bindings";
+import { BlockView } from "../blocks/BlockView";
+import { ToolCall } from "../blocks/ToolCall";
+import { Markdown } from "../blocks/Markdown";
+import { setToken } from "../../api/client";
+import { resetAppStore } from "../../store/app";
+import { drafts } from "../blocks/drafts";
+import { block, event, mockFetch, project } from "../../test/fixtures";
+import type { ItemOf } from "../../lib/timeline";
+
+beforeEach(() => {
+  setToken("t");
+  resetAppStore();
+  drafts.set({});
+});
+
+const call = (id: string, title: string, raw: Record<string, unknown>, status = "completed"): SessionPayload => ({ type: "tool_call", tool_call_id: id, title, status, raw });
+
+function item(title: string, raw: Record<string, unknown>, status = "completed"): ItemOf<"tool"> {
+  return { kind: "tool", id: "e1", ids: ["e1"], seq: 1, rev: 1, at: 0, payload: { type: "tool_call", tool_call_id: "t", title, status, raw }, toolKind: raw.kind as string | undefined };
+}
+
+function chat(events: SessionPayload[]) {
+  const b = block({ id: "b1", status: "completed", title: "Tools", work: null });
+  mockFetch({
+    "GET /blocks/b1": () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [] }),
+    "GET /blocks/b1/events": () => [event("b1", 1, { type: "user_prompt", text: "Look around", attachments: [] }), ...events.map((p, i) => event("b1", i + 2, p))],
+    "GET /projects": () => [project()],
+    "GET /nodes": () => [],
+  });
+  render(<BlockView blockId="b1" tab="session" />);
+}
+
+describe("tool calls in a chat", () => {
+  it("fold a run of finished calls into one line that opens", async () => {
+    chat([
+      call("t1", "Read src/a.rs", { kind: "read" }),
+      call("t2", "Read src/b.rs (1 - 20)", { kind: "read" }),
+      call("t3", "cargo check", { kind: "execute", exitCode: 0 }),
+      { type: "agent_msg", text: "Looks fine.", harness: "claude_code" },
+    ]);
+    const run = await screen.findByRole("button", { name: /Read 2 files, ran 1 command/ });
+    expect(run.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("src/b.rs")).toBeNull();
+    await userEvent.click(run);
+    expect(screen.getByText("src/b.rs")).toBeTruthy();
+    expect(screen.getByText("lines 1–20")).toBeTruthy();
+    expect(screen.getByText("cargo check")).toBeTruthy();
+  });
+
+  it("keep file changes and failures as lines of their own", async () => {
+    chat([
+      call("t1", "Read src/a.rs", { kind: "read" }),
+      call("t2", "Edit src/a.rs", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.rs", oldText: "a", newText: "b" }] }),
+      call("t3", "Read src/c.rs", { kind: "read" }),
+      call("t4", "make", { kind: "execute", exitCode: 2, rawOutput: "\x1b[31merror\x1b[0m: no rule" }, "failed"),
+    ]);
+    expect(await screen.findByRole("button", { name: /Edited src\/a.rs/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Read 2 files/ })).toBeNull();
+    // A failure is open, its output coloured as the terminal had it.
+    const failed = screen.getByRole("button", { name: /Ran make/ });
+    expect(failed.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("error").className).toContain("text-err");
+    expect(screen.getByText("Exit code 2")).toBeTruthy();
+  });
+});
+
+describe("one tool call", () => {
+  it("is closed, and opens into a real diff with highlighting", async () => {
+    const { container } = render(
+      <ToolCall
+        it={item("Edit src/a.ts", {
+          kind: "edit",
+          content: [{ type: "diff", path: "/p/src/a.ts", oldText: "const a = 1;\nkeep();", newText: "const a = 2;\nkeep();" }],
+          locations: [{ path: "/p/src/a.ts", line: 7 }],
+        })}
+        running={false}
+      />,
+    );
+    const line = screen.getByRole("button", { name: /Edited src\/a.ts/ });
+    expect(within(line).getByText("+1")).toBeTruthy();
+    expect(screen.queryByTestId("code-rows")).toBeNull();
+    await userEvent.click(line);
+    const rows = [...container.querySelectorAll("[data-kind]")].map((r) => [r.getAttribute("data-kind"), r.textContent]);
+    expect(rows).toEqual([
+      ["del", "7−const a = 1;"],
+      ["add", "7+const a = 2;"],
+      ["ctx", "8keep();"],
+    ]);
+    expect(container.querySelector(".text-\\[var\\(--syntax-keyword\\)\\]")?.textContent).toBe("const");
+  });
+
+  it("shows a new file as added lines, long ones cut short until asked", async () => {
+    const text = Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n");
+    const { container } = render(<ToolCall it={item("Write src/new.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/new.ts", oldText: null, newText: text }] })} running={false} />);
+    await userEvent.click(screen.getByRole("button", { name: /Created src\/new.ts/ }));
+    expect(container.querySelectorAll("[data-kind=add]").length).toBe(80);
+    await userEvent.click(screen.getByRole("button", { name: "Show all 200 lines" }));
+    expect(container.querySelectorAll("[data-kind=add]").length).toBe(200);
+  });
+
+  it("shows what a file read held, with its line numbers", async () => {
+    render(<ToolCall it={item("Read src/a.rs (4 - 5)", { kind: "read", content: [{ type: "content", content: { type: "text", text: "```\n4\tfn a() {}\n5\t}\n```" } }] })} running={false} />);
+    await userEvent.click(screen.getByRole("button", { name: /Read src\/a.rs/ }));
+    const rows = screen.getAllByText((_, el) => el?.getAttribute("data-kind") === "ctx");
+    expect(rows.map((r) => r.textContent)).toEqual(["4fn a() {}", "5}"]);
+  });
+
+  it("runs with ink passing along its line and its output's end in view", () => {
+    const it0 = { ...item("cargo test", { kind: "execute" }, "in_progress"), live: { output: "running 3 tests" } };
+    const { container } = render(<ToolCall it={it0} running />);
+    expect(screen.getByRole("button", { name: /Running cargo test/ })).toBeTruthy();
+    expect(container.querySelector(".shimmer")).toBeTruthy();
+    expect(container.querySelector(".animate-shunt")).toBeTruthy();
+    expect(screen.getByText("running 3 tests")).toBeTruthy();
+  });
+});
+
+describe("code in replies", () => {
+  it("is highlighted and can be copied", () => {
+    const { container } = render(<Markdown text={"```rust\nfn main() { let x = \"hi\"; }\n```"} />);
+    expect(container.querySelector(".text-\\[var\\(--syntax-keyword\\)\\]")?.textContent).toBe("fn");
+    expect(container.querySelector(".text-\\[var\\(--syntax-string\\)\\]")?.textContent).toBe('"hi"');
+    expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+  });
+});

@@ -1,4 +1,4 @@
-//! Deletes blobs of the vault that no snapshot, artifact or undo point needs any more, forgets
+//! Deletes blobs of the vault that no snapshot, artifact, undo point or file shown in a chat needs any more, forgets
 //! undo points after 30 days, and has Git tidy the mirrors.
 //!
 //! The vault belongs to all projects at once, so deleting a project or a branch just drops its
@@ -21,6 +21,10 @@ pub async fn sweep_vault(state: &AppState, grace: Duration) -> anyhow::Result<u6
         keep.extend(m.blob_hashes().into_iter().cloned());
     }
     for h in db::artifacts::hashes(&state.db).await? {
+        keep.insert(h.parse()?);
+    }
+    // What agents showed in chats stays as long as the chat.
+    for h in db::events::media_hashes(&state.db).await? {
         keep.insert(h.parse()?);
     }
     Ok(state.vault.sweep(keep, grace).await?)

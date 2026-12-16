@@ -106,6 +106,14 @@ describe("code page: files", () => {
     expect(files().getByText("old.ts").className).toContain("line-through");
   });
 
+  it("opens a commit from a link: its message and all it changed, in a tab of its own", async () => {
+    const fetch = mount("?branch=main&commit=abc1234");
+    expect((await screen.findByTestId("commit-pane")).textContent).toContain("Why it changed");
+    expect(requests(fetch, "/code/diff")[0]).toEqual({ commit: "abc1234" });
+    expect(tabs()).toContain("abc1234commit");
+    expect(location.hash).toBe("#/projects/p1/code?branch=main&commit=abc1234");
+  });
+
   it("opens a linked file, with its folders", async () => {
     const fetch = mount("?path=src/app.ts");
     await shown("const a = 1;");

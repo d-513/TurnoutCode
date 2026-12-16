@@ -15,10 +15,13 @@ mod credentials;
 mod git_hosts;
 pub mod harness;
 mod history;
+mod media;
 mod nodes;
 pub(crate) mod projects;
+mod sandboxes;
 mod settings;
 mod tasks;
+mod voice;
 
 use crate::{
     auth,
@@ -36,7 +39,10 @@ use axum::{
 };
 use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
-use turnout_protocol::api::{API_PREFIX, HealthResponse, routes};
+use turnout_protocol::{
+    api::{API_PREFIX, HealthResponse, routes},
+    sandboxes::routes as sb_routes,
+};
 
 /// Router with its own [`Scheduler`] (tests / tools). The Hub binary uses [`router_with`]
 /// so HTTP and iroh share one scheduler instance.
@@ -106,6 +112,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECT_ARTIFACT_VIEW, post(artifacts::view_url))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))
+        .route(routes::PROJECT_GRAPH_COMMITS, post(projects::graph_commits))
         .route(
             routes::PROJECT_BLOCKS,
             get(blocks::list).post(blocks::create),
@@ -121,6 +128,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             get(blocks::rewind_preview).post(blocks::rewind),
         )
         .route(routes::BLOCK_PIN, put(blocks::pin).delete(blocks::unpin))
+        .route(routes::BLOCK_MEDIA, get(media::get))
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
         .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
@@ -128,10 +136,21 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::TRIAL_KEEP, post(tasks::keep))
         .route(routes::NODES, get(nodes::list))
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
-        .route(routes::NODE_PROVISION, post(nodes::provision))
         .route(routes::NODE_DESTROY, post(nodes::destroy))
         .route(routes::NODE_DRAIN, post(nodes::drain))
-        .route(routes::NODE_PROVIDERS, get(nodes::providers))
+        .route(
+            sb_routes::SANDBOX_BACKENDS,
+            get(sandboxes::list).post(sandboxes::create),
+        )
+        .route(
+            sb_routes::SANDBOX_BACKEND,
+            patch(sandboxes::update).delete(sandboxes::delete),
+        )
+        .route(sb_routes::SANDBOX_BACKEND_TEST, post(sandboxes::test))
+        .route(
+            sb_routes::SANDBOX_BACKEND_PROVISION,
+            post(sandboxes::provision),
+        )
         .route(routes::NODE_AGENT_CONFIG, get(access::scan))
         .route(routes::NODE_AGENT_CONFIG_IMPORT, post(access::import))
         .route(routes::AGENT_ACCESS, get(access::list))
@@ -166,6 +185,13 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         )
         .route(routes::GIT_HOST, delete(git_hosts::delete))
         .route(routes::GIT_HOST_CHECK, post(git_hosts::check))
+        .route(routes::VOICE, get(voice::get).put(voice::put))
+        .route(
+            routes::VOICE_TRANSCRIBE,
+            post(voice::transcribe).layer(DefaultBodyLimit::max(
+                turnout_protocol::voice::MAX_AUDIO_BYTES,
+            )),
+        )
         .route(routes::WS, get(ws::ws_handler))
         .merge(crate::proxy::api_routes())
         .route_layer(middleware::from_fn_with_state(
@@ -179,6 +205,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::LOGIN, post(auth::login))
         // The token is the permission; what it serves runs sandboxed.
         .route(routes::ARTIFACT_VIEW, get(artifacts::view))
+        // The sandbox's unused join token is the permission.
+        .route(sb_routes::GUEST_TURNOUTD, get(sandboxes::guest_turnoutd))
         .merge(protected);
 
     // W3's `preview_routes()` owns the root fallback (host-based previews + SPA from

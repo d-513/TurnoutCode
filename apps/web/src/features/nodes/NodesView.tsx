@@ -1,7 +1,8 @@
-// Nodes page, split by role: runners (where chats run) and sandbox providers with their
-// sandboxes inside. A computer doing both is listed in both, each time for that role only.
+// Nodes page, two sections: runners (computers where chats run) and sandbox backends (Incus and
+// Proxmox driven by the Hub, executors on their computer), each backend with its sandboxes inside.
+// A computer with several jobs is listed for each, cross-linked.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { Block, Node } from "../../bindings";
+import type { BackendTestResult, Block, ExecutorCapability, Node, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
@@ -11,24 +12,28 @@ import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, EmptyState, ErrorLine, IconButton, Modal, Skeleton, Spinner } from "../../components/ui";
 import { NodeStatusBadge, StatusMark } from "../../components/status";
 import { IconRefresh } from "../../components/icons";
-import { activeSessionsByNode, groupNodes } from "./nodeTree";
-import { JoinTokenModal, PROVIDER_LABEL, ProvisionModal } from "./NodeModals";
-
-type Roles = { chats: boolean; sandboxes: boolean };
+import { activeSessionsByNode, groupNodes, routesThrough, type BackendGroup } from "./nodeTree";
+import { JoinTokenModal, ProvisionModal, type NodeRolesChoice } from "./NodeModals";
+import { BackendDialog, abilities } from "./BackendDialog";
+import { BACKEND_LABEL, routeWords, statusWords } from "./backendForm";
 
 export function NodesView() {
   const nodes = useApp((s) => s.nodes);
   const graphs = useApp((s) => s.graphs);
+  const backendsRev = useApp((s) => s.backendsRev);
+  const [backends, setBackends] = useState<SandboxBackend[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [adding, setAdding] = useState<Roles | null>(null);
-  const [provisionOn, setProvisionOn] = useState<Node | null>(null);
+  const [adding, setAdding] = useState<NodeRolesChoice | null>(null);
+  const [editing, setEditing] = useState<SandboxBackend | "new" | null>(null);
+  const [provisionOn, setProvisionOn] = useState<SandboxBackend | null>(null);
   const [destroying, setDestroying] = useState<Node | null>(null);
 
+  const loadBackends = () => api.listSandboxBackends().then(setBackends, (e) => setError(errorMessage(e)));
   const refresh = () => {
     setBusy(true);
     setError(null);
-    loadNodes()
+    Promise.all([loadNodes(), loadBackends()])
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setBusy(false));
     // Running chats are derived from branch graphs (lease holders).
@@ -37,14 +42,30 @@ export function NodesView() {
       .catch(() => {});
   };
   useEffect(refresh, []);
+  // Routes and hosts going on- or offline, and sandboxes coming and going, change backends too.
+  useEffect(() => {
+    if (nodes) void loadBackends();
+  }, [nodes, backendsRev]);
 
-  const { runners, providers, orphans } = useMemo(() => groupNodes(nodes ?? []), [nodes]);
+  const all = nodes ?? [];
+  const { runners, apis, hosts, orphans } = useMemo(() => groupNodes(nodes ?? [], backends ?? []), [nodes, backends]);
   const active = useMemo(() => activeSessionsByNode(Object.values(graphs)), [graphs]);
   const online = nodes?.filter((n) => n.status === "online").length ?? 0;
-  const isProvider = (n: Node) => providers.some((p) => p.node.id === n.id);
-  const couldProvide = runners.filter((n) => n.status === "online" && !isProvider(n));
+  const isHost = (n: Node) => hosts.some((h) => h.node.id === n.id);
+  const routes = (n: Node) => routesThrough(n, backends ?? []);
 
   const sandbox = (n: Node) => <RunnerCard key={n.id} node={n} sandbox chats={active.get(n.id) ?? []} onDestroy={() => setDestroying(n)} />;
+  const backendCard = (g: BackendGroup) => (
+    <BackendCard
+      key={g.backend.id}
+      group={g}
+      nodes={all}
+      onProvision={() => setProvisionOn(g.backend)}
+      onEdit={g.backend.driver === "hub" ? () => setEditing(g.backend) : undefined}
+    >
+      {g.sandboxes.map(sandbox)}
+    </BackendCard>
+  );
 
   return (
     <>
@@ -56,7 +77,10 @@ export function NodesView() {
             <IconButton label="Refresh" tooltip={false} title="Refresh" onClick={refresh} disabled={busy}>
               {busy ? <Spinner /> : <IconRefresh size={15} />}
             </IconButton>
-            <Button size="sm" variant="primary" onClick={() => setAdding({ chats: true, sandboxes: false })}>
+            <Button size="sm" onClick={() => setEditing("new")}>
+              Add backend
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setAdding({ chats: true, executors: false })}>
               Add node
             </Button>
           </>
@@ -80,7 +104,8 @@ export function NodesView() {
                     <RunnerCard
                       key={n.id}
                       node={n}
-                      alsoProvider={isProvider(n)}
+                      alsoHost={isHost(n)}
+                      routes={routes(n)}
                       chats={active.get(n.id) ?? []}
                       onDestroy={n.status === "offline" ? () => setDestroying(n) : undefined}
                     />
@@ -90,12 +115,12 @@ export function NodesView() {
                 <EmptyState
                   title="No runners"
                   description={
-                    providers.some((p) => p.sandboxes.length) || orphans.length
+                    apis.some((g) => g.sandboxes.length) || orphans.length
                       ? "Chats run only in the sandboxes below. Add a runner to also run them directly on a computer."
                       : "Chats need somewhere to run. The Turnout desktop app makes its own computer a runner; on any other, run one command."
                   }
                   action={
-                    <Button size="sm" onClick={() => setAdding({ chats: true, sandboxes: false })}>
+                    <Button size="sm" onClick={() => setAdding({ chats: true, executors: false })}>
                       Add runner
                     </Button>
                   }
@@ -104,49 +129,43 @@ export function NodesView() {
             </Section>
 
             <Section
-              title="Sandbox providers"
-              description="Computers that launch sandboxes: containers and VMs with a runner inside, kept apart from your own files."
+              title="Sandbox backends"
+              description="Where sandboxes are made: containers and VMs with a runner inside, kept apart from your files. The Hub drives Incus and Proxmox itself, directly or through one of your computers; Firecracker runs on a computer."
             >
-              {providers.length ? (
+              {backends === null ? (
+                <Skeleton className="h-20 rounded-xl" />
+              ) : apis.length || hosts.length ? (
                 <div className="divide-y divide-line border-y border-line">
-                  {providers.map((p) => (
-                    <ProviderCard
-                      key={p.node.id}
-                      node={p.node}
-                      count={p.sandboxes.length}
-                      alsoRunner={runners.includes(p.node)}
-                      onProvision={() => setProvisionOn(p.node)}
-                      onRemove={p.node.status === "offline" && !runners.includes(p.node) ? () => setDestroying(p.node) : undefined}
+                  {apis.map(backendCard)}
+                  {hosts.map((h) => (
+                    <HostCard
+                      key={h.node.id}
+                      node={h.node}
+                      executors={h.executors}
+                      routes={routes(h.node)}
+                      onRemove={h.node.status === "offline" && !h.node.capabilities.runner ? () => setDestroying(h.node) : undefined}
                     >
-                      {p.sandboxes.map(sandbox)}
-                    </ProviderCard>
+                      {h.executors.map(backendCard)}
+                    </HostCard>
                   ))}
                 </div>
-              ) : (
+              ) : null}
+              {backends !== null && !apis.length ? (
                 <EmptyState
-                  title="No sandbox providers"
-                  description="Optional. With one, agents can work in a sandbox and do anything there without touching your files. The computer needs Incus (the easiest), Proxmox or Firecracker."
+                  className={hosts.length ? "mt-4" : undefined}
+                  title={hosts.length ? "No Incus or Proxmox yet" : "No sandbox backends"}
+                  description="Optional. With one, agents can work in a sandbox and do anything there without touching your files. Incus is the easiest."
                   action={
-                    <Button size="sm" onClick={() => setAdding({ chats: false, sandboxes: true })}>
-                      Add provider
+                    <Button size="sm" onClick={() => setEditing("new")}>
+                      Add backend
                     </Button>
                   }
                 />
-              )}
-              {couldProvide.length ? (
-                <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
-                  Already connected, but not a provider:
-                  {couldProvide.map((n) => (
-                    <TextButton key={n.id} onClick={() => setProvisionOn(n)}>
-                      What is missing on {n.name}?
-                    </TextButton>
-                  ))}
-                </p>
               ) : null}
             </Section>
 
             {orphans.length ? (
-              <Section title="Sandboxes without a provider" description="The computer that launched them is no longer connected to this Hub.">
+              <Section title="Sandboxes without a backend" description="The backend that made them is gone from this Hub.">
                 <div className="divide-y divide-line border-y border-line">{orphans.map(sandbox)}</div>
               </Section>
             ) : null}
@@ -155,7 +174,15 @@ export function NodesView() {
       </div>
 
       {adding ? <JoinTokenModal roles={adding} onClose={() => setAdding(null)} /> : null}
-      {provisionOn ? <ProvisionModal host={provisionOn} onClose={() => setProvisionOn(null)} /> : null}
+      {editing ? (
+        <BackendDialog
+          backend={editing === "new" ? undefined : editing}
+          nodes={all}
+          onClose={() => setEditing(null)}
+          onSaved={() => void loadBackends()}
+        />
+      ) : null}
+      {provisionOn ? <ProvisionModal backend={provisionOn} onClose={() => setProvisionOn(null)} /> : null}
       {destroying ? <DestroyModal node={destroying} onClose={() => setDestroying(null)} /> : null}
     </>
   );
@@ -181,12 +208,12 @@ function TextButton({ onClick, children }: { onClick: () => void; children: Reac
 
 // --- rows --------------------------------------------------------------------------------
 
-type Role = "runner" | "provider";
-const cardId = (role: Role, n: Node) => `${role}-${n.id}`;
+type Role = "runner" | "host" | "backend";
+const cardId = (role: Role, id: string) => `${role}-${id.replace(/[^\w-]/g, "_")}`;
 
-/** Moves to the row of the same computer in the other section. */
-function jump(role: Role, n: Node) {
-  const el = document.getElementById(cardId(role, n));
+/** Moves to another row on the page (the same computer in the other section, a backend). */
+function jump(role: Role, id: string) {
+  const el = document.getElementById(cardId(role, id));
   el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
   el?.focus({ preventScroll: true });
 }
@@ -197,10 +224,10 @@ const ROW = "outline-none focus-visible:bg-fg/[0.05]";
 const GRID = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-3 md:grid-cols-[13rem_minmax(0,1fr)_auto]";
 
 /** Name and what kind of thing it is, in the first column. */
-function Identity({ node, meta, title }: { node: Node; meta: ReactNode; title?: string }) {
+function Identity({ name, dim, meta, title }: { name: string; dim?: boolean; meta: ReactNode; title?: string }) {
   return (
     <div className="min-w-0">
-      <h3 className={cx("truncate text-base font-semibold", isDim(node) ? "text-muted" : "text-fg")}>{node.name}</h3>
+      <h3 className={cx("truncate text-base font-semibold", dim ? "text-muted" : "text-fg")}>{name}</h3>
       <p className="mt-0.5 flex flex-col items-start gap-y-0.5 text-xs text-faint" title={title}>
         {meta}
       </p>
@@ -218,15 +245,39 @@ function State({ node }: { node: Node }) {
   );
 }
 
+/** "Forwards for lab-incus": links to the backends a computer is the route of. */
+function RouteLinks({ routes }: { routes: SandboxBackend[] }) {
+  return routes.map((b) => (
+    <TextButton key={b.id} onClick={() => jump("backend", b.id)}>
+      Forwards for {b.name}
+    </TextButton>
+  ));
+}
+
 /** A place where chats run: a computer itself, or a sandbox. */
-function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: Node; chats: Block[]; sandbox?: boolean; alsoProvider?: boolean; onDestroy?: () => void }) {
+function RunnerCard({
+  node,
+  chats,
+  sandbox,
+  alsoHost,
+  routes = [],
+  onDestroy,
+}: {
+  node: Node;
+  chats: Block[];
+  sandbox?: boolean;
+  alsoHost?: boolean;
+  routes?: SandboxBackend[];
+  onDestroy?: () => void;
+}) {
   const r = node.capabilities.runner;
   const tech = [node.endpoint_id ? `Endpoint ${node.endpoint_id}` : null, r?.git_version ? `git ${r.git_version}` : null].filter(Boolean).join(", ");
   const canDestroy = !!onDestroy && node.status !== "destroying";
   return (
-    <article id={cardId("runner", node)} tabIndex={-1} data-testid="runner-card" aria-label={`Runner ${node.name}`} className={cx(ROW, GRID, "py-4")}>
+    <article id={cardId("runner", node.id)} tabIndex={-1} data-testid="runner-card" aria-label={`Runner ${node.name}`} className={cx(ROW, GRID, "py-4")}>
       <Identity
-        node={node}
+        name={node.name}
+        dim={isDim(node)}
         title={tech || undefined}
         meta={
           <>
@@ -235,7 +286,8 @@ function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: N
               {r?.gui ? <span title="Has a virtual screen agents can open apps on">, with a screen</span> : null}
             </span>
             {sandbox && node.provider_instance && node.provider_instance !== node.name ? <span className="max-w-full truncate font-mono text-2xs">{node.provider_instance}</span> : null}
-            {alsoProvider ? <TextButton onClick={() => jump("provider", node)}>Also launches sandboxes</TextButton> : null}
+            {alsoHost ? <TextButton onClick={() => jump("host", node.id)}>Also runs sandboxes</TextButton> : null}
+            <RouteLinks routes={routes} />
           </>
         }
       />
@@ -273,7 +325,7 @@ function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: N
         {r && node.status === "online" ? <DrainButton node={node} /> : null}
         {canDestroy ? (
           <Button size="sm" variant="ghost" onClick={onDestroy}>
-            {node.parent_node_id ? "Destroy" : "Remove"}
+            {sandbox ? "Destroy" : "Remove"}
           </Button>
         ) : null}
       </div>
@@ -281,46 +333,47 @@ function RunnerCard({ node, chats, sandbox, alsoProvider, onDestroy }: { node: N
   );
 }
 
-/** A computer that launches sandboxes, followed by its sandboxes. */
-function ProviderCard({ node, count, alsoRunner, onProvision, onRemove, children }: { node: Node; count: number; alsoRunner: boolean; onProvision: () => void; onRemove?: () => void; children: ReactNode }) {
-  const kinds = node.capabilities.providers;
-  const online = node.status === "online";
+/** A computer in the backends section: the executors it runs, or why it has none. */
+function HostCard({
+  node,
+  executors,
+  routes,
+  onRemove,
+  children,
+}: {
+  node: Node;
+  executors: BackendGroup[];
+  routes: SandboxBackend[];
+  onRemove?: () => void;
+  children: ReactNode;
+}) {
+  const listed = new Set(executors.map((g) => g.backend.kind));
+  const missing: ExecutorCapability[] = node.capabilities.executors.filter((e) => !e.available && !listed.has(e.kind) && e.kind !== "docker");
   return (
-    <article id={cardId("provider", node)} tabIndex={-1} data-testid="provider-card" aria-label={`Provider ${node.name}`} className={cx(ROW, "py-4")}>
+    <article id={cardId("host", node.id)} tabIndex={-1} data-testid="host-card" aria-label={`Computer ${node.name}`} className={cx(ROW, "py-4")}>
       <div className={GRID}>
         <Identity
-          node={node}
+          name={node.name}
+          dim={isDim(node)}
           meta={
             <>
-              {kinds.map((p) => (
-                <span key={p.kind} title={p.detail ?? undefined}>
-                  {PROVIDER_LABEL[p.kind]}
-                </span>
-              ))}
-              {alsoRunner ? <TextButton onClick={() => jump("runner", node)}>Also runs chats directly</TextButton> : <span>Runs no chats itself</span>}
+              {node.capabilities.runner ? <TextButton onClick={() => jump("runner", node.id)}>Also runs chats directly</TextButton> : <span>Runs no chats itself</span>}
+              <RouteLinks routes={routes} />
             </>
           }
         />
         <div className="min-w-0 text-sm text-muted max-md:order-last max-md:col-span-2">
-          {kinds.length ? (
-            count ? null : (
-              "No sandboxes yet"
-            )
-          ) : online ? (
-            <p className="text-warn">
-              Can't launch sandboxes: no usable Incus, Proxmox or Firecracker was found. <TextButton onClick={onProvision}>What is missing?</TextButton>
+          {missing.map((e) => (
+            <p key={e.kind} className="text-xs leading-relaxed">
+              <span className="text-fg">{BACKEND_LABEL[e.kind]} can't be used: </span>
+              {e.detail}
+              {e.hint ? `. ${e.hint}` : null}
             </p>
-          ) : (
-            "Nothing to launch sandboxes with was found when it last connected."
-          )}
+          ))}
+          {!executors.length && !missing.length && !routes.length && !node.capabilities.runner ? <p>Nothing to do: it runs no chats and no sandboxes.</p> : null}
         </div>
         <div className="flex flex-wrap items-start justify-end gap-1">
           <State node={node} />
-          {kinds.length && !isDim(node) ? (
-            <Button size="sm" className="ml-2" disabled={!online} title={online ? undefined : "Draining: no new sandboxes until this node reconnects"} onClick={onProvision}>
-              New sandbox
-            </Button>
-          ) : null}
           {onRemove ? (
             <Button size="sm" variant="ghost" onClick={onRemove}>
               Remove
@@ -328,7 +381,88 @@ function ProviderCard({ node, count, alsoRunner, onProvision, onRemove, children
           ) : null}
         </div>
       </div>
-      {count ? <div className="mt-4 -mb-4 ml-4 divide-y divide-line border-t border-line md:ml-8">{children}</div> : null}
+      {executors.length ? <div className="mt-4 -mb-4 ml-4 divide-y divide-line border-t border-line md:ml-8">{children}</div> : null}
+    </article>
+  );
+}
+
+const STATUS_TONE: Record<SandboxBackend["status"], string> = { ok: "text-muted", unreachable: "text-err", misconfigured: "text-warn", route_offline: "text-muted" };
+
+/** One sandbox backend, followed by its sandboxes. */
+function BackendCard({
+  group,
+  nodes,
+  onProvision,
+  onEdit,
+  children,
+}: {
+  group: BackendGroup;
+  nodes: Node[];
+  onProvision: () => void;
+  onEdit?: () => void;
+  children: ReactNode;
+}) {
+  const { backend: b, sandboxes } = group;
+  const [test, setTest] = useState<BackendTestResult | "busy" | null>(null);
+  const via = b.route?.kind === "via_node" ? b.route.node_id : null;
+  const viaNode = nodes.find((n) => n.id === via);
+  const ready = b.status === "ok";
+  const runTest = async () => {
+    setTest("busy");
+    try {
+      setTest(await api.testSandboxBackend(b.id));
+    } catch (e) {
+      setTest({ ok: false, reason: errorMessage(e), capabilities: { containers: false, vms: false } });
+    }
+  };
+  return (
+    <article id={cardId("backend", b.id)} tabIndex={-1} data-testid="backend-card" aria-label={`Backend ${b.name}`} className={cx(ROW, "py-4")}>
+      <div className={GRID}>
+        <Identity
+          name={b.name}
+          dim={b.status === "route_offline"}
+          meta={
+            <>
+              {b.name !== BACKEND_LABEL[b.kind] ? <span>{BACKEND_LABEL[b.kind]}</span> : null}
+              {b.driver === "hub" ? (
+                viaNode ? (
+                  <TextButton onClick={() => jump(viaNode.capabilities.runner ? "runner" : "host", viaNode.id)}>{routeWords(b, nodes)}</TextButton>
+                ) : (
+                  <span>{routeWords(b, nodes)}</span>
+                )
+              ) : null}
+              {b.route?.kind === "via_node" ? <span className="max-w-full truncate font-mono text-2xs">{b.route.target}</span> : null}
+            </>
+          }
+        />
+        <div className="min-w-0 text-sm max-md:order-last max-md:col-span-2">
+          <p className={STATUS_TONE[b.status]}>
+            {statusWords(b, nodes)}
+            {ready ? <span className="text-faint">. {abilities(b.capabilities)}</span> : null}
+          </p>
+          {b.reason ? <p className="mt-0.5 text-xs leading-relaxed text-muted">{b.reason}</p> : null}
+          {ready && !sandboxes.length ? <p className="mt-0.5 text-xs text-faint">No sandboxes yet</p> : null}
+          {test && test !== "busy" ? (
+            <p role="status" className={cx("mt-1 text-xs", test.ok ? "text-fg" : "text-err")}>
+              {test.ok ? `Works. ${abilities(test.capabilities)}` : `Doesn't work: ${test.reason ?? "no reason given"}`}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-start justify-end gap-1">
+          <Button size="sm" variant="ghost" busy={test === "busy"} onClick={() => void runTest()}>
+            Test
+          </Button>
+          {onEdit ? (
+            <Button size="sm" variant="ghost" onClick={onEdit}>
+              Change
+            </Button>
+          ) : null}
+          <Button size="sm" className="ml-2" disabled={!ready} title={ready ? undefined : statusWords(b, nodes)} onClick={onProvision}>
+            New sandbox
+          </Button>
+        </div>
+      </div>
+      {sandboxes.length ? <div className="mt-4 -mb-4 ml-4 divide-y divide-line border-t border-line md:ml-8">{children}</div> : null}
     </article>
   );
 }
@@ -362,7 +496,7 @@ function DrainButton({ node }: { node: Node }) {
 function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sandbox = !!node.parent_node_id;
+  const sandbox = node.isolation_tier === "sandboxed";
   return (
     <Modal
       title={`${sandbox ? "Destroy" : "Remove"} ${node.name}?`}
@@ -403,7 +537,7 @@ function DestroyModal({ node, onClose }: { node: Node; onClose: () => void }) {
         <p className="text-sm leading-relaxed text-muted">
           The Hub forgets this computer; nothing on it is deleted. Chats that were waiting for it run on another node. If it starts Turnout again, it
           joins as a new node.
-          {node.isolation_tier === "sandboxed" ? " If this sandbox still exists, delete it on the computer that launched it." : null}
+          
         </p>
       )}
     </Modal>

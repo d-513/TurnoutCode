@@ -6,8 +6,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import type { BranchGraph as Graph, Node, Project } from "../../bindings";
 import {
   buildModel,
-  COMPOSER_H,
-  COMPOSER_W,
   dayLabel,
   dayTicks,
   hitTest,
@@ -16,6 +14,7 @@ import {
   neighbour,
   NOW_COLUMN,
   placeTags,
+  splitBranches,
   TERMINUS_W,
   TOP_PAD,
   type Hit,
@@ -24,7 +23,8 @@ import {
 } from "../../lib/graph";
 import { href, navigate } from "../../lib/router";
 import { useSettled } from "../../store/settled";
-import { cx, IconButton } from "../../components/ui";
+import { cx, IconButton, type MenuItem } from "../../components/ui";
+import { Popover } from "../../components/Popover";
 import { IconArrowRight, IconMerge, IconPlus } from "../../components/icons";
 import { StatusMark } from "../../components/status";
 import { BranchLabel } from "./BranchLabel";
@@ -32,6 +32,8 @@ import { BranchPanel, type PanelScope } from "./BranchPanel";
 import { useBranchActions } from "./branchActions";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSheet, SettledChat } from "./ChatSheet";
+import { CommitMarkButton, markWords, useLaneCommits } from "./CommitMarks";
+import { FloatingComposer } from "./FloatingComposer";
 import { branchNames } from "./NewChatView";
 import { laneColor, Rails, TIP_X } from "./Rails";
 import { Ruler } from "./Ruler";
@@ -90,18 +92,22 @@ export function BranchGraph({
 
   // --- layout -------------------------------------------------------------------------------
   const tracks = useRef<Map<string, number>>(new Map());
+  const pinned = useMemo(() => new Set([selected, composing].filter((b): b is string => !!b)), [selected, composing]);
+  const shown = useMemo(() => splitBranches(graph.lanes, { defaultBranch: project.default_branch, pinned, now }).shown, [graph, project.default_branch, pinned, now]);
+  const commits = useLaneCommits(project.id, shown);
   const model = useMemo(
     () =>
       buildModel(graph, {
         defaultBranch: project.default_branch,
         settled,
         hideSettled,
-        pinned: new Set([selected, composing].filter((b): b is string => !!b)),
+        pinned,
         composing,
         previous: tracks.current,
         now,
+        commits,
       }),
-    [graph, project.default_branch, settled, hideSettled, selected, composing, now],
+    [graph, project.default_branch, settled, hideSettled, pinned, composing, now, commits],
   );
   useEffect(() => {
     tracks.current = new Map(model.lanes.map((l) => [l.lane.branch, l.track]));
@@ -118,7 +124,6 @@ export function BranchGraph({
   };
   const { scrollerRef, view, layout, dragging, atNow, fit, zoomBy, zoomTo, zoomStart, zoomAll, toNow, scrollToX, reveal, toCanvas, panHandlers } = useTimeline(model, {
     project: project.id,
-    composing,
     coarse,
     onTap,
   });
@@ -161,10 +166,19 @@ export function BranchGraph({
   }, [cursor, model]);
 
   // --- pointer ------------------------------------------------------------------------------
+  const [hoverCommit, setHoverCommit] = useState<number | null>(null);
   const onHover = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== "mouse" || e.buttons) return;
     const label = (e.target as Element).closest("[data-lane]")?.getAttribute("data-lane");
-    const hit = label != null ? { lane: Number(label), chat: null } : (e.target as Element).closest("[data-composer]") ? null : hitTest(layout, ...toCanvas(e));
+    const mark = (e.target as Element).closest("[data-commit]")?.getAttribute("data-commit");
+    const commit = mark == null ? null : Number(mark);
+    const hit =
+      commit !== null && layout.commits[commit]
+        ? { lane: layout.commits[commit].lane, chat: null }
+        : label != null
+          ? { lane: Number(label), chat: null }
+          : hitTest(layout, ...toCanvas(e));
+    if (commit !== hoverCommit) setHoverCommit(commit);
     if (!sameHit(hit, hover)) setHover(hit);
   };
   const onDouble = (e: React.MouseEvent) => {
@@ -315,10 +329,18 @@ export function BranchGraph({
 
   // --- composer -------------------------------------------------------------------------------
   const anchor = composing === null ? undefined : layout.lanes[layout.model.byBranch.get(composing) ?? 0];
-  const composerW = Math.min(COMPOSER_W, (view.width || COMPOSER_W + 40) - 40);
-  const composerX = layout.nowX + TIP_X + 44;
-  const width = Math.max(layout.width, anchor ? composerX + composerW + 24 : 0);
-  const height = Math.max(layout.bottom + 16, anchor ? anchor.top + COMPOSER_H + 24 : 0);
+  const width = layout.width;
+  const height = layout.bottom + 16;
+  // Opening it shows where it belongs: the branch's "+" at Now.
+  useEffect(() => {
+    if (anchor) reveal({ left: layout.nowX, right: layout.nowX + TIP_X + 24, top: anchor.top - 8, bottom: anchor.bottom + 8 });
+  }, [composing, composer?.nonce]);
+  const closeComposer = () => {
+    const b = composing;
+    setComposer(null);
+    // Back to the "+" it came from, for the keyboard.
+    requestAnimationFrame(() => scrollerRef.current?.querySelector<HTMLElement>(`[data-tip="${CSS.escape(b ?? "")}"] button`)?.focus());
+  };
 
   // --- what is near the view ------------------------------------------------------------------
   const nearY = useCallback((top: number, bottom: number) => !view.height || (bottom > view.top - 160 && top < view.top + view.height + 160), [view]);
@@ -370,7 +392,7 @@ export function BranchGraph({
                 lit={lit}
                 family={family}
                 height={height}
-                composer={anchor ? { lane: anchor, x: composerX, fork: !!fork?.trim() && !branches.includes(fork) } : null}
+                composer={anchor ? { lane: anchor, fork: !!fork?.trim() && !branches.includes(fork) } : null}
               />
 
               {layout.marks.map((m) => (inView({ left: m.x, right: m.x }, view) ? <Mark key={m.lanes[0].branch} mark={m} now={now} onOpen={() => openMark(m)} /> : null))}
@@ -381,12 +403,30 @@ export function BranchGraph({
                     key={t.name}
                     data-testid="tag"
                     className="pointer-events-none absolute z-10 -translate-x-1/2 font-mono text-2xs leading-none whitespace-nowrap text-faint"
-                    style={{ left: t.x, top: t.y + layout.chatH / 2 + 3 }}
+                    style={{ left: t.x, top: t.y + 2 }}
                   >
                     {t.name}
                   </span>
                 ) : null,
               )}
+
+              {layout.commits.map((m, i) => {
+                const l = layout.lanes[m.lane];
+                if (!inView({ left: m.x, right: m.x + m.w }, view, 40) || !nearY(m.y - 10, m.y + 10)) return null;
+                return (
+                  <CommitMarkButton
+                    key={`${l.lane.branch} ${m.commits[0].sha}`}
+                    mark={m}
+                    index={i}
+                    lane={l}
+                    projectId={project.id}
+                    now={now}
+                    lit={lit === m.lane}
+                    dim={!!family && !family.has(m.lane)}
+                    onZoom={(from, to) => zoomTo(from - 40, to + 40)}
+                  />
+                );
+              })}
 
               {drawn.map((l) => {
                 if (!nearY(l.top, l.bottom)) return null;
@@ -449,7 +489,8 @@ export function BranchGraph({
                     target={actions.mergeTarget(l.lane)}
                     onMerge={(head, base) => actions.merge([head], base)}
                     drag={endDrag(l.index, layout.nowX + TIP_X)}
-                    onClick={() => (composing === l.lane.branch ? setComposer(null) : newChat(l.lane.branch))}
+                    menu={actions.next(l.lane)}
+                    onClose={() => setComposer(null)}
                   />
                 ) : null,
               )}
@@ -468,31 +509,33 @@ export function BranchGraph({
 
               {carry ? <Carried layout={layout} carry={carry} /> : null}
 
-              {anchor ? (
-                <div data-no-pan className="absolute z-30" style={{ left: composerX, top: anchor.top, width: composerW, height: COMPOSER_H }}>
-                  <ChatComposer
-                    variant="inline"
-                    project={project}
-                    branch={anchor.lane.branch}
-                    branches={branches}
-                    nodes={nodes}
-                    color={laneColor(anchor)}
-                    focusKey={composer?.nonce}
-                    onForkChange={setFork}
-                    onClose={() => setComposer(null)}
-                    className="shadow-pop"
-                  />
-                </div>
-              ) : null}
             </div>
           </div>
         </div>
+
+        {anchor ? (
+          <FloatingComposer scroller={scrollerRef} at={{ x: layout.nowX + TIP_X, y: anchor.railY }} onClose={closeComposer}>
+            <ChatComposer
+              variant="inline"
+              project={project}
+              branch={anchor.lane.branch}
+              branches={branches}
+              nodes={nodes}
+              color={laneColor(anchor)}
+              focusKey={composer?.nonce}
+              onForkChange={setFork}
+              onClose={closeComposer}
+              className="shadow-pop"
+            />
+          </FloatingComposer>
+        ) : null}
 
         <TimelineBar
           layout={layout}
           view={view}
           fit={fit}
           hit={hover ?? cursorHit}
+          commit={hoverCommit !== null && layout.commits[hoverCommit] ? markWords(layout.commits[hoverCommit], layout.lanes[layout.commits[hoverCommit].lane].lane.branch, now) : null}
           nodes={nodes}
           now={now}
           onJump={(x) => scrollerRef.current && (scrollerRef.current.scrollLeft = x - view.width / 2)}
@@ -580,7 +623,8 @@ function Tip({
   active,
   target,
   onMerge,
-  onClick,
+  menu,
+  onClose,
   drag,
 }: {
   lane: LaneLayout;
@@ -592,22 +636,29 @@ function Tip({
   active: boolean;
   target: string | null;
   onMerge: (head: string, base: string) => void;
-  onClick: () => void;
+  /** How to go on from here (`BranchActions.next`). */
+  menu: MenuItem[];
+  /** Close the message bar that is open on this branch. */
+  onClose: () => void;
   /** Pointer handlers that carry this end onto another branch. */
   drag: EndDrag;
 }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   const { lane } = l;
   const dirty = !!lane.dirty?.files;
   const color = dirty ? "var(--color-warn)" : laneColor(l);
   const live = marks ? (lane.blocks.find((b) => b.status === "needs_approval") ?? lane.blocks.find((b) => b.status === "running")) : undefined;
   return (
-    <div data-lane={l.index} data-no-pan className="group/tip absolute z-20 flex h-0 items-center" style={{ left: x - 5, top: l.railY, width: NOW_COLUMN - TIP_X + 5 }}>
+    <div data-lane={l.index} data-tip={lane.branch} data-no-pan className="group/tip absolute z-20 flex h-0 items-center" style={{ left: x - 5, top: l.railY, width: NOW_COLUMN - TIP_X + 5 }}>
       <button
+        ref={button}
         type="button"
-        aria-label={`New chat on ${lane.branch}`}
-        title={`New chat on ${lane.branch}. Drag onto another branch to bring it in there${coarse ? " (hold first)" : ""}.`}
-        aria-expanded={active}
-        onClick={onClick}
+        aria-label={active ? `Close the message bar on ${lane.branch}` : `Go on with ${lane.branch}`}
+        title={active ? "Close the message bar (Esc)" : `New chat, new branch and more on ${lane.branch}. Drag onto another branch to bring it in there${coarse ? " (hold first)" : ""}.`}
+        aria-haspopup={active ? undefined : "menu"}
+        aria-expanded={active || open}
+        onClick={() => (active ? onClose() : setOpen((o) => !o))}
         {...drag}
         className={cx("grid shrink-0 touch-none place-items-center rounded-md select-none", coarse ? "size-10" : "size-7")}
         style={{ color }}
@@ -619,6 +670,7 @@ function Tip({
           <IconPlus size={11} />
         </span>
       </button>
+      {open ? <TipMenu anchor={button} items={menu} label={`Go on with ${lane.branch}`} onClose={() => setOpen(false)} /> : null}
       {live ? <StatusMark status={live.status} className="mx-1" /> : null}
       {target && !coarse && !marks ? (
         <IconButton
@@ -692,5 +744,54 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
     >
       <span className="size-2 border-2 bg-bg opacity-0 transition-opacity group-hover/end:opacity-100 group-focus-visible/end:opacity-100" style={{ borderColor: laneColor(l) }} />
     </button>
+  );
+}
+
+/** What the "+" offers. Arrow keys move, the letter of an item picks it, Esc closes (Popover). */
+function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HTMLButtonElement | null>; items: MenuItem[]; label: string; onClose: () => void }) {
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    menu.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, []);
+  const pick = (it: Exclude<MenuItem, "separator">) => {
+    onClose();
+    it.onSelect();
+  };
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Tab") return onClose();
+    const it = items.find((x): x is Exclude<MenuItem, "separator"> => x !== "separator" && !x.disabled && !!x.shortcut && x.shortcut.toLowerCase() === e.key.toLowerCase());
+    if (it && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      return pick(it);
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const els = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+    const i = els.indexOf(document.activeElement as HTMLElement);
+    els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
+  };
+  return (
+    <Popover anchor={anchor} onClose={onClose} className="min-w-52">
+      <div ref={menu} role="menu" aria-label={label} onKeyDown={onKey}>
+        {items.map((it, i) =>
+          it === "separator" ? (
+            <div key={i} className="my-1 border-t border-line" />
+          ) : (
+            <button
+              key={i}
+              type="button"
+              role="menuitem"
+              disabled={it.disabled}
+              onClick={() => pick(it)}
+              className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-10"
+            >
+              {it.icon ? <span className="text-muted">{it.icon}</span> : null}
+              <span className="flex-1 truncate">{it.label}</span>
+              {it.shortcut ? <span className="text-2xs text-faint">{it.shortcut}</span> : null}
+            </button>
+          ),
+        )}
+      </div>
+    </Popover>
   );
 }

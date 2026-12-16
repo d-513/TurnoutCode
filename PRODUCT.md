@@ -10,7 +10,7 @@ One React app, served by the Hub: in the browser, as an installable PWA on the p
 
 ## Users
 
-First the author, who is the only user today. Later, developers like them: people who self-host and run several coding agents (Claude Code, Codex, Gemini, Antigravity, local models) on their own computers and sandboxes.
+First the author, who is the only user today. Later, developers like them: people who self-host and run several coding agents (Claude Code, Codex, Antigravity, local models) on their own computers and sandboxes.
 
 They know Git, terminals and servers, and need no introduction to those. Newcomers to self-hosting or coding agents are not who this is designed for.
 

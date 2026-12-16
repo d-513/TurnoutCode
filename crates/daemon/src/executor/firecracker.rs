@@ -1,5 +1,4 @@
 //! Firecracker MicroVMs: `/dev/kvm`, Jailer (chroot/cgroups/seccomp), CoW rootfs (ZFS/reflink), TAP/netns or virtio-vsock, MMDS join-token injection. Linux only.
-//! OWNER: W1.
 //!
 //! Configuration (env, read by [`FirecrackerConfig::from_lookup`]):
 //!
@@ -20,13 +19,15 @@
 //! served via MMDS v2 under `/turnout` (keys = `turnoutd` env vars), and the rootfs is
 //! expected to fetch it into `/etc/turnout/turnoutd.env` before starting `turnoutd`.
 
-use super::incus::bootstrap;
-use super::{ComputeProvider, ProvisionSpec, Unavailable};
+use super::{Executor, ProvisionSpec, Unavailable};
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use turnout_protocol::model::{NodeStatus, ProviderCapability, ProviderKind};
+use turnout_protocol::{
+    model::NodeStatus,
+    sandboxes::{SandboxBackendKind, SandboxCapabilities, instance_name, sanitize_label},
+};
 
 /// Find an executable on `$PATH`.
 pub fn which(name: &str) -> Option<PathBuf> {
@@ -171,12 +172,16 @@ pub fn vm_config(cfg: &FirecrackerConfig, l: &InstanceLayout, kernel: &str, root
 
 /// MMDS (`--metadata`) document: guest fetches `/turnout` with an MMDS v2 session token.
 pub fn mmds_document(spec: &ProvisionSpec) -> anyhow::Result<Value> {
-    let env = bootstrap::GuestEnv::from_spec(spec)?;
+    let env = spec.guest.env_vars().map_err(|e| anyhow!(e))?;
+    let env: serde_json::Map<String, Value> = env
+        .into_iter()
+        .map(|(k, v)| (k, Value::String(v)))
+        .collect();
     Ok(json!({
-        "turnout": env.to_json(),
+        "turnout": env,
         "latest": { "meta-data": {
             "instance-id": spec.child_node_id.to_string(),
-            "local-hostname": bootstrap::sanitize_label(&spec.name),
+            "local-hostname": sanitize_label(&spec.name),
         }},
     }))
 }
@@ -410,21 +415,25 @@ impl FirecrackerProvider {
 }
 
 #[async_trait::async_trait]
-impl ComputeProvider for FirecrackerProvider {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Firecracker
+impl Executor for FirecrackerProvider {
+    fn kind(&self) -> SandboxBackendKind {
+        SandboxBackendKind::Firecracker
     }
 
-    fn capability(&self) -> ProviderCapability {
-        ProviderCapability {
-            kind: ProviderKind::Firecracker,
-            detail: Some(self.cfg.firecracker_bin.display().to_string()),
+    fn capabilities(&self) -> SandboxCapabilities {
+        SandboxCapabilities {
+            containers: false,
+            vms: true,
         }
+    }
+
+    fn detail(&self) -> String {
+        self.cfg.firecracker_bin.display().to_string()
     }
 
     async fn provision(&self, spec: &ProvisionSpec) -> anyhow::Result<String> {
         Self::host_supported()?;
-        let id = bootstrap::instance_name(&spec.name, &spec.child_node_id.to_string());
+        let id = instance_name(&spec.name, spec.child_node_id);
         let l = InstanceLayout::new(&self.cfg, &id)?;
         if l.dir.exists() {
             bail!("firecracker instance {id} already exists");
@@ -466,8 +475,7 @@ impl ComputeProvider for FirecrackerProvider {
             return Ok(());
         };
         let body = json!({ "action_type": "SendCtrlAltDel" });
-        let _ =
-            super::incus::uds::request(&self.api_socket(&l), "PUT", "/actions", Some(&body)).await;
+        let _ = super::uds::request(&self.api_socket(&l), "PUT", "/actions", Some(&body)).await;
         for _ in 0..50 {
             if !pid_alive(pid).await {
                 return Ok(());
@@ -637,8 +645,13 @@ mod tests {
             child_node_id: NodeId::new(),
             name: "My VM".into(),
             template: None,
-            join_token: "tok_1".into(),
-            hub_endpoint_id: "hub".into(),
+            vm: true,
+            guest: turnout_protocol::sandboxes::GuestBootstrap {
+                hub_url: "http://10.0.0.1:7878".into(),
+                hub_endpoint_id: "hub".into(),
+                join_token: "tok_1".into(),
+                name: "vm".into(),
+            },
         };
         let m = mmds_document(&spec).unwrap();
         assert_eq!(m["turnout"]["TURNOUT_JOIN_TOKEN"], "tok_1");
@@ -698,8 +711,13 @@ mod tests {
                 child_node_id: NodeId::new(),
                 name: "x".into(),
                 template: None,
-                join_token: "t".into(),
-                hub_endpoint_id: "h".into(),
+                vm: true,
+                guest: turnout_protocol::sandboxes::GuestBootstrap {
+                    hub_url: "http://10.0.0.1:7878".into(),
+                    hub_endpoint_id: "h".into(),
+                    join_token: "t".into(),
+                    name: "vm".into(),
+                },
             };
             let err = p.provision(&spec).await.unwrap_err();
             assert!(err.to_string().contains("KVM") || err.to_string().contains("kvm"));

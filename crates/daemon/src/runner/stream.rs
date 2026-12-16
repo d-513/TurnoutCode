@@ -6,9 +6,11 @@
 //! being written, its raw model stream is read as well ([`Stream::raw_message`], asked for with
 //! `_meta.claudeCode.emitRawSDKMessages`).
 
+use super::media::{self, Places};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use turnout_protocol::{
+    cas::BlobHash,
     events::{LivePart, utf16_len},
     ids::SessionEventId,
     model::{HarnessKind, SessionPayload},
@@ -26,6 +28,12 @@ pub enum Out {
         text: String,
     },
     Event(SessionEventId, SessionPayload),
+    /// Bytes an agent showed, for the vault, before the `Media` event that refers to them
+    /// ([`super::media`]).
+    Blob {
+        hash: BlobHash,
+        bytes: Vec<u8>,
+    },
 }
 
 /// A text that is being sent piece by piece.
@@ -71,6 +79,8 @@ struct Tool {
     raw: Map<String, Value>,
     input: Sent,
     output: Sent,
+    /// Files its results showed ([`media::take_from_tool`]).
+    shown: HashSet<BlobHash>,
 }
 
 /// Input of a tool call that the model is writing.
@@ -93,6 +103,7 @@ pub struct Stream {
     tools: HashMap<String, Tool>,
     /// By index in the message being streamed.
     writing: HashMap<u64, Writing>,
+    places: Places,
 }
 
 /// Input fields that say what a call is about, and those with the content it writes.
@@ -124,7 +135,14 @@ impl Stream {
             thought: None,
             tools: HashMap::new(),
             writing: HashMap::new(),
+            places: Places::new(cwd, None),
         }
+    }
+
+    /// Links into the project's artifacts lead there.
+    pub fn with_artifacts(mut self, dir: Option<&std::path::Path>) -> Self {
+        self.places.artifacts = Places::new(std::path::Path::new("/"), dir).artifacts;
+        self
     }
 
     pub fn title_of(&self, tool_call_id: &str) -> Option<String> {
@@ -156,6 +174,13 @@ impl Stream {
                     self.thought = None;
                     let (id, sent) = self.text.get_or_insert_with(Default::default);
                     sent.push(&id.to_string(), LivePart::Text, t, &mut out);
+                } else {
+                    // An image or a file between pieces of text.
+                    let shown = media::of_block(&v["content"], &self.places, None);
+                    if !shown.is_empty() {
+                        out.extend(self.flush());
+                        out.extend(shown);
+                    }
                 }
             }
             Some("agent_thought_chunk") => {
@@ -182,7 +207,24 @@ impl Stream {
         out
     }
 
+    /// Files in the call's results are shown after it, and only their hashes stay in it.
     fn tool(&mut self, id: String, v: &Value, first: bool, over: bool, out: &mut Vec<Out>) {
+        let mut v = v.clone();
+        let mut shown = Vec::new();
+        if let Some(o) = v.as_object_mut() {
+            for (k, field) in o.iter_mut().filter(|(k, _)| *k != "_meta") {
+                if k == "content" {
+                    let t = self.tools.entry(id.clone()).or_default();
+                    shown = media::take_from_tool(field, &self.places, &id, &mut t.shown);
+                }
+                media::strip(field);
+            }
+        }
+        self.tool_call(id, &v, first, over, out);
+        out.extend(shown);
+    }
+
+    fn tool_call(&mut self, id: String, v: &Value, first: bool, over: bool, out: &mut Vec<Out>) {
         let t = self.tools.entry(id.clone()).or_default();
         for (k, v) in v.as_object().into_iter().flatten() {
             if !matches!(
@@ -191,6 +233,10 @@ impl Stream {
             ) {
                 t.raw.insert(k.clone(), v.clone());
             }
+        }
+        // A command's exit code only comes in the meta of its last update.
+        if let Some(code) = v["_meta"]["terminal_exit"]["exit_code"].as_i64() {
+            t.raw.insert("exitCode".into(), code.into());
         }
         // While the input is being written there is nothing to name the call after yet, and the
         // agent sends a placeholder ("Terminal", "Preparing file…").
@@ -494,6 +540,7 @@ mod tests {
         for o in outs {
             match o {
                 Out::Event(_, p) => events.push(p),
+                Out::Blob { .. } => {}
                 Out::Live { id, part, at, text } => {
                     match live.iter_mut().find(|l| l.0 == id && l.1 == part) {
                         Some(l) => {
@@ -547,6 +594,112 @@ mod tests {
                 "no placeholder"
             );
         }
+    }
+
+    const PNG: &str = "iVBORw0KGgo=";
+
+    #[test]
+    fn an_image_in_a_message_is_stored_between_its_texts() {
+        let mut s = stream();
+        let chunk = |c: Value| json!({"sessionUpdate": "agent_message_chunk", "content": c});
+        let mut out = s.update(&chunk(json!({"type": "text", "text": "Here it is:"})));
+        out.extend(s.update(&chunk(
+            json!({"type": "image", "mimeType": "image/png", "data": PNG}),
+        )));
+        out.extend(s.update(&chunk(json!({"type": "text", "text": "Done."}))));
+        out.extend(s.flush());
+        let blobs: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Blob { hash, bytes } => Some((hash.clone(), bytes.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blobs.len(), 1);
+        assert_eq!(blobs[0].1, b"\x89PNG\r\n\x1a\n");
+        let (_, events) = collect(out);
+        let [
+            SessionPayload::AgentMsg { text: a, .. },
+            SessionPayload::Media {
+                hash: Some(h),
+                mime,
+                name,
+                bytes: Some(8),
+                source: turnout_protocol::media::MediaSource::Sent,
+                tool_call_id: None,
+                ..
+            },
+            SessionPayload::AgentMsg { text: b, .. },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!((a.as_str(), b.as_str()), ("Here it is:", "Done."));
+        assert_eq!(
+            (h, mime.as_str(), name.as_str()),
+            (&blobs[0].0, "image/png", "image.png")
+        );
+    }
+
+    #[test]
+    fn images_of_a_tool_result_are_shown_once_and_left_out_of_the_call() {
+        let mut s = stream();
+        let content = json!([{"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": PNG}}]);
+        s.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read shot.png", "status": "in_progress"}));
+        let mut out = s.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "r", "status": "in_progress", "content": content}));
+        out.extend(s.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "r", "status": "completed", "content": content,
+            "rawOutput": [{"type": "image", "source": {"type": "base64", "data": "QUJD".repeat(2000)}}]})));
+        let (_, events) = collect(out);
+        let media: Vec<_> = events
+            .iter()
+            .filter(
+                |e| matches!(e, SessionPayload::Media { tool_call_id: Some(t), .. } if t == "r"),
+            )
+            .collect();
+        assert_eq!(media.len(), 1, "{events:?}");
+        let Some(SessionPayload::ToolCall { raw, .. }) = events
+            .iter()
+            .rev()
+            .find(|e| matches!(e, SessionPayload::ToolCall { .. }))
+        else {
+            panic!("{events:?}")
+        };
+        let image = &raw["content"][0]["content"];
+        assert!(
+            image.get("data").is_none() && image["hash"].is_string(),
+            "{image}"
+        );
+        assert!(raw.to_string().len() < 1000, "no base64 left: {raw}");
+    }
+
+    #[test]
+    fn links_to_artifacts_and_files_are_shown() {
+        let mut s = stream().with_artifacts(Some(std::path::Path::new("/w/.artifacts")));
+        let link = |uri: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "x", "uri": uri}});
+        let mut out = s.update(&link("file:///w/.artifacts/pages/report.html"));
+        out.extend(s.update(&link("file:///w/repo/src/main.rs")));
+        let (_, events) = collect(out);
+        use turnout_protocol::media::MediaSource;
+        let sources: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionPayload::Media {
+                    source, hash: None, ..
+                } => Some(source.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                MediaSource::Artifact {
+                    path: "pages/report.html".into()
+                },
+                MediaSource::File {
+                    path: "src/main.rs".into()
+                }
+            ]
+        );
     }
 
     #[test]
@@ -671,7 +824,9 @@ mod tests {
             json!({"_meta": {"terminal_output_delta": {"data": "a\n"}}}),
         ));
         out.extend(s.update(&up(json!({"_meta": {"terminal_output": {"data": "a\nb"}}}))));
-        out.extend(s.update(&up(json!({"status": "completed"}))));
+        out.extend(s.update(&up(
+            json!({"status": "completed", "_meta": {"terminal_exit": {"exit_code": 2}}}),
+        )));
         // Late news about it.
         out.extend(s.update(&up(json!({"title": "again"}))));
         let (live, events) = collect(out);
@@ -686,8 +841,8 @@ mod tests {
         };
         assert_eq!((title.as_str(), status.as_str()), ("make", "completed"));
         assert_eq!(
-            (&raw["rawOutput"], &raw["kind"]),
-            (&json!("a\nb"), &json!("execute"))
+            (&raw["rawOutput"], &raw["kind"], &raw["exitCode"]),
+            (&json!("a\nb"), &json!("execute"), &json!(2))
         );
     }
 

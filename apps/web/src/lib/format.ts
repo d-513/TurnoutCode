@@ -4,7 +4,6 @@ import type { BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
 export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] = [
   { kind: "claude_code", label: "Claude Code", local: false },
   { kind: "codex", label: "Codex", local: false },
-  { kind: "gemini", label: "Gemini", local: false },
   { kind: "antigravity", label: "Antigravity", local: false },
   { kind: "ollama", label: "Ollama", local: true },
   { kind: "llama_cpp", label: "llama.cpp", local: true },
@@ -21,7 +20,6 @@ export const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Mediu
 export const EFFORTS: Record<HarnessKind, Effort[]> = {
   claude_code: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh"],
-  gemini: [],
   antigravity: ["low", "medium", "high", "xhigh"],
   ollama: ["low", "medium", "high", "max"],
   llama_cpp: ["low", "medium", "high", "max"],

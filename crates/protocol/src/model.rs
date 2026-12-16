@@ -112,7 +112,6 @@ string_enum!(
     HarnessKind {
         ClaudeCode = "claude_code",
         Codex = "codex",
-        Gemini = "gemini",
         Ollama = "ollama",
         LlamaCpp = "llama_cpp",
         LmStudio = "lm_studio",
@@ -151,6 +150,7 @@ string_enum!(
         Check = "check",
         CredentialReq = "credential_req",
         CredentialRes = "credential_res",
+        Media = "media",
     }
 );
 string_enum!(
@@ -184,10 +184,6 @@ string_enum!(
 string_enum!(
     /// `workspaces.kind`: sibling worktree on persistent hosts, plain clone on ephemeral VMs.
     WorkspaceKind { Worktree = "worktree", Clone = "clone" }
-);
-string_enum!(
-    /// Compute provider backends implemented by `turnoutd`'s `provider` role.
-    ProviderKind { Incus = "incus", Proxmox = "proxmox", Firecracker = "firecracker" }
 );
 
 impl IsolationTier {
@@ -238,8 +234,9 @@ pub struct Project {
 pub struct NodeCapabilities {
     /// `None` when started with `--no-runner`.
     pub runner: Option<RunnerCapabilities>,
-    /// Empty when started with `--no-provider` (or nothing detected).
-    pub providers: Vec<ProviderCapability>,
+    /// Sandbox executors this computer knows, available or not. Empty when started with
+    /// `--no-executor` and on sandboxes.
+    pub executors: Vec<crate::sandboxes::ExecutorCapability>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -254,13 +251,6 @@ pub struct RunnerCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct ProviderCapability {
-    pub kind: ProviderKind,
-    /// e.g. Incus socket path, Proxmox API URL, Firecracker binary path.
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Node {
     pub id: NodeId,
     pub parent_node_id: Option<NodeId>,
@@ -269,6 +259,9 @@ pub struct Node {
     pub endpoint_id: Option<String>,
     pub isolation_tier: IsolationTier,
     pub capabilities: NodeCapabilities,
+    /// Sandboxes: the backend that made it (`SandboxBackend.id`).
+    pub sandbox_backend: Option<String>,
+    /// Sandboxes: the backend's name for the instance (Incus name, Proxmox VMID, …).
     pub provider_instance: Option<String>,
     pub status: NodeStatus,
     #[specta(type = specta_typescript::Number)]
@@ -489,6 +482,22 @@ pub enum SessionPayload {
         request_id: GrantId,
         allowed: bool,
     },
+    /// Something the agent shows the user: an image or another file ([`crate::media`]).
+    Media {
+        /// The bytes as shown, in the Hub's vault: `GET /blocks/{id}/media/{hash}`. `None`: only
+        /// a reference to `source`, e.g. a page of the artifacts or a file too big to keep.
+        hash: Option<crate::cas::BlobHash>,
+        mime: String,
+        /// File name, or what the agent called it.
+        name: String,
+        #[specta(type = Option<specta_typescript::Number>)]
+        bytes: Option<i64>,
+        source: crate::media::MediaSource,
+        /// The agent's words about it.
+        caption: Option<String>,
+        /// Came with the result of this tool call.
+        tool_call_id: Option<String>,
+    },
 }
 
 /// One answer an agent offers with a request.
@@ -518,6 +527,7 @@ impl SessionPayload {
             SessionPayload::CredentialReq { .. } => SessionEventType::CredentialReq,
             SessionPayload::CredentialRes { .. } => SessionEventType::CredentialRes,
             SessionPayload::Check { .. } => SessionEventType::Check,
+            SessionPayload::Media { .. } => SessionEventType::Media,
         }
     }
 }

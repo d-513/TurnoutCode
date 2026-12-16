@@ -26,7 +26,6 @@ pub fn login_vars(harness: HarnessKind) -> &'static [&'static str] {
             "CLAUDE_CODE_USE_VERTEX",
         ],
         HarnessKind::Codex => &["CODEX_API_KEY", "OPENAI_API_KEY"],
-        HarnessKind::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         HarnessKind::Antigravity => &["GEMINI_API_KEY", "AGY_ADC_AUTH"],
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => &[],
     }
@@ -37,7 +36,6 @@ pub fn login_files(harness: HarnessKind) -> &'static [&'static str] {
     match harness {
         HarnessKind::ClaudeCode => &[".claude/.credentials.json"],
         HarnessKind::Codex => &[".codex/auth.json"],
-        HarnessKind::Gemini => &[".gemini/oauth_creds.json"],
         // Only where there is no system keyring, which is where `agy` prefers to keep it.
         HarnessKind::Antigravity => &[".gemini/antigravity-cli/antigravity-oauth-token"],
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
@@ -56,7 +54,6 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
     match harness {
         HarnessKind::ClaudeCode => &[".claude/settings.json", ".claude.json"],
         HarnessKind::Codex => &[".codex/config.toml"],
-        HarnessKind::Gemini => &[".gemini/settings.json"],
         HarnessKind::Antigravity => &[".gemini/config/mcp_config.json"],
         HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => &[
             ".config/opencode/opencode.json",
@@ -96,14 +93,7 @@ pub fn mcp_servers(harness: HarnessKind, text: &str) -> BTreeMap<String, Value> 
     };
     servers
         .iter()
-        .filter_map(|(name, def)| {
-            let mut def = def.clone();
-            // Gemini CLI: a bare `url` is SSE, `httpUrl` is streamable HTTP.
-            if harness == HarnessKind::Gemini && def["type"].is_null() && def["url"].is_string() {
-                def["type"] = json!("sse");
-            }
-            Some((name.clone(), canonical_mcp(&def)?))
-        })
+        .filter_map(|(name, def)| Some((name.clone(), canonical_mcp(def)?)))
         .collect()
 }
 
@@ -133,9 +123,8 @@ pub fn canonical_mcp(def: &Value) -> Option<Value> {
             .collect()
     };
     let mut out = Map::new();
-    if let Some(url) = text(&["httpUrl", "url", "serverUrl"]) {
-        let sse =
-            def.get("httpUrl").is_none() && def.get("type").and_then(Value::as_str) == Some("sse");
+    if let Some(url) = text(&["url", "serverUrl"]) {
+        let sse = def.get("type").and_then(Value::as_str) == Some("sse");
         out.insert("type".into(), json!(if sse { "sse" } else { "http" }));
         out.insert("url".into(), json!(url));
         let mut headers = table(&["headers", "http_headers"]);
@@ -880,11 +869,6 @@ mod tests {
                  [mcp_servers.h]\nurl=\"https://x/mcp\"\nbearer_token_env_var=\"T\"\n",
             ),
             (
-                HarnessKind::Gemini,
-                r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"},"trust":true},
-                   "h":{"httpUrl":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}} // c"#,
-            ),
-            (
                 HarnessKind::Antigravity,
                 r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
                    "h":{"serverUrl":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
@@ -906,8 +890,8 @@ mod tests {
             assert_eq!(got.len(), 2);
         }
         let sse = mcp_servers(
-            HarnessKind::Gemini,
-            r#"{"mcpServers":{"a":{"url":"https://x/sse"}}}"#,
+            HarnessKind::ClaudeCode,
+            r#"{"mcpServers":{"a":{"type":"sse","url":"https://x/sse"}}}"#,
         );
         assert_eq!(sse["a"]["type"], "sse");
         let off = mcp_servers(

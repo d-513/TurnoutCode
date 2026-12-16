@@ -48,7 +48,8 @@ describe("BlockView", () => {
     render(<BlockView blockId="b1" tab="session" />);
     expect(await screen.findByText("Add login")).toBeTruthy();
     expect(screen.getByText("On it.")).toBeTruthy();
-    expect(screen.getByText("edit src/auth.rs")).toBeTruthy();
+    // A tool call is one line: what was done, to what.
+    expect(screen.getByRole("button", { name: /Edited src\/auth.rs/ })).toBeTruthy();
     // What a turn changed is on the Code page.
     expect(screen.queryByText(/src\/auth.rs \| 12/)).toBeNull();
     expect(screen.getByText("Run cargo test?")).toBeTruthy();
@@ -376,7 +377,7 @@ describe("message bar", () => {
     expect(why({ lease, nodes: [here, { ...there, status: "offline" }] })).toEqual({ text: "Waiting for server, which has feat/x and is offline", unlock: true });
     expect(why({ nodes: [{ ...here, status: "offline" }] }).text).toMatch(/none that runs chats is online/);
     expect(why({ block: { ...b, target_node_id: "n1" }, nodes: [{ ...here, status: "offline" }] }).text).toBe("Waiting for laptop, which is offline");
-    expect(why({ block: { ...b, harness: "gemini" } }).text).toMatch(/a node with Gemini/);
+    expect(why({ block: { ...b, harness: "antigravity" } }).text).toMatch(/a node with Antigravity/);
     expect(waitReason({ block: { ...b, status: "blocked" }, dependencies: [{ parent_block_id: "a", child_block_id: b.id, require_approval: false }] }, [], new Map([["a", "Schema"]])).text).toBe("Starts after “Schema”");
   });
 });

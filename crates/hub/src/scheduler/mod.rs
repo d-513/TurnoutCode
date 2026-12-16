@@ -36,6 +36,7 @@ mod merge;
 mod moves;
 pub mod ops;
 mod questions;
+mod sandboxes;
 mod tasks;
 mod transcript;
 mod undo;
@@ -79,7 +80,7 @@ pub struct RegistryDispatch(pub NodeRegistry);
 impl Dispatch for RegistryDispatch {
     async fn request(&self, node_id: NodeId, req: HubRequest) -> RpcResult<DaemonResponse> {
         match req {
-            HubRequest::Provision { .. } => {
+            HubRequest::ExecutorProvision { .. } => {
                 self.0
                     .request_with_timeout(node_id, req, PROVISION_TIMEOUT)
                     .await

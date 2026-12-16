@@ -30,8 +30,8 @@ use std::{
 };
 use turnout_protocol::{
     api::{
-        BranchGraph, BranchLane, FollowBase, LaneReconcile, UncommittedInfo, UnfinishedKind,
-        UnfinishedOp,
+        BranchGraph, BranchLane, FollowBase, GRAPH_COMMITS_LIMIT, GRAPH_COMMITS_MAX, LaneCommits,
+        LaneReconcile, UncommittedInfo, UnfinishedKind, UnfinishedOp,
     },
     cas::{CasManifest, UNFINISHED_REFS},
     events::{NoticeLevel, ServerEvent},
@@ -100,6 +100,10 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
     let state = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(QUIET).await;
+        // Whatever moved them, merges are read from Git before clients look.
+        if let Err(e) = crate::observe::observe(&state, project_id, None).await {
+            tracing::warn!(project = %project_id, error = %e, "looking for merges failed");
+        }
         state
             .branches
             .0
@@ -293,6 +297,9 @@ pub async fn received(
             created_at: now_ms(),
         };
         db::branches::insert(&state.db, p, &row).await?;
+    }
+    if let Err(e) = crate::observe::observe(state, p, Some((before, node))).await {
+        tracing::warn!(project = %p, error = %e, "looking for merges failed");
     }
     changed(state, p);
     Ok(())
@@ -509,6 +516,10 @@ async fn dirty(
 
 pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     let db = &state.db;
+    if let Err(e) = crate::observe::observe(state, p.id, None).await {
+        tracing::warn!(project = %p.id, error = %e, "looking for merges failed");
+    }
+    let moves = crate::observe::moves(state, p.id).await?;
     // Turnout's reviewers are not the user's chats.
     let mut blocks = db::blocks::list_for_project(db, p.id).await?;
     blocks.retain(|b| !b.reviewer);
@@ -596,7 +607,8 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             .rev()
             .find(|m| m.merge.head == branch)
             .filter(|m| {
-                branch != p.default_branch && head.as_ref().is_some_and(|c| c.sha == m.head_commit)
+                let tip = head.as_ref().or(origin.as_ref());
+                branch != p.default_branch && tip.is_some_and(|c| c.sha == m.head_commit)
             })
             .map(|m| m.merge.clone());
         let tip = match head {
@@ -673,5 +685,74 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
         dependencies,
         branches,
         tags,
+        moves,
     })
+}
+
+/// Commits along the first parents the line of a parent is followed back for.
+const MAINLINE: u32 = 5000;
+
+/// The commits of some lanes for the timeline ([`turnout_protocol::api::LaneCommits`]). Per
+/// branch: its first-parent line back to the first commit on its parent's first-parent line
+/// (parent: recorded, else its chats', else the default branch). The default branch has no
+/// parent: its latest commits. Branches neither the Hub nor origin has are left out.
+pub async fn lane_commits(
+    state: &AppState,
+    p: &Project,
+    branches: &[String],
+    limit: Option<u32>,
+) -> ApiResult<Vec<LaneCommits>> {
+    let limit = limit
+        .unwrap_or(GRAPH_COMMITS_LIMIT)
+        .clamp(1, GRAPH_COMMITS_MAX);
+    let tips = state.repos.branch_tips(p.id).await?;
+    let tip = |b: &str| {
+        tips.heads
+            .get(b)
+            .or_else(|| tips.origin.get(b))
+            .map(|c| c.sha.clone())
+    };
+    let rows: HashMap<String, BranchRow> = db::branches::list_for_project(&state.db, p.id)
+        .await?
+        .into_iter()
+        .map(|r| (r.branch.clone(), r))
+        .collect();
+    let blocks = db::blocks::list_for_project(&state.db, p.id).await?;
+    let mut mainlines: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut out = Vec::new();
+    for branch in branches.iter().collect::<BTreeSet<_>>() {
+        let Some(sha) = tip(branch) else { continue };
+        let parent = rows
+            .get(branch)
+            .and_then(|r| r.parent_branch.clone())
+            .or_else(|| {
+                blocks
+                    .iter()
+                    .filter(|b| b.branch == *branch)
+                    .find_map(|b| b.parent_branch.clone())
+            })
+            .filter(|b| b != branch)
+            .unwrap_or_else(|| p.default_branch.clone());
+        let stop = match (*branch != p.default_branch)
+            .then(|| tip(&parent))
+            .flatten()
+        {
+            Some(from) => match mainlines.get(&from) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = state.repos.first_parents(p.id, &from, MAINLINE).await?;
+                    mainlines.insert(from, s.clone());
+                    s
+                }
+            },
+            None => HashSet::new(),
+        };
+        let (commits, more) = state.repos.lane_commits(p.id, &sha, &stop, limit).await?;
+        out.push(LaneCommits {
+            branch: branch.clone(),
+            commits,
+            more,
+        });
+    }
+    Ok(out)
 }

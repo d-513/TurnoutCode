@@ -85,12 +85,12 @@
   --text-2xl: 1.5rem;
   --text-2xl--line-height: 2rem;
 
-  /* Radii: just enough to take the edge off. Only dots and switches are round. */
-  --radius-sm: 2px;
-  --radius-md: 3px;
-  --radius-lg: 4px;
-  --radius-xl: 6px;
-  --radius-2xl: 8px;
+  /* Radii: soft enough to hold the hand, never round. Only switches and scrollbars are. */
+  --radius-sm: 3px;
+  --radius-md: 5px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+  --radius-2xl: 12px;
 
   /* Elevation: only what floats above the page casts a shadow. */
   --shadow-pop: 0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 8px 24px -6px oklch(0.2 0.006 155 / 0.22);
@@ -802,6 +802,25 @@ input:-webkit-autofill:is(:hover, :focus) {
     height: 33.3%;
     background: var(--color-fg);
     animation: var(--animate-run-down);
+  }
+  /* What runs now (a tool call, "Working"): a band of ink passes along the words, like the carriage of the busy mark.
+     Children must not set their own colour. */
+  .shimmer {
+    color: transparent;
+    background: linear-gradient(90deg, var(--color-faint) 0 35%, var(--color-fg) 50%, var(--color-faint) 65% 100%) 0 0 / 300% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    animation: shimmer 2.4s linear infinite;
+  }
+  @keyframes shimmer {
+    from { background-position: 100% 0; }
+    to { background-position: 0 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .shimmer {
+      color: var(--color-fg);
+      animation: none;
+    }
   }
 }
 

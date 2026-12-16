@@ -78,8 +78,9 @@ export const node = (o: Partial<Node> = {}): Node => ({
   isolation_tier: "host",
   capabilities: {
     runner: { os: "linux", arch: "x86_64", harnesses: ["claude_code", "codex"], git_version: "2.47", gui: false },
-    providers: [],
+    executors: [],
   },
+  sandbox_backend: null,
   provider_instance: null,
   status: "online",
   last_seen_at: Date.now(),

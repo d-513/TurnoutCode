@@ -13,7 +13,7 @@
 | **Node** | Any machine, container, or VM running `turnoutd`. Organized as a tree via `parent_node_id` (root = persistent physical/hypervisor host; child = ephemeral VM/container). |
 | **Daemon (`turnoutd`)** | Single Rust binary with two composable roles (`runner` and `provider`). Always dials **outbound** to the Hub over `iroh` QUIC (zero inbound firewall ports). |
 | **Workspace** | A working directory on a Node tied to `(project, branch)` — a visible sibling Git worktree on persistent hosts, or a standard `git clone` on ephemeral VMs. |
-| **Harness** | External CLI coding agent (Claude Code, Codex CLI, Gemini CLI, local Ollama/llama.cpp wrappers) driven via **ACP (Agent Client Protocol)**. |
+| **Harness** | External CLI coding agent (Claude Code, Codex CLI, Antigravity, local Ollama/llama.cpp wrappers) driven via **ACP (Agent Client Protocol)**. |
 | **Block** | The single unified primitive for all work: quick Q&A chats, coding tasks, read-only Plan Mode sessions, and Agent-Managed Merges. |
 
 ---
@@ -68,9 +68,9 @@ turnout-code/
     *   **Firecracker:** `/dev/kvm`, Jailer (`chroot`/`cgroups`/`seccomp`), CoW rootfs clones (ZFS/reflink), TAP/netns or `virtio-vsock` proxying, and MMDS join-token injection.
 
 **Deployment Profiles:**
-*   **Workstation / Laptop:** `runner` + `provider` (default).
-*   **Hypervisor Host (Proxmox / Firecracker Metal):** `--no-runner` (provider only).
-*   **Spawned VM / Container / MicroVM:** `--no-provider` (runner only).
+*   **Workstation / Laptop:** `runner` + `executor` (default).
+*   **Firecracker Metal:** `--no-runner` (executor only). Incus and Proxmox are driven by the Hub itself (sandbox backends), directly or through a node that forwards to them (route; needs no role).
+*   **Spawned VM / Container / MicroVM:** `--no-executor` (runner only).
 
 ### Node Tree (`parent_node_id`) & Isolation Tiers
 *   **Root Nodes (`parent_node_id IS NULL`, `isolation_tier = 'host'`):** Persistent personal machines and hypervisor hosts.

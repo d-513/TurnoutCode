@@ -31,7 +31,7 @@ until you call `close_branch`. To go on working on another branch use `switch_br
 ordinary git. For example, to merge your branch feat/x into main: commit, `open_branch` main, \
 `git -C <folder> merge feat/x`, solve conflicts there, `close_branch` main. Don't `git stash`: stashes \
 are shared by all folders of the repository and never leave this computer. Commit work in progress \
-instead.";
+instead. To show the user an image, a screenshot, a page or any other file, call `show` with its path.";
 
 /// How an agent reaches the server.
 #[derive(Clone, Debug)]
@@ -278,6 +278,19 @@ fn definitions() -> Value {
             },
         },
         {
+            "name": "show",
+            "description": super::media::SHOW_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": text("The file: absolute, relative to your folder, or in the artifacts"),
+                    "caption": text("A line about what it shows, if the chat doesn't say it already"),
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "move_to_node",
             "description": "Go on on another node (see `status`). Branch, commits and uncommitted changes come along. You are stopped here right after the answer and continue there, so make it your last call and don't leave commands running.",
             "inputSchema": {
@@ -310,6 +323,7 @@ async fn call(r: &Runner, chat: BlockId, name: &str, args: &Value) -> anyhow::Re
         "ask" => r.ask(chat, args).await,
         "verdict" => r.verdict(chat, args).await,
         "move_to_node" => r.move_to_node(chat, need("node")?).await,
+        "show" => r.show(chat, args).await,
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
     }
@@ -363,7 +377,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
         assert!(names.contains(&"verdict"));
         assert!(names.contains(&"ask"));
         let other = s.grant(BlockId::new(), false);
@@ -376,7 +390,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            8,
+            9,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

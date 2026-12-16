@@ -29,6 +29,7 @@ import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { attach as attachTo, quote } from "./drafts";
 import { CommitButton, useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
+import { MediaScope } from "./Media";
 import { Rounds } from "../tasks/Rounds";
 import { taskState } from "../../lib/tasks";
 
@@ -141,6 +142,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
         <div className="flex min-w-0 flex-1 flex-col">
           {tab === "session" ? (
             <>
+              <MediaScope projectId={b.project_id} blockId={blockId}>
               <EventStream
                 projectId={b.project_id}
                 blockId={blockId}
@@ -158,6 +160,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : null}
                 task={b.task}
               />
+              </MediaScope>
               <Composer detail={detail} working={working} writing={writing} onEditLast={mine ? editLast : undefined} />
             </>
           ) : working || b.status === "queued_for_lease" || detail.workspace ? (

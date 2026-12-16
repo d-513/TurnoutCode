@@ -63,10 +63,9 @@ const DIFF_MAX: usize = 60_000;
 /// What the comparing reviewer is shown of all attempts together.
 const DIFFS_MAX: usize = 90_000;
 /// Agents that review, in this order of preference. Local models don't.
-const REVIEWERS: [HarnessKind; 4] = [
+const REVIEWERS: [HarnessKind; 3] = [
     HarnessKind::ClaudeCode,
     HarnessKind::Codex,
-    HarnessKind::Gemini,
     HarnessKind::Antigravity,
 ];
 

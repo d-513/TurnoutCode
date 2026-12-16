@@ -2,6 +2,7 @@
 // marks into sheets, rows from a line with a name into a line with room for them. Nothing depends on the
 // pointer or on the scroll position.
 import type { BranchLane } from "../../bindings";
+import { placeCommits, type CommitMark, type CommitMerge } from "./commits";
 import { NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
 import { placeAt, xOf, ZOOM_START, type Place, type Scale } from "./scale";
 
@@ -9,8 +10,6 @@ export const RULER_H = 32;
 export const TOP_PAD = 10;
 /** Band above the spine for the marks of quiet branches. */
 export const MARK_BAND = 30;
-export const COMPOSER_W = 640;
-export const COMPOSER_H = 128;
 /** Anything narrower is drawn as a mark; its title is in the line below the timeline. */
 export const SHEET_MIN = 44;
 /** A settled chat, at any zoom that shows sheets. */
@@ -29,6 +28,9 @@ export interface LaneLayout extends ModelLane {
   /** Height of the line that says what git left unfinished (0: nothing did). */
   noteH: number;
   railY: number;
+  /** Height of the band below the rail where its commits are (0: none loaded), and its middle. */
+  band: number;
+  commitY: number;
   /** Its passing loops. They leave and join the nearest row above that is in use there. `open`: goes on until Now. */
   tracks: { row: number; from: number; to: number; y: number; fromY: number; toY: number; open: boolean }[];
 }
@@ -64,14 +66,16 @@ export interface TimelineLayout {
   loopW: number;
   nameH: number;
   chatH: number;
+  /** Commits on the lines, gathered where they are too close to tell apart. */
+  commits: CommitMark[];
+  /** Merge commits whose other side is on another line. */
+  commitMerges: CommitMerge[];
 }
 
 export interface LayoutOptions {
   zoom?: number;
   /** Width of the view. A short history is moved right, so Now is always in the same place. */
   minWidth?: number;
-  /** Lane that makes room for the message bar. */
-  composing?: string | null;
   /** Height of the view. Far out, rows move apart as long as that fills it. */
   minHeight?: number;
   /** Touch screens: lines further apart, so what is at their ends can be hit. */
@@ -95,9 +99,11 @@ export function shifted(l: TimelineLayout, by: number[]): TimelineLayout {
     ...l,
     lanes: l.lanes.map((x, i) => {
       const d = by[i];
-      return d ? { ...x, top: x.top + d, bottom: x.bottom + d, railY: x.railY + d, tracks: x.tracks.map((t) => ({ ...t, y: t.y + d, fromY: t.fromY + d, toY: t.toY + d })) } : x;
+      return d ? { ...x, top: x.top + d, bottom: x.bottom + d, railY: x.railY + d, commitY: x.commitY + d, tracks: x.tracks.map((t) => ({ ...t, y: t.y + d, fromY: t.fromY + d, toY: t.toY + d })) } : x;
     }),
     chats: l.chats.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
+    commits: l.commits.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
+    commitMerges: l.commitMerges.map((c) => (by[c.from] || by[c.to] ? { ...c, fromY: c.fromY + (by[c.from] ?? 0), toY: c.toY + (by[c.to] ?? 0) } : c)),
   };
 }
 
@@ -139,24 +145,21 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   const chatH = lerp(7, 28, d);
   const rowGap = lerp(2, 5, d);
   let laneGap = Math.max(lerp(6, 14, d), o.coarse ? 41 - nameH - chatH : 0);
-  const heightOf = (rows: number) => nameH + rows * chatH + (rows - 1) * rowGap;
+  const band = m.lanes.map((l) => (m.commits.get(l.lane.branch)?.length ? lerp(12, 14, d) : 0));
+  const heightOf = (rows: number, lane: number) => nameH + rows * chatH + (rows - 1) * rowGap + band[lane];
 
   // --- up and down: below every line that passes above ---------------------------------------
   const top = TOP_PAD + (m.quiet.length ? MARK_BAND : 0);
   const noteH = m.lanes.map((l) => (l.lane.dirty?.unfinished ? lerp(0, 22, d) : 0));
-  const composing = o.composing == null ? undefined : m.byBranch.get(o.composing);
   const order = [...m.lanes].sort((a, b) => a.track - b.track);
   const stack = (gap: number) => {
     const tops: number[] = [];
     let bottom = top;
     for (const l of order) {
       let y = top;
-      for (const a of l.above) {
-        y = Math.max(y, tops[a.lane] + noteH[a.lane] + heightOf(a.rows) + gap);
-        if (a.lane === composing && l.state === "current") y = Math.max(y, tops[a.lane] + COMPOSER_H + gap);
-      }
+      for (const a of l.above) y = Math.max(y, tops[a.lane] + noteH[a.lane] + heightOf(a.rows, a.lane) + gap);
       tops[l.index] = y;
-      bottom = Math.max(bottom, y + noteH[l.index] + heightOf(l.rows) + gap, l.index === composing ? y + COMPOSER_H + gap : 0);
+      bottom = Math.max(bottom, y + noteH[l.index] + heightOf(l.rows, l.index) + gap);
     }
     return { tops, bottom };
   };
@@ -188,7 +191,7 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     const done = Math.max(lastChat, at(l.lane.tip?.committed_at ?? 0));
     const y = tops[i];
     const railY = y + noteH[i] + nameH + chatH / 2;
-    const low = y + noteH[i] + heightOf(l.rows);
+    const low = y + noteH[i] + heightOf(l.rows, i);
     return {
       ...l,
       spanStart,
@@ -199,6 +202,8 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
       bottom: low,
       noteH: noteH[i],
       railY,
+      band: band[i],
+      commitY: railY + chatH / 2 + band[i] / 2,
       tracks: [],
     };
   });
@@ -211,7 +216,7 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     const long = (c.live ? nowX : (w.endX[index] ?? w.chatX[index]) + spare) - x;
     const sheet = chatH >= 20 && room >= SHEET_MIN;
     const width = c.settled && !c.live ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? ROOM.sheet * k : 0));
-    return { ...c, index, x, w: Math.max(3, width), y: l.railY + c.row * (chatH + rowGap), sheet };
+    return { ...c, index, x, w: Math.max(3, width), y: l.railY + c.row * (chatH + rowGap) + (c.row ? l.band : 0), sheet };
   });
   const loopW = Math.max(2, ROOM.loop * k);
   for (const l of lanes) {
@@ -242,7 +247,9 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     } else marks.push({ x, lanes: [...g.lanes], from: g.from, to: g.to });
   }
 
-  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW: Math.max(3, ROOM.fork * k), loopW, nameH, chatH };
+  const forkW = Math.max(3, ROOM.fork * k);
+  const placed = placeCommits(m, lanes, at, nowX, forkW);
+  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, ...placed };
 }
 
 /** Smooth horizontal S-curve between two points (level at both ends). */
@@ -269,7 +276,7 @@ export function hitTest(l: TimelineLayout, x: number, y: number): Hit | null {
   for (const lane of l.lanes) {
     const right = Math.max(lane.spanEnd + 12, Math.min(lane.free, lane.spanStart + 60));
     if (x < lane.spanStart - 8 || x > right) continue;
-    let bottom = lane.railY + l.chatH / 2;
+    let bottom = lane.railY + l.chatH / 2 + lane.band;
     let line = Math.abs(y - lane.railY);
     for (const t of lane.tracks) {
       if (x < t.from - l.loopW || x > t.to + l.loopW) continue;

@@ -20,6 +20,7 @@ export function TimelineBar({
   view,
   fit,
   hit,
+  commit,
   nodes,
   now,
   onJump,
@@ -31,6 +32,8 @@ export function TimelineBar({
   view: TimelineView;
   fit: number;
   hit: Hit | null;
+  /** The commit mark under the pointer, in words. */
+  commit?: string | null;
   nodes: Node[];
   now: number;
   onJump: (x: number) => void;
@@ -42,7 +45,7 @@ export function TimelineBar({
   return (
     <div className="flex shrink-0 items-center gap-3 border-t border-line bg-bg pr-2 pl-4 max-md:pl-2" style={{ height: BAR_H }}>
       <div aria-live="polite" data-testid="readout" className="flex h-full w-[min(30rem,42%)] min-w-0 shrink-0 items-center gap-2 text-2xs whitespace-nowrap text-muted max-md:hidden">
-        {hit ? <Readout layout={l} hit={hit} nodes={nodes} now={now} /> : <span className="truncate text-faint">Drag to move through time, pinch or Ctrl + wheel to zoom</span>}
+        {commit ? <span className="min-w-0 truncate text-fg">{commit}</span> : hit ? <Readout layout={l} hit={hit} nodes={nodes} now={now} /> : <span className="truncate text-faint">Drag to move through time, pinch or Ctrl + wheel to zoom</span>}
       </div>
       <Strip layout={l} view={view} onJump={onJump} />
       <div role="group" aria-label="Zoom" className="flex shrink-0 items-center gap-0.5">

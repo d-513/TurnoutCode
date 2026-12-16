@@ -15,6 +15,7 @@ mod edit;
 mod follow;
 pub mod git;
 pub mod git_proxy;
+mod media;
 pub mod memory;
 mod oneshot;
 mod open;
@@ -183,7 +184,9 @@ impl Runner {
                 cache.clone(),
             ),
             ptys: PtyManager::new(cfg.pty_ring_bytes),
-            acp: Arc::new(AcpManager::new(link.clone(), cache.clone(), turn_tx)),
+            acp: Arc::new(
+                AcpManager::new(link.clone(), cache.clone(), turn_tx).with_store(store.clone()),
+            ),
             cas: Arc::new(CasSync::new(store, link, cache, debounce)),
             artifacts,
             git_proxy,
@@ -1246,18 +1249,17 @@ impl Runner {
                     .map_err(not_found)?;
                 Ok(DaemonResponse::Ack)
             }
-            HubRequest::Provision { .. }
-            | HubRequest::ProviderOp { .. }
-            | HubRequest::ProviderDiagnostics
+            HubRequest::ExecutorProvision { .. }
+            | HubRequest::ExecutorOp { .. }
+            | HubRequest::ForwardTargets { .. }
             | HubRequest::ScanAgentConfig
             | HubRequest::ReadAgentConfig { .. }
             | HubRequest::InspectAgentSetup { .. }
             | HubRequest::ReadAgentEntry { .. }
             | HubRequest::ReadLogin { .. }
-            | HubRequest::CheckCredential { .. } => Err(rpc_err(
-                codes::UNSUPPORTED,
-                "provider request routed to runner",
-            )),
+            | HubRequest::CheckCredential { .. } => {
+                Err(rpc_err(codes::UNSUPPORTED, "node request routed to runner"))
+            }
         }
     }
 

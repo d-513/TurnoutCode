@@ -70,7 +70,6 @@ pub const SSH_KEY: &str = ".ssh/turnout_git_key";
 
 const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
-const GEMINI: &[HarnessKind] = &[HarnessKind::Gemini];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
 const OPENCODE: &[HarnessKind] = &[
     HarnessKind::Ollama,
@@ -246,7 +245,6 @@ pub const PRESETS: &[Preset] = &[
     },
     agent("claude_code", "Claude Code", "Claude · login", CLAUDE),
     agent("codex", "Codex", "Codex · login", CODEX),
-    agent("gemini", "Gemini CLI", "Gemini · login", GEMINI),
     agent(
         "antigravity",
         "Antigravity",
@@ -882,7 +880,7 @@ mod login_variable_tests {
             "claude_code"
         );
         assert_eq!(login_variable("OPENAI_API_KEY").unwrap().id, "codex");
-        assert!(login_variable("GEMINI_API_KEY").is_some());
+        assert_eq!(login_variable("GEMINI_API_KEY").unwrap().id, "antigravity");
         assert_eq!(login_variable("GH_TOKEN").unwrap().id, "gh");
         assert!(login_variable("GH_HOST").is_none());
         assert!(login_variable("CLAUDE_CODE_USE_BEDROCK").is_none());

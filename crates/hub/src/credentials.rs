@@ -371,7 +371,7 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        let got = split_logins(&mut s, &[HarnessKind::ClaudeCode, HarnessKind::Gemini]);
+        let got = split_logins(&mut s, &[HarnessKind::ClaudeCode, HarnessKind::Antigravity]);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].0, HarnessKind::ClaudeCode);
         assert_eq!(

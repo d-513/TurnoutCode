@@ -45,6 +45,16 @@
             # TLS support for WebKit, and dconf: without it GTK sees GNOME's defaults, not the user's settings.
             GIO_EXTRA_MODULES = "${pkgs.glib-networking}/lib/gio/modules:${pkgs.dconf.lib}/lib/gio/modules";
 
+            # WebKit reads the microphone (dictation) through GStreamer: device discovery, PulseAudio/PipeWire sources,
+            # conversion and resampling. An app outside a wrapper gets no plugins otherwise.
+            GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" [
+              pkgs.gst_all_1.gstreamer
+              pkgs.gst_all_1.gst-plugins-base
+              pkgs.gst_all_1.gst-plugins-good
+              pkgs.gst_all_1.gst-plugins-bad
+              pkgs.pipewire
+            ];
+
             # GTK file dialogs abort without their GSettings schemas.
             shellHook = ''
               export XDG_DATA_DIRS="${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"

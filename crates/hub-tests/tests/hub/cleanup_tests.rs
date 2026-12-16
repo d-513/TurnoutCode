@@ -78,6 +78,8 @@ impl World {
             preview_domain: "turnout.local".into(),
             cors_origins: vec![],
             iroh_port: 0,
+            guest_url: None,
+            guest_daemon_dir: None,
         };
         let endpoint = transport::bind_endpoint(&config).await.unwrap();
         let pool = db::connect(&config.database_url).await.unwrap();
@@ -132,7 +134,7 @@ impl World {
         cfg.code_root = self.dir.path().join("code");
         cfg.worktree_root = None;
         cfg.no_runner = false;
-        cfg.no_provider = true;
+        cfg.no_executor = true;
         let nodes = db::nodes::list(&self.state.db).await.unwrap();
         cfg.join_token = match nodes.is_empty() {
             true => Some(

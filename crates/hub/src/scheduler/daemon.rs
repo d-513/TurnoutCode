@@ -110,13 +110,17 @@ impl Scheduler {
             parent_node_id: parent,
             name,
             endpoint_id: Some(endpoint_id.clone()),
-            // Provider-spawned children are always sandboxed (blueprint §3).
-            isolation_tier: if parent.is_some() {
+            // Sandboxes are sandboxed whatever they say (blueprint §3).
+            isolation_tier: if parent.is_some()
+                || existing.as_ref().is_some_and(|n| {
+                    n.sandbox_backend.is_some() || n.isolation_tier == IsolationTier::Sandboxed
+                }) {
                 IsolationTier::Sandboxed
             } else {
                 hello.isolation_tier
             },
             capabilities: hello.capabilities,
+            sandbox_backend: existing.as_ref().and_then(|n| n.sandbox_backend.clone()),
             provider_instance: existing.and_then(|n| n.provider_instance),
             status: NodeStatus::Online,
             last_seen_at: now,
@@ -133,6 +137,7 @@ impl Scheduler {
             node_id,
             parent_node_id: parent,
             hub_version: env!("CARGO_PKG_VERSION").into(),
+            forward_targets: crate::sandboxes::forward_targets(&self.state, node_id).await?,
         })
     }
 

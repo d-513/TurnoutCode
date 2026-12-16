@@ -9,10 +9,9 @@ export const Cmd = ({ children }: { children: string }) => (
 export const INSTALL: Partial<Record<HarnessKind, string>> = {
   claude_code: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
-  gemini: "npm install -g @google/gemini-cli",
 };
 
-export const MAIN_AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "gemini"];
+export const MAIN_AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity"];
 export const LOCAL_AGENTS: HarnessKind[] = ["ollama", "llama_cpp", "lm_studio"];
 export const AGENTS: HarnessKind[] = [...MAIN_AGENTS, ...LOCAL_AGENTS];
 

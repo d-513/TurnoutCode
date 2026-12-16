@@ -20,10 +20,12 @@
 //! | `gc`          | W2    | deletes unused blobs, tidies the mirrors                        |
 //! | `history`     | W2    | undo points, what origin had, push with lease                   |
 //! | `settings`    | W2    | effective global settings (config + `hub_settings` overrides)   |
+//! | `voice`       | W2    | cloud transcription through the Hub (Settings → Voice)          |
 //! | `transport`   | W3    | iroh endpoint, handshake, `NodeRegistry`, blob/git streams      |
 //! | `git`         | W3    | `RepoStore`: bare repos, fetch/push origin, stateless-rpc       |
 //! | `forge`       | W3    | Git hosts (GitHub, GitLab, Gitea): PR/CI/review sync, PR actions |
 //! | `proxy`       | W3    | web preview reverse proxy, PTY/VNC WebSocket bridges            |
+//! | `sandboxes`   | W2    | sandbox backends: Incus/Proxmox driven here, routes, guest boot |
 
 pub mod api;
 pub mod artifacts;
@@ -42,12 +44,15 @@ pub mod gc;
 pub mod git;
 pub mod history;
 pub mod live;
+pub mod observe;
 pub mod proxy;
+pub mod sandboxes;
 pub mod scheduler;
 pub mod settings;
 pub mod state;
 pub mod tls;
 pub mod transport;
+pub mod voice;
 pub mod ws;
 
 use std::{future::IntoFuture, sync::Arc};

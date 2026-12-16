@@ -1,10 +1,12 @@
 // Agent replies are Markdown (GFM: lists, task lists, tables, fenced code) with formulas and Mermaid diagrams. Raw HTML is not
-// rendered, and nothing is loaded from the network: images become links.
+// rendered, and nothing is loaded from the network: images of the project's artifacts are shown, others become links.
 import { createContext, isValidElement, lazy, memo, Suspense, useContext, useDeferredValue, useMemo, type ReactNode } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { mathMarkdown } from "../../lib/math";
 import { CopyButton, cx } from "../../components/ui";
+import { ChatImage } from "./Media";
+import { highlight, TOKEN } from "../code/highlight";
 
 // KaTeX, its styles and fonts: only for chats with a formula in them.
 const MathMarkdown = lazy(() => import("./MathMarkdown").then((m) => ({ default: m.MathMarkdown })));
@@ -32,11 +34,34 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
   );
 }
 
+/** Names agents put after a fence, as the file extensions `highlight` knows. */
+const LANGS: Record<string, string> = {
+  typescript: "ts",
+  javascript: "js",
+  rust: "rs",
+  python: "py",
+  golang: "go",
+  bash: "sh",
+  shell: "sh",
+  zsh: "sh",
+  console: "sh",
+  shellscript: "sh",
+  yml: "yaml",
+  "c++": "cpp",
+  csharp: "cs",
+  kotlin: "kt",
+  jsonc: "json",
+};
+
 /** The code scrolls sideways under its own bar, so the button never covers any of it. One line needs no bar. */
-export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+export const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const short = !code.includes("\n");
+  const tokens = useMemo(() => {
+    const l = (lang ?? "").toLowerCase();
+    return l ? highlight(`code.${LANGS[l] ?? l}`, code) : [{ text: code }];
+  }, [code, lang]);
   return (
-    <div className={cx("flex min-w-0 rounded-md border border-line bg-surface", !short && "flex-col")}>
+    <div className={cx("flex min-w-0 rounded-lg border border-line bg-surface", !short && "flex-col")}>
       <div
         className={cx(
           "flex shrink-0 items-center text-xs text-faint select-none",
@@ -48,14 +73,16 @@ export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
           Copy
         </CopyButton>
       </div>
-      <pre className={cx("min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3.5 font-mono text-[13px] leading-[1.55]", short ? "py-2 pointer-coarse:py-3.5" : "py-3")}>{code}</pre>
+      <pre className={cx("min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3.5 font-mono text-[13px] leading-[1.55]", short ? "py-2 pointer-coarse:py-3.5" : "py-3")}>
+        {tokens.map((t, i) => (t.kind ? <span key={i} className={TOKEN[t.kind]}>{t.text}</span> : t.text))}
+      </pre>
     </div>
   );
-}
+});
 
 export const COMPONENTS: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
-  img: ({ src, alt }) => <Link href={typeof src === "string" ? src : undefined}>{alt || "Image"}</Link>,
+  img: ({ src, alt }) => <ChatImage src={typeof src === "string" ? src : undefined} alt={alt} />,
   pre: ({ children }) => {
     const { children: code, className } = isValidElement<{ children?: ReactNode; className?: string }>(children) ? children.props : {};
     const text = String(code ?? "").replace(/\n$/, "");

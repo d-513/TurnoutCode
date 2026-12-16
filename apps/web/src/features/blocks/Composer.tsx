@@ -16,6 +16,7 @@ import { changeDraft, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
 import { latestPlan } from "../../lib/steps";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
+import { MicButton } from "../voice/MicButton";
 
 const PERMISSION: { mode: PermissionMode; label: string; hint: string }[] = [
   { mode: "ask", label: "Ask first", hint: "Agent asks before edits and commands" },
@@ -166,6 +167,7 @@ export function Composer({
               <HowItWorks block={b} />
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {readOnly ? null : <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />}
               {canStop ? (
                 <Button
                   size="sm"

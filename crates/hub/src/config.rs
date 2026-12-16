@@ -65,4 +65,16 @@ pub struct HubConfig {
     /// Optional fixed iroh UDP bind port (0 = random).
     #[arg(long, env = "TURNOUT_HUB_IROH_PORT", default_value_t = 0)]
     pub iroh_port: u16,
+
+    /// The Hub's HTTP address as sandboxes reach it (they fetch `turnoutd` from it). A sandbox
+    /// backend's own `hub_url` setting wins. Unset: `http://<TURNOUT_HUB_HTTP_ADDR>` unless that is
+    /// a loopback address.
+    #[arg(long, env = "TURNOUT_HUB_GUEST_URL")]
+    pub guest_url: Option<String>,
+
+    /// `turnoutd` binaries for sandboxes: `<dir>/<arch>/turnoutd` or `<dir>/turnoutd-<arch>`
+    /// (`x86_64`, `aarch64`). Without one for an arch: the `turnoutd` next to the Hub's binary,
+    /// for the Hub's own arch.
+    #[arg(long, env = "TURNOUT_GUEST_DAEMON_DIR")]
+    pub guest_daemon_dir: Option<std::path::PathBuf>,
 }
