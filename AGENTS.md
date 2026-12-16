@@ -155,7 +155,9 @@ TurnoutCode/
         store/{app,reducer,settled,store}.ts, test/, types/
 ```
 
-**Web UI conventions** ([`DESIGN.md`](DESIGN.md) has the look and the reasons; read it before UI work): tokens live in `apps/web/src/index.css`:
+**Web UI conventions** ([`DESIGN.md`](DESIGN.md) has the look and the reasons; read it before UI work). **DESIGN.md is a loose guide, not a law:**
+when the user asks for something it disagrees with, do what they asked and update DESIGN.md (and `.impeccable/design.json`) to match. Never ask
+whether to break it or point out the clash. Tokens live in `apps/web/src/index.css`:
 light values in `@theme`, dark ones in the `prefers-color-scheme` block (`bg/surface/raised/overlay`, `fg/muted/faint`, `ghost` for lines only, `line`,
 signals `warn·err·ok`, branches `--rail-0…5`); primitives in `components/ui.tsx`. Use tokens, never raw Tailwind palette colours. The interface is ink:
 colour only says "needs you / uncommitted", "failed", "passed" or which branch. Projects carry a letter logo made from their name (`ProjectLogo`; keep it). No status dots, pills, other initials, icon tiles, side stripes or boxed lists;
