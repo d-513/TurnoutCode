@@ -1084,7 +1084,8 @@ input:-webkit-autofill:is(:hover, :focus) {
        that the column's alignment (`---:`) places it. */
     display: inline-block;
     width: max-content;
-    max-width: 18rem;
+    /* On a phone no column takes more than half the screen, so the next one shows. */
+    max-width: min(18rem, 50vw);
     overflow-wrap: break-word;
     text-align: inherit;
     vertical-align: top;
