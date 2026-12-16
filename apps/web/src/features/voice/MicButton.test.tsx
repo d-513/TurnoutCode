@@ -136,6 +136,50 @@ describe("MicButton", () => {
     expect(mic.cancelled).toBe(1);
   });
 
+  it("hold to talk: letting go stops, and the click after the release doesn't start it again", async () => {
+    setVoicePrefs({ live: false });
+    vi.spyOn(api, "getVoice").mockResolvedValue(hub(true));
+    const transcribe = vi.spyOn(api, "transcribe").mockResolvedValue({ text: "held", provider: "openai", model: "m" });
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    render(<Bar />);
+    const mic = await screen.findByRole("button", { name: /Dictate \(/ });
+    await act(async () => {
+      fireEvent.pointerDown(mic, { button: 0 });
+    });
+    await screen.findByRole("status", { name: "Recording" });
+    now += 900;
+    await act(async () => {
+      fireEvent.pointerUp(mic);
+      fireEvent.click(mic, { detail: 1 });
+    });
+    await waitFor(() => expect(field().value).toBe("Please held"));
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("status", { name: "Recording" })).toBeNull();
+    clock.mockRestore();
+  });
+
+  it("a hold let go off the button still stops", async () => {
+    setVoicePrefs({ live: false });
+    vi.spyOn(api, "getVoice").mockResolvedValue(hub(true));
+    vi.spyOn(api, "transcribe").mockResolvedValue({ text: "outside", provider: "openai", model: "m" });
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    render(<Bar />);
+    const mic = await screen.findByRole("button", { name: /Dictate \(/ });
+    await act(async () => {
+      fireEvent.pointerDown(mic, { button: 0 });
+    });
+    await screen.findByRole("status", { name: "Recording" });
+    now += 900;
+    // The pointer left (touch scroll, or the mouse slid away): the browser cancels the press.
+    await act(async () => {
+      fireEvent.pointerCancel(mic);
+    });
+    await waitFor(() => expect(field().value).toBe("Please outside"));
+    clock.mockRestore();
+  });
+
   it("sends nothing for a recording of silence", async () => {
     vi.spyOn(api, "getVoice").mockResolvedValue(hub(true));
     const transcribe = vi.spyOn(api, "transcribe");

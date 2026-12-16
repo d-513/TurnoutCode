@@ -237,7 +237,8 @@ no settle button. Layout still depends on data + zoom only. Settings → Hub has
 **Media** (what agents show): `blocks/Media.tsx` (`MediaFiles`: thumbnail, click to enlarge, audio/video, or one line that opens the artifact / Code page / page;
 `ChatImage` + `MediaScope`: Markdown images that point into the artifacts), pure `shownFiles.ts`; bytes fetched with the login into object URLs.
 **Voice** (`features/voice/`, Settings → Voice `#/settings/voice`): `MicButton` is the whole hook-in for a message bar (`field` ref, `value`, `onValue`; in
-`Composer.tsx` and `ChatComposer.tsx`): click to toggle, hold ≥ 400 ms to talk (also `Ctrl+Shift+Space` in the field), Escape drops it; recording = ink-filled
+`Composer.tsx` and `ChatComposer.tsx`): click to toggle, hold ≥ 400 ms to talk (also `Ctrl+Shift+Space` in the field), Escape drops it; presses are decided on release
+(pointer capture: letting go off the button or a cancelled touch counts; a release while the microphone is still being asked for keeps recording; `onClick` is keyboard only); recording = ink-filled
 mic, time, a level line and a quiet "…" (fixed slot) while text is on its way, transcribing = `Spinner`; Escape (also while finishing) drops whatever is not in yet.
 `useDictation.ts` (state, inserts at the cursor or at the end), pure `select.ts` (`chooseEngine`:
 device mode `hub` = Hub's cloud → local model → browser Web Speech; `cloud`/`local` never fall back; `insertText`) and `audio.ts` (16 kHz, WAV, streaming `Downsampler`), tested.

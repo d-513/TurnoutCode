@@ -65,14 +65,17 @@ export function MicButton({
     };
   }, [field, disabled, d]);
 
-  // A push-to-talk press that is let go while the microphone is still being asked for stops as soon as it records.
-  const stopWhenRecording = useRef(false);
-  useEffect(() => {
-    if (state.phase === "recording" && stopWhenRecording.current) {
-      stopWhenRecording.current = false;
-      void d.stop();
-    }
-  }, [state.phase, d]);
+  // A press that started dictating is a click (keep recording) unless it was held: then letting go stops. A release
+  // while the microphone is still being asked for is a click too: the permission prompt needed the hand.
+  // A press on a recording button stops it, or gives up while it is starting.
+  const release = (mine: boolean) => {
+    const p = pressed.current;
+    pressed.current = null;
+    if (!p) return;
+    if (p.started) {
+      if (d.state.phase === "recording" && Date.now() - p.at >= HOLD_MS) void d.stop();
+    } else if (mine) d.toggle();
+  };
 
   const label =
     state.phase === "transcribing"
@@ -93,27 +96,26 @@ export function MicButton({
         aria-pressed={live}
         disabled={disabled || state.phase === "transcribing"}
         className={cx(live && "bg-fg text-bg hover:bg-fg hover:text-bg")}
+        // Hold-to-talk needs the button to keep the press: no long-press menu, text selection or scrolling on touch.
+        style={{ touchAction: "none", WebkitTouchCallout: "none" }}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
-          if (e.button !== 0) return;
+          if (e.button !== 0 || pressed.current) return;
+          // The release counts wherever it happens, also off the button.
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Not an active pointer (synthetic events): the release on the button still works.
+          }
           const started = d.state.phase === "idle";
           pressed.current = { at: Date.now(), started };
           if (started) void d.start();
         }}
-        onPointerUp={() => {
-          const p = pressed.current;
-          if (!p?.started || Date.now() - p.at < HOLD_MS) return;
-          pressed.current = null;
-          if (d.state.phase === "recording") void d.stop();
-          else stopWhenRecording.current = true;
-        }}
+        onPointerUp={() => release(true)}
+        onPointerCancel={() => release(false)}
         onClick={(e) => {
-          const p = pressed.current;
-          pressed.current = null;
-          // Keyboard (Enter, Space on the button) has no pointer press.
-          if (e.detail === 0 || !p) return d.toggle();
-          // The press that started it; a hold has already been handled on release.
-          if (p.started) return;
-          d.toggle();
+          // Pointer presses are handled on release; only the keyboard (Enter, Space on the button) clicks here.
+          if (e.detail === 0) d.toggle();
         }}
       >
         {state.phase === "transcribing" ? <Spinner /> : <MicGlyph />}
