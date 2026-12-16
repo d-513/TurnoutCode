@@ -1076,10 +1076,14 @@ input:-webkit-autofill:is(:hover, :focus) {
   .prose-chat td {
     padding: 0.3125rem 1.5rem 0.3125rem 0;
     border-bottom: 1px solid var(--color-line);
-    /* Not inside words: a wide table scrolls. */
-    overflow-wrap: break-word;
     text-align: left;
     vertical-align: top;
+  }
+  .prose-chat .md-cell {
+    /* Never narrower than its text or the measure, whichever is less (Markdown.tsx): wide tables scroll. */
+    width: max-content;
+    max-width: 22rem;
+    overflow-wrap: break-word;
   }
   .prose-chat th {
     border-bottom-color: var(--color-line-strong);

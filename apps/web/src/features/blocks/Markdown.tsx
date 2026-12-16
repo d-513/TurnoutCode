@@ -95,6 +95,18 @@ export const COMPONENTS: Components = {
       <table>{children}</table>
     </div>
   ),
+  // A cell is as wide as its text up to a measure, then wraps; the table grows past the reply and scrolls instead of
+  // squeezing every column down to one word per line.
+  th: ({ children, style }) => (
+    <th style={style}>
+      <div className="md-cell">{children}</div>
+    </th>
+  ),
+  td: ({ children, style }) => (
+    <td style={style}>
+      <div className="md-cell">{children}</div>
+    </td>
+  ),
 };
 const PLUGINS = [remarkGfm];
 
