@@ -699,6 +699,12 @@ textarea::placeholder {
   color: var(--color-placeholder);
   opacity: 1;
 }
+/* WebKitGTK 2.54 gives a textarea's placeholder the box's width times the page zoom: at 125 % (KDE's fractional
+   scales zoom the desktop app) it is a quarter wider than the box, and the box scrolls sideways. Any placeholder,
+   even an empty one, even when hidden. The cap keeps it inside. */
+textarea::placeholder {
+  max-width: 100%;
+}
 input[type="search"],
 input[type="number"] {
   appearance: textfield;

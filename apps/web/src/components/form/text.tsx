@@ -106,6 +106,9 @@ export function useAutoGrow(ref: RefObject<HTMLTextAreaElement | null>, value: u
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !on) return;
+    // Its text wraps, so there is never anything to the side: at a fractional zoom the box can still measure a pixel
+    // wider than itself, which would be enough for a sideways scrollbar.
+    el.style.overflowX = "hidden";
     const fit = () => {
       // Measured without a scrollbar, which would take width from the text and wrap it into more lines.
       el.style.overflowY = "hidden";
