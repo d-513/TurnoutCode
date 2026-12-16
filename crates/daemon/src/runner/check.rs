@@ -603,12 +603,19 @@ mod tests {
         assert_eq!(ran.exit_code, None);
         assert_eq!(ran.output, "started");
         let pid = std::fs::read_to_string(&pidfile).unwrap();
-        let alive = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(!alive, "the background sleep was left running");
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        // Killed is not gone yet: the orphan is reaped by whoever adopted it, a moment later.
+        let until = Instant::now() + Duration::from_secs(3);
+        while alive() && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(), "the background sleep was left running");
     }
 
     #[tokio::test]
