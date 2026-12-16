@@ -114,6 +114,7 @@ TurnoutCode/
 │   ├── hub/0026_credential_removals.sql # credentials taken back while a chat's node was offline; resent each tick once it is back
 │   ├── hub/0033_agent_chats.sql     # agent_chats (who started a chat), agent_families (agent-started turn count, paused), agent_waits, held_reports
 │   ├── hub/0034_plans.sql           # index session_events(block_id, event_type, seq): finding a chat's latest task list
+│   ├── hub/0035_node_executors.sql  # nodes recorded before 0032: `providers` → empty `executors` in capabilities_json
 │   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
 │   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
 │   ├── hub/0032_sandbox_backends.sql # sandbox_backends (Incus/Proxmox configured on the Hub, sealed secrets), nodes.sandbox_backend
