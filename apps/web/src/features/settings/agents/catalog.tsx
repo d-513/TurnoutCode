@@ -10,9 +10,14 @@ export const INSTALL: Partial<Record<HarnessKind, string>> = {
   claude_code: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
   opencode: "npm install -g opencode-ai",
+  kimi: "npm install -g @moonshot-ai/kimi-code",
+  copilot: "npm install -g @github/copilot",
+  grok: "npm install -g @xai-official/grok",
+  qwen: "npm install -g @qwen-code/qwen-code",
+  cursor: "curl https://cursor.com/install -fsS | bash",
 };
 
-export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "opencode"];
+export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "opencode", "kimi", "copilot", "grok", "qwen", "cursor"];
 
 export const KIND_NAME: Record<AgentEntryKind, string> = {
   variable: "Variable",
@@ -25,8 +30,8 @@ export function fileLabel(path: string): string | null {
   const name = path.slice(path.lastIndexOf("/") + 1);
   if (/\/agents\/.*\.md$/.test(path)) return "Subagent";
   if (/\/(?:commands|prompts)\/.*\.md$/.test(path)) return "Command";
-  if (/^(?:CLAUDE|AGENTS|GEMINI)\.md$/.test(name)) return "Instructions";
-  if (/^(?:settings|config|opencode)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
+  if (/^(?:CLAUDE|AGENTS|GEMINI|QWEN)\.md$|^copilot-instructions\.md$/.test(name)) return "Instructions";
+  if (/^(?:settings|config|opencode|cli-config)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
   return null;
 }
 

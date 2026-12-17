@@ -15,7 +15,8 @@
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
 //! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`,
-//! `opencode` -> `opencode acp`.
+//! `opencode` -> `opencode acp`, `kimi` -> `kimi acp`, `copilot` -> `copilot --acp`,
+//! `grok` -> `grok agent stdio`, `qwen` -> `qwen --acp`, `cursor` -> `cursor-agent acp`.
 
 use crate::{
     hub_client::HubLink,
@@ -323,6 +324,45 @@ pub fn harness_command(kind: HarnessKind) -> String {
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
         HarnessKind::Antigravity => "agy acp".into(),
         HarnessKind::Opencode => "opencode acp".into(),
+        HarnessKind::Kimi => "kimi acp".into(),
+        HarnessKind::Copilot => "copilot --acp".into(),
+        HarnessKind::Grok => "grok agent stdio".into(),
+        HarnessKind::Qwen => "qwen --acp".into(),
+        HarnessKind::Cursor => "cursor-agent acp".into(),
+    }
+}
+
+/// What to say to `authenticate` for agents that don't log in by themselves, in the order to
+/// try: a key we were given, else the login the user made on this computer.
+fn auth_attempts(
+    harness: HarnessKind,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Vec<serde_json::Value> {
+    let has = |var: &str| lookup(var).is_some_and(|v| !v.is_empty());
+    let method = |id: &str| serde_json::json!({ "methodId": id });
+    match harness {
+        HarnessKind::Antigravity => [
+            ("GEMINI_API_KEY", "gemini-api-key"),
+            ("AGY_ADC_AUTH", "agent-platform"),
+        ]
+        .into_iter()
+        .find(|(var, _)| has(var))
+        .map(|(_, id)| method(id))
+        .into_iter()
+        .collect(),
+        // `grok.com` would open a browser. `headless` says there is nobody to ask.
+        HarnessKind::Grok => {
+            let id = if has("XAI_API_KEY") {
+                "xai.api_key"
+            } else {
+                "cached_token"
+            };
+            vec![serde_json::json!({ "methodId": id, "_meta": { "headless": true } })]
+        }
+        HarnessKind::Cursor => vec![method("cursor_login")],
+        HarnessKind::Kimi => vec![method("login")],
+        HarnessKind::Copilot => vec![method("copilot-login")],
+        _ => Vec::new(),
     }
 }
 
@@ -330,8 +370,25 @@ pub fn harness_command(kind: HarnessKind) -> String {
 ///
 /// Claude: `default acceptEdits plan auto bypassPermissions`; codex: `read-only
 /// workspace-write agent agent-full-access`;
-/// agy: `default accept-edits auto plan`; opencode: `build plan` (its permissions are in its own config).
-pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'static str] {
+/// agy: `default accept-edits auto plan`; opencode: `build plan` (its permissions are in its own config);
+/// kimi: `default auto yolo plan` (`auto` = never ask, `yolo` = ask when needed); qwen: `plan default
+/// auto-edit auto yolo` (`auto` = a classifier decides, `yolo` = approve all); copilot: `agent plan`
+/// (ids are URLs ending in `#agent`; what it asks about is the `allow_all` option, see
+/// [`allow_all`]); cursor: `agent plan ask`; grok has no modes.
+pub fn preferred_modes(
+    harness: HarnessKind,
+    mode: PermissionMode,
+    plan_mode: bool,
+) -> &'static [&'static str] {
+    match (harness, mode) {
+        (HarnessKind::Kimi, PermissionMode::Bypass) if !plan_mode => return &["auto"],
+        (HarnessKind::Kimi, PermissionMode::Auto) if !plan_mode => return &["yolo"],
+        (HarnessKind::Kimi, PermissionMode::Ask) if !plan_mode => return &["default"],
+        (HarnessKind::Qwen, PermissionMode::Bypass) if !plan_mode => return &["yolo"],
+        (HarnessKind::Qwen, PermissionMode::Auto) if !plan_mode => return &["auto-edit"],
+        (HarnessKind::Copilot | HarnessKind::Cursor, _) if !plan_mode => return &["agent"],
+        _ => {}
+    }
     if plan_mode {
         return &["plan", "read-only", "readonly"];
     }
@@ -356,6 +413,16 @@ pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'sta
         // Not simply "leave it": the user's own settings, or codex by default, may let the
         // agent decide for itself. codex asks before edits only in `read-only`.
         PermissionMode::Ask => &["default", "read-only", "build"],
+    }
+}
+
+/// Copilot asks by itself unless its `allow_all` option says otherwise: `on` approves everything,
+/// `auto` lets a model judge, `off` asks.
+fn allow_all(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Bypass => "on",
+        PermissionMode::Auto => "auto",
+        PermissionMode::Ask => "off",
     }
 }
 
@@ -1409,7 +1476,10 @@ async fn run_session(
             let user = profile.and_then(|p| p.session_instructions.as_deref());
             // In sandboxes it is in the agent's own file.
             let note = (start.artifacts.as_deref())
-                .filter(|_| profile.is_none_or(|p| p.dir.is_none()))
+                .filter(|_| {
+                    profile.is_none_or(|p| p.dir.is_none())
+                        || !super::profile::has_instruction_file(harness)
+                })
                 .map(super::artifacts::note);
             let text = [note.as_deref(), user].into_iter().flatten();
             let text = text.collect::<Vec<_>>().join("\n\n");
@@ -1462,24 +1532,24 @@ async fn run_session(
             };
             let new_session = || UntypedMessage::new(method, params.clone());
             let mut session = cx.send_request(new_session()?).block_task().await;
-            // `agy` ignores a key until asked to use it. Only then, so a Google login wins.
+            // Some agents ignore a key or a login until asked to use it. Only then, so that
+            // one the agent finds by itself wins.
             if let Err(e) = &session
-                && harness == HarnessKind::Antigravity
                 && i32::from(e.code) == AUTH_REQUIRED
-                && let Some(method) = [
-                    ("GEMINI_API_KEY", "gemini-api-key"),
-                    ("AGY_ADC_AUTH", "agent-platform"),
-                ]
-                .into_iter()
-                .find_map(|(var, method)| lookup(var).filter(|v| !v.is_empty()).map(|_| method))
             {
-                cx.send_request(UntypedMessage::new(
-                    "authenticate",
-                    serde_json::json!({ "methodId": method }),
-                )?)
-                .block_task()
-                .await?;
-                session = cx.send_request(new_session()?).block_task().await;
+                for attempt in auth_attempts(harness, &lookup) {
+                    let authed = cx
+                        .send_request(UntypedMessage::new("authenticate", attempt)?)
+                        .block_task()
+                        .await;
+                    if authed.is_err() {
+                        continue;
+                    }
+                    session = cx.send_request(new_session()?).block_task().await;
+                    if session.is_ok() {
+                        break;
+                    }
+                }
             }
             match (&from, &mut session) {
                 (Start::Resume(id), Ok(s)) => s["sessionId"] = id.as_str().into(),
@@ -1502,6 +1572,10 @@ async fn run_session(
             }
             let session = session?;
             let mut effort = effort_option(&session["configOptions"]);
+            let has_allow_all = harness == HarnessKind::Copilot
+                && session["configOptions"]
+                    .as_array()
+                    .is_some_and(|o| o.iter().any(|o| o["id"] == "allow_all"));
             let session: NewSessionResponse = serde_json::from_value(session)
                 .map_err(agent_client_protocol::Error::into_internal_error)?;
             let sid = session.session_id.clone();
@@ -1572,13 +1646,14 @@ async fn run_session(
                     *mode.lock().unwrap() = c.permission_mode;
                     *step.lock().unwrap() = c.step;
                     if let Some(modes) = &mut modes
-                        && let Some(m) = preferred_modes(c.permission_mode, c.plan_mode())
+                        && let Some(m) = preferred_modes(harness, c.permission_mode, c.plan_mode())
                             .iter()
                             .find_map(|w| {
-                                modes
-                                    .available_modes
-                                    .iter()
-                                    .find(|m| m.id.to_string() == *w)
+                                modes.available_modes.iter().find(|m| {
+                                    let id = m.id.to_string();
+                                    // copilot: `https://agentclientprotocol.com/protocol/session-modes#agent`
+                                    id == *w || id.rsplit_once('#').is_some_and(|(_, e)| e == *w)
+                                })
                             })
                             .map(|m| m.id.clone())
                         && modes.current_mode_id != m
@@ -1587,6 +1662,19 @@ async fn run_session(
                         match cx.send_request(req).block_task().await {
                             Ok(_) => modes.current_mode_id = m,
                             Err(e) => tracing::warn!(error = %e, "set session mode failed"),
+                        }
+                    }
+                    if has_allow_all {
+                        let req = UntypedMessage::new(
+                            "session/set_config_option",
+                            serde_json::json!({
+                                "sessionId": sid,
+                                "configId": "allow_all",
+                                "value": allow_all(c.permission_mode),
+                            }),
+                        )?;
+                        if let Err(e) = cx.send_request(req).block_task().await {
+                            tracing::warn!(error = %e, "set allow_all failed");
                         }
                     }
                     let want = match (&effort, c.effort) {
@@ -1798,19 +1886,34 @@ mod tests {
     #[test]
     fn permission_profiles() {
         assert_eq!(
-            preferred_modes(PermissionMode::Bypass, false)[0],
+            preferred_modes(HarnessKind::ClaudeCode, PermissionMode::Bypass, false)[0],
             "bypassPermissions"
         );
-        assert_eq!(preferred_modes(PermissionMode::Auto, true)[0], "plan");
+        assert_eq!(
+            preferred_modes(HarnessKind::ClaudeCode, PermissionMode::Auto, true)[0],
+            "plan"
+        );
         // What each agent offers -> what Ask / Auto / Bypass / plan pick.
-        let pick = |offered: &[&str], mode, plan| {
-            preferred_modes(mode, plan)
+        let pick = |harness, offered: &[&str], mode, plan| {
+            preferred_modes(harness, mode, plan)
                 .iter()
-                .find(|w| offered.contains(w))
+                .find(|w| {
+                    offered
+                        .iter()
+                        .any(|o| o == *w || o.rsplit_once('#').is_some_and(|(_, e)| e == **w))
+                })
                 .copied()
         };
-        for (offered, want) in [
+        let sess = "https://agentclientprotocol.com/protocol/session-modes#";
+        let copilot = [
+            format!("{sess}agent"),
+            format!("{sess}plan"),
+            format!("{sess}autopilot"),
+        ];
+        let copilot: Vec<&str> = copilot.iter().map(String::as_str).collect();
+        for (harness, offered, want) in [
             (
+                HarnessKind::ClaudeCode,
                 &[
                     "default",
                     "acceptEdits",
@@ -1821,16 +1924,34 @@ mod tests {
                 ["default", "acceptEdits", "bypassPermissions", "plan"],
             ),
             (
+                HarnessKind::Codex,
                 &["read-only", "workspace-write", "agent", "agent-full-access"],
                 ["read-only", "", "agent-full-access", "read-only"],
             ),
             (
-                &["default", "autoEdit", "yolo", "plan"],
-                ["default", "autoEdit", "yolo", "plan"],
-            ),
-            (
+                HarnessKind::Antigravity,
                 &["default", "accept-edits", "auto", "plan"],
                 ["default", "accept-edits", "auto", "plan"],
+            ),
+            (
+                HarnessKind::Kimi,
+                &["default", "auto", "yolo", "plan"],
+                ["default", "yolo", "auto", "plan"],
+            ),
+            (
+                HarnessKind::Qwen,
+                &["plan", "default", "auto-edit", "auto", "yolo"],
+                ["default", "auto-edit", "yolo", "plan"],
+            ),
+            (
+                HarnessKind::Copilot,
+                &copilot[..],
+                ["agent", "agent", "agent", "plan"],
+            ),
+            (
+                HarnessKind::Cursor,
+                &["agent", "plan", "ask"],
+                ["agent", "agent", "agent", "plan"],
             ),
         ] {
             let got = [
@@ -1839,9 +1960,11 @@ mod tests {
                 (PermissionMode::Bypass, false),
                 (PermissionMode::Auto, true),
             ]
-            .map(|(m, plan)| pick(offered, m, plan).unwrap_or(""));
-            assert_eq!(got, want);
+            .map(|(m, plan)| pick(harness, offered, m, plan).unwrap_or(""));
+            assert_eq!(got, want, "{harness}");
         }
+        assert_eq!(allow_all(PermissionMode::Bypass), "on");
+        assert_eq!(allow_all(PermissionMode::Ask), "off");
         let req: RequestPermissionRequest = serde_json::from_value(json!({
             "sessionId": "s",
             "toolCall": {"toolCallId": "t1"},

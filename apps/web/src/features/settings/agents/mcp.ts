@@ -37,19 +37,19 @@ export function isPlaceholder(value: string): boolean {
 
 type Dict = Record<string, unknown>;
 const isDict = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
-/** opencode writes `{env:NAME}`. */
-const refs = (s: string) => s.replace(/\{env:(\w+)\}/g, "${$1}");
+/** opencode writes `{env:NAME}`, Cursor `${env:NAME}`. */
+const refs = (s: string) => s.replace(/\$?\{env:(\w+)\}/g, "${$1}");
 const text = (v: unknown): string => (typeof v === "string" ? refs(v) : v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const dict = (v: unknown): Record<string, string> => (isDict(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, text(x)])) : {});
 
 /** Any agent's definition of one server, or `null` when it has neither a command nor a URL. */
 export function normalizeServer(v: unknown): Omit<McpServer, "name"> | null {
   if (!isDict(v)) return null;
-  const { command, args, env, environment, url, serverUrl, headers, http_headers, env_http_headers, bearer_token_env_var, type, transport, cwd, enabled, disabled, ...rest } = v;
+  const { command, args, env, environment, url, serverUrl, httpUrl, headers, http_headers, env_http_headers, bearer_token_env_var, type, transport, cwd, enabled, disabled, ...rest } = v;
   const harmless = ["name", "description", "source"];
   const ignored = Object.keys(rest).filter((k) => !harmless.includes(k));
   const extra: Extra = { ...(cwd ? { cwd: text(cwd) } : {}), ...(disabled === true || enabled === false ? { disabled: true } : {}) };
-  const address = text(url) || text(serverUrl);
+  const address = text(url) || text(serverUrl) || text(httpUrl);
   if (address) {
     const kind = `${text(type)} ${text(transport)}`.toLowerCase();
     const sse = kind.includes("sse") || (!kind.trim() && /\/sse\/?$/.test(address));

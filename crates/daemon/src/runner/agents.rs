@@ -41,7 +41,7 @@ pub fn definitions() -> Vec<Value> {
                 "properties": {
                     "task": text("The brief: the goal, what to deliver and where, what not to touch, which files to start from. It knows nothing else unless context is \"fork\""),
                     "title": text("A few words for the chat's name"),
-                    "agent": text("claude_code, codex, antigravity or opencode; or \"other\" for a different agent than yours. Default: yours"),
+                    "agent": text("claude_code, codex, antigravity, opencode, kimi, copilot, grok, qwen or cursor; or \"other\" for a different agent than yours. Default: yours"),
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "How hard it thinks. Default: the agent's own"},
                     "branch": text("\"this\" (default): your branch and folder, so you both work in the same files. \"new\": a new branch made from yours, with a folder of its own. Or the name of another branch (made from yours if it doesn't exist)"),
                     "uncommitted": {"type": "boolean", "description": "With \"new\": take your uncommitted changes along"},

@@ -5,7 +5,7 @@ import type { BlockId } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { Button, cx } from "../../components/ui";
 import type { ItemOf } from "../../lib/timeline";
-import { harnessLabel } from "../../lib/format";
+import { HARNESSES, harnessLabel } from "../../lib/format";
 import { notify } from "../../store/app";
 import { Gate, Mark } from "./EventStream";
 
@@ -86,6 +86,6 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
 }
 
 function toolName(tool: string): string {
-  const agent = ["claude_code", "codex", "antigravity", "opencode"].includes(tool);
-  return agent ? harnessLabel(tool as Parameters<typeof harnessLabel>[0]) : tool;
+  const agent = HARNESSES.find((h) => h.kind === tool);
+  return agent ? harnessLabel(agent.kind) : tool;
 }

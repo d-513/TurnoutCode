@@ -395,7 +395,7 @@ async fn converse(
         let set = json!({"sessionId": sid, "configId": id, "value": value});
         let _ = request(cx, "session/set_config_option", set).await;
     }
-    if let Some(mode) = asking_mode(&session["modes"]) {
+    if let Some(mode) = asking_mode(harness, &session["modes"]) {
         let _ = request(
             cx,
             "session/set_mode",
@@ -460,12 +460,17 @@ fn quick_model(models: &Value) -> Option<String> {
 }
 
 /// A mode in which the agent asks before it does anything, if it is in another one.
-fn asking_mode(modes: &Value) -> Option<String> {
+fn asking_mode(harness: HarnessKind, modes: &Value) -> Option<String> {
     let available = modes["availableModes"].as_array()?;
-    let id = acp::preferred_modes(PermissionMode::Ask, false)
+    let id = acp::preferred_modes(harness, PermissionMode::Ask, false)
         .iter()
-        .find(|w| available.iter().any(|m| m["id"] == **w))?;
-    (modes["currentModeId"] != *id).then(|| (*id).to_owned())
+        .find_map(|w| {
+            available.iter().find_map(|m| {
+                let id = m["id"].as_str()?;
+                (id == *w || id.rsplit_once('#').is_some_and(|(_, e)| e == *w)).then_some(id)
+            })
+        })?;
+    (modes["currentModeId"] != id).then(|| id.to_owned())
 }
 
 #[cfg(test)]
@@ -620,7 +625,10 @@ mod tests {
         let modes = json!({"currentModeId": "bypassPermissions", "availableModes": [
             {"id": "default"}, {"id": "bypassPermissions"},
         ]});
-        assert_eq!(asking_mode(&modes).as_deref(), Some("default"));
+        assert_eq!(
+            asking_mode(HarnessKind::ClaudeCode, &modes).as_deref(),
+            Some("default")
+        );
     }
 
     /// Answers every prompt with the text in `$1/answer`, and logs what it is sent.

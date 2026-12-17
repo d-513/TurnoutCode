@@ -32,6 +32,11 @@ const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
 const OPENCODE: &[HarnessKind] = &[HarnessKind::Opencode];
+const KIMI: &[HarnessKind] = &[HarnessKind::Kimi];
+const COPILOT: &[HarnessKind] = &[HarnessKind::Copilot];
+const GROK: &[HarnessKind] = &[HarnessKind::Grok];
+const QWEN: &[HarnessKind] = &[HarnessKind::Qwen];
+const CURSOR: &[HarnessKind] = &[HarnessKind::Cursor];
 
 const fn known(
     harnesses: &'static [HarnessKind],
@@ -62,6 +67,17 @@ const KNOWN: &[Known] = &[
     known(OPENCODE, ".config/opencode/AGENTS.md", "Instructions"),
     known(OPENCODE, ".config/opencode/opencode.json", "Settings"),
     known(OPENCODE, ".config/opencode/opencode.jsonc", "Settings"),
+    known(KIMI, ".kimi-code/AGENTS.md", "Instructions"),
+    known(KIMI, ".kimi-code/config.toml", "Settings"),
+    known(KIMI, ".kimi-code/mcp.json", "MCP servers"),
+    known(COPILOT, ".copilot/copilot-instructions.md", "Instructions"),
+    known(COPILOT, ".copilot/mcp-config.json", "MCP servers"),
+    known(GROK, ".grok/AGENTS.md", "Instructions"),
+    known(GROK, ".grok/config.toml", "Settings"),
+    known(QWEN, ".qwen/QWEN.md", "Instructions"),
+    known(QWEN, ".qwen/settings.json", "Settings"),
+    known(CURSOR, ".cursor/cli-config.json", "Settings"),
+    known(CURSOR, ".cursor/mcp.json", "MCP servers"),
 ];
 
 /// `~/.claude.json` also holds Claude's whole history, so it can be big.

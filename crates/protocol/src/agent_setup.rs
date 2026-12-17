@@ -34,6 +34,18 @@ pub fn login_vars(harness: HarnessKind) -> &'static [&'static str] {
             "OPENROUTER_API_KEY",
             "GEMINI_API_KEY",
         ],
+        HarnessKind::Kimi => &["KIMI_API_KEY"],
+        // GitHub tokens (a fine-grained one with "Copilot Requests"); `gh auth token` works too.
+        HarnessKind::Copilot => &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
+        HarnessKind::Grok => &["XAI_API_KEY"],
+        // Whatever OpenAI-compatible provider is set up (`~/.qwen/settings.json`), most often these.
+        HarnessKind::Qwen => &[
+            "OPENAI_API_KEY",
+            "DASHSCOPE_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+        ],
+        HarnessKind::Cursor => &["CURSOR_API_KEY"],
     }
 }
 
@@ -45,6 +57,14 @@ pub fn login_files(harness: HarnessKind) -> &'static [&'static str] {
         // Only where there is no system keyring, which is where `agy` prefers to keep it.
         HarnessKind::Antigravity => &[".gemini/antigravity-cli/antigravity-oauth-token"],
         HarnessKind::Opencode => &[".local/share/opencode/auth.json"],
+        // Where `kimi login` keeps its OAuth token (the key `oauth/kimi-code`).
+        HarnessKind::Kimi => &[".kimi-code/credentials/oauth/kimi-code.json"],
+        // Its sign-in is in `config.json`, unless the system has a keyring.
+        HarnessKind::Copilot => &[".copilot/config.json"],
+        HarnessKind::Grok => &[".grok/auth.json"],
+        HarnessKind::Qwen => &[".qwen/oauth_creds.json"],
+        // `.config/cursor/` on Linux, `.cursor/` on macOS.
+        HarnessKind::Cursor => &[".config/cursor/auth.json", ".cursor/auth.json"],
     }
 }
 
@@ -64,6 +84,11 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
             ".config/opencode/opencode.json",
             ".config/opencode/opencode.jsonc",
         ],
+        HarnessKind::Kimi => &[".kimi-code/mcp.json"],
+        HarnessKind::Copilot => &[".copilot/mcp-config.json"],
+        HarnessKind::Grok => &[".grok/config.toml"],
+        HarnessKind::Qwen => &[".qwen/settings.json"],
+        HarnessKind::Cursor => &[".cursor/mcp.json"],
     }
 }
 
@@ -74,14 +99,14 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
 /// The MCP servers defined in `text`, one of `harness`'s [`mcp_files`], as [`canonical_mcp`].
 pub fn mcp_servers(harness: HarnessKind, text: &str) -> BTreeMap<String, Value> {
     let root = match harness {
-        HarnessKind::Codex => toml::from_str::<toml::Table>(text)
+        HarnessKind::Codex | HarnessKind::Grok => toml::from_str::<toml::Table>(text)
             .ok()
             .and_then(|t| serde_json::to_value(t).ok()),
         _ => parse_jsonc(text),
     }
     .unwrap_or_default();
     let servers = match harness {
-        HarnessKind::Codex => &root["mcp_servers"],
+        HarnessKind::Codex | HarnessKind::Grok => &root["mcp_servers"],
         HarnessKind::Opencode => {
             // opencode 2 nests them under `servers`.
             let nested = &root["mcp"]["servers"];
@@ -128,7 +153,7 @@ pub fn canonical_mcp(def: &Value) -> Option<Value> {
             .collect()
     };
     let mut out = Map::new();
-    if let Some(url) = text(&["url", "serverUrl"]) {
+    if let Some(url) = text(&["url", "serverUrl", "httpUrl"]) {
         let sse = def.get("type").and_then(Value::as_str) == Some("sse");
         out.insert("type".into(), json!(if sse { "sse" } else { "http" }));
         out.insert("url".into(), json!(url));
@@ -191,7 +216,7 @@ pub fn canonical_mcp(def: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// opencode's `{env:NAME}` -> `${NAME}`.
+/// opencode's `{env:NAME}` and Cursor's `${env:NAME}` -> `${NAME}`.
 fn var_refs(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -199,7 +224,8 @@ fn var_refs(s: &str) -> String {
         let Some(end) = rest[i..].find('}') else {
             break;
         };
-        out.push_str(&rest[..i]);
+        // Cursor writes `${env:NAME}`.
+        out.push_str(rest[..i].strip_suffix('$').unwrap_or(&rest[..i]));
         out.push_str(&format!("${{{}}}", &rest[i + 5..i + end]));
         rest = &rest[i + end + 1..];
     }
@@ -887,6 +913,31 @@ mod tests {
                 HarnessKind::Opencode,
                 r#"{"mcp":{"servers":{"s":{"type":"local","command":["npx","-y","x"],"environment":{"A":"1"}},
                    "h":{"type":"remote","url":"https://x/mcp","headers":{"Authorization":"Bearer {env:T}"}}}}}"#,
+            ),
+            (
+                HarnessKind::Grok,
+                "[mcp_servers.s]\ncommand=\"npx\"\nargs=[\"-y\",\"x\"]\nenv={A=\"1\"}\n\
+                 [mcp_servers.h]\nurl=\"https://x/mcp\"\nbearer_token_env_var=\"T\"\n",
+            ),
+            (
+                HarnessKind::Cursor,
+                r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
+                   "h":{"url":"https://x/mcp","headers":{"Authorization":"Bearer ${env:T}"}}}}"#,
+            ),
+            (
+                HarnessKind::Qwen,
+                r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
+                   "h":{"httpUrl":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
+            ),
+            (
+                HarnessKind::Kimi,
+                r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
+                   "h":{"url":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
+            ),
+            (
+                HarnessKind::Copilot,
+                r#"{"mcpServers":{"s":{"type":"local","command":"npx","args":["-y","x"],"env":{"A":"1"},"tools":["*"]},
+                   "h":{"type":"http","url":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
             ),
         ] {
             let got = mcp_servers(h, text);

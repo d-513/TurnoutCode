@@ -114,6 +114,11 @@ string_enum!(
         Codex = "codex",
         Antigravity = "antigravity",
         Opencode = "opencode",
+        Kimi = "kimi",
+        Copilot = "copilot",
+        Grok = "grok",
+        Qwen = "qwen",
+        Cursor = "cursor",
     }
 );
 string_enum!(

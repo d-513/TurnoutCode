@@ -72,6 +72,11 @@ const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
 const OPENCODE: &[HarnessKind] = &[HarnessKind::Opencode];
+const KIMI: &[HarnessKind] = &[HarnessKind::Kimi];
+const COPILOT: &[HarnessKind] = &[HarnessKind::Copilot];
+const GROK: &[HarnessKind] = &[HarnessKind::Grok];
+const QWEN: &[HarnessKind] = &[HarnessKind::Qwen];
+const CURSOR: &[HarnessKind] = &[HarnessKind::Cursor];
 
 const fn tool(id: &'static str, label: &'static str, name: &'static str, read: Read) -> Preset {
     Preset {
@@ -248,6 +253,11 @@ pub const PRESETS: &[Preset] = &[
         ANTIGRAVITY,
     ),
     agent("opencode", "OpenCode", "OpenCode · login", OPENCODE),
+    agent("kimi", "Kimi Code", "Kimi Code · login", KIMI),
+    agent("copilot", "GitHub Copilot", "Copilot · login", COPILOT),
+    agent("grok", "Grok Build", "Grok · login", GROK),
+    agent("qwen", "Qwen Code", "Qwen Code · login", QWEN),
+    agent("cursor", "Cursor", "Cursor · login", CURSOR),
     tool("custom", "Custom", "", Read::NamedFile),
 ];
 
