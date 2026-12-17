@@ -27,7 +27,6 @@ pub fn login_vars(harness: HarnessKind) -> &'static [&'static str] {
         ],
         HarnessKind::Codex => &["CODEX_API_KEY", "OPENAI_API_KEY"],
         HarnessKind::Antigravity => &["GEMINI_API_KEY", "AGY_ADC_AUTH"],
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => &[],
     }
 }
 
@@ -38,13 +37,10 @@ pub fn login_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Codex => &[".codex/auth.json"],
         // Only where there is no system keyring, which is where `agy` prefers to keep it.
         HarnessKind::Antigravity => &[".gemini/antigravity-cli/antigravity-oauth-token"],
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
-            &[".local/share/opencode/auth.json"]
-        }
     }
 }
 
-/// Local models need no login.
+/// Whether the agent has a login at all.
 pub fn needs_login(harness: HarnessKind) -> bool {
     !login_vars(harness).is_empty()
 }
@@ -55,10 +51,6 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::ClaudeCode => &[".claude/settings.json", ".claude.json"],
         HarnessKind::Codex => &[".codex/config.toml"],
         HarnessKind::Antigravity => &[".gemini/config/mcp_config.json"],
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => &[
-            ".config/opencode/opencode.json",
-            ".config/opencode/opencode.jsonc",
-        ],
     }
 }
 
@@ -77,15 +69,6 @@ pub fn mcp_servers(harness: HarnessKind, text: &str) -> BTreeMap<String, Value> 
     .unwrap_or_default();
     let servers = match harness {
         HarnessKind::Codex => &root["mcp_servers"],
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
-            // opencode 2 nests them under `servers`.
-            let nested = &root["mcp"]["servers"];
-            if nested.is_object() && nested["type"].is_null() {
-                nested
-            } else {
-                &root["mcp"]
-            }
-        }
         _ => &root["mcpServers"],
     };
     let Some(servers) = servers.as_object() else {
@@ -872,16 +855,6 @@ mod tests {
                 HarnessKind::Antigravity,
                 r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
                    "h":{"serverUrl":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
-            ),
-            (
-                HarnessKind::Ollama,
-                r#"{"mcp":{"s":{"type":"local","command":["npx","-y","x"],"environment":{"A":"1"}},
-                   "h":{"type":"remote","url":"https://x/mcp","headers":{"Authorization":"Bearer {env:T}"},},}}"#,
-            ),
-            (
-                HarnessKind::LmStudio,
-                r#"{"mcp":{"servers":{"s":{"type":"local","command":["npx","-y","x"],"environment":{"A":"1"}},
-                   "h":{"type":"remote","url":"https://x/mcp","headers":{"Authorization":"Bearer {env:T}"}}}}}"#,
             ),
         ] {
             let got = mcp_servers(h, text);

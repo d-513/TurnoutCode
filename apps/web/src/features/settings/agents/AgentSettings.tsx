@@ -9,7 +9,7 @@ import { IconBack } from "../../../components/icons";
 import { harnessLabel } from "../../../lib/format";
 import { href, navigate, useRoute } from "../../../lib/router";
 import { notify } from "../../../store/app";
-import { AGENTS, Cmd, INSTALL, LOCAL_AGENTS, MAIN_AGENTS } from "./catalog";
+import { AGENTS, Cmd, INSTALL } from "./catalog";
 import { agentTruth, listed, matrix, needsLook, setupSummary } from "./compare";
 import { CompareTab, useNarrow } from "./CompareTab";
 import { RemoveButton } from "./parts";
@@ -85,14 +85,11 @@ export function AgentSettings() {
     const all = new Set(hs.flatMap((h) => [h, ...(access.find((x) => x.harness === h)?.shared_with ?? [])]));
     all.forEach((h) => void check(h));
   };
-  const group = (kinds: HarnessKind[]) => access.filter((x) => kinds.includes(x.harness));
 
   return (
     <div className="grid gap-x-8 md:grid-cols-[14rem_minmax(0,1fr)]">
       <nav aria-label="Agents" className={cx("md:sticky md:top-0 md:self-start", asked && "max-md:hidden")}>
-        <AgentList agents={group(MAIN_AGENTS)} reports={reports} current={a?.harness} asked={asked} />
-        {group(LOCAL_AGENTS).length ? <h2 className="mt-5 mb-1.5 px-2.5 text-xs font-medium text-faint">Local models</h2> : null}
-        <AgentList agents={group(LOCAL_AGENTS)} reports={reports} current={a?.harness} asked={asked} />
+        <AgentList agents={access} reports={reports} current={a?.harness} asked={asked} />
       </nav>
       {a && (asked || !narrow) ? (
         <div className="min-w-0">
@@ -114,7 +111,7 @@ function AgentList({ agents, reports, current, asked }: { agents: AgentAccess[];
     <ul className="space-y-0.5">
       {agents.map((a) => {
         const r = reports[a.harness];
-        const t = r === undefined ? null : agentTruth(a.harness, r);
+        const t = r === undefined ? null : agentTruth(r);
         return (
           <li key={a.harness}>
             <a
@@ -157,7 +154,7 @@ function Detail({
   onChanged: (hs: HarnessKind[]) => void;
 }) {
   const name = harnessLabel(a.harness);
-  const truth = report === undefined ? null : agentTruth(a.harness, report);
+  const truth = report === undefined ? null : agentTruth(report);
   const n = attention(report);
   const set = setupSummary(a);
   const install = INSTALL[a.harness];

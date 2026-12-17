@@ -1,6 +1,6 @@
 // Pure helpers behind "Compare nodes" and the agent list: what state an agent is in, which entries
 // need a look, and line-by-line comparison of two versions of a file.
-import type { AgentAccess, AgentEntryKind, AgentNodeSync, AgentSyncReport, AgentSyncState, HarnessKind } from "../../../bindings";
+import type { AgentAccess, AgentEntryKind, AgentNodeSync, AgentSyncReport, AgentSyncState } from "../../../bindings";
 import type { Tone } from "../../../lib/format";
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -8,20 +8,17 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** "a", "a and b", "a, b and c". */
 export const listed = (names: string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
-/** These run models on the user's own hardware: there is no account. */
-export const isLocalAgent = (h: HarnessKind) => h === "ollama" || h === "llama_cpp" || h === "lm_studio";
-
 export type Truth = { tone: Tone; label: string; state: "ready" | "partial" | "sign_in" | "missing" | "unknown" };
 
 /** One glance: can this agent do work, and if not, why. */
-export function agentTruth(harness: HarnessKind, report: AgentSyncReport | null): Truth {
+export function agentTruth(report: AgentSyncReport | null): Truth {
   if (!report) return { tone: "muted", label: "Couldn't check", state: "unknown" };
   const up = report.nodes.filter((n) => n.reachable);
   if (!report.nodes.length) return { tone: "muted", label: "No nodes yet", state: "unknown" };
   if (!up.length) return { tone: "muted", label: "No node is online", state: "unknown" };
   const installed = up.filter((n) => n.installed);
   if (!installed.length) return { tone: "muted", label: "Not installed anywhere", state: "missing" };
-  const ready = isLocalAgent(harness) ? installed : installed.filter((n) => n.signed_in);
+  const ready = installed.filter((n) => n.signed_in);
   if (!ready.length) return { tone: "warn", label: "Needs sign-in", state: "sign_in" };
   if (ready.length < installed.length) return { tone: "ok", label: `Ready on ${ready.length} of ${installed.length} nodes`, state: "partial" };
   return { tone: "ok", label: `Ready on ${ready.length === 1 ? ready[0].node_name : plural(ready.length, "node")}`, state: "ready" };

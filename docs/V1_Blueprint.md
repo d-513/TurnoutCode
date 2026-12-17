@@ -13,7 +13,7 @@
 | **Node** | Any machine, container, or VM running `turnoutd`. Organized as a tree via `parent_node_id` (root = persistent physical/hypervisor host; child = ephemeral VM/container). |
 | **Daemon (`turnoutd`)** | Single Rust binary with two composable roles (`runner` and `provider`). Always dials **outbound** to the Hub over `iroh` QUIC (zero inbound firewall ports). |
 | **Workspace** | A working directory on a Node tied to `(project, branch)` — a visible sibling Git worktree on persistent hosts, or a standard `git clone` on ephemeral VMs. |
-| **Harness** | External CLI coding agent (Claude Code, Codex CLI, Antigravity, local Ollama/llama.cpp wrappers) driven via **ACP (Agent Client Protocol)**. |
+| **Harness** | External CLI coding agent (Claude Code, Codex CLI, Antigravity) driven via **ACP (Agent Client Protocol)**. |
 | **Block** | The single unified primitive for all work: quick Q&A chats, coding tasks, read-only Plan Mode sessions, and Agent-Managed Merges. |
 
 ---
@@ -144,7 +144,7 @@ Tauri v2 imports `turnout-daemon` as a library:
 
 ### Offline Mode & Lease Epochs (Fencing Tokens)
 *   Desktop UI routes through local `turnoutd` backed by `~/.local/state/turnout/local_cache.db` + outbox.
-*   Offline Blocks/events use locally generated **UUIDv7/ULID** IDs and run local ACP harnesses (Ollama / llama.cpp / LM Studio) with full local DAG scheduling.
+*   Offline Blocks/events use locally generated **UUIDv7/ULID** IDs and run local ACP harnesses with full local DAG scheduling.
 *   Every branch lease carries a monotonic **`lease_epoch`**:
     *   **Manual Force Unlock:** Increments `lease_epoch` on the Hub, revokes the offline Node, and grants the new epoch to another Node from the last synced `seq`.
     *   **Reconnect Reconciliation:**

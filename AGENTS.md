@@ -482,7 +482,7 @@ an entry) edit the encrypted harness profiles and only ever return names. `GET /
 `protocol/src/agent_setup.rs` holds what Hub and daemon share: login files and variables, MCP parsing per agent (`canonical_mcp`), hashing,
 masking. `GET /agent-access/{harness}/sync` sends `HubRequest::InspectAgentSetup` (hashes keyed with a nonce per node); `GET …/entry` uses
 `ReadAgentEntry`, masked on the node. Import paths may be `mcp:<name>`. Instructions go with the ACP session on computers and into the agent's file
-in sandboxes (`runner/profile.rs`). Local-model chats run opencode with its free cloud models turned off.
+in sandboxes (`runner/profile.rs`).
 Sandboxes (`protocol/src/sandboxes.rs` = contract + route table; Hub `sandboxes/`, `scheduler/sandboxes.rs`, `api/sandboxes.rs`, `db/sandboxes.rs`; daemon
 `executor/`; tests `hub-tests/tests/hub/sandbox_tests.rs`): every way to get a sandbox is a `SandboxBackend` (`GET /sandbox-backends`), driven through one
 Hub trait (`sandboxes::SandboxBackend`: probe, create, destroy, status). **API backends** (Incus, Proxmox) are rows in `sandbox_backends`, configured on
@@ -577,7 +577,7 @@ the panel; "3/7" in the sidebar row and on the timeline sheet of working chats. 
 Questions (`protocol/src/questions.rs`, Hub `scheduler/questions.rs`, daemon `runner/questions.rs`): the daemon advertises `elicitation.form/url` at initialize;
 `elicitation/create` → `SessionPayload::Question` (choice with `other`, text, number, boolean; or a `url`); the user's `BlockAction::Answer` → `HubRequest::AnswerQuestion`
 (second answer 409); a node that was away asks with `DaemonRequest::Answers`. While one is open the chat is `needs_approval`; a message written meanwhile declines
-it; stop, move and turn end close it with a note. Agents without their own way (`asks_by_itself`: not Claude or opencode) get the `ask` tool (waits 10 min; a later
+it; stop, move and turn end close it with a note. Agents without their own way (`asks_by_itself`: not Claude) get the `ask` tool (waits 10 min; a later
 answer goes as the next message). Catch-up transcripts carry questions and answers. CLI `turnout block answer`. Daemon `serde_json` uses `preserve_order`.
 Media (`protocol/src/media.rs`, daemon `runner/media.rs`, Hub `api/media.rs`): image/audio/resource blocks of an agent's message or of a tool's result and
 resource links become `SessionPayload::Media {hash, mime, name, source: sent|artifact|file|link, caption, tool_call_id}`; `stream.rs` emits `Out::Blob` first,
@@ -895,7 +895,7 @@ and commits `bindings.ts` in the same commit.
      `cached_blocks` table); the PTY stream falls back to the cached `(project, branch)` → local workspace.
   6. *Diff stats ignored new files* (`+0`, empty stat): untracked files now count their lines and get
      ` <path> (new) | N +` stat lines.
-  Agent CLIs on the dev Mac: `claude-agent-acp` 0.114 (used for `claude_code`), `claude` 2.1, `opencode` 2.4;
+  Agent CLIs on the dev Mac: `claude-agent-acp` 0.114 (used for `claude_code`), `claude` 2.1;
   no codex/gemini. Note: there is no `/blocks/{id}/terminal` route — the PTY WebSocket is `/blocks/{id}/pty`.
 
 * **Fix: `git clone … destination path already exists`** — relative `TURNOUT_CODE_ROOT=.dev/code` was passed to

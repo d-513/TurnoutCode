@@ -14,8 +14,7 @@
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
-//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`,
-//! `ollama` / `llama_cpp` / `lm_studio` -> `opencode acp`.
+//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`.
 
 use crate::{
     hub_client::HubLink,
@@ -322,9 +321,6 @@ pub fn harness_command(kind: HarnessKind) -> String {
         ),
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
         HarnessKind::Antigravity => "agy acp".into(),
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio => {
-            "opencode acp".into()
-        }
     }
 }
 
@@ -332,7 +328,7 @@ pub fn harness_command(kind: HarnessKind) -> String {
 ///
 /// Claude: `default acceptEdits plan auto bypassPermissions`; codex: `read-only
 /// workspace-write agent agent-full-access`;
-/// agy: `default accept-edits auto plan`; opencode: `build plan`.
+/// agy: `default accept-edits auto plan`.
 pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'static str] {
     if plan_mode {
         return &["plan", "read-only", "readonly"];
@@ -738,14 +734,6 @@ impl AcpManager {
                              Settings → Credentials, then retry.",
                         );
                     }
-                    if runs_local_models(harness) && text.contains("No models are available") {
-                        text.push_str(
-                            "\n\nopencode, which runs local models, has no model configured \
-                             here. Add your local model to ~/.config/opencode/opencode.json on \
-                             this computer (for a sandbox: Settings → Agents → Files), then \
-                             retry. Turnout turns off its free cloud models, so nothing was sent.",
-                        );
-                    }
                     emitter
                         .note("stopped", "The agent stopped", false, text)
                         .await;
@@ -988,13 +976,6 @@ impl JsonRpcRequest for Elicitation {
 
 /// Build the agent process: `sh -c 'unset …; cd "$0" && exec "$@"' <cwd> <cmd...>` so the CLI
 /// starts in the workspace (ACP's `AcpAgentConfig` has no cwd) and without our own secrets.
-fn runs_local_models(kind: HarnessKind) -> bool {
-    matches!(
-        kind,
-        HarnessKind::Ollama | HarnessKind::LlamaCpp | HarnessKind::LmStudio
-    )
-}
-
 pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
     let cmdline = start
         .command
@@ -1020,11 +1001,6 @@ pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         .arg(parsed.command().display().to_string())
         .args(parsed.arguments().iter().cloned())
         .envs(parsed.environment().clone());
-    if runs_local_models(start.harness) {
-        // Without a configured model opencode falls back to a free *cloud* one, so a chat the
-        // user believes to be local would send the code away.
-        cfg = cfg.env("OPENCODE_DISABLE_FREE_MODELS", "1");
-    }
     if start.harness == HarnessKind::Antigravity && start.command.is_none() {
         // `agy` finds its files through `$HOME` only.
         if let Some(dir) = start.profile.as_ref().and_then(|p| p.dir.as_ref()) {
@@ -1782,7 +1758,7 @@ mod tests {
 
     #[test]
     fn effort_levels() {
-        // As announced by claude-agent-acp, agy and opencode.
+        // As announced by claude-agent-acp, and agy.
         let claude = json!([
             {"id": "model", "category": "model", "options": [{"value": "opus"}]},
             {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "medium",
@@ -1892,9 +1868,9 @@ mod tests {
     #[test]
     fn harness_command_override() {
         // SAFETY: test-only env mutation of a variable no other test reads.
-        unsafe { std::env::set_var("TURNOUT_HARNESS_CMD_LM_STUDIO", "my-agent --acp") };
-        assert_eq!(harness_command(HarnessKind::LmStudio), "my-agent --acp");
+        unsafe { std::env::set_var("TURNOUT_HARNESS_CMD_CODEX", "my-agent --acp") };
+        assert_eq!(harness_command(HarnessKind::Codex), "my-agent --acp");
         assert_eq!(harness_command(HarnessKind::Antigravity), "agy acp");
-        assert!(crate::capabilities::detect_harnesses().contains(&HarnessKind::LmStudio));
+        assert!(crate::capabilities::detect_harnesses().contains(&HarnessKind::Codex));
     }
 }

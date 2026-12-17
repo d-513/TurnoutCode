@@ -22,14 +22,8 @@ comes to you as their next message.";
 
 /// Whether the agent asks over ACP itself, so it doesn't get `ask` too.
 pub fn asks_by_itself(harness: HarnessKind) -> bool {
-    matches!(
-        harness,
-        // claude-agent-acp: AskUserQuestion. opencode (local models): its question tool.
-        HarnessKind::ClaudeCode
-            | HarnessKind::Ollama
-            | HarnessKind::LlamaCpp
-            | HarnessKind::LmStudio
-    )
+    // claude-agent-acp: AskUserQuestion.
+    matches!(harness, HarnessKind::ClaudeCode)
 }
 
 /// A question as the user sees it.

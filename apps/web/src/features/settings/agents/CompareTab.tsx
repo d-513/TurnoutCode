@@ -10,7 +10,7 @@ import { notify } from "../../../store/app";
 import { Patch } from "../../code/Patch";
 import { useLoad } from "../../code/parts";
 import { entryTitle, KIND_NAME } from "./catalog";
-import { columns, foldSame, isLocalAgent, listed, matrix, needsLook, plural, sideBySide, unifiedPatch, type MatrixRow } from "./compare";
+import { columns, foldSame, listed, matrix, needsLook, plural, sideBySide, unifiedPatch, type MatrixRow } from "./compare";
 import { MCP_PREFIX } from "./mcp";
 import { CodeText } from "./parts";
 
@@ -49,8 +49,7 @@ function cell(state: AgentSyncState, row: MatrixRow, n: AgentNodeSync): Cell {
   }
 }
 
-const nodeNote = (n: AgentNodeSync, h: HarnessKind) =>
-  isLocalAgent(h) ? "Installed" : n.signed_in ? "Signed in" : "Not signed in";
+const nodeNote = (n: AgentNodeSync) => (n.signed_in ? "Signed in" : "Not signed in");
 
 export function CompareTab({
   access: a,
@@ -141,7 +140,7 @@ export function CompareTab({
           Check again
         </Button>
       </div>
-      {rows.length ? <View groups={[{ title: look.length ? "Worth a look" : "", rows: look }, { title: look.length ? "Everything else" : "", rows: rest }].filter((g) => g.rows.length)} nodes={nodes} harness={a.harness} action={action} /> : null}
+      {rows.length ? <View groups={[{ title: look.length ? "Worth a look" : "", rows: look }, { title: look.length ? "Everything else" : "", rows: rest }].filter((g) => g.rows.length)} nodes={nodes} action={action} /> : null}
       {off.length + without.length ? (
         <div className="mt-3 space-y-1 text-xs text-faint">
           {without.length ? (
@@ -162,11 +161,11 @@ export function CompareTab({
   );
 }
 
-type ViewProps = { groups: { title: string; rows: MatrixRow[] }[]; nodes: AgentNodeSync[]; harness: HarnessKind; action: (r: MatrixRow) => ReactNode };
+type ViewProps = { groups: { title: string; rows: MatrixRow[] }[]; nodes: AgentNodeSync[]; action: (r: MatrixRow) => ReactNode };
 
 const NodeIcon = ({ node }: { node: AgentNodeSync }) => (node.sandbox ? <IconServer size={12} className="shrink-0 text-faint" /> : <IconMonitor size={12} className="shrink-0 text-faint" />);
 
-function Table({ groups, nodes, harness, action }: ViewProps) {
+function Table({ groups, nodes, action }: ViewProps) {
   // The entry column and the action stay put while many nodes scroll between them.
   const sticky = "sticky z-10 bg-surface";
   const edge = groups.some((g) => g.rows.some(needsLook)) && "border-l border-l-line-soft";
@@ -193,7 +192,7 @@ function Table({ groups, nodes, harness, action }: ViewProps) {
                   </span>
                 ))}
                 {more.length > 2 ? <span className="block pl-[18px] leading-5 text-muted">and {more.length - 1} more</span> : null}
-                <span className={cx("mt-0.5 block pl-[18px] text-2xs whitespace-nowrap", nodeNote(n, harness) === "Not signed in" ? "text-warn" : "text-faint")}>{nodeNote(n, harness)}</span>
+                <span className={cx("mt-0.5 block pl-[18px] text-2xs whitespace-nowrap", nodeNote(n) === "Not signed in" ? "text-warn" : "text-faint")}>{nodeNote(n)}</span>
               </th>
             ))}
             <th scope="col" className={cx(sticky, "right-0 border-b border-line px-3", edge)}>
@@ -263,8 +262,8 @@ function EntryName({ row: r }: { row: MatrixRow }) {
 }
 
 /** Phones: one card per entry, nodes grouped by what they have. */
-function Cards({ groups, nodes, harness, action }: ViewProps) {
-  const signedOut = nodes.filter((n) => nodeNote(n, harness) === "Not signed in").map((n) => n.node_name);
+function Cards({ groups, nodes, action }: ViewProps) {
+  const signedOut = nodes.filter((n) => nodeNote(n) === "Not signed in").map((n) => n.node_name);
   return (
     <>
       {signedOut.length ? <p className="mb-4 text-xs text-warn">Not signed in on {listed(signedOut)}.</p> : null}

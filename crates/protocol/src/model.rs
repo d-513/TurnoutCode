@@ -112,9 +112,6 @@ string_enum!(
     HarnessKind {
         ClaudeCode = "claude_code",
         Codex = "codex",
-        Ollama = "ollama",
-        LlamaCpp = "llama_cpp",
-        LmStudio = "lm_studio",
         Antigravity = "antigravity",
     }
 );

@@ -9,8 +9,8 @@ import { IconChevron, IconFile, IconPlus } from "../../../components/icons";
 import { harnessLabel } from "../../../lib/format";
 import { notify } from "../../../store/app";
 import { useLoad } from "../../code/parts";
-import { Cmd, fileLabel, fileLanguage } from "./catalog";
-import { isLocalAgent, listed } from "./compare";
+import { fileLabel, fileLanguage } from "./catalog";
+import { listed } from "./compare";
 import { ImportDialog } from "./ImportDialog";
 import { addressOf, isMasked, MASK, parseMcp, type McpConfig } from "./mcp";
 import { McpDialog, Transport, type McpStart } from "./McpDialog";
@@ -152,17 +152,6 @@ export function SetupTab({
 function SignIn({ access: a, report }: { access: AgentAccess; report: AgentSyncReport | null | undefined }) {
   const name = harnessLabel(a.harness);
   const creds = useLoad("credentials", 0, () => api.listCredentials());
-  if (isLocalAgent(a.harness))
-    return (
-      <Section
-        title="Sign-in"
-        empty={
-          <>
-            Nothing to sign in to. {name} runs models on your own hardware, and chats reach it through <Cmd>opencode</Cmd>.
-          </>
-        }
-      />
-    );
   const mine = (creds.data ?? []).filter((c) => c.tool === a.harness);
   const nodes = (report?.nodes ?? []).filter((n) => n.reachable && n.installed);
   return (

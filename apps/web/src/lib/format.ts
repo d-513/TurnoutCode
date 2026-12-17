@@ -1,13 +1,10 @@
 // Presentation helpers shared across features. OWNER: W5.
 import type { BlockStatus, Effort, HarnessKind, NodeStatus } from "../bindings";
 
-export const HARNESSES: { kind: HarnessKind; label: string; local: boolean }[] = [
-  { kind: "claude_code", label: "Claude Code", local: false },
-  { kind: "codex", label: "Codex", local: false },
-  { kind: "antigravity", label: "Antigravity", local: false },
-  { kind: "ollama", label: "Ollama", local: true },
-  { kind: "llama_cpp", label: "llama.cpp", local: true },
-  { kind: "lm_studio", label: "LM Studio", local: true },
+export const HARNESSES: { kind: HarnessKind; label: string }[] = [
+  { kind: "claude_code", label: "Claude Code" },
+  { kind: "codex", label: "Codex" },
+  { kind: "antigravity", label: "Antigravity" },
 ];
 
 export function harnessLabel(h: HarnessKind): string {
@@ -21,9 +18,6 @@ export const EFFORTS: Record<HarnessKind, Effort[]> = {
   claude_code: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh"],
   antigravity: ["low", "medium", "high", "xhigh"],
-  ollama: ["low", "medium", "high", "max"],
-  llama_cpp: ["low", "medium", "high", "max"],
-  lm_studio: ["low", "medium", "high", "max"],
 };
 
 /** Choices for an effort picker; `""` = the agent's default. */

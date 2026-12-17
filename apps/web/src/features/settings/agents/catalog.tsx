@@ -11,9 +11,7 @@ export const INSTALL: Partial<Record<HarnessKind, string>> = {
   codex: "npm install -g @openai/codex",
 };
 
-export const MAIN_AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity"];
-export const LOCAL_AGENTS: HarnessKind[] = ["ollama", "llama_cpp", "lm_studio"];
-export const AGENTS: HarnessKind[] = [...MAIN_AGENTS, ...LOCAL_AGENTS];
+export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity"];
 
 export const KIND_NAME: Record<AgentEntryKind, string> = {
   variable: "Variable",
@@ -27,7 +25,7 @@ export function fileLabel(path: string): string | null {
   if (/\/agents\/.*\.md$/.test(path)) return "Subagent";
   if (/\/(?:commands|prompts)\/.*\.md$/.test(path)) return "Command";
   if (/^(?:CLAUDE|AGENTS|GEMINI)\.md$/.test(name)) return "Instructions";
-  if (/^(?:settings|config|opencode)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
+  if (/^(?:settings|config)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
   return null;
 }
 

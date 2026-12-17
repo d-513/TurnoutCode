@@ -316,13 +316,6 @@ fn split_logins(
 ) -> Vec<(HarnessKind, Values)> {
     let mut out: Vec<(HarnessKind, Values)> = Vec::new();
     for h in bound {
-        // Local models share one preset; one credential is enough.
-        if out
-            .iter()
-            .any(|(o, _)| creds::agent_preset(*o).id == creds::agent_preset(*h).id)
-        {
-            continue;
-        }
         let mut v = Values::default();
         for k in agent_setup::login_vars(*h) {
             if let Some(val) = secret.env.get(*k) {

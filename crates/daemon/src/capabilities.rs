@@ -15,9 +15,6 @@ pub fn harness_binaries(kind: HarnessKind) -> &'static [&'static str] {
     match kind {
         HarnessKind::ClaudeCode => &["claude-code-acp", "claude-agent-acp", "claude"],
         HarnessKind::Codex => &["codex-acp", "codex"],
-        HarnessKind::Ollama => &["ollama"],
-        HarnessKind::LlamaCpp => &["llama-server", "llama-cli"],
-        HarnessKind::LmStudio => &["lms"],
         HarnessKind::Antigravity => &["agy"],
     }
 }

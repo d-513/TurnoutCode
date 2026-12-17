@@ -88,12 +88,7 @@ fn write_private_file(p: &Path, contents: &str) -> std::io::Result<()> {
 }
 
 /// Where agents read the user's instructions (Antigravity keeps its own under `.gemini`).
-const INSTRUCTION_FILES: &[&str] = &[
-    ".claude/CLAUDE.md",
-    ".codex/AGENTS.md",
-    ".gemini/GEMINI.md",
-    ".config/opencode/AGENTS.md",
-];
+const INSTRUCTION_FILES: &[&str] = &[".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"];
 
 /// `files[path]` (a JSON object) with `value` at `keys`, unless the user's file says
 /// something there already or isn't JSON.
@@ -259,11 +254,6 @@ pub fn materialize(
         ("CODEX_HOME".to_owned(), d(".codex")),
         ("TURNOUT_PROFILE_DIR".to_owned(), dir.display().to_string()),
     ]);
-    // Only when needed: package managers keep their stores under it.
-    if files.contains_key(".local/share/opencode/auth.json") {
-        out.env
-            .push(("XDG_DATA_HOME".to_owned(), d(".local/share")));
-    }
     Ok(out)
 }
 
@@ -315,10 +305,6 @@ mod tests {
             read(".codex/AGENTS.md"),
             "mine\n\n\n## Artifacts\n\nbe nice"
         );
-        assert_eq!(
-            read(".config/opencode/AGENTS.md"),
-            "## Artifacts\n\nbe nice"
-        );
         assert_eq!(p.session_instructions, None);
     }
 
@@ -367,12 +353,6 @@ mod tests {
         let s = json(&p, ".gemini/antigravity-cli/settings.json");
         assert_eq!(s["modelProvider"], "gemini");
         assert_eq!(s["ui"]["a"], 1);
-        let p = run(
-            HarnessKind::Ollama,
-            &[],
-            &[(".local/share/opencode/auth.json", "{}")],
-        );
-        assert!(has(&p, "XDG_DATA_HOME"));
     }
 
     #[test]
