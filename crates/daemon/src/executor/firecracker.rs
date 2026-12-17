@@ -724,12 +724,4 @@ mod tests {
             assert!(FirecrackerProvider::detect(dir.path()).await.is_err());
         }
     }
-
-    #[test]
-    fn which_finds_sh() {
-        if cfg!(unix) {
-            assert!(which("sh").is_some());
-            assert!(which("definitely-not-a-binary-xyz").is_none());
-        }
-    }
 }

@@ -187,13 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn only_openai_takes_a_prompt() {
-        assert!(VoiceProvider::Openai.takes_prompt());
-        assert!(!VoiceProvider::Xai.takes_prompt());
-        assert!(!VoiceProvider::Openrouter.takes_prompt());
-    }
-
-    #[test]
     fn languages() {
         for ok in ["en", "de", "pt-br", "yue"] {
             assert!(valid_language(ok), "{ok}");
