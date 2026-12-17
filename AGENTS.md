@@ -729,6 +729,8 @@ changing anything UI-facing, register new types in `turnout_protocol::specta_typ
 * W3 modules (`transport`, `git`, `github`, `proxy`) use runtime `sqlx::query`; W2 modules use
   compile-time `query!` macros.
 * Gate before committing: `make lint test` must pass.
+* Commit signing: commits are signed through an SSH agent (Bitwarden). When it is not reachable (`ssh-add -l` fails, e.g. the
+  user is logged in over SSH), commit unsigned with `git -c commit.gpgsign=false commit`; never change the git config.
 
 ## 7. Dev credentials & configuration
 
