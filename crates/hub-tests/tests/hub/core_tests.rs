@@ -3309,8 +3309,18 @@ async fn several_branches_go_fewest_conflicts_first_and_stop_at_a_conflict() {
     let g = h.graph(&s, p).await;
     assert_eq!(lane(&g, "one")["merged_into"]["base"], "main");
     assert_eq!(lane(&g, "main")["reconcile"]["then"], json!([]));
-    let (_, spec) = h.mock.starts().pop().unwrap();
-    assert_eq!(spec.merge.unwrap().git_ref, "refs/heads/two");
+    // The chat is started again for it, maybe a moment after the graph says so.
+    let mut git_ref = String::new();
+    for _ in 0..200 {
+        if let Some((_, spec)) = h.mock.starts().pop() {
+            git_ref = spec.merge.map(|m| m.git_ref).unwrap_or_default();
+        }
+        if git_ref == "refs/heads/two" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(git_ref, "refs/heads/two");
 }
 
 #[tokio::test]
