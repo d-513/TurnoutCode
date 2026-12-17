@@ -92,7 +92,8 @@ const requests = (fetch: ReturnType<typeof mockFetch>, route: string) =>
 const files = () => within(screen.getByRole("tree", { name: "Files" }));
 const tabs = () => screen.queryAllByRole("tab").map((t) => t.textContent);
 const editor = async () => EditorView.findFromDOM((await screen.findByTestId("editor")).querySelector<HTMLElement>(".cm-editor")!)!;
-const shown = async (text: string) => waitFor(async () => expect((await editor()).state.doc.toString()).toContain(text));
+// The editor is loaded lazily; the first time, on a busy machine, that takes longer than waitFor's usual second.
+const shown = async (text: string) => waitFor(async () => expect((await editor()).state.doc.toString()).toContain(text), { timeout: 5000 });
 const type = (v: EditorView, text: string) => v.dispatch({ changes: { from: 0, insert: text }, userEvent: "input.type" });
 
 describe("code page: files", () => {
