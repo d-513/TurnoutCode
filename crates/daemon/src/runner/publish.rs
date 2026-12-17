@@ -226,6 +226,10 @@ impl CasSync {
                 let (this, dir) = (this.clone(), dir.clone());
                 async move {
                     let Some(this) = this.upgrade() else { return };
+                    // Manual sync: offered when the user presses Sync.
+                    if this.is_manual() {
+                        return;
+                    }
                     if let Err(e) = this.publish_branches(project_id, &dir).await {
                         tracing::warn!(error = %e, "publishing branches failed");
                     }

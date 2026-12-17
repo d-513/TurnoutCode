@@ -40,6 +40,7 @@ mod plans;
 mod questions;
 mod sandboxes;
 mod steer;
+mod sync;
 mod tasks;
 mod tidy;
 mod transcript;
@@ -131,6 +132,8 @@ pub struct Scheduler {
     removal_tries: Arc<std::sync::Mutex<HashMap<crate::db::deleted::Removal, i64>>>,
     /// See [`crate::artifacts`].
     pub(crate) artifacts: Arc<crate::artifacts::Artifacts>,
+    /// What nodes have not synced yet ([`sync`]).
+    sync_states: sync::SyncStates,
     /// Tasks and Tries that Turnout is moving on right now ([`tasks`]).
     advancing: Arc<std::sync::Mutex<HashSet<tasks::Busy>>>,
     /// One chat that an agent starts at a time, so that the limits hold ([`agents`]).
@@ -179,6 +182,7 @@ impl Scheduler {
             deleting: Default::default(),
             removal_tries: Default::default(),
             artifacts: Default::default(),
+            sync_states: Default::default(),
             advancing: Default::default(),
             agent_lock: Default::default(),
             agent_wait_ms: Arc::new(agents::WAIT_MS.into()),

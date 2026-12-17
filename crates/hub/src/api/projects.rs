@@ -603,3 +603,13 @@ pub async fn pr_action(
     };
     Ok(Json(block))
 }
+
+/// What of the branches' folders the Hub does not have yet.
+pub async fn branch_sync(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<turnout_protocol::sync::BranchSyncView>>> {
+    let p = project(&state, &id).await?;
+    Ok(Json(sched.branch_sync(p.id).await?))
+}

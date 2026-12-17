@@ -11,6 +11,7 @@ import { hasMarkers } from "./conflicts";
 import { FileIcon } from "./FileIcon";
 import { PatchList } from "./Patch";
 import { LoadError, useSlow, useTouch, type Loaded } from "./parts";
+import { SyncNote } from "../../components/SyncNote";
 import { baseName, dirName, isUncommitted } from "./tree";
 import type { Workspace } from "./workspace";
 
@@ -70,6 +71,7 @@ export function ChangesPage({
   if (tree && !files && !unfinished) return <EmptyState className="p-4 md:p-6" title="Nothing uncommitted" description="Everything on this branch is in a commit." />;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
+      <SyncNote projectId={projectId} branch={branch} className="px-4 pt-3 text-sm" />
       {lane?.pending_commit ? <PendingCommitNote className="px-4 pt-4 text-sm" projectId={projectId} branch={branch} pending={lane.pending_commit} /> : null}
       <CommitForm
         className="max-w-3xl px-4 pt-4 pb-3"

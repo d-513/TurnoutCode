@@ -5,6 +5,7 @@ import type { CodeTree, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { relativeTime } from "../../lib/format";
 import { notify } from "../../store/app";
+import { toneClass, useBranchSync } from "../../components/SyncNote";
 import { useStore } from "../../store/store";
 import { cx } from "../../components/ui";
 import { Picker } from "../../components/Popover";
@@ -59,6 +60,7 @@ export function PlacePickers({ project, branch, branches, version, tip, onBranch
 /** Ask the node (or origin) for the latest, and how old what is shown is. */
 export function useSync({ project, branch, version, tip, onSynced }: Place) {
   const [busy, setBusy] = useState(false);
+  const { view, summary } = useBranchSync(project.id, branch);
   const local = version === "local";
   const work = tip?.uncommitted;
   const sync = async () => {
@@ -71,18 +73,24 @@ export function useSync({ project, branch, version, tip, onSynced }: Place) {
     setBusy(false);
     onSynced();
   };
-  const text = busy
-    ? local
-      ? "Syncing…"
-      : "Fetching…"
-    : !local
+  const text = local && view && (summary.text || busy)
+    ? // What the node says, live while it sends.
+      summary.running || !busy
+      ? summary.text
+      : "Syncing…"
+    : busy
+      ? local
+        ? "Syncing…"
+        : "Fetching…"
+      : !local
       ? "As of the last fetch"
       : work
         ? work.node_name
           ? `Synced from ${work.node_name} ${relativeTime(work.synced_at)}${work.node_online ? "" : ", now offline"}`
           : `On the Hub, changed ${relativeTime(work.synced_at)}`
         : "Everything committed";
-  return { busy, sync, text, label: local ? "Get the latest work from the node now" : `Fetch from ${project.origin_url}` };
+  const tone = local && view ? toneClass(summary.tone) : "text-faint";
+  return { busy, sync, text, tone, label: local ? "Sync now: bring this branch's work from the node to the Hub" : `Fetch from ${project.origin_url}` };
 }
 
 export type EditingState = { text: string; tone?: "warn" | "err"; holding: boolean; dirty: boolean };
@@ -136,7 +144,7 @@ export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Worksp
         </span>
       ) : null}
       {place.version === "local" || place.project.origin_url ? (
-        <button type="button" className={cx(BUTTON, "min-w-0 shrink! text-faint")} title={sync.label} disabled={sync.busy} onClick={() => void sync.sync()} data-testid="code-status">
+        <button type="button" className={cx(BUTTON, "min-w-0 shrink!", sync.tone)} title={sync.label} disabled={sync.busy} onClick={() => void sync.sync()} data-testid="code-status">
           <span className="truncate">{sync.text}</span>
         </button>
       ) : null}

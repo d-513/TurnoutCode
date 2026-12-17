@@ -173,6 +173,8 @@ pub struct Welcome {
     pub hub_version: String,
     /// Sandbox backend APIs this node routes to ([`StreamHeader::Forward`]).
     pub forward_targets: Vec<String>,
+    /// When the node syncs its folders by itself ([`HubRequest::SetSyncMode`] on change).
+    pub sync_mode: crate::sync::SyncMode,
 }
 
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
@@ -254,6 +256,9 @@ pub enum DaemonEvent {
     OriginMoved {
         project_id: ProjectId,
     },
+    /// What of a branch folder the Hub does not have yet, and the sync in progress. Never
+    /// queued: the node resends all of them when it connects.
+    Sync(crate::sync::BranchSync),
     /// The check that a chat waited for after its turn did not run: the repo has none
     /// (`passed: false`), or it passed before and nothing changed since (`passed: true`).
     CheckSkipped {
@@ -568,6 +573,10 @@ pub enum HubRequest {
     /// The sandbox backend APIs this node routes to (replaces the list it had).
     ForwardTargets {
         targets: Vec<String>,
+    },
+    /// The Hub setting changed: sync folders by themselves or only on request.
+    SetSyncMode {
+        mode: crate::sync::SyncMode,
     },
     /// Commit everything in the branch's (idle) worktree and push it to the Hub. No-op for a
     /// clean worktree. Concludes a merge whose conflicts are all resolved; refused

@@ -8,6 +8,7 @@ import { isQuarantineBranch, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
 import { Button, cx, Menu } from "../../components/ui";
 import { PrBadge, QuarantineBadge, StatusMark, Uncommitted } from "../../components/status";
+import { SyncNote, useBranchSync } from "../../components/SyncNote";
 import type { BranchActions } from "./branchActions";
 import { UnfinishedNote } from "./UnfinishedNote";
 import { BranchCheckMark } from "./BranchCheck";
@@ -74,6 +75,7 @@ export const BranchLabel = memo(function BranchLabel({
   const items = actions.items(lane);
   const short = lane.branch.slice(lane.branch.lastIndexOf("/") + 1);
   const name = textW(lane.branch) <= width || room > 220 ? lane.branch : short;
+  const sync = useBranchSync(project.id, lane.branch).summary;
   if (textW(name) > width && width < 64 && !end) return null;
   width -= Math.min(width, textW(name));
 
@@ -188,6 +190,8 @@ export const BranchLabel = memo(function BranchLabel({
   }
   if (over) facts.push([textW(fate), <span className="shrink-0 text-2xs text-faint">{fate}</span>]);
   if (spine && !lane.blocks.length && !lane.tip) facts.push([80, <span className="shrink-0 text-2xs text-faint">no chats yet</span>]);
+  // Last, so that it never takes the room of anything else; only there when something needs looking at.
+  if (sync.short && !over) facts.push([textW(sync.short), <SyncNote projectId={project.id} branch={lane.branch} size="short" className="shrink-0" />]);
   let fits = 0;
   while (fits < facts.length && facts[fits][0] + 6 <= width) width -= facts[fits++][0] + 6;
 

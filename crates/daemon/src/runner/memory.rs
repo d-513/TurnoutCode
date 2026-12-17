@@ -395,6 +395,7 @@ mod tests {
             parent_node_id: None,
             hub_version: "t".into(),
             forward_targets: Vec::new(),
+            sync_mode: Default::default(),
         });
         write_frame(&mut h_w, &welcome).await.unwrap();
         tokio::spawn(async move {

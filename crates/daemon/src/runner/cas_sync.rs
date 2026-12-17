@@ -28,9 +28,10 @@ use turnout_protocol::{
     framing::read_frame,
     ids::ProjectId,
     rpc::{BlobAck, DaemonRequest, HubResponse, ReconcileOutcome, StreamHeader},
+    sync::{SyncPhase, SyncProgress},
 };
 
-type Key = (ProjectId, String);
+pub(super) type Key = (ProjectId, String);
 
 pub(super) fn last_manifest_key(p: ProjectId, branch: &str) -> String {
     format!("cas_last:{p}:{branch}")
@@ -107,6 +108,11 @@ pub struct CasSync {
     /// Per repository, see [`super::publish`].
     pub(super) ref_watchers: Mutex<HashMap<PathBuf, Watch>>,
     locks: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
+    /// See [`super::sync_state`].
+    pub(super) manual: std::sync::atomic::AtomicBool,
+    pub(super) slots: Mutex<HashMap<Key, super::sync_state::Slot>>,
+    /// Folders that are watched.
+    pub(super) roots: Mutex<HashMap<Key, PathBuf>>,
 }
 
 impl CasSync {
@@ -119,6 +125,9 @@ impl CasSync {
             watchers: Default::default(),
             ref_watchers: Default::default(),
             locks: Default::default(),
+            manual: Default::default(),
+            slots: Default::default(),
+            roots: Default::default(),
         }
     }
 
@@ -163,7 +172,7 @@ impl CasSync {
         self.cache.upsert_lease(&lease).await
     }
 
-    /// Snapshot + upload + commit now.
+    /// Snapshot + upload + commit now, reporting what is going on ([`super::sync_state`]).
     pub async fn sync_now(
         &self,
         project_id: ProjectId,
@@ -173,6 +182,16 @@ impl CasSync {
         let key = (project_id, branch.to_owned());
         let lock = self.lock_for(&key);
         let _g = lock.lock().await;
+        let res = self.sync_locked(&key, worktree).await;
+        if let Err(e) = &res {
+            self.report_failed(&key, format!("{e:#}")).await;
+        }
+        res
+    }
+
+    async fn sync_locked(&self, key: &Key, worktree: &Path) -> anyhow::Result<SyncOutcome> {
+        let (project_id, branch) = (key.0, key.1.as_str());
+        self.report_phase(key, SyncPhase::Snapshot).await;
 
         let mut lease = self
             .cache
@@ -187,7 +206,13 @@ impl CasSync {
         let mkey = last_manifest_key(project_id, branch);
         let last = self.last_manifest(project_id, branch).await?;
         let unchanged = last.as_ref().is_some_and(|l| same_tree(l, &snap.manifest));
+        self.report_unsynced(key, worktree, &snap.manifest, lease.offline)
+            .await?;
         if unchanged && !lease.offline {
+            // Commits (a pushed branch that moved) are not part of the manifest's sameness.
+            self.push_branch_tracked(key, worktree).await?;
+            self.report_synced(key, Some(SyncProgress::at(SyncPhase::Done)))
+                .await;
             return Ok(SyncOutcome::Unchanged(lease.latest_seq));
         }
 
@@ -207,6 +232,8 @@ impl CasSync {
                     self.cache
                         .meta_set(&mkey, &serde_json::to_string(&m)?)
                         .await?;
+                    self.report_synced(key, Some(SyncProgress::at(SyncPhase::Done)))
+                        .await;
                     return Ok(SyncOutcome::Committed(committed));
                 }
                 Err(e) if is_stale_epoch(&e) => {
@@ -223,6 +250,9 @@ impl CasSync {
             }
         }
         if unchanged {
+            self.report_unsynced(key, worktree, &snap.manifest, true)
+                .await?;
+            self.report(key, true, |s| s.progress = None).await;
             return Ok(SyncOutcome::Unchanged(lease.latest_seq));
         }
         // Offline: keep base_* (last synced point), bump latest_seq.
@@ -232,6 +262,9 @@ impl CasSync {
         self.cache
             .meta_set(&mkey, &serde_json::to_string(&snap.manifest)?)
             .await?;
+        self.report_unsynced(key, worktree, &snap.manifest, true)
+            .await?;
+        self.report(key, true, |s| s.progress = None).await;
         Ok(SyncOutcome::Offline(seq))
     }
 
@@ -242,11 +275,12 @@ impl CasSync {
         worktree: &Path,
         manifest: &CasManifest,
     ) -> anyhow::Result<i64> {
-        self.push_branch(project_id, &lease.branch, worktree)
-            .await?;
+        let key = (project_id, lease.branch.clone());
+        self.push_branch_tracked(&key, worktree).await?;
         push_unfinished(worktree, manifest).await?;
         let hashes: Vec<BlobHash> = manifest.blob_hashes().into_iter().cloned().collect();
-        self.upload_missing(&hashes).await?;
+        self.upload_tracked(&key, &hashes).await?;
+        self.report_phase(&key, SyncPhase::Committing).await;
         match self
             .link
             .request(DaemonRequest::CommitCasSnapshot {
@@ -259,6 +293,59 @@ impl CasSync {
             HubResponse::CasCommitted { seq } => Ok(seq),
             other => anyhow::bail!("unexpected CommitCasSnapshot response: {other:?}"),
         }
+    }
+
+    async fn push_branch_tracked(&self, key: &Key, worktree: &Path) -> anyhow::Result<()> {
+        self.report_phase(key, SyncPhase::Pushing).await;
+        self.push_branch(key.0, &key.1, worktree).await?;
+        self.report(key, true, |s| s.unpushed_commits = 0).await;
+        Ok(())
+    }
+
+    /// [`Self::upload_missing`] with progress.
+    async fn upload_tracked(&self, key: &Key, hashes: &[BlobHash]) -> anyhow::Result<()> {
+        if hashes.is_empty() || !self.link.is_online() {
+            return Ok(());
+        }
+        let missing = match self
+            .link
+            .request(DaemonRequest::MissingBlobs {
+                hashes: hashes.to_vec(),
+            })
+            .await?
+        {
+            HubResponse::MissingBlobs(m) => m,
+            other => anyhow::bail!("unexpected MissingBlobs response: {other:?}"),
+        };
+        let mut sizes = Vec::with_capacity(missing.len());
+        for h in &missing {
+            let size = tokio::fs::metadata(self.store.blob_path(h))
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            sizes.push(size);
+        }
+        let (blobs, bytes) = (missing.len() as u64, sizes.iter().sum::<u64>());
+        self.report(key, true, |s| {
+            let mut p = SyncProgress::at(SyncPhase::Uploading);
+            p.blobs_total = blobs;
+            p.bytes_total = bytes;
+            s.progress = Some(p);
+        })
+        .await;
+        for (h, size) in missing.iter().zip(sizes) {
+            upload_blob(&self.link, &self.store, h).await?;
+            self.report(key, false, |s| {
+                if let Some(p) = &mut s.progress {
+                    p.blobs_done += 1;
+                    p.bytes_done += size;
+                }
+            })
+            .await;
+        }
+        // The last piece is not throttled away.
+        self.report(key, true, |_| {}).await;
+        Ok(())
     }
 
     /// What was synced last, or recorded while offline.
@@ -386,6 +473,7 @@ impl CasSync {
     /// Fencing: the Hub moved the lease elsewhere. Stop syncing this branch.
     pub async fn revoke(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
         self.unwatch(project_id, branch);
+        self.forget_slot(&(project_id, branch.to_owned())).await;
         if let Some(l) = self.cache.lease(project_id, branch).await?
             && l.offline
         {
@@ -591,6 +679,7 @@ impl CasSync {
             return Ok(());
         }
         let (tx, rx) = mpsc::unbounded_channel::<()>();
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel::<()>();
         let root = worktree.to_path_buf();
         let filter_root = root.clone();
         // Committing changes no file in the worktree, only Git's own log of HEAD, and marking a
@@ -599,13 +688,17 @@ impl CasSync {
         let dir = git_dir.clone();
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                // Reading is no change: our own `git status` opens HEAD and the index, and would
+                // start the next sync.
                 if let Ok(ev) = res
+                    && !matches!(ev.kind, notify::EventKind::Access(_))
                     && ev
                         .paths
                         .iter()
                         .any(|p| of_git(&dir, p).unwrap_or_else(|| is_relevant(&filter_root, p)))
                 {
                     let _ = tx.send(());
+                    let _ = seen_tx.send(());
                 }
             })?;
         notify::Watcher::watch(&mut watcher, &root, notify::RecursiveMode::Recursive)?;
@@ -621,11 +714,40 @@ impl CasSync {
         let this = self.clone();
         let branch_s = branch.to_owned();
         let c = cancel.clone();
+        // At once: what changed is not on the Hub, until the sync (or, in manual mode, the
+        // user) has looked at it.
+        let (this2, key2, c2) = (self.clone(), key.clone(), cancel.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = c2.cancelled() => return,
+                    ev = seen_rx.recv() => if ev.is_none() { return },
+                }
+                this2.mark_waiting(&key2).await;
+                while seen_rx.try_recv().is_ok() {}
+            }
+        });
+        self.roots.lock().unwrap().insert(key.clone(), root.clone());
+        let (this3, root3, branch3) = (self.clone(), root.clone(), branch_s.clone());
+        tokio::spawn(async move {
+            // What was left unsynced (manual mode, or while the node was away) shows from the start.
+            if this3.is_manual()
+                && let Err(e) = this3.scan(project_id, &branch3, &root3).await
+            {
+                tracing::debug!(branch = %branch3, error = %e, "first look at unsynced files failed");
+            }
+        });
         tokio::spawn(debounce_loop(rx, self.debounce, c, move || {
             let this = this.clone();
             let branch = branch_s.clone();
             let root = root.clone();
             async move {
+                if this.is_manual() {
+                    if let Err(e) = this.scan(project_id, &branch, &root).await {
+                        tracing::warn!(%branch, error = %e, "looking for unsynced files failed");
+                    }
+                    return;
+                }
                 match this.sync_now(project_id, &branch, &root).await {
                     Ok(o) => tracing::debug!(%branch, ?o, "cas sync"),
                     Err(e) => tracing::warn!(%branch, error = %e, "cas sync failed"),
@@ -643,6 +765,10 @@ impl CasSync {
     }
 
     pub fn unwatch(&self, project_id: ProjectId, branch: &str) {
+        self.roots
+            .lock()
+            .unwrap()
+            .remove(&(project_id, branch.to_owned()));
         if let Some(w) = self
             .watchers
             .lock()

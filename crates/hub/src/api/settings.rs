@@ -4,14 +4,15 @@ use super::body;
 use crate::{
     db,
     error::{ApiErr, ApiResult},
-    scheduler::ops::validate_branch,
+    scheduler::{Scheduler, ops::validate_branch},
     settings::{
         self, AGENT_LIMITS, DEFAULT_BRANCH, MIN_POLL_SECS, ORIGIN_POLL_SECS, PREVIEW_DOMAIN,
+        SYNC_MODE,
     },
     state::AppState,
 };
 use axum::{
-    Json,
+    Extension, Json,
     extract::{State, rejection::JsonRejection},
 };
 use turnout_protocol::{
@@ -28,6 +29,7 @@ pub async fn get(State(state): State<AppState>) -> ApiResult<Json<HubSettings>> 
 
 pub async fn update(
     State(state): State<AppState>,
+    Extension(sched): Extension<std::sync::Arc<Scheduler>>,
     req: Result<Json<UpdateHubSettingsRequest>, JsonRejection>,
 ) -> ApiResult<Json<HubSettings>> {
     let req = body(req)?;
@@ -60,6 +62,10 @@ pub async fn update(
         let json = serde_json::to_string(&l).map_err(|e| ApiErr::Internal(e.into()))?;
         writes.push((AGENT_LIMITS, json));
     }
+    let new_mode = req.sync_mode;
+    if let Some(m) = new_mode {
+        writes.push((SYNC_MODE, m.as_str().to_owned()));
+    }
     if !writes.is_empty() {
         let now = now_ms();
         let mut tx = db::begin_write(&state.db).await?;
@@ -67,6 +73,9 @@ pub async fn update(
             db::settings::set(&mut *tx, k, v, now).await?;
         }
         tx.commit().await?;
+    }
+    if let Some(m) = new_mode {
+        sched.sync_mode_changed(m).await;
     }
     Ok(Json(settings::effective(&state).await?))
 }

@@ -19,6 +19,7 @@ import type {
   SessionEvent,
   SessionEventId,
   StepKind,
+  SyncMode,
   UpdateBlockRequest,
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
@@ -122,6 +123,7 @@ export function startRealtime(): () => void {
     onStatus: (connection) => set((s) => ({ ...s, connection })),
     onReconnect: () => {
       const s = appStore.get();
+      modeLoaded = false;
       void loadProjects().catch(() => {});
       if (s.nodes) void loadNodes().catch(() => {});
       Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
@@ -265,7 +267,41 @@ export async function cancelCommit(projectId: ProjectId, branch: string) {
 export async function loadGraph(projectId: ProjectId) {
   const g = await api.getGraph(projectId);
   set((s) => ({ ...s, graphs: { ...s.graphs, [projectId]: g } }));
+  void loadSync(projectId).catch(() => {});
   return g;
+}
+
+// --- sync ---------------------------------------------------------------------------------
+
+let modeLoaded = false;
+
+/** What the nodes holding this project's branches say they have not synced yet (and the setting). */
+export async function loadSync(projectId: ProjectId) {
+  if (!modeLoaded) {
+    modeLoaded = true;
+    void api
+      .getHubSettings()
+      .then((h) => set((s) => ({ ...s, syncMode: h.sync_mode })))
+      .catch(() => (modeLoaded = false));
+  }
+  const views = await api.branchSync(projectId);
+  set((s) => ({ ...s, sync: { ...s.sync, [projectId]: Object.fromEntries(views.map((v) => [v.sync.branch, v])) } }));
+}
+
+export async function setSyncMode(mode: SyncMode) {
+  const h = await guarded(api.updateHubSettings({ sync_mode: mode }), "Saving the sync setting");
+  set((s) => ({ ...s, syncMode: h.sync_mode }));
+}
+
+/** Ask the node that holds the branch to bring everything to the Hub now. Progress arrives as events. */
+export async function syncNow(projectId: ProjectId, branch: string) {
+  try {
+    await api.refreshCode(projectId, branch);
+  } catch (e) {
+    notify("error", `Sync: ${errorMessage(e)}`);
+  } finally {
+    void loadSync(projectId).catch(() => {});
+  }
 }
 
 export async function loadPrs(projectId: ProjectId) {

@@ -159,7 +159,7 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 - **Ghost** (`ghost`): lines and glyphs, never text.
 
 ### Signals
-- **Amber** (`warn`): needs you, or not committed. A waiting row gets a 10% tint.
+- **Amber** (`warn`): needs you, or not committed, or not synced to the Hub when that needs the user (manual sync, a node that is offline). A waiting row gets a 10% tint.
 - **Red** (`err`): failed, deleted lines.
 - **Green** (`ok`): passed checks and added lines, nothing else.
 
@@ -169,6 +169,8 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 **The Ink Rule.** The interface is ink. If a button, link, tab or focus ring has a hue, it is wrong.
 
 **The Two Alarms Rule.** Amber means "needs you" or "not committed". Red means "failed" or "removed". They are never used for anything else, and never as a branch colour.
+
+**The Sync Rule.** Synced is plain text, no decoration ("Synced 12s ago"). What the Hub does not have yet is words ("3 files not synced yet"), amber only when the user has to act: manual sync mode, an offline node, a failed sync (red, with the reason). An automatic sync that is about to happen is quiet text, so nothing flashes amber for two seconds after every keystroke. A running sync says its phase and, while sending, "2 of 5 (1.1 MB of 3.8 MB)", with the shunting bar.
 
 **The Word or Shape Rule.** Every state can be read without colour: moving bar = working, filled square = needs you, open square = not started, cross = failed, dash = done or stopped.
 

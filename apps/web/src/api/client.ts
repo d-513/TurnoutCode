@@ -33,6 +33,7 @@ import type {
   BranchUsage,
   CodeDiff,
   CodeFile,
+  BranchSyncView,
   CodeTree,
   CodeVersion,
   CommitOutcome,
@@ -234,6 +235,7 @@ export const api = {
   /** A commit's changes, or the branch's uncommitted ones when there is no `commit`. */
   codeDiff: (id: ProjectId, ref: CodeRef) => request<CodeDiff>("GET", `/projects/${enc(id)}/code/diff${query(ref)}`),
   /** Ask the node to sync its uncommitted work, then return the new `local` tree. */
+  branchSync: (id: ProjectId) => request<BranchSyncView[]>("GET", `/projects/${enc(id)}/branch-sync`),
   refreshCode: (id: ProjectId, branch: string) => request<CodeTree>("POST", `/projects/${enc(id)}/code/refresh`, { branch }),
   /** Hold the branch to edit it by hand. Refused (409) while a chat works there. */
   openEdit: (id: ProjectId, branch: string) => request<EditSession>("POST", `/projects/${enc(id)}/code/edit`, { branch }),

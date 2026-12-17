@@ -456,6 +456,40 @@ export type BranchMerge = {
 	block_id?: BlockId | null,
 };
 
+/**  What a node says about one branch folder it holds. Everything not listed here is synced. */
+export type BranchSync = {
+	project_id: ProjectId,
+	branch: string,
+	/**  Files changed since the last snapshot the Hub took, at most [`MAX_FILES`]. */
+	files: ChangedFile[],
+	files_total: number,
+	/**  Commits of the branch that are not on the Hub yet (0 when it is pushed). */
+	unpushed_commits: number,
+	/**
+	 *  Something changed in the folder that this report does not account for yet (a sync is
+	 *  about to look at it).
+	 */
+	waiting: boolean,
+	/**  The Hub could not be reached when the work was last recorded: it only exists on the node. */
+	recorded_offline: boolean,
+	progress?: SyncProgress | null,
+	/**  When the folder was last known to be the same on the Hub (Unix ms). */
+	synced_at?: number | null,
+};
+
+/**
+ *  `GET /projects/{id}/branch-sync`: one per branch whose folder some node reported on and
+ *  that node still holds.
+ */
+export type BranchSyncView = {
+	node_id: NodeId,
+	node_name: string,
+	/**  When the node is offline the state is what it said before. */
+	node_online: boolean,
+	node_last_seen: number,
+	sync: BranchSync,
+};
+
 export type BranchUsage = {
 	branch: string,
 	folders: BranchFolder[],
@@ -508,6 +542,14 @@ export type CasSnapshotMeta = {
 	base_commit: string,
 	created_by_node?: NodeId | null,
 	created_at: number,
+};
+
+export type ChangeKind = "added" | "modified" | "deleted";
+
+/**  A file whose current state the Hub does not have. */
+export type ChangedFile = {
+	path: string,
+	kind: ChangeKind,
 };
 
 /**  A chat left `from_branch` for `to_branch` at `at`. */
@@ -1069,6 +1111,8 @@ export type HubSettings = {
 	endpoint_id: string,
 	/**  What chats that agents start may do ([`crate::agents`]). */
 	agent_limits: AgentLimits,
+	/**  When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]). */
+	sync_mode: SyncMode,
 };
 
 export type ImportAgentConfigRequest = {
@@ -1812,7 +1856,9 @@ export type ServerEvent =
 /**  First frame after connect. */
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | 
 /**  The user went back: these are no longer part of the chat. */
-{ type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | 
+{ type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | 
+/**  A node reported what of a branch's folder the Hub does not have yet, or the progress of a sync. */
+{ type: "sync_changed"; project_id: ProjectId; view: BranchSyncView } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | 
 /**
  *  Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
  *  (executors also change with `NodeUpserted`).
@@ -2026,6 +2072,37 @@ export type SubagentState = "running" | "requires_action" | "idle" | "unknown";
 
 export type SuggestCommitRequest = {
 	branch: string,
+};
+
+/**  When nodes sync their folders to the Hub by themselves. A Hub setting for every node. */
+export type SyncMode = 
+/**  Watch the folders and sync a moment after every change. */
+"automatic" | 
+/**
+ *  Only when the user presses Sync, and when Turnout needs the Hub to have it (moving a chat,
+ *  merging, committing, editing, checks).
+ */
+"manual";
+
+export type SyncPhase = 
+/**  Looking at what changed. */
+"snapshot" | 
+/**  Pushing commits to the Hub (Git). */
+"pushing" | 
+/**  Sending the files that changed (BLAKE3 blobs). */
+"uploading" | 
+/**  Telling the Hub which snapshot is the latest. */
+"committing" | "done" | "failed";
+
+/**  A sync that is running, or the last one that ended. */
+export type SyncProgress = {
+	phase: SyncPhase,
+	blobs_done: number,
+	blobs_total: number,
+	bytes_done: number,
+	bytes_total: number,
+	/**  Why it failed, in words (`Failed` only). */
+	error?: string | null,
 };
 
 /**  A task as it stands (`Block::task`). */
@@ -2245,6 +2322,7 @@ export type UpdateHubSettingsRequest = {
 	origin_poll_secs?: number | null,
 	default_branch?: string | null,
 	agent_limits?: AgentLimits | null,
+	sync_mode?: SyncMode | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */

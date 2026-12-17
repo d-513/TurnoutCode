@@ -30,6 +30,7 @@ mod rename;
 mod steps;
 pub mod stream;
 mod switch;
+pub mod sync_state;
 pub mod tools;
 pub mod tunnels;
 pub mod workspace;
@@ -345,22 +346,33 @@ impl Runner {
                     .await;
                 }
             }
-            if let Err(e) = this
-                .cas
-                .sync_now(b.project.id, &b.branch, &b.workspace.path)
-                .await
-            {
-                tracing::warn!(block = %t.block_id, error = %e, "post-turn cas sync failed");
-                if e.is::<LeaseRevoked>() {
-                    this.stop_branch(b.project.id, &b.branch);
+            // Manual sync: the turn's work shows as not synced until the user presses Sync.
+            if this.cas.is_manual() {
+                if let Err(e) = this
+                    .cas
+                    .scan(b.project.id, &b.branch, &b.workspace.path)
+                    .await
+                {
+                    tracing::warn!(block = %t.block_id, error = %e, "looking for unsynced files failed");
                 }
-            }
-            if let Err(e) = this
-                .cas
-                .publish_branches(b.project.id, &b.workspace.path)
-                .await
-            {
-                tracing::warn!(block = %t.block_id, error = %e, "publishing branches failed");
+            } else {
+                if let Err(e) = this
+                    .cas
+                    .sync_now(b.project.id, &b.branch, &b.workspace.path)
+                    .await
+                {
+                    tracing::warn!(block = %t.block_id, error = %e, "post-turn cas sync failed");
+                    if e.is::<LeaseRevoked>() {
+                        this.stop_branch(b.project.id, &b.branch);
+                    }
+                }
+                if let Err(e) = this
+                    .cas
+                    .publish_branches(b.project.id, &b.workspace.path)
+                    .await
+                {
+                    tracing::warn!(block = %t.block_id, error = %e, "publishing branches failed");
+                }
             }
             // Not after the user stopped it: that work is unfinished.
             if t.stop_reason != "cancelled" && !b.reviewer {
@@ -1268,6 +1280,7 @@ impl Runner {
             HubRequest::ExecutorProvision { .. }
             | HubRequest::ExecutorOp { .. }
             | HubRequest::ForwardTargets { .. }
+            | HubRequest::SetSyncMode { .. }
             | HubRequest::ScanAgentConfig
             | HubRequest::ReadAgentConfig { .. }
             | HubRequest::InspectAgentSetup { .. }
@@ -1368,7 +1381,14 @@ impl Runner {
     }
 
     /// After (re)connecting: reconcile offline work.
+    /// The Hub's sync setting ([`turnout_protocol::sync::SyncMode`]).
+    pub fn set_sync_mode(&self, mode: turnout_protocol::sync::SyncMode) {
+        self.cas.set_mode(mode);
+    }
+
     pub async fn on_connected(&self) {
+        // The Hub keeps no record of what is not synced; say it again.
+        self.cas.report_all().await;
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
             Ok(ws) => ws
                 .into_iter()

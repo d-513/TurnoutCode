@@ -111,6 +111,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::PROJECT_ARTIFACT_MOVE, post(artifacts::move_to))
         .route(routes::PROJECT_ARTIFACT_VIEW, post(artifacts::view_url))
         .route(routes::PROJECT_SYNC, post(projects::sync))
+        .route(routes::PROJECT_BRANCH_SYNC, get(projects::branch_sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))
         .route(routes::PROJECT_GRAPH_COMMITS, post(projects::graph_commits))
         .route(

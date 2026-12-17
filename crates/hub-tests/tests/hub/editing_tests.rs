@@ -228,3 +228,119 @@ async fn travel() {
 
     laptop.stop(&t.hub).await;
 }
+
+/// What the Hub is told is not synced yet.
+async fn sync_view(t: &T) -> Value {
+    let all = t.hub.get(&format!("/projects/{}/branch-sync", t.p)).await;
+    all.as_array()
+        .and_then(|a| a.iter().find(|v| v["sync"]["branch"] == "main"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+async fn until_sync(t: &T, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        let v = sync_view(t).await;
+        if ok(&v) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what}: {}", sync_view(t).await);
+}
+
+#[test]
+fn manual_sync_waits_for_the_button() {
+    run(None, manual());
+}
+
+async fn manual() {
+    let hub = hub().await;
+    let p = hub.post("/projects", json!({"name": "app"})).await;
+    let p: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    let bare = hub.state.repos.bare_path(p);
+    let seed = hub.dir.path().join("seed");
+    git(
+        hub.dir.path(),
+        &["clone", "-q", bare.to_str().unwrap(), "seed"],
+    )
+    .await;
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    git(&seed, &["add", "-A"]).await;
+    git(&seed, &["commit", "-qm", "seed"]).await;
+    git(&seed, &["push", "-q", "origin", "HEAD:main"]).await;
+    let t = T { hub, p };
+    let _laptop = node(&t.hub, "laptop").await;
+    t.chat().await;
+
+    // Automatic is the default: a change reaches the Hub by itself and the view says "synced".
+    assert_eq!(
+        t.hub.get("/settings").await["sync_mode"],
+        json!("automatic")
+    );
+    std::fs::write(t.folder().join("auto.txt"), "a\n").unwrap();
+    for _ in 0..200 {
+        if t.files().await.iter().any(|f| f.starts_with("auto.txt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let v = until_sync(&t, "synced", |v| {
+        v["sync"]["files_total"] == 0
+            && v["sync"]["waiting"] == false
+            && !v["sync"]["synced_at"].is_null()
+    })
+    .await;
+    assert_eq!(v["node_name"], "laptop");
+    assert_eq!(v["node_online"], true);
+
+    // Manual: nothing goes by itself, and what has not gone is listed.
+    let (st, _) = t
+        .hub
+        .call("PATCH", "/settings", Some(json!({"sync_mode": "manual"})))
+        .await;
+    assert_eq!(st, 200);
+    std::fs::write(t.folder().join("manual.txt"), "m\n").unwrap();
+    git(&t.folder(), &["add", "a.txt"]).await;
+    std::fs::write(t.folder().join("a.txt"), "two\n").unwrap();
+    git(&t.folder(), &["add", "a.txt"]).await;
+    git(&t.folder(), &["commit", "-qm", "two"]).await;
+    let v = until_sync(&t, "listed", |v| {
+        v["sync"]["files_total"] == 1 && v["sync"]["unpushed_commits"] == 1
+    })
+    .await;
+    assert_eq!(v["sync"]["files"][0]["path"], "manual.txt");
+    assert_eq!(v["sync"]["files"][0]["kind"], "added");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!t.files().await.iter().any(|f| f.starts_with("manual.txt")));
+    assert_eq!(git(&bare, &["show", "main:a.txt"]).await, "one");
+
+    // Sync now is the Code page's refresh: everything arrives and the view is clean.
+    let url = format!("/projects/{p}/code/refresh");
+    t.hub.post(&url, json!({"branch": "main"})).await;
+    assert!(t.files().await.iter().any(|f| f.starts_with("manual.txt")));
+    assert_eq!(git(&bare, &["show", "main:a.txt"]).await, "two");
+    let v = until_sync(&t, "clean", |v| {
+        v["sync"]["files_total"] == 0 && v["sync"]["unpushed_commits"] == 0
+    })
+    .await;
+    assert_eq!(v["sync"]["progress"]["phase"], "done");
+
+    // Back to automatic: a change that waits goes at once.
+    std::fs::write(t.folder().join("later.txt"), "l\n").unwrap();
+    until_sync(&t, "unsynced", |v| v["sync"]["files_total"] == 1).await;
+    t.hub
+        .call(
+            "PATCH",
+            "/settings",
+            Some(json!({"sync_mode": "automatic"})),
+        )
+        .await;
+    for _ in 0..200 {
+        if t.files().await.iter().any(|f| f.starts_with("later.txt")) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("later.txt never arrived");
+}

@@ -6,7 +6,7 @@
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
 //  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { AgentLimits, HubSettings } from "../../bindings";
+import type { AgentLimits, HubSettings, SyncMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { PageHeader } from "../../components/Layout";
 import {
@@ -21,7 +21,7 @@ import {
 import {
   IconAlert,
 } from "../../components/icons";
-import { FieldRow, FormActions, NumberInput, PathInput, SwitchRow, TextField } from "../../components/form";
+import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextField } from "../../components/form";
 import { navigate, type SettingsTab } from "../../lib/router";
 import {
   getLocalSettings,
@@ -31,7 +31,7 @@ import {
   type LocalSettings,
   type LocalSettingsPatch,
 } from "../../lib/tauri";
-import { logout, notify, useApp } from "../../store/app";
+import { appStore, logout, notify, useApp } from "../../store/app";
 import { AgentSettings } from "./agents/AgentSettings";
 import { CredentialsSettings } from "./CredentialsSettings";
 import { GitHosts } from "./GitHosts";
@@ -354,10 +354,11 @@ function limitsOf(d: LimitsDraft): AgentLimits | null {
 function HubGlobalSettings() {
   const version = useApp((s) => s.hubVersion);
   const [hub, setHub] = useState<HubSettings | null>(null);
-  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; origin_poll_secs: number | null; limits: LimitsDraft }>({
+  const [draft, setDraft] = useState<{ preview_domain: string; default_branch: string; origin_poll_secs: number | null; sync_mode: SyncMode; limits: LimitsDraft }>({
     preview_domain: "",
     default_branch: "",
     origin_poll_secs: null,
+    sync_mode: "automatic",
     limits: limitsDraft(null),
   });
   const [error, setError] = useState<string | null>(null);
@@ -365,7 +366,7 @@ function HubGlobalSettings() {
 
   const apply = (h: HubSettings) => {
     setHub(h);
-    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, origin_poll_secs: h.origin_poll_secs, limits: limitsDraft(h.agent_limits) });
+    setDraft({ preview_domain: h.preview_domain, default_branch: h.default_branch, origin_poll_secs: h.origin_poll_secs, sync_mode: h.sync_mode, limits: limitsDraft(h.agent_limits) });
   };
   useEffect(() => {
     api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
@@ -391,6 +392,7 @@ function HubGlobalSettings() {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
     origin_poll_secs: !pollBad && poll !== hub.origin_poll_secs ? poll : null,
+    sync_mode: draft.sync_mode !== hub.sync_mode ? draft.sync_mode : null,
     agent_limits: limits && LIMITS.some((l) => limits[l.key] !== hub.agent_limits[l.key]) ? limits : null,
   };
   const dirty = poll !== hub.origin_poll_secs || LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) || Object.values(changed).some((v) => v !== null);
@@ -399,7 +401,9 @@ function HubGlobalSettings() {
     setSaving(true);
     setError(null);
     try {
-      apply(await api.updateHubSettings(changed));
+      const saved = await api.updateHubSettings(changed);
+      apply(saved);
+      appStore.set((s) => ({ ...s, syncMode: saved.sync_mode }));
       notify("info", "Hub settings saved");
     } catch (e) {
       setError(errorMessage(e));
@@ -444,6 +448,28 @@ function HubGlobalSettings() {
             step={10}
             value={draft.origin_poll_secs}
             onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
+          />
+        </FieldRow>
+      </Group>
+
+      <Group title="Sync" description="Nodes keep their folders and the Hub in step. Pushing to origin is always yours to do.">
+        <FieldRow
+          label="Sync"
+          hint={
+            draft.sync_mode === "manual"
+              ? "Work stays on the node until you press Sync on a branch. What isn't synced is marked. Turnout still syncs when it must: moving a chat, merging, committing, editing, checks, or opening the Code page."
+              : "Every change reaches the Hub a moment after it is made, so any device sees it and you can move a chat at any time."
+          }
+        >
+          <Select<SyncMode>
+            label="Sync"
+            className="sm:max-w-60"
+            value={draft.sync_mode}
+            onChange={(sync_mode) => setDraft((d) => ({ ...d, sync_mode }))}
+            options={[
+              { value: "automatic", label: "Automatic" },
+              { value: "manual", label: "When I press Sync" },
+            ]}
           />
         </FieldRow>
       </Group>

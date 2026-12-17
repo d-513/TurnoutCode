@@ -133,3 +133,18 @@ describe("mergeEvents", () => {
     expect(mergeEvents(ex, [])).toBe(ex);
   });
 });
+
+describe("sync_changed", () => {
+  it("keeps the latest report per branch", () => {
+    const view = (files_total: number) => ({
+      node_id: "n1",
+      node_name: "laptop",
+      node_online: true,
+      node_last_seen: 1,
+      sync: { project_id: "p1", branch: "main", files: [], files_total, unpushed_commits: 0, waiting: false, recorded_offline: false, progress: null, synced_at: null },
+    });
+    let s = reduceServerEvent(initialState("t"), { type: "sync_changed", project_id: "p1", view: view(2) });
+    s = reduceServerEvent(s, { type: "sync_changed", project_id: "p1", view: view(0) });
+    expect(s.sync.p1.main.sync.files_total).toBe(0);
+  });
+});

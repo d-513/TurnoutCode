@@ -81,6 +81,7 @@
 //! | GET    | `/harness-profiles`                    | –                    | `Vec<HarnessProfileMeta>` |
 //! | POST   | `/harness-profiles`                    | `UpsertHarnessProfileRequest` | `HarnessProfileMeta` |
 //! | DELETE | `/harness-profiles/{profile_id}`       | –                    | `HarnessProfileMeta` (deleted; bindings cascade) |
+//! | GET    | `/projects/{id}/branch-sync`           | –                    | `BranchSyncView[]`      |
 //! | GET    | `/settings`                            | –                    | `HubSettings`           |
 //! | PATCH  | `/settings`                            | `UpdateHubSettingsRequest` | `HubSettings`     |
 //! | GET    | `/git-hosts`                           | –                    | `Vec<GitHost>` (tokens never, only whether one is set) |
@@ -150,6 +151,8 @@ pub mod routes {
     pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
     /// `POST`: sync pull requests + `git fetch origin` for one project now.
     pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
+    /// `GET`: what of the branches' folders the Hub does not have yet ([`crate::sync::BranchSyncView`]).
+    pub const PROJECT_BRANCH_SYNC: &str = "/projects/{project_id}/branch-sync";
     /// `POST`: stop placing new blocks on a node (running blocks finish).
     pub const NODE_DRAIN: &str = "/nodes/{node_id}/drain";
     pub const NODES: &str = "/nodes";
@@ -1167,6 +1170,8 @@ pub struct HubSettings {
     pub endpoint_id: String,
     /// What chats that agents start may do ([`crate::agents`]).
     pub agent_limits: crate::agents::AgentLimits,
+    /// When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]).
+    pub sync_mode: crate::sync::SyncMode,
 }
 
 /// `PATCH /settings`: `None` fields are left unchanged.
@@ -1181,6 +1186,8 @@ pub struct UpdateHubSettingsRequest {
     pub default_branch: Option<String>,
     #[serde(default)]
     pub agent_limits: Option<crate::agents::AgentLimits>,
+    #[serde(default)]
+    pub sync_mode: Option<crate::sync::SyncMode>,
 }
 
 /// An account on a Git host. The token is never sent back, only whether there is one.

@@ -4,13 +4,15 @@
 //! instead of `state.config`.
 
 use crate::{db, state::AppState};
-use turnout_protocol::{agents::AgentLimits, api::HubSettings};
+use turnout_protocol::{agents::AgentLimits, api::HubSettings, sync::SyncMode};
 
 pub const PREVIEW_DOMAIN: &str = "preview_domain";
 pub const ORIGIN_POLL_SECS: &str = "origin_poll_secs";
 pub const DEFAULT_BRANCH: &str = "default_branch";
 /// JSON of [`AgentLimits`].
 pub const AGENT_LIMITS: &str = "agent_limits";
+/// [`SyncMode`] as text; missing = automatic.
+pub const SYNC_MODE: &str = "sync_mode";
 
 /// Built-in default branch when neither the request, the origin nor the settings say.
 pub const FALLBACK_DEFAULT_BRANCH: &str = "main";
@@ -39,6 +41,10 @@ pub async fn effective(state: &AppState) -> Result<HubSettings, sqlx::Error> {
         agent_limits: o
             .get(AGENT_LIMITS)
             .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default(),
+        sync_mode: o
+            .get(SYNC_MODE)
+            .and_then(|v| v.parse().ok())
             .unwrap_or_default(),
     })
 }
@@ -79,5 +85,15 @@ pub async fn agent_limits(state: &AppState) -> AgentLimits {
         .ok()
         .flatten()
         .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// When nodes sync their folders by themselves.
+pub async fn sync_mode(state: &AppState) -> SyncMode {
+    db::settings::get(&state.db, SYNC_MODE)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
         .unwrap_or_default()
 }

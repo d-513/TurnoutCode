@@ -150,7 +150,10 @@ impl HubLink {
         if !self.inner.masker.mask(&mut ev) {
             return;
         }
-        if matches!(ev, DaemonEvent::Heartbeat { .. } | DaemonEvent::Live { .. }) {
+        if matches!(
+            ev,
+            DaemonEvent::Heartbeat { .. } | DaemonEvent::Live { .. } | DaemonEvent::Sync(_)
+        ) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;
             }
@@ -872,6 +875,7 @@ mod tests {
                 parent_node_id: None,
                 hub_version: "t".into(),
                 forward_targets: Vec::new(),
+                sync_mode: Default::default(),
             }),
         )
         .await
@@ -1036,6 +1040,7 @@ mod tests {
                 parent_node_id: None,
                 hub_version: "t".into(),
                 forward_targets: Vec::new(),
+                sync_mode: Default::default(),
             }),
         )
         .await

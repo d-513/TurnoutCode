@@ -138,6 +138,12 @@ impl HubHandler for Node {
                 self.forward.set(targets);
                 Ok(DaemonResponse::Ack)
             }
+            HubRequest::SetSyncMode { mode } => {
+                if let Some(r) = &self.runner {
+                    r.set_sync_mode(mode);
+                }
+                Ok(DaemonResponse::Ack)
+            }
             HubRequest::ScanAgentConfig => Ok(DaemonResponse::AgentConfig(
                 agent_config::home()
                     .map(|h| agent_config::scan(&h))
@@ -223,6 +229,7 @@ impl HubHandler for Node {
     async fn on_connected(&self, welcome: &Welcome) {
         self.forward.set(welcome.forward_targets.clone());
         if let Some(r) = &self.runner {
+            r.set_sync_mode(welcome.sync_mode);
             r.on_connected().await;
         }
         let _ = self.cache.outbox_prune(7 * 24 * 3600 * 1000).await;

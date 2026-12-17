@@ -6,9 +6,9 @@ import { isDeleted, isMerged } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
 import { prWords } from "../../lib/forge";
 import { navigate } from "../../lib/router";
-import { cancelCommit, followBase, forceUnlock, prAction, pushBranch, resolveRewrite } from "../../store/app";
+import { cancelCommit, followBase, forceUnlock, prAction, pushBranch, resolveRewrite, syncNow } from "../../store/app";
 import { Button, Modal, type MenuItem } from "../../components/ui";
-import { IconArrowDown, IconArrowUp, IconBack, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
+import { IconArrowDown, IconArrowUp, IconBack, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconRefresh, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
 import { availablePrActions, prCandidate } from "../projects/PrActions";
 import { agentAtWork, canCommit, CommitDialog } from "../commit/Commit";
 import { branchOptions } from "./ChatComposer";
@@ -148,6 +148,10 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
       out.push({ label: "Don't commit after this turn", icon: <IconCommit size={size} />, onSelect: () => void cancelCommit(project.id, l.branch).catch(() => {}) });
     } else if (canCommit(l)) {
       out.push({ label: agentAtWork(l) ? "Commit after this turn…" : "Commit…", icon: <IconCommit size={size} />, onSelect: () => setOpen({ kind: "commit", lane: l }) });
+    }
+    // Brings what the node's folder has to the Hub now (the same as the Code page's Sync).
+    if (l.lease?.holder_node_id && inRepo(l)) {
+      out.push({ label: "Sync now", icon: <IconRefresh size={size} />, onSelect: () => void syncNow(project.id, l.branch) });
     }
     if (inRepo(l)) {
       out.push("separator");

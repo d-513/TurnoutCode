@@ -867,6 +867,7 @@ async fn settings_get_and_patch() {
             "default_branch": "main",
             "endpoint_id": "hub-test-endpoint",
             "agent_limits": {"max_depth": 3, "max_running_per_chat": 10, "max_per_family": 40, "max_agent_turns": 200},
+            "sync_mode": "automatic",
         })
     );
     let (st, _) = h

@@ -7,6 +7,7 @@ import { relativeTime } from "../../lib/format";
 import { Button, cx, IconButton, Menu, Segmented } from "../../components/ui";
 import { SearchInput } from "../../components/form";
 import { AheadBehind, Uncommitted } from "../../components/status";
+import { SyncNote } from "../../components/SyncNote";
 import { IconBranch, IconX } from "../../components/icons";
 import { VirtualRows } from "../code/parts";
 import { onlyOnOrigin, type BranchActions } from "./branchActions";
@@ -206,6 +207,7 @@ function Row({
             <IconBranch size={12} className={cx("shrink-0", gone ? "text-ghost" : "text-faint")} />
             <span className={cx("min-w-0 truncate font-mono text-xs", gone ? "text-muted" : "text-fg")}>{l.branch}</span>
             <Uncommitted dirty={l.dirty} projectId={project.id} branch={l.branch} size="count" className="pointer-events-auto" />
+            <SyncNote projectId={project.id} branch={l.branch} size="short" className="shrink-0 text-2xs" />
             <AheadBehind ahead={l.ahead_origin} behind={l.behind_origin} className="shrink-0" />
             <span className="ml-auto shrink-0 text-2xs text-faint tabular-nums">{relativeTime(lastActivity(l))}</span>
           </div>

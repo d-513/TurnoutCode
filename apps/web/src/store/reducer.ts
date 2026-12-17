@@ -6,6 +6,7 @@ import type {
   BranchGraph,
   BranchLane,
   BranchLease,
+  BranchSyncView,
   PullRequest,
   LiveItem,
   Node,
@@ -14,6 +15,7 @@ import type {
   ProjectId,
   ServerEvent,
   SessionEvent,
+  SyncMode,
 } from "../bindings";
 import type { ConnectionStatus } from "../api/ws";
 import { applyChunk, settle } from "../lib/live";
@@ -41,6 +43,10 @@ export interface AppState {
   /** What agents are writing right now, for chats that are open (see `lib/live.ts`). */
   live: Record<BlockId, LiveItem[]>;
   nodes: Node[] | null;
+  /** What of each branch's folder the Hub doesn't have yet, as the node holding it said (see `lib/sync.ts`). */
+  sync: Record<ProjectId, Record<string, BranchSyncView>>;
+  /** The Hub's setting: nodes sync by themselves (`automatic`) or when the user presses Sync. */
+  syncMode: SyncMode;
   /** Goes up when the Hub says sandbox backends changed: reload `GET /sandbox-backends`. */
   backendsRev: number;
   prs: Record<ProjectId, PullRequest[]>;
@@ -62,6 +68,8 @@ export const initialState = (token: string | null = null): AppState => ({
   events: {},
   live: {},
   nodes: null,
+  sync: {},
+  syncMode: "automatic",
   prs: {},
   synced: {},
   notices: [],
@@ -229,6 +237,9 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
           : s.graphs,
       };
     }
+
+    case "sync_changed":
+      return { ...s, sync: { ...s.sync, [ev.project_id]: { ...s.sync[ev.project_id], [ev.view.sync.branch]: ev.view } } };
 
     case "node_upserted":
       return { ...s, nodes: upsertBy(s.nodes ?? [], ev.node, (n) => n.id === ev.node.id) };

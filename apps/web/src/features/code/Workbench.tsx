@@ -9,6 +9,8 @@ import { href, navigate, type CodeLocation } from "../../lib/router";
 import { notify, useApp } from "../../store/app";
 import { useStore } from "../../store/store";
 import { PageHeader } from "../../components/Layout";
+import { useBranchSync } from "../../components/SyncNote";
+import { unsyncedPaths } from "../../lib/sync";
 import { Button, cx, EmptyState, IconButton, Modal } from "../../components/ui";
 import { IconArrowDown, IconArrowUp, IconBack, IconSearch } from "../../components/icons";
 import { activeTab, docId, docPath, isDirty, type Doc } from "./buffers";
@@ -149,6 +151,9 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
 
   const unfinished = tip?.uncommitted?.unfinished;
   const conflicts = useMemo(() => new Set(browse === "local" ? unfinished?.conflicts : []), [unfinished, browse]);
+  // Only what needs the user is marked: an automatic sync that is about to happen is not news.
+  const { view: syncView, summary: syncSummary } = useBranchSync(project.id, branch);
+  const unsynced = useMemo(() => (syncSummary.tone === "quiet" ? undefined : unsyncedPaths(syncView)), [syncView, syncSummary.tone]);
   const uncommitted = useMemo(() => (tip?.entries ?? []).filter(isUncommitted).length, [tip]);
   const chatHref = useApp((s) => {
     const chats = s.graphs[projectId]?.lanes.find((l) => l.branch === branch)?.blocks.filter((b) => b.status === "running" || b.status === "needs_approval");
@@ -295,6 +300,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
           conflicts={conflicts}
           selected={(doc?.kind === "file" && doc.ref === browse) || (doc?.kind === "diff" && browse === "local") ? doc.path : undefined}
           editable={browse === "local" && !tip?.locked}
+          unsynced={browse === "local" ? unsynced : undefined}
           truncated={shown.data.truncated}
           hrefOf={(path) => here({ branch, view: "files", path, version })}
           onOpen={openFile}
@@ -459,7 +465,10 @@ function SyncButton(place: Place) {
 }
 
 /** Phones have no status bar to say it. */
-const SyncedAt = (place: Place) => <span className="font-normal text-faint">{useSync(place).text}</span>;
+const SyncedAt = (place: Place) => {
+  const s = useSync(place);
+  return <span className={cx("font-normal", s.tone)}>{s.text}</span>;
+};
 
 /** Drag to resize, double click for the usual width, arrows from the keyboard. */
 function Resizer() {

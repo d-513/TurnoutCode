@@ -99,6 +99,7 @@ describe("SettingsView — Hub", () => {
     origin_poll_secs: 60,
     default_branch: "main",
     endpoint_id: "hubep123",
+    sync_mode: "automatic",
     agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
   };
 
@@ -119,7 +120,7 @@ describe("SettingsView — Hub", () => {
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, agent_limits: null });
+    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null });
     expect(save.disabled).toBe(true);
   });
 
@@ -145,6 +146,7 @@ describe("SettingsView — Hub", () => {
       preview_domain: null,
       default_branch: null,
       origin_poll_secs: null,
+      sync_mode: null,
       agent_limits: { max_depth: 5, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
     });
   });

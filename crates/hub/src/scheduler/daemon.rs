@@ -138,6 +138,7 @@ impl Scheduler {
             parent_node_id: parent,
             hub_version: env!("CARGO_PKG_VERSION").into(),
             forward_targets: crate::sandboxes::forward_targets(&self.state, node_id).await?,
+            sync_mode: crate::settings::sync_mode(&self.state).await,
         })
     }
 
@@ -383,6 +384,7 @@ impl Scheduler {
                     self.task_checked(block_id, checked);
                 }
             }
+            DaemonEvent::Sync(s) => self.node_synced(node_id, s).await?,
             DaemonEvent::OriginMoved { project_id } => {
                 // Only for projects it has folders of; the fetch itself is harmless.
                 let has = db::workspaces::list_for_node(db, node_id)

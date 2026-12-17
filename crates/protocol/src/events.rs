@@ -82,6 +82,11 @@ pub enum ServerEvent {
     LeaseChanged {
         lease: BranchLease,
     },
+    /// A node reported what of a branch's folder the Hub does not have yet, or the progress of a sync.
+    SyncChanged {
+        project_id: ProjectId,
+        view: crate::sync::BranchSyncView,
+    },
     NodeUpserted {
         node: Node,
     },

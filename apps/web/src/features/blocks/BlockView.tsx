@@ -13,6 +13,7 @@ import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
 import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
 import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
+import { SyncNote } from "../../components/SyncNote";
 import {
   IconCamera,
   IconCheck,
@@ -119,6 +120,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
           {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
           <MoveControls block={b} node={node} />
           <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
+          <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
           <CommitButton project={project} lane={lane} />
           {detail.pr ? <PrBadge pr={detail.pr} /> : null}
           {b.files_changed > 0 ? (

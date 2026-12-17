@@ -38,6 +38,7 @@ pub mod ports;
 pub mod questions;
 pub mod rpc;
 pub mod sandboxes;
+pub mod sync;
 pub mod tasks;
 pub mod voice;
 
@@ -149,6 +150,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::HubSettings>()
         .register_mut::<api::UpdateHubSettingsRequest>()
         .register_mut::<agents::AgentLimits>()
+        .register_mut::<sync::SyncMode>()
+        .register_mut::<sync::BranchSyncView>()
         .register_mut::<api::GitHost>()
         .register_mut::<api::UpsertGitHostRequest>()
         .register_mut::<api::GitHostCheck>()

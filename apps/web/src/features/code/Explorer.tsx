@@ -8,7 +8,7 @@ import { notify } from "../../store/app";
 import { useStore } from "../../store/store";
 import { Button, cx, Modal, toneText } from "../../components/ui";
 import { TextField } from "../../components/form";
-import { IconChevron } from "../../components/icons";
+import { IconArrowUp, IconChevron } from "../../components/icons";
 import { FileIcon } from "./FileIcon";
 import { keys, mod } from "./keys";
 import { ChangeMark, ContextMenu, plural, useContextMenu, useTouch, VirtualRows, type Action } from "./parts";
@@ -28,6 +28,7 @@ export function Explorer({
   selected,
   editable,
   truncated,
+  unsynced,
   hrefOf,
   onOpen,
   onDiff,
@@ -42,6 +43,8 @@ export function Explorer({
   /** Files can be created, renamed and deleted. */
   editable: boolean;
   truncated: boolean;
+  /** Files the Hub doesn't have as they are here, and whether that needs the user (amber). */
+  unsynced?: ReadonlyMap<string, "added" | "modified" | "deleted">;
   hrefOf: (path: string) => string;
   onOpen: (path: string, how: "preview" | "keep") => void;
   /** What isn't committed in the file. */
@@ -298,6 +301,11 @@ export function Explorer({
           </span>
         ) : change ? (
           <ChangeMark change={change} className="w-4" />
+        ) : null}
+        {unsynced?.has(r.path) ? (
+          <span className="flex w-4 shrink-0 justify-center text-warn" title="Not synced to the Hub yet" aria-label="not synced yet">
+            <IconArrowUp size={10} strokeWidth={2} />
+          </span>
         ) : null}
       </a>
     );
