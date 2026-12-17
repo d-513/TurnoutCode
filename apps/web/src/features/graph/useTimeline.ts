@@ -51,7 +51,10 @@ export function useTimeline(
   const [dragging, setDragging] = useState(false);
 
   const fit = useMemo(() => (measured.width ? fitZoom(model, measured.width) : 0.05), [model, measured.width]);
-  const zoom = Math.max(fit, Math.min(ZOOM_MAX, wanted));
+  /** The user asked for the whole project: it stays whole when the model grows (commits load, a branch comes). */
+  const whole = useRef(false);
+  const goal = useRef<{ zoom: number; frame: number; direct: boolean } | null>(null);
+  const zoom = whole.current && !goal.current ? fit : Math.max(fit, Math.min(ZOOM_MAX, wanted));
   const still = useMemo(
     () => layout(model, { zoom, minWidth: measured.width, minHeight: measured.height && measured.height - RULER_H - 16, coarse: o.coarse }),
     [model, zoom, measured.width, measured.height, o.coarse],
@@ -66,7 +69,6 @@ export function useTimeline(
   const at = useRef({ layout: still, zoom, fit });
   const before = useRef(still);
   const anchor = useRef<Anchor | null>(null);
-  const goal = useRef<{ zoom: number; frame: number; direct: boolean } | null>(null);
   const stick = useRef(true); // follow Now until the user scrolls away
 
   const measure = useCallback((exact = false) => {
@@ -140,6 +142,7 @@ export function useTimeline(
 
   const run = useCallback((z: number, direct: boolean) => {
     const clamp = (v: number) => Math.max(at.current.fit, Math.min(ZOOM_MAX, v));
+    whole.current = clamp(z) <= at.current.fit;
     const g = goal.current;
     if (g) {
       g.zoom = clamp(z);

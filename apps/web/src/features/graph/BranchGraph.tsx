@@ -414,7 +414,8 @@ export function BranchGraph({
           onDoubleClick={onDouble}
           onKeyDown={onKeyDown}
         >
-          <div className="relative flex min-h-full flex-col" style={{ width, minWidth: "100%" }}>
+          {/* Clipped: a name at the end of its line may not make the canvas wider than the layout says */}
+          <div className="relative flex min-h-full flex-col overflow-x-clip" style={{ width, minWidth: "100%" }}>
             <Ruler layout={layout} ticks={ticks} view={view} />
             <PeekHints.Provider value={true}>
             <div ref={canvasRef} className="relative flex-1" style={{ minHeight: height }}>
