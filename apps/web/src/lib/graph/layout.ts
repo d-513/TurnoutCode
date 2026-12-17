@@ -145,7 +145,7 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   const chatH = lerp(7, 28, d);
   const rowGap = lerp(2, 5, d);
   let laneGap = Math.max(lerp(6, 14, d), o.coarse ? 41 - nameH - chatH : 0);
-  const band = m.lanes.map((l) => (m.commits.get(l.lane.branch)?.length ? lerp(12, 14, d) : 0));
+  const band = m.lanes.map((l) => (m.commits.get(l.lane.branch)?.length ? lerp(15, 16, d) : 0));
   const heightOf = (rows: number, lane: number) => nameH + rows * chatH + (rows - 1) * rowGap + band[lane];
 
   // --- up and down: below every line that passes above ---------------------------------------

@@ -55,13 +55,13 @@ export function BranchCheckMark({ lane }: { lane: BranchLane }) {
   // A check that never finished has no chat of its own yet.
   if (!last) {
     return (
-      <span className={className} title={title}>
+      <span className={className} data-peek={title}>
         {inner}
       </span>
     );
   }
   return (
-    <a href={href({ name: "block", blockId: last.block_id, tab: "session" })} className={cx(className, "hover:underline")} title={title} aria-label={`Check ${word}`}>
+    <a href={href({ name: "block", blockId: last.block_id, tab: "session" })} className={cx(className, "hover:underline")} data-peek={title} aria-label={`Check ${word}`}>
       {inner}
     </a>
   );

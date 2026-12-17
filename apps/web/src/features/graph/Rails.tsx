@@ -73,6 +73,26 @@ export function Rails({
         <Rail key={l.lane.branch} {...shape} lit={lit === l.index} dim={!!family && !family.has(l.index)} />
       ))}
 
+      {/* Commits hang off their line: a hairline from the rail to each mark, so they read as stops of that branch */}
+      {layout.commits.map((m) => {
+        if (!inView({ left: m.x, right: m.x + m.w }, view, 40)) return null;
+        const l = lanes[m.lane];
+        const x = lineAt(m.x + m.w / 2, 1, r);
+        return (
+          <line
+            key={`${l.lane.branch} ${m.commits[0].sha}`}
+            data-testid="commit-stem"
+            x1={x}
+            x2={x}
+            y1={l.railY}
+            y2={snap(m.y - (l.band - 2) / 2, r)}
+            stroke={laneColor(l)}
+            strokeOpacity={family && !family.has(m.lane) ? 0.15 : 0.45}
+            {...hair}
+          />
+        );
+      })}
+
       {/* Merge commits that brought in another line: from where that line was, like a merged branch */}
       {layout.commitMerges.map((m) => {
         if (!inView({ left: m.fromX, right: m.toX }, view)) return null;

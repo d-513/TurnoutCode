@@ -1,6 +1,6 @@
 // Commits on the timeline: loading them for the lines that are shown, and their marks below the rails.
 // A mark is a square stop; a gathering of commits too close to tell apart is a box with their count, which
-// opens the list. Hovering only adds ink; what a mark is, the bar below says (and its title).
+// opens the list. Hovering only adds ink; what a mark is, the read-out next to it says (Peek.tsx).
 import { memo, useEffect, useRef, useState } from "react";
 import type { BranchLane, GraphCommit, LaneCommits } from "../../bindings";
 import { api } from "../../api/client";
@@ -13,7 +13,7 @@ import { laneColor } from "./Rails";
 
 const short = (sha: string) => sha.slice(0, 7);
 
-/** What a commit is, in one line: for a title, a label or the bar. */
+/** What a commit is, in one line: for a label. */
 export function commitWords(c: GraphCommit, now: number): string {
   return `${c.subject || "(no message)"}, ${c.author}, ${relativeTime(c.at, now)}, ${short(c.sha)}`;
 }
@@ -70,6 +70,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
   now,
   lit,
   dim,
+  coarse,
   onZoom,
 }: {
   mark: CommitMark;
@@ -80,6 +81,8 @@ export const CommitMarkButton = memo(function CommitMarkButton({
   /** Its branch is under the pointer or selected. */
   lit: boolean;
   dim: boolean;
+  /** Touch: a tap lists what it is first, even for one commit, since there is no pointer to show it. */
+  coarse: boolean;
   /** Zoom in on the run of commits it gathers. */
   onZoom: (from: number, to: number) => void;
 }) {
@@ -90,7 +93,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
   const color = laneColor(lane);
   const words = markWords(m, branch, now);
   const show = (c: GraphCommit) => navigate({ name: "code", projectId, branch, commit: c.sha });
-  const h = Math.max(10, lane.band - 2);
+  const h = lane.band - 2;
   const hit = Math.max(h, 14);
   return (
     <>
@@ -101,14 +104,9 @@ export const CommitMarkButton = memo(function CommitMarkButton({
         data-no-pan
         data-testid={n === 1 ? "commit" : "commits"}
         aria-label={words}
-        aria-haspopup={n > 1 ? "menu" : undefined}
-        aria-expanded={n > 1 ? open : undefined}
-        title={n === 1 ? `${m.commits[0].subject}\n${m.commits[0].author}, ${relativeTime(m.commits[0].at, now)}\n${short(m.commits[0].sha)}` : `${words}\n${m.commits
-          .slice(-6)
-          .reverse()
-          .map((c) => `${short(c.sha)} ${c.subject}`)
-          .join("\n")}${n > 6 ? `\nand ${n - 6} more` : ""}`}
-        onClick={() => (n === 1 ? show(m.commits[0]) : setOpen((o) => !o))}
+        aria-haspopup={n > 1 || coarse ? "menu" : undefined}
+        aria-expanded={n > 1 || coarse ? open : undefined}
+        onClick={() => (n === 1 && !coarse ? show(m.commits[0]) : setOpen((o) => !o))}
         className={cx("group/commit absolute z-10 flex items-center justify-center", dim && "opacity-25")}
         style={{ left: m.x - (hit - Math.min(hit, m.w)) / 2, width: Math.max(m.w, hit), top: m.y - hit / 2, height: hit }}
       >
@@ -119,7 +117,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
           />
         ) : (
           <span
-            className="flex items-center justify-center rounded-sm border bg-bg font-mono text-2xs leading-none text-muted tabular-nums transition-colors group-hover/commit:border-fg group-hover/commit:text-fg"
+            className="flex items-center justify-center rounded-sm border bg-bg font-mono text-[10px] leading-none text-muted tabular-nums transition-colors group-hover/commit:border-fg group-hover/commit:text-fg"
             style={{ width: m.w, height: h, borderColor: color }}
           >
             {m.w >= String(n).length * 7 + 4 ? n : null}
@@ -128,7 +126,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
       </button>
       {open ? (
         <Popover anchor={ref} onClose={() => setOpen(false)} className="w-[min(26rem,calc(100vw-16px))]">
-          <div role="menu" aria-label={`${n} commits on ${branch}`} className="flex flex-col">
+          <div role="menu" aria-label={n === 1 ? `Commit on ${branch}` : `${n} commits on ${branch}`} className="flex flex-col">
             <p className="px-2 pt-1 pb-1.5 text-xs text-muted">{words}</p>
             {[...m.commits].reverse().map((c, i) => (
               <button

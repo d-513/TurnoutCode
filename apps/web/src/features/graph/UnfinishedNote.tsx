@@ -34,13 +34,13 @@ export function UnfinishedNote({ project, lane, nodes }: { project: Project; lan
 
   return (
     <div data-testid="unfinished" className="flex min-w-0 items-center gap-1.5 text-2xs whitespace-nowrap">
-      <a href={changes} title={u.conflicts.length ? `Conflicts in\n${u.conflicts.join("\n")}` : "See the changes"} className="min-w-0 truncate rounded font-medium text-warn underline-offset-2 hover:underline">
+      <a href={changes} data-peek={u.conflicts.length ? `Conflicts in\n${u.conflicts.join("\n")}` : "See the changes"} className="min-w-0 truncate rounded font-medium text-warn underline-offset-2 hover:underline">
         {text}
       </a>
       {working ? (
         <span className="shrink-0 text-muted">a chat is working here</span>
       ) : (
-        <Button size="xs" busy={busy} disabled={away} title={away ? `${lane.dirty!.node_name ?? "Its node"} is offline. The unfinished work is in its folder there.` : undefined} onClick={() => void finish()} className="h-5!" aria-label="Let an agent finish it">
+        <Button size="xs" busy={busy} disabled={away} data-peek={away ? `${lane.dirty!.node_name ?? "Its node"} is offline. The unfinished work is in its folder there.` : undefined} onClick={() => void finish()} className="h-5!" aria-label="Let an agent finish it">
           <span className="max-sm:hidden">Let an agent finish it</span>
           <span className="sm:hidden">Finish it</span>
         </Button>

@@ -3,10 +3,12 @@
 //   scale.ts     time ↔ pixels, zoom                 layout.ts  pixels at one zoom, hit test, arrow keys
 //   ruler.ts     days and times of day               tags.ts    tags on the lines
 //   commits.ts   commits on the lines, gathered, and merges between them
+//   peek.ts      where the read-out of what is under the pointer goes
 export * from "./branches";
 export * from "./commits";
 export * from "./layout";
 export * from "./model";
+export * from "./peek";
 export * from "./ruler";
 export * from "./scale";
 export * from "./tags";

@@ -3,13 +3,10 @@
 import { memo } from "react";
 import type { Node } from "../../bindings";
 import { layout, placeAt, xOf, type Hit, type Model, type TimelineLayout } from "../../lib/graph";
-import { harnessLabel, isQuarantineBranch, relativeTime, STATUS_LABEL } from "../../lib/format";
-import { Button, cx, IconButton } from "../../components/ui";
-import { StatusMark } from "../../components/status";
+import { isQuarantineBranch } from "../../lib/format";
+import { Button, cx, IconButton, Tooltip } from "../../components/ui";
 import { IconMinus, IconPlus } from "../../components/icons";
 import { branchFate, chats } from "./BranchLabel";
-import { DiffCount, duration, tookMs } from "./ChatSheet";
-import { subagentWords, summarise } from "../../lib/family";
 import { laneColor } from "./Rails";
 import { BranchCheckMark } from "./BranchCheck";
 import type { TimelineView } from "./useTimeline";
@@ -21,9 +18,7 @@ export function TimelineBar({
   view,
   fit,
   hit,
-  commit,
   nodes,
-  now,
   onJump,
   onZoom,
   onAll,
@@ -33,10 +28,7 @@ export function TimelineBar({
   view: TimelineView;
   fit: number;
   hit: Hit | null;
-  /** The commit mark under the pointer, in words. */
-  commit?: string | null;
   nodes: Node[];
-  now: number;
   onJump: (x: number) => void;
   onZoom: (factor: number) => void;
   onAll: () => void;
@@ -46,49 +38,34 @@ export function TimelineBar({
   return (
     <div className="flex shrink-0 items-center gap-3 border-t border-line bg-bg pr-2 pl-4 max-md:pl-2" style={{ height: BAR_H }}>
       <div aria-live="polite" data-testid="readout" className="flex h-full w-[min(30rem,42%)] min-w-0 shrink-0 items-center gap-2 text-2xs whitespace-nowrap text-muted max-md:hidden">
-        {commit ? <span className="min-w-0 truncate text-fg">{commit}</span> : hit ? <Readout layout={l} hit={hit} nodes={nodes} now={now} /> : <span className="truncate text-faint">Drag to move through time, pinch or Ctrl + wheel to zoom</span>}
+        {hit ? <Readout layout={l} hit={hit} nodes={nodes} /> : <span className="truncate text-faint">Drag to move through time, Ctrl + wheel or pinch to zoom, End for Now</span>}
       </div>
       <Strip layout={l} view={view} onJump={onJump} />
       <div role="group" aria-label="Zoom" className="flex shrink-0 items-center gap-0.5">
-        <IconButton label="Zoom out" title="Zoom out (−)" tooltip={false} disabled={all} onClick={() => onZoom(1 / 1.6)}>
-          <IconMinus size={14} />
-        </IconButton>
-        <IconButton label="Zoom in" title="Zoom in (+)" tooltip={false} onClick={() => onZoom(1.6)}>
-          <IconPlus size={14} />
-        </IconButton>
-        <Button size="sm" variant="ghost" className="w-[4.5rem] pointer-coarse:px-1" title={all ? "Back to the usual size, at Now (0)" : "The whole project on one screen"} onClick={all ? onStart : onAll}>
-          {all ? "Now" : "Show all"}
-        </Button>
+        <Tooltip content="Zoom out" shortcut="−">
+          <IconButton label="Zoom out" tooltip={false} disabled={all} onClick={() => onZoom(1 / 1.6)}>
+            <IconMinus size={14} />
+          </IconButton>
+        </Tooltip>
+        <Tooltip content="Zoom in" shortcut="+">
+          <IconButton label="Zoom in" tooltip={false} onClick={() => onZoom(1.6)}>
+            <IconPlus size={14} />
+          </IconButton>
+        </Tooltip>
+        <Tooltip content={all ? "Back to the usual size, at Now" : "The whole project on one screen"} shortcut={all ? "0" : undefined} side="left">
+          <Button size="sm" variant="ghost" className="w-[4.5rem] pointer-coarse:px-1" onClick={all ? onStart : onAll}>
+            {all ? "Now" : "Show all"}
+          </Button>
+        </Tooltip>
       </div>
     </div>
   );
 }
 
-function Readout({ layout: l, hit, nodes, now }: { layout: TimelineLayout; hit: Hit; nodes: Node[]; now: number }) {
+/** The branch under the pointer; what is on it says the read-out next to it (Peek.tsx). */
+function Readout({ layout: l, hit, nodes }: { layout: TimelineLayout; hit: Hit; nodes: Node[] }) {
   const lane = l.lanes[hit.lane];
   const name = <span className={cx("min-w-0 truncate font-mono", isQuarantineBranch(lane.lane.branch) ? "text-err" : "text-fg")}>{lane.lane.branch}</span>;
-  const chat = hit.chat === null ? undefined : l.chats[hit.chat];
-  if (chat) {
-    const b = chat.block;
-    const subs = summarise(chat.subs);
-    const waiting = b.status === "needs_approval" || subs.needsYou > 0;
-    return (
-      <>
-        <StatusMark status={b.status} label={false} />
-        <span className="min-w-0 shrink-[0.2] truncate text-sm text-fg">{b.title}</span>
-        <span className={cx("shrink-0", waiting && "font-medium text-warn", b.status === "failed" && "text-err")}>{chat.settled && !chat.live ? "Settled" : subs.needsYou && b.status !== "needs_approval" ? "Needs you" : STATUS_LABEL[b.status]}</span>
-        {chat.sub ? <span className="shrink-0">Subagent</span> : null}
-        {chat.subs.length ? <span className="shrink-0">{subagentWords(subs)}</span> : null}
-        <span className="shrink-0 tabular-nums">
-          {duration(tookMs(b, now))}
-          {chat.live ? "" : `, ${relativeTime(b.updated_at, now)}`}
-        </span>
-        <DiffCount block={b} />
-        <span className="shrink-0">{harnessLabel(b.harness)}</span>
-        {name}
-      </>
-    );
-  }
   const node = lane.lane.lease?.holder_node_id;
   const over = lane.state === "idle" || lane.state === "merged";
   return (

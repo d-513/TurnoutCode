@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BranchGraph } from "../graph/BranchGraph";
 import { ProjectView } from "../graph/ProjectView";
@@ -288,7 +288,9 @@ describe("BranchGraph", () => {
     const badge = screen.getByTestId("uncommitted");
     expect(badge.textContent).toBe("3 uncommittedoffline");
     expect(badge.getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fd&view=changes");
-    expect(badge.title).toContain("laptop is offline");
+    // On the timeline its words are for the read-out, not the browser's tooltip.
+    expect(badge.title).toBe("");
+    expect(badge.dataset.peek).toContain("laptop is offline");
   });
 
   it("says what git left unfinished, and hands it to an agent on that branch", async () => {
@@ -333,9 +335,12 @@ describe("BranchGraph", () => {
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     screen.getByRole("region", { name: "Branch timeline" }).focus();
     await userEvent.keyboard("{ArrowDown}");
-    expect(screen.getByTestId("readout").textContent).toContain("Quick question");
+    // What the keys are at says the read-out next to it; the bar names the branch.
+    expect(screen.getByTestId("peek").textContent).toContain("Quick question");
+    expect(screen.getByTestId("peek").textContent).toContain("Enter opens it");
+    expect(screen.getByTestId("readout").textContent).toContain("main");
     await userEvent.keyboard("{ArrowDown}");
-    expect(screen.getByTestId("readout").textContent).toMatch(/Plan auth|Implement auth/);
+    expect(screen.getByTestId("peek").textContent).toMatch(/Plan auth|Implement auth/);
     await userEvent.keyboard("{ArrowRight}{ArrowRight}{Enter}");
     expect(location.hash).toBe(`#/blocks/${big.id}`);
   });
@@ -487,6 +492,13 @@ describe("BranchGraph", () => {
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     const one = await screen.findByRole("button", { name: /^Commit on feat\/c: First, Ana/ });
     expect(callBody(fetch, "POST /projects/p1/graph/commits")).toEqual({ branches: ["main", "feat/c"], limit: null });
+    // What it is shows next to it, not in the browser's tooltip.
+    expect(one.title).toBe("");
+    act(() => one.focus());
+    expect(screen.getByTestId("peek").textContent).toContain("First");
+    expect(screen.getByTestId("peek").textContent).toContain("Enter shows it on the Code page");
+    act(() => one.blur());
+    expect(screen.queryByTestId("peek")).toBeNull();
     await userEvent.click(one);
     expect(location.hash).toBe("#/projects/p1/code?branch=feat%2Fc&commit=c100000000");
     await userEvent.click(screen.getByRole("button", { name: /^2 commits on feat\/c/ }));

@@ -8,6 +8,7 @@ import {
   buildModel,
   dayLabel,
   dayTicks,
+  hitMerge,
   hitTest,
   isDeleted,
   MARK_BAND,
@@ -23,7 +24,7 @@ import {
 } from "../../lib/graph";
 import { href, navigate } from "../../lib/router";
 import { useSettled } from "../../store/settled";
-import { cx, IconButton, type MenuItem } from "../../components/ui";
+import { cx, IconButton, PeekHints, type MenuItem } from "../../components/ui";
 import { Popover } from "../../components/Popover";
 import { IconArrowRight, IconMerge, IconPlus } from "../../components/icons";
 import { StatusMark } from "../../components/status";
@@ -32,7 +33,8 @@ import { BranchPanel, type PanelScope } from "./BranchPanel";
 import { useBranchActions } from "./branchActions";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSheet, SettledChat } from "./ChatSheet";
-import { CommitMarkButton, markWords, useLaneCommits } from "./CommitMarks";
+import { CommitMarkButton, useLaneCommits } from "./CommitMarks";
+import { Peek, type PeekBy, type PeekWhat } from "./Peek";
 import { FloatingComposer } from "./FloatingComposer";
 import { branchNames } from "./NewChatView";
 import { laneColor, Rails, TIP_X } from "./Rails";
@@ -49,6 +51,7 @@ const COMPOSER_MIN_VIEW = 700;
 const coarsePointer = () => window.matchMedia("(pointer: coarse)").matches;
 const isTyping = (t: EventTarget | null) => !!(t as Element | null)?.closest?.("input,textarea,select,[contenteditable=true],[role=dialog],[role=menu],[role=listbox]");
 const sameHit = (a: Hit | null, b: Hit | null) => a?.lane === b?.lane && a?.chat === b?.chat;
+const samePeek = (a: PeekWhat | null, b: PeekWhat | null) => JSON.stringify(a) === JSON.stringify(b);
 
 export function BranchGraph({
   project,
@@ -166,19 +169,36 @@ export function BranchGraph({
   }, [cursor, model]);
 
   // --- pointer ------------------------------------------------------------------------------
-  const [hoverCommit, setHoverCommit] = useState<number | null>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  /** What the read-out says, from the pointer and from the keyboard's focus. */
+  const [pointed, setPointed] = useState<PeekWhat | null>(null);
+  const [focused, setFocused] = useState<PeekWhat | null>(null);
+  /** A thing on the canvas that says what it is, or nothing. */
+  const peekOf = (target: Element | null): PeekWhat | null => {
+    const mark = target?.closest("[data-commit]")?.getAttribute("data-commit");
+    if (mark != null && layout.commits[Number(mark)]) return { kind: "commit", mark: Number(mark) };
+    const el = target?.closest<HTMLElement>("[data-peek]");
+    const canvas = canvasRef.current;
+    if (!el || !canvas) return null;
+    const r = el.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    return { kind: "text", text: el.dataset.peek ?? "", box: { x: r.left - c.left, y: r.top - c.top, w: r.width, h: r.height } };
+  };
   const onHover = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== "mouse" || e.buttons) return;
-    const label = (e.target as Element).closest("[data-lane]")?.getAttribute("data-lane");
-    const mark = (e.target as Element).closest("[data-commit]")?.getAttribute("data-commit");
-    const commit = mark == null ? null : Number(mark);
+    const target = e.target as Element;
+    const label = target.closest("[data-lane]")?.getAttribute("data-lane");
+    const peek = peekOf(target);
+    const at = toCanvas(e);
     const hit =
-      commit !== null && layout.commits[commit]
-        ? { lane: layout.commits[commit].lane, chat: null }
+      peek?.kind === "commit"
+        ? { lane: layout.commits[peek.mark].lane, chat: null }
         : label != null
           ? { lane: Number(label), chat: null }
-          : hitTest(layout, ...toCanvas(e));
-    if (commit !== hoverCommit) setHoverCommit(commit);
+          : hitTest(layout, ...at);
+    const merge = peek || hit?.chat != null ? null : hitMerge(layout, ...at);
+    const next: PeekWhat | null = peek ?? (hit?.chat != null ? { kind: "chat", chat: hit.chat } : merge !== null ? { kind: "merge", lane: merge } : null);
+    if (!samePeek(next, pointed)) setPointed(next);
     if (!sameHit(hit, hover)) setHover(hit);
   };
   const onDouble = (e: React.MouseEvent) => {
@@ -358,6 +378,14 @@ export function BranchGraph({
   const behind = layout.width - layout.nowX - TIP_X - 48;
   const terminus = behind > 90 ? { x: layout.nowX + TIP_X + 44, width: behind, above: false } : { x: layout.nowX + TIP_X - 8 - TERMINUS_W, width: TERMINUS_W, above: true };
   const lit = carry ? carry.over : (hover?.lane ?? cursorHit?.lane ?? null);
+  // The pointer first, then what has the focus, then the chat the arrow keys are at.
+  const peek: { what: PeekWhat; by: PeekBy } | null = pointed
+    ? { what: pointed, by: "pointer" }
+    : focused
+      ? { what: focused, by: "keys" }
+      : cursorHit?.chat != null
+        ? { what: { kind: "chat", chat: cursorHit.chat }, by: "keys" }
+        : null;
   const on = (c: number) => cursorHit?.chat === c;
 
   return (
@@ -377,13 +405,19 @@ export function BranchGraph({
             panHandlers.onPointerMove(e);
             onHover(e);
           }}
-          onPointerLeave={() => setHover(null)}
+          onPointerLeave={() => {
+            setHover(null);
+            setPointed(null);
+          }}
+          onFocus={(e) => setFocused(e.target === e.currentTarget ? null : peekOf(e.target))}
+          onBlur={() => setFocused(null)}
           onDoubleClick={onDouble}
           onKeyDown={onKeyDown}
         >
           <div className="relative flex min-h-full flex-col" style={{ width, minWidth: "100%" }}>
             <Ruler layout={layout} ticks={ticks} view={view} />
-            <div className="relative flex-1" style={{ minHeight: height }}>
+            <PeekHints.Provider value={true}>
+            <div ref={canvasRef} className="relative flex-1" style={{ minHeight: height }}>
               <Rails
                 layout={layout}
                 drawn={drawn}
@@ -423,6 +457,7 @@ export function BranchGraph({
                     now={now}
                     lit={lit === m.lane}
                     dim={!!family && !family.has(m.lane)}
+                    coarse={coarse}
                     onZoom={(from, to) => zoomTo(from - 40, to + 40)}
                   />
                 );
@@ -442,7 +477,7 @@ export function BranchGraph({
                     lane={l}
                     nameH={layout.nameH}
                     right={right}
-                    end={marks && goesOn ? terminus : null}
+                    end={marks && goesOn ? (terminus.above ? aboveEnd(terminus, l.spanStart) : terminus) : null}
                     maxRoom={goesOn ? Math.min(seen - 16, Math.max(120, right - (width - seen) - 14)) : seen - 16}
                     nodes={nodes}
                     lit={lit === l.index}
@@ -509,7 +544,9 @@ export function BranchGraph({
 
               {carry ? <Carried layout={layout} carry={carry} /> : null}
 
+              {peek && !dragging && !carry ? <Peek layout={layout} what={peek.what} by={peek.by} view={view} now={now} /> : null}
             </div>
+            </PeekHints.Provider>
           </div>
         </div>
 
@@ -535,9 +572,7 @@ export function BranchGraph({
           view={view}
           fit={fit}
           hit={hover ?? cursorHit}
-          commit={hoverCommit !== null && layout.commits[hoverCommit] ? markWords(layout.commits[hoverCommit], layout.lanes[layout.commits[hoverCommit].lane].lane.branch, now) : null}
           nodes={nodes}
-          now={now}
           onJump={(x) => scrollerRef.current && (scrollerRef.current.scrollLeft = x - view.width / 2)}
           onZoom={zoomBy}
           onAll={zoomAll}
@@ -581,6 +616,12 @@ export function BranchGraph({
   );
 }
 
+/** A name above the end of its line never reaches back over the line before it on the same track. */
+const aboveEnd = (t: { x: number; width: number; above: boolean }, start: number) => {
+  const x = Math.max(t.x, start);
+  return { ...t, x, width: t.x + t.width - x };
+};
+
 /** The current time, once a minute: branches age and the ruler moves on while the page stays open. */
 function useMinute(): number {
   const [now, setNow] = useState(() => Date.now());
@@ -602,7 +643,7 @@ function Mark({ mark: m, now, onOpen }: { mark: MarkLayout; now: number; onOpen:
         type="button"
         data-testid="mark"
         aria-label={label}
-        title={n === 1 ? label : `${label}\n${m.lanes.slice(0, 6).map((l) => l.branch).join("\n")}${n > 6 ? `\nand ${n - 6} more` : ""}`}
+        data-peek={n === 1 ? `${label}\nClick to show it` : `${label}\n${m.lanes.slice(0, 6).map((l) => l.branch).join("\n")}${n > 6 ? `\nand ${n - 6} more` : ""}\nClick to list them`}
         onClick={onOpen}
         className="grid h-7 min-w-6 shrink-0 place-items-center text-2xs text-muted tabular-nums transition-colors hover:text-fg"
         style={{ maxHeight: MARK_BAND }}
@@ -613,7 +654,7 @@ function Mark({ mark: m, now, onOpen }: { mark: MarkLayout; now: number; onOpen:
   );
 }
 
-/** Where the branch is now, and how to go on from there. Dashed when there is uncommitted work. */
+/** Where the branch is now, and how to go on from there. Amber when there is uncommitted work. */
 function Tip({
   lane: l,
   x,
@@ -655,7 +696,7 @@ function Tip({
         ref={button}
         type="button"
         aria-label={active ? `Close the message bar on ${lane.branch}` : `Go on with ${lane.branch}`}
-        title={active ? "Close the message bar (Esc)" : `New chat, new branch and more on ${lane.branch}. Drag onto another branch to bring it in there${coarse ? " (hold first)" : ""}.`}
+        data-peek={active ? "Close the message bar (Esc)" : `Go on with ${lane.branch}: new chat, new branch, commit, merge\nDrag it onto another branch to bring ${lane.branch} in there`}
         aria-haspopup={active ? undefined : "menu"}
         aria-expanded={active || open}
         onClick={() => (active ? onClose() : setOpen((o) => !o))}
@@ -664,7 +705,7 @@ function Tip({
         style={{ color }}
       >
         <span
-          className={cx("grid size-[18px] place-items-center border-2 transition-colors duration-100", dirty && "border-dashed", active ? "" : "bg-bg group-hover/tip:bg-hover")}
+          className={cx("grid size-[18px] place-items-center border-2 transition-colors duration-100", active ? "" : "bg-bg group-hover/tip:bg-hover")}
           style={{ borderColor: color, background: active ? color : undefined, color: active ? "var(--color-bg)" : undefined }}
         >
           <IconPlus size={11} />
@@ -675,7 +716,7 @@ function Tip({
       {target && !coarse && !marks ? (
         <IconButton
           label={`Merge ${lane.branch} into ${target}`}
-          title={`Merge into ${target}`}
+          data-peek={`Merge ${lane.branch} into ${target}`}
           tooltip={false}
           onClick={() => onMerge(lane.branch, target)}
           className={cx("focus-visible:opacity-100 group-hover/tip:opacity-100", lit ? "opacity-100" : "opacity-0")}
@@ -703,7 +744,7 @@ function Carried({ layout, carry }: { layout: { lanes: LaneLayout[] }; carry: Ca
         className="pointer-events-none absolute z-30 overflow-visible"
         style={{ left, top, width: Math.abs(carry.x - carry.x0) + 12, height: Math.abs(y1 - from.railY) + 12 }}
       >
-        <line x1={carry.x0 - left} y1={from.railY - top} x2={carry.x - left} y2={y1 - top} stroke={color} strokeWidth={2} strokeDasharray="4 4" />
+        <line x1={carry.x0 - left} y1={from.railY - top} x2={carry.x - left} y2={y1 - top} stroke={color} strokeWidth={2} />
         {over ? <rect x={carry.x - left - 5} y={y1 - top - 5} width={10} height={10} fill={laneColor(over)} /> : null}
       </svg>
       <div
@@ -736,7 +777,7 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
       type="button"
       data-no-pan
       aria-label={`Bring ${l.lane.branch} into another branch`}
-      title={`Bring ${l.lane.branch} into another branch: drag this end onto it${coarse ? " (hold first)" : ""}, or click`}
+      data-peek={`Bring ${l.lane.branch} into another branch\nDrag this end onto it, or click`}
       onClick={onOpen}
       {...drag}
       className="group/end absolute z-20 grid cursor-grab touch-none place-items-center select-none"

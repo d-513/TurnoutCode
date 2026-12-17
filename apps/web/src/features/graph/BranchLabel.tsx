@@ -85,7 +85,7 @@ export const BranchLabel = memo(function BranchLabel({
       <a
         href={merging.chat ? href({ name: "block", blockId: merging.chat.id, tab: "session" }) : undefined}
         className={cx("inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 hover:underline", merging.needsYou ? "font-medium text-warn" : "text-muted")}
-        title={`Bringing ${merging.source} in: both changed the same lines. It is finished in a chat on ${lane.branch}, by its agent or by you on the Code page.`}
+        data-peek={`Bringing ${merging.source} in: both changed the same lines. It is finished in a chat on ${lane.branch}, by its agent or by you on the Code page.`}
       >
         <StatusMark status={merging.needsYou ? "needs_approval" : "running"} label={false} />
         {merging.needsYou ? "Merge needs you" : "Reconciling"}
@@ -98,7 +98,7 @@ export const BranchLabel = memo(function BranchLabel({
         type="button"
         onClick={() => actions.merge([stuck.base], lane.branch)}
         className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
-        title={`${lane.branch} can't keep up with ${stuck.base} by itself: both changed ${stuck.conflicts.join(", ")}. Bring it in with a Reconcile step.`}
+        data-peek={`${lane.branch} can't keep up with ${stuck.base} by itself: both changed ${stuck.conflicts.join(", ")}. Bring it in with a Reconcile step.`}
       >
         <StatusMark status="needs_approval" label={false} />
         Needs you
@@ -111,7 +111,7 @@ export const BranchLabel = memo(function BranchLabel({
       <a
         href={href({ name: "block", blockId: waiting[0].id, tab: "session" })}
         className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
-        title={`Open ${waiting[0].title}`}
+        data-peek={`Open ${waiting[0].title}`}
       >
         <StatusMark status="needs_approval" label={false} />
         {waiting.length > 1 ? `${waiting.length} need you` : "Needs you"}
@@ -131,7 +131,7 @@ export const BranchLabel = memo(function BranchLabel({
       r.here ? 170 : 190,
       <span
         className="shrink-0 text-2xs text-warn"
-        title={`${text}: origin has ${r.theirs} commits this branch doesn't, ${r.mine} of yours were never there. Choose in the branch's menu.`}
+        data-peek={`${text}: origin has ${r.theirs} commits this branch doesn't, ${r.mine} of yours were never there. Choose in the branch's menu.`}
       >
         {text}
       </span>,
@@ -147,7 +147,7 @@ export const BranchLabel = memo(function BranchLabel({
         variant="ghost"
         className="h-5! shrink-0"
         aria-label={`Bring ${incomingText(lane)} into ${lane.branch}`}
-        title={`${incomingText(lane)} on origin. Bring them in.`}
+        data-peek={`${incomingText(lane)} on origin. Bring them in.`}
         onClick={() => actions.pull(lane)}
       >
         {text}
@@ -162,7 +162,7 @@ export const BranchLabel = memo(function BranchLabel({
         size="xs"
         variant="ghost"
         className="h-5! shrink-0"
-        title={`${lane.restack.parent} went into ${lane.restack.onto} as other commits. Move this branch's own commits there.`}
+        data-peek={`${lane.restack.parent} went into ${lane.restack.onto} as other commits. Move this branch's own commits there.`}
         onClick={() => actions.restack(lane)}
       >
         {text}
@@ -172,7 +172,7 @@ export const BranchLabel = memo(function BranchLabel({
   if (running) {
     facts.push([
       68,
-      <span className="shrink-0 text-2xs text-muted" title={`${chats(running)} running`}>
+      <span className="shrink-0 text-2xs text-muted">
         {running} running
       </span>,
     ]);
@@ -181,7 +181,7 @@ export const BranchLabel = memo(function BranchLabel({
   if (spine && !small && lane.ahead_origin > 0 && actions.canPush(lane)) {
     facts.push([
       72,
-      <Button size="xs" variant="ghost" className="h-5! shrink-0" title={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
+      <Button size="xs" variant="ghost" className="h-5! shrink-0" data-peek={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
         Push {lane.ahead_origin}
       </Button>,
     ]);
@@ -207,7 +207,6 @@ export const BranchLabel = memo(function BranchLabel({
             type="button"
             aria-pressed={spine ? undefined : selected}
             aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
-            title={lane.branch}
             onClick={() => onSelect(l.index)}
             className={cx(
               "min-w-0 shrink truncate rounded font-mono text-xs leading-5 font-medium transition-colors duration-100",

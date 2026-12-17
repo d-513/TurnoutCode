@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BranchLane, GraphCommit } from "../../bindings";
 import { block, graph, lane } from "../../test/fixtures";
-import { buildModel, COMMIT_GAP, gather, layout, markWidth, ZOOM_START, type ModelOptions, type TimelineLayout } from ".";
+import { buildModel, COMMIT_GAP, gather, hitMerge, layout, markWidth, PEEK_W, placePeek, ZOOM_START, type ModelOptions, type TimelineLayout } from ".";
 import { placeFloating } from "../../features/graph/FloatingComposer";
 
 const NOW = new Date(2026, 5, 17, 16, 0).getTime();
@@ -183,5 +183,30 @@ describe("placeFloating", () => {
     expect(p.width).toBe(384);
     expect(p.left).toBe(8);
     expect(p.top).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe("the read-out", () => {
+  const view = { left: 1000, top: 0, width: 800, height: 600 };
+  it("goes above the thing, from its left edge, inside the view", () => {
+    const p = placePeek({ x: 1200, y: 300, w: 200, h: 28 }, view);
+    expect(p).toEqual({ left: 1200, top: 294, above: true, width: PEEK_W });
+    // A long chat that started off screen: at the left edge of the view.
+    expect(placePeek({ x: 100, y: 300, w: 2000, h: 28 }, view).left).toBe(1008);
+    // Near the right edge it stays whole.
+    expect(placePeek({ x: 1790, y: 300, w: 6, h: 6 }, view).left).toBe(1800 - 8 - PEEK_W);
+  });
+  it("goes below what is near the top, and is never wider than a phone", () => {
+    const p = placePeek({ x: 1200, y: 20, w: 10, h: 10 }, view);
+    expect(p.above).toBe(false);
+    expect(p.top).toBe(36);
+    expect(placePeek({ x: 0, y: 300, w: 10, h: 10 }, { left: 0, top: 0, width: 300, height: 600 }).width).toBe(284);
+  });
+  it("knows where a merged branch arrives", () => {
+    const b = lane({ branch: "feat/b", parent_branch: "main", blocks: [chat("feat/b", 250, 190)], merged_into: { head: "feat/b", base: "main", commit: "m", merged_at: NOW - 150 * MIN } });
+    const l = lay([...lanes, b], new Map());
+    const fb = of(l, "feat/b");
+    expect(hitMerge(l, fb.spanEnd + l.forkW + 2, of(l, "main").railY - 2)).toBe(fb.index);
+    expect(hitMerge(l, fb.spanEnd + l.forkW + 30, of(l, "main").railY)).toBeNull();
   });
 });

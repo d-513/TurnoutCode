@@ -76,7 +76,6 @@ export const ChatSheet = memo(function ChatSheet({
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
         aria-label={`${b.title}, ${STATUS_LABEL[b.status]}${task ? `, task: ${roundWords(task)}` : ""}`}
-        title={w < 260 ? b.title : undefined}
         data-testid="session"
         tabIndex={-1}
         className={cx("flex h-full animate-fade-in items-center rounded-[inherit]", canSettle && "pr-7")}
@@ -88,14 +87,14 @@ export const ChatSheet = memo(function ChatSheet({
           {word && w >= 150 ? <span className={cx("shrink-0 text-2xs font-medium", waiting ? "text-warn" : failed ? "text-err" : "text-muted")}>{word}</span> : null}
           {c.subs.length && w >= 190 ? (
             // The title comes first: on a narrow sheet only how many, the words are in the bar below and the label.
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" data-testid="subagents" title={subagentWords(subs)}>
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted" data-testid="subagents">
               {subs.running ? <StatusMark status="running" label={false} /> : null}
               {w >= 560 ? subagentWords(subs) : <span className="tabular-nums">{subs.total}</span>}
             </span>
           ) : null}
           {task && w >= 120 ? <Rounds task={task} /> : null}
           {task && !word && w >= 230 ? <span className="shrink-0 text-2xs text-muted tabular-nums">{roundWords(task)}</span> : null}
-          {!task && !word && w >= 190 ? <span className="shrink-0 text-2xs text-faint tabular-nums" title={b.plan?.current ?? undefined}>{b.plan && b.status === "running" ? fraction(b.plan) : duration(tookMs(b, now))}</span> : null}
+          {!task && !word && w >= 190 ? <span className="shrink-0 text-2xs text-faint tabular-nums">{b.plan && b.status === "running" ? fraction(b.plan) : duration(tookMs(b, now))}</span> : null}
           {w >= 300 ? <DiffCount block={b} /> : null}
           {w >= 360 ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-faint">
@@ -109,7 +108,7 @@ export const ChatSheet = memo(function ChatSheet({
         <button
           type="button"
           aria-label="Settle chat"
-          title="Settle chat"
+          data-peek="Settle: it moves out of the way, into Settled in the sidebar"
           tabIndex={-1}
           onClick={() => onSettle(b.id)}
           className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
@@ -129,7 +128,6 @@ export function SettledChat({ chat: c, focused, onUnsettle }: { chat: ChatLayout
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
         aria-label={`${b.title}, ${c.sub ? (c.live ? "Subagent, working" : "Subagent") : "Settled"}`}
-        title={b.title}
         data-settled
         data-testid="session"
         tabIndex={-1}
@@ -140,7 +138,7 @@ export function SettledChat({ chat: c, focused, onUnsettle }: { chat: ChatLayout
         <button
           type="button"
           aria-label="Unsettle"
-          title="Unsettle"
+          data-peek="Unsettle: back among the chats"
           tabIndex={-1}
           onClick={() => onUnsettle(b.id)}
           className="grid size-5 place-items-center rounded-sm bg-bg text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/settled:opacity-100 hover:text-fg [@media(hover:none)]:hidden"

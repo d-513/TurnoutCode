@@ -10,7 +10,9 @@
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
+  useContext,
   useCallback,
   useEffect,
   useId,
@@ -176,10 +178,20 @@ export function ButtonLink({
 
 // --- badges, spinners --------------------------------------------------------------
 
+/** Inside the timeline what a thing is shows in its own read-out (`data-peek`), never in the browser's tooltip. */
+export const PeekHints = createContext(false);
+
+/** The attribute that says what an element is: `title`, or `data-peek` inside `PeekHints`. */
+export function useHint(): (text: string | undefined) => { title?: string; "data-peek"?: string } {
+  const peek = useContext(PeekHints);
+  return (text) => (text === undefined ? {} : peek ? { "data-peek": text } : { title: text });
+}
+
 /** A word about state, set next to what it describes. No box: the colour appears only when it means something. */
 export function Badge({ tone = "muted", children, className, title }: { tone?: Tone; children: ReactNode; className?: string; title?: string }) {
+  const hint = useHint();
   return (
-    <span title={title} className={cx("inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap tabular-nums", TONE_TEXT[tone], className)}>
+    <span {...hint(title)} className={cx("inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap tabular-nums", TONE_TEXT[tone], className)}>
       {children}
     </span>
   );

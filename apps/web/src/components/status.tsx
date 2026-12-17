@@ -6,7 +6,7 @@ import { prNumber, prWords } from "../lib/forge";
 import { relativeTime, STATUS_LABEL, STATUS_TONE, type Tone } from "../lib/format";
 import { href } from "../lib/router";
 import { useApp } from "../store/app";
-import { Badge, cx, Spinner, toneText } from "./ui";
+import { Badge, cx, Spinner, toneText, useHint } from "./ui";
 import { IconAlert, IconArrowDown, IconArrowUp, IconCheck, IconMerge, IconQuarantine, IconReview, IconUncommitted, IconX } from "./icons";
 
 /**
@@ -14,6 +14,7 @@ import { IconAlert, IconArrowDown, IconArrowUp, IconCheck, IconMerge, IconQuaran
  *   moving bar = working · filled square = waits for you · open square = hasn't started · dash = done or stopped
  */
 export function StatusMark({ status, label = true, className }: { status: BlockStatus; label?: boolean; className?: string }) {
+  const hint = useHint();
   const mark =
     status === "running" ? (
       <Spinner size={12} className="text-fg" />
@@ -32,7 +33,7 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
     <span
       role={label ? "img" : undefined}
       aria-label={label ? STATUS_LABEL[status] : undefined}
-      title={label ? STATUS_LABEL[status] : undefined}
+      {...hint(label ? STATUS_LABEL[status] : undefined)}
       className={cx("inline-flex size-3 shrink-0 items-center justify-center", className)}
     >
       {mark}
@@ -74,9 +75,10 @@ const CI_TEXT: Record<string, string> = { pending: "checks running", success: "c
 
 /** Result of the pull request's checks, as a shape. */
 export function CiMark({ pr }: { pr: PullRequest }) {
+  const hint = useHint();
   if (!pr.ci_status) return null;
   return (
-    <span role="img" aria-label={CI_TEXT[pr.ci_status]} title={CI_TEXT[pr.ci_status]} className="inline-flex shrink-0">
+    <span role="img" aria-label={CI_TEXT[pr.ci_status]} {...hint(CI_TEXT[pr.ci_status])} className="inline-flex shrink-0">
       {pr.ci_status === "success" ? (
         <IconCheck size={12} className="text-ok" />
       ) : pr.ci_status === "failure" ? (
@@ -90,6 +92,7 @@ export function CiMark({ pr }: { pr: PullRequest }) {
 
 /** Pull request (merge request on GitLab) of a branch: number, checks, unanswered comments. */
 export function PrBadge({ pr }: { pr: PullRequest }) {
+  const hint = useHint();
   const n = pr.unresolved_cnt;
   return (
     <Badge title={`${pr.title}: ${pr.state} ${prWords(pr.forge).long}${pr.ci_status ? `, ${CI_TEXT[pr.ci_status]}` : ""}`} className="gap-1.5">
@@ -98,7 +101,7 @@ export function PrBadge({ pr }: { pr: PullRequest }) {
       </span>
       <CiMark pr={pr} />
       {n > 0 ? (
-        <span className="inline-flex items-center gap-0.5" role="img" aria-label={`${n} unresolved comment${n === 1 ? "" : "s"}`} title={`${n} unresolved comment${n === 1 ? "" : "s"}`}>
+        <span className="inline-flex items-center gap-0.5" role="img" aria-label={`${n} unresolved comment${n === 1 ? "" : "s"}`} {...hint(`${n} unresolved comment${n === 1 ? "" : "s"}`)}>
           <IconReview size={12} />
           {n}
         </span>
@@ -119,9 +122,10 @@ export function BehindBadge({ lane }: { lane: Pick<BranchLane, "behind_origin" |
 
 /** Ahead / behind counter in git style (`↑2 ↓5`); renders nothing when in sync. */
 export function AheadBehind({ ahead, behind, className }: { ahead: number; behind: number; className?: string }) {
+  const hint = useHint();
   if (!ahead && !behind) return null;
   return (
-    <span className={cx("inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums text-faint", className)} title={`${ahead} ahead, ${behind} behind origin`}>
+    <span className={cx("inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums text-faint", className)} {...hint(`${ahead} ahead, ${behind} behind origin`)}>
       {ahead ? (
         <span className="inline-flex items-center">
           <IconArrowUp size={10} />
@@ -178,6 +182,7 @@ export function Uncommitted({
   className?: string;
 }) {
   const nodes = useApp((s) => s.nodes);
+  const hint = useHint();
   if (!d || d.files <= 0) return null;
   const node = d.node_name ? nodes?.find((n) => n.name === d.node_name) : undefined;
   // Without a node its folder is gone, and the Hub keeps the work for the next one.
@@ -208,7 +213,7 @@ export function Uncommitted({
   const cls = cx("inline-flex min-w-0 items-center gap-1 text-2xs font-medium text-warn", size !== "line" && "shrink-0", className);
   if (!link) {
     return (
-      <span data-testid="uncommitted" role="img" aria-label={title} title={title} className={cls}>
+      <span data-testid="uncommitted" role="img" aria-label={title} {...hint(title)} className={cls}>
         {body}
       </span>
     );
@@ -218,7 +223,7 @@ export function Uncommitted({
       data-testid="uncommitted"
       href={href({ name: "code", projectId, branch, view: "changes" })}
       aria-label={`${title} See the changes`}
-      title={title}
+      {...hint(title)}
       className={cx(cls, "rounded underline-offset-2 hover:underline")}
     >
       {body}
