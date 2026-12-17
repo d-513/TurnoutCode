@@ -36,9 +36,7 @@ use turnout_protocol::{
     cas::{CasManifest, UNFINISHED_REFS},
     events::{NoticeLevel, ServerEvent},
     ids::{NodeId, ProjectId},
-    model::{
-        Block, BlockStatus, IsolationTier, NodeStatus, PrState, Project, PullRequest, UndoReason,
-    },
+    model::{Block, BlockStatus, NodeStatus, PrState, Project, PullRequest, UndoReason},
     now_ms,
 };
 
@@ -362,15 +360,6 @@ async fn adopt(
     };
     if have == sha || repos.is_ancestor(p, sha, have).await? {
         return Ok(None);
-    }
-    if branch == project.default_branch
-        && db::nodes::get(&state.db, node)
-            .await?
-            .is_none_or(|n| n.isolation_tier == IsolationTier::Sandboxed)
-    {
-        return Ok(Some(
-            "a sandbox can't change the default branch from elsewhere",
-        ));
     }
     if !repos.is_ancestor(p, have, sha).await? {
         return Ok(Some("the Hub's copy has other commits"));

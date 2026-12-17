@@ -3825,8 +3825,24 @@ async fn branches_from_nodes_never_overwrite() {
         .execute(&h.state.db)
         .await
         .unwrap();
-    assert!(!offer(vm, "main", &merged).await, "default branch, sandbox");
-    assert!(offer(a, "main", &merged).await, "default branch, computer");
+    assert!(offer(vm, "main", &merged).await, "default branch, sandbox");
+    let more = child(&merged).await;
+    assert!(offer(a, "main", &more).await, "default branch, computer");
+    // A sandbox that holds the default branch may push it like any other.
+    let on_main = h.new_block(p, "main", Some(vm)).await;
+    let sha = heads().await["main"].clone();
+    assert!(
+        turnout_hub::transport::git_stream::sandbox_may_push(
+            &h.state,
+            vm,
+            p,
+            &sha,
+            "refs/heads/main"
+        )
+        .await
+        .unwrap(),
+        "{on_main:?}"
+    );
     assert!(!offer(a, "feat/x", &one).await, "name clash");
     // Another node works on it.
     h.new_block(p, "from-agent", Some(b)).await;

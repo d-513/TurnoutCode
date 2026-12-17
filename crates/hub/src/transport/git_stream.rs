@@ -62,7 +62,7 @@ async fn read_push_commands(
 
 /// Agents in a sandbox are root there and can talk to the Hub as its node, so the Hub decides
 /// what a sandbox may push: the branches it holds, and refs set aside for it.
-async fn sandbox_may_push(
+pub async fn sandbox_may_push(
     state: &AppState,
     node: NodeId,
     p: ProjectId,
@@ -89,13 +89,6 @@ async fn sandbox_may_push(
     else {
         return Ok(false);
     };
-    // Never the default branch: that gets work only through merges the Hub or the user make.
-    if name.starts_with("refs/heads/")
-        && let Some(project) = db::projects::get(&state.db, p).await?
-        && branch == project.default_branch
-    {
-        return Ok(false);
-    }
     Ok(db::leases::get(&state.db, p, branch)
         .await?
         .is_some_and(|l| l.holder_node_id == Some(node)))

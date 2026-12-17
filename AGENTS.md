@@ -393,7 +393,7 @@ the poll (also without a GitHub token); `changed` emits `BranchesChanged` (coale
 Origin of a local-folder project = the folder's branches + those only its own remote has (folder wins); the folder is only ever read, except by
 `push`. `POST /projects/{id}/branches` creates a branch without a chat; parents live in `project_branches`.
 Branches made in a worktree (`daemon/src/runner/publish.rs`) are pushed to `refs/turnout/incoming/<node>/<branch>`; `branches::received` creates or
-fast-forwards, never overwrites, never touches one held by another node (the default branch: only from computers, not sandboxes). A worktree that an agent switched pushes only its
+fast-forwards, never overwrites, never touches one held by another node. A worktree that an agent switched pushes only its
 own branch; the other HEAD is kept in `refs/turnout/worktree/<branch>`, and `return_to_branch` switches back at the next session start if clean.
 `POST …/branches/pull {branch, way, reconcile}` brings origin into a branch with the same code as merge (`scheduler/merge.rs::merge_or_resolve`).
 Merges seen in Git (`hub/src/observe.rs`, `git/observe.rs`): `observe` compares every branch with `seen_heads` and records in `branch_merges` each
@@ -406,7 +406,7 @@ over a seen one). Runs in `changed`'s task before `BranchesChanged`, at the end 
 (`model.ts`: `ModelChat.came`, the old branch drawn until then).
 Sandboxes are not trusted (agents are root there and can speak as their node), so the Hub enforces: `blocks.sandbox_only` chats are only placed in
 sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
-own side refs, never the default branch (`transport/git_stream.rs::sandbox_may_push`; `moves.rs::plan_move` therefore refuses every move, the user's too, that puts a chat on a sandbox on the default branch); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
+own side refs (`transport/git_stream.rs::sandbox_may_push`; the default branch is a branch like any other); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
 same thought.
 Sync visibility and mode (`protocol/src/sync.rs`, Hub `scheduler/sync.rs` + `settings.rs`, daemon `runner/sync_state.rs` + `cas_sync.rs`, web `lib/sync.ts`, `components/SyncNote.tsx`): "sync" is node folder <-> Hub
 (Git + CAS), never origin. The node tracks per held branch folder a `BranchSync` (files changed since the last snapshot the Hub took, `unpushed_commits`, `waiting` = changed but not looked at,
