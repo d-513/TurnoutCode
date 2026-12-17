@@ -50,6 +50,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use turnout_protocol::{
     agent_setup,
+    commands::AgentCommand,
     events::{LiveChunk, LivePart},
     ids::{BlockId, SessionEventId},
     model::{
@@ -124,6 +125,12 @@ impl SessionEmitter {
 
     fn turn(&self) -> Turn {
         *self.turn.lock().unwrap()
+    }
+
+    /// What the agent offers as slash commands (never queued: the next session sends it again).
+    async fn commands(&self, harness: HarnessKind, commands: Vec<AgentCommand>) {
+        let ev = DaemonEvent::Commands { harness, commands };
+        self.link.emit(ev).await;
     }
 
     /// Whether the agent takes messages into the turn that starts now (Send now).
@@ -1257,6 +1264,7 @@ async fn run_session(
     let p_artifacts = start.artifacts.clone();
 
     let n_state = state.clone();
+    let n_harness = harness;
     let n_emitter = emitter.clone();
     let n_memory = memory.clone();
     let p_emitter = emitter.clone();
@@ -1279,6 +1287,14 @@ async fn run_session(
                         let own = !n_state.lock().unwrap().is_subagent(session_id);
                         if own && let Err(e) = remember(&n_memory, session, u).await {
                             tracing::warn!(error = %e, "remembering a point to go back to failed");
+                        }
+                        // What the agent can be asked with `/name`: the Hub keeps the list.
+                        if u["sessionUpdate"] == "available_commands_update" {
+                            if own {
+                                let list = turnout_protocol::commands::parse_available(u);
+                                n_emitter.commands(n_harness, list).await;
+                            }
+                            return Ok(());
                         }
                         n_state.lock().unwrap().update_from(session_id, u)
                     }
@@ -1593,9 +1609,11 @@ async fn run_session(
             let mut config = Some(start.config);
             let mut current = start.config;
             let mut told = super::reconcile::Told::default();
+            // What the session missed, which a command turn can't carry: for the next turn.
+            let mut owed: Option<String> = None;
 
             loop {
-                let input = match queue.pop_front() {
+                let mut input = match queue.pop_front() {
                     Some(t) => t,
                     None => {
                         if cmd_rx.is_empty() {
@@ -1636,11 +1654,41 @@ async fn run_session(
                         cmd_rx,
                     }));
                 }
-                let mut text = input.text();
-                if let Some(p) = preamble.take().filter(|_| from == Start::New) {
-                    text.insert_str(0, &p);
-                }
-                told.tell(&mut text, &start.cwd).await;
+                // A slash command is what the agent is given, alone: it takes the whole text as
+                // the command and its arguments, so nothing of Turnout's can come with it. The
+                // messages that waited behind it, what the session missed and the instructions of
+                // a new session follow with the next turn.
+                let command = input.command().map(str::to_owned);
+                let mut text = match &command {
+                    Some(c) => {
+                        if input.messages.len() > 1 {
+                            let rest = input.messages.split_off(1);
+                            input.turn = input.messages.last().map(|m| m.event_id);
+                            queue.push_front(Input::new(rest));
+                        }
+                        if let Some(m) = input.missed.take() {
+                            owed = Some(match owed.take() {
+                                Some(o) => format!("{o}\n\n{m}"),
+                                None => m,
+                            });
+                        }
+                        c.clone()
+                    }
+                    None => {
+                        if let Some(o) = owed.take() {
+                            input.missed = Some(match input.missed.take() {
+                                Some(m) => format!("{o}\n\n{m}"),
+                                None => o,
+                            });
+                        }
+                        let mut text = input.text();
+                        if let Some(p) = preamble.take().filter(|_| from == Start::New) {
+                            text.insert_str(0, &p);
+                        }
+                        told.tell(&mut text, &start.cwd).await;
+                        text
+                    }
+                };
                 emitter.begin_turn(input.turn).await.map_err(internal)?;
                 if let Some(c) = config.take() {
                     *mode.lock().unwrap() = c.permission_mode;
@@ -1798,7 +1846,9 @@ async fn run_session(
                 });
                 // While the chat still counts as working, so nobody gets in between.
                 let _ = done.await;
-                told.leaves(&start.cwd).await;
+                if command.is_none() {
+                    told.leaves(&start.cwd).await;
+                }
                 // Turn over and nothing queued: the block is done for now. The session stays
                 // alive (idle) so a follow-up prompt — delivered as a fresh `StartBlock`
                 // after the Hub re-grants the (sticky) lease — keeps the agent's context.

@@ -12,6 +12,7 @@ import type {
   RewindPreview,
   UndoPoint,
   AgentAccess,
+  AgentCommands,
   Artifact,
   ArtifactList,
   ArtifactViewUrl,
@@ -346,6 +347,11 @@ export const api = {
   /** What to do about a task that needs you. */
   taskAction: (id: BlockId, action: TaskAction) => request<Block>("POST", `/blocks/${enc(id)}/task`, action),
   /** A paused family of chats that agents started goes on. */
+  /** What an agent offers as `/commands`: on this node, the chat's node, or wherever it was last reported. */
+  agentCommands: (harness: HarnessKind, on: { nodeId?: NodeId | null; blockId?: BlockId | null } = {}) =>
+    request<AgentCommands>("GET", `/agent-commands${query({ harness, node_id: on.nodeId ?? undefined, block_id: on.blockId ?? undefined })}`),
+  /** `/clear`: the agent starts over with the next message. */
+  clearBlock: (id: BlockId) => request<SessionEvent>("POST", `/blocks/${enc(id)}/clear`),
   continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),
   /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
   rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),

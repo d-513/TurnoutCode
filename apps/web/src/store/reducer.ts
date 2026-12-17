@@ -49,6 +49,8 @@ export interface AppState {
   syncMode: SyncMode;
   /** Goes up when the Hub says sandbox backends changed: reload `GET /sandbox-backends`. */
   backendsRev: number;
+  /** Goes up when an agent's `/commands` changed: reload `GET /agent-commands`. */
+  commandsRev: number;
   prs: Record<ProjectId, PullRequest[]>;
   /** When each project was last compared with its origin, as far as this window knows. */
   synced: Record<ProjectId, number>;
@@ -60,6 +62,7 @@ export const initialState = (token: string | null = null): AppState => ({
   connection: "closed",
   hubVersion: null,
   backendsRev: 0,
+  commandsRev: 0,
   projects: null,
   graphs: {},
   branchRevs: {},
@@ -246,6 +249,9 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "sandbox_backends_changed":
       return { ...s, backendsRev: s.backendsRev + 1 };
+
+    case "agent_commands_changed":
+      return { ...s, commandsRev: s.commandsRev + 1 };
 
     case "node_removed":
       return { ...s, nodes: s.nodes ? s.nodes.filter((n) => n.id !== ev.node_id) : s.nodes };

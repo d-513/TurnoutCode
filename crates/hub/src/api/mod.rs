@@ -11,6 +11,7 @@ mod access;
 mod artifacts;
 mod blocks;
 mod code;
+mod commands;
 mod credentials;
 mod git_hosts;
 pub mod harness;
@@ -41,6 +42,7 @@ use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use turnout_protocol::{
     api::{API_PREFIX, HealthResponse, routes},
+    commands::routes as cmd_routes,
     sandboxes::routes as sb_routes,
 };
 
@@ -134,6 +136,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
         .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
+        .route(cmd_routes::AGENT_COMMANDS, get(commands::list))
+        .route(cmd_routes::BLOCK_CLEAR, post(commands::clear))
         .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
         .route(routes::TRIAL, get(tasks::get))
         .route(routes::TRIAL_KEEP, post(tasks::keep))

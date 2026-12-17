@@ -360,6 +360,9 @@ impl Scheduler {
                 db::workspaces::upsert(&mut *tx, &w).await?;
                 tx.commit().await?;
             }
+            DaemonEvent::Commands { harness, commands } => {
+                self.commands_reported(node_id, harness, commands).await?;
+            }
             DaemonEvent::Steering {
                 block_id,
                 supported,

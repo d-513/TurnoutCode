@@ -152,7 +152,10 @@ impl HubLink {
         }
         if matches!(
             ev,
-            DaemonEvent::Heartbeat { .. } | DaemonEvent::Live { .. } | DaemonEvent::Sync(_)
+            DaemonEvent::Heartbeat { .. }
+                | DaemonEvent::Live { .. }
+                | DaemonEvent::Sync(_)
+                | DaemonEvent::Commands { .. }
         ) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;

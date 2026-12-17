@@ -346,7 +346,7 @@ impl H {
             next: next.to_vec(),
         };
         match self.sched.on_request(node, req).await.unwrap() {
-            HubResponse::CatchUp { kept, missed } => (kept, missed),
+            HubResponse::CatchUp { kept, missed, .. } => (kept, missed),
             r => panic!("{r:?}"),
         }
     }

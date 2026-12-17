@@ -15,6 +15,7 @@ pub mod blocks;
 pub mod branches;
 pub mod checks;
 pub mod collab;
+pub mod commands;
 pub mod commits;
 pub mod credentials;
 pub mod deleted;

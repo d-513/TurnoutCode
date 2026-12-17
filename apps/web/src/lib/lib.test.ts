@@ -74,6 +74,15 @@ describe("timeline", () => {
     expect(items.map((i) => i.kind)).toEqual(["agent", "handoff", "agent"]);
   });
 
+  it("shows a clear between what was said before and after, and ends the text there", () => {
+    const items = buildTimeline([
+      event("b", 1, { type: "agent_msg", text: "a", harness: "codex" }),
+      event("b", 2, { type: "cleared" }),
+      event("b", 3, { type: "agent_msg", text: "b", harness: "codex" }),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["agent", "cleared", "agent"]);
+  });
+
   it("leaves out what a turn changed, but ends the text there", () => {
     const say = (seq: number) => event("b", seq, { type: "agent_msg", text: String(seq), harness: "codex" });
     const items = buildTimeline([say(1), event("b", 2, { type: "diff", files_changed: 1, lines_added: 1, lines_deleted: 0, stat: "", patch: null }), say(3)]);
@@ -143,6 +152,9 @@ describe("artifacts on the track", () => {
   it("sends only quotes, or only text", () => {
     expect(withQuotes(["a"], "")).toBe("> a");
     expect(withQuotes([], "b")).toBe("b");
+    expect(withQuotes(["a"], "b")).toBe("> a\n\nb");
+    // A command has to stay first.
+    expect(withQuotes(["a"], "/compact b")).toBe("/compact b\n\n> a");
   });
 });
 

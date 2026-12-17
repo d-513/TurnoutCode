@@ -484,6 +484,12 @@ fn entries(
                 }
                 push(Speaker::Turnout, text, true, false);
             }
+            SessionPayload::Cleared {} => push(
+                Speaker::Turnout,
+                "The user cleared the chat here: the agent started over, and what came before is no longer part of its conversation.".into(),
+                true,
+                false,
+            ),
             SessionPayload::UserPrompt { .. }
             | SessionPayload::Check { .. }
             | SessionPayload::Diff { .. }

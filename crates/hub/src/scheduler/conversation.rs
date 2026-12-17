@@ -234,13 +234,18 @@ impl Scheduler {
     ) -> ApiResult<HubResponse> {
         let db = &self.state.db;
         let b = self.working_on(node, id).await?;
-        let events = db::events::conversation(db, id).await?;
+        let all = db::events::conversation(db, id).await?;
+        // After a `/clear` nothing before it is part of what an agent is told.
+        let (before, events) = super::commands::after_clear(&all);
+        let reset = known.iter().any(|k| before.contains(k));
+        let known = if reset { &[] } else { known };
         let ids: HashSet<SessionEventId> = events.iter().map(|e| e.id).collect();
         let kept = known.iter().take_while(|k| ids.contains(*k)).count();
         let pins = db::pins::list(db, id).await?.into_iter().collect();
         Ok(HubResponse::CatchUp {
             kept: kept as u32,
-            missed: transcript::missed(&b, &events, &pins, harness, &known[..kept], next),
+            missed: transcript::missed(&b, events, &pins, harness, &known[..kept], next),
+            reset,
         })
     }
 

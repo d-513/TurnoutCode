@@ -17,6 +17,23 @@ export type AgentAccess = {
 	updated_at?: number | null,
 };
 
+export type AgentCommand = {
+	/**  Without the slash; never contains whitespace. */
+	name: string,
+	description: string,
+	/**  What it takes after the name (`<optional custom summarization instructions>`), if anything. */
+	hint?: string | null,
+};
+
+/**  What the agent offered, the last time a node reported it. */
+export type AgentCommands = {
+	harness: HarnessKind,
+	/**  The node that reported it; `None`: nothing is known yet. */
+	node_id?: NodeId | null,
+	commands: AgentCommand[],
+	updated_at: number,
+};
+
 /**  A config file an agent uses, found on a node. Also an RPC payload. */
 export type AgentConfigItem = {
 	harness: HarnessKind,
@@ -1874,7 +1891,9 @@ export type ServerEvent =
  *  Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
  *  (executors also change with `NodeUpserted`).
  */
-{ type: "sandbox_backends_changed" } | { type: "pr_updated"; pr: PullRequest } | 
+{ type: "sandbox_backends_changed" } | 
+/**  What an agent offers as slash commands changed on a node: reload `GET /agent-commands`. */
+{ type: "agent_commands_changed"; node_id: NodeId; harness: HarnessKind } | { type: "pr_updated"; pr: PullRequest } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
 /**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */
@@ -1906,7 +1925,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media" | "subagent" | "subagent_msg" | "subagent_tool" | "agent_message" | "plan";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media" | "subagent" | "subagent_msg" | "subagent_tool" | "agent_message" | "plan" | "cleared";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -2036,7 +2055,12 @@ steered: boolean } |
 /**  The agent's id for the list; a chat may have several (a subagent's has its own). */
 plan_id: string; 
 /**  The subagent (ACP child session) whose list it is; `None`: the chat's agent. */
-session_id?: string | null; entries: PlanEntry[] };
+session_id?: string | null; entries: PlanEntry[] } | 
+/**
+ *  The user cleared the chat (`/clear`): what came before stays visible, but no agent is told
+ *  of it any more; the next message starts a new session.
+ */
+{ type: "cleared" };
 
 /**
  *  `PUT /git-ssh-key`: use this private key (OpenSSH or PEM, without a passphrase), or, without

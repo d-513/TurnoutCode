@@ -48,6 +48,13 @@ impl Input {
         }
     }
 
+    /// The first message, if it is a slash command (`/compact keep the plan`): an agent knows one
+    /// by its being the whole text it is given, so nothing may come before or after it.
+    pub fn command(&self) -> Option<&str> {
+        let first = self.messages.first()?.text.as_str();
+        turnout_protocol::commands::split_command(first).map(|_| first)
+    }
+
     pub fn text(&self) -> String {
         let said: Vec<&str> = self.messages.iter().map(|m| m.text.as_str()).collect();
         let said = match said.is_empty() {
@@ -109,7 +116,7 @@ impl AgentMemory {
         &self,
         known: Vec<SessionEventId>,
         next: Vec<SessionEventId>,
-    ) -> anyhow::Result<(usize, Option<String>)> {
+    ) -> anyhow::Result<(usize, Option<String>, bool)> {
         let req = DaemonRequest::CatchUp {
             block_id: self.block_id,
             harness: self.harness,
@@ -117,7 +124,11 @@ impl AgentMemory {
             next,
         };
         match self.link.request(req).await? {
-            HubResponse::CatchUp { kept, missed } => Ok((kept as usize, missed)),
+            HubResponse::CatchUp {
+                kept,
+                missed,
+                reset,
+            } => Ok((kept as usize, missed, reset)),
             _ => anyhow::bail!("unexpected answer from the Hub"),
         }
     }
@@ -127,9 +138,9 @@ impl AgentMemory {
     pub async fn catch_up_live(&self, input: &mut Input) -> anyhow::Result<bool> {
         let known = self.known().await?;
         let n = known.len();
-        let (kept, missed) = self.ask(known, input.next()).await?;
+        let (kept, missed, reset) = self.ask(known, input.next()).await?;
         input.missed = missed;
-        Ok(kept == n)
+        Ok(kept == n && !reset)
     }
 
     async fn known(&self) -> anyhow::Result<Vec<SessionEventId>> {
@@ -155,7 +166,11 @@ impl AgentMemory {
             .agent_prompts(self.block_id, self.harness)
             .await?;
         let known = prompts.iter().map(|p| p.event_id).collect();
-        let (kept, missed) = self.ask(known, input.next()).await?;
+        let (kept, missed, reset) = self.ask(known, input.next()).await?;
+        if reset {
+            // Cleared: nothing of what the session knows is part of the chat any more.
+            return self.start_over(input).await;
+        }
         let start = match prompts.into_iter().nth(kept) {
             None => {
                 *self.now.lock().unwrap() = Now::End(s.end);
@@ -175,7 +190,7 @@ impl AgentMemory {
 
     /// A new session, which has to be told everything.
     pub async fn start_over(&self, input: &mut Input) -> anyhow::Result<Start> {
-        (_, input.missed) = self.ask(Vec::new(), input.next()).await?;
+        (_, input.missed, _) = self.ask(Vec::new(), input.next()).await?;
         Ok(Start::New)
     }
 
@@ -306,7 +321,10 @@ mod tests {
           case "$line" in
           *'"method":"initialize"'*)
             say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"sessionCapabilities\":$(cat "$dir/caps")}}" ;;
-          *'"method":"session/new"'*) sid=new$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}" ;;
+          *'"method":"session/new"'*) sid=new$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}"
+            if [ -e "$dir/commands" ]; then
+              update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Free up context","input":{"hint":"<what to keep>"}},{"name":"init","description":"Set up"}]}'
+            fi ;;
           *'"method":"session/fork"'*) sid=fork$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}" ;;
           *'"method":"session/resume"'*)
             if [ -e "$dir/gone" ]; then say "\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"gone\"}"
@@ -354,6 +372,8 @@ mod tests {
         cache: LocalCache,
         id: BlockId,
         gone: Arc<Mutex<HashSet<SessionEventId>>>,
+        /// The user cleared the chat: whatever the sessions know is not part of it.
+        cleared: Arc<std::sync::atomic::AtomicBool>,
         events: mpsc::UnboundedReceiver<DaemonEvent>,
         _turns: Arc<tokio::task::JoinHandle<()>>,
     }
@@ -388,6 +408,8 @@ mod tests {
         let gone: Arc<Mutex<HashSet<SessionEventId>>> = Default::default();
         let (tx, events) = mpsc::unbounded_channel();
         let g = gone.clone();
+        let cleared: Arc<std::sync::atomic::AtomicBool> = Default::default();
+        let c = cleared.clone();
         let _: StreamHeader = read_frame(&mut h_r).await.unwrap();
         let _: DaemonToHub = read_frame(&mut h_r).await.unwrap();
         let welcome = HubToDaemon::Welcome(Welcome {
@@ -406,13 +428,19 @@ mod tests {
                         req_id,
                         body: DaemonRequest::CatchUp { known, next, .. },
                     } => {
+                        let reset =
+                            c.load(std::sync::atomic::Ordering::SeqCst) && !known.is_empty();
                         let kept = {
                             let gone = g.lock().unwrap();
                             known.iter().take_while(|k| !gone.contains(k)).count()
                         };
                         let missed = (known.is_empty() && !next.is_empty()).then(|| "ALL".into());
-                        let kept = kept as u32;
-                        let result = Ok(HubResponse::CatchUp { kept, missed });
+                        let kept = if reset { 0 } else { kept as u32 };
+                        let result = Ok(HubResponse::CatchUp {
+                            kept,
+                            missed,
+                            reset,
+                        });
                         let r = HubToDaemon::Response { req_id, result };
                         write_frame(&mut h_w, &r).await.unwrap();
                     }
@@ -432,6 +460,7 @@ mod tests {
             id: BlockId::new(),
             dir,
             gone,
+            cleared,
             events,
             _turns: Arc::new(turns),
         }
@@ -579,6 +608,71 @@ mod tests {
         d.acp.stop_and_wait(d.id).await;
         d.turn(message("ii")).await;
         assert_eq!(d.asked(), ["fork new@new-", "prompt fork ii"]);
+    }
+
+    #[tokio::test]
+    async fn a_command_is_all_the_agent_is_given_and_the_rest_comes_next() {
+        let mut d = desk(false).await;
+        // The session has to be told the chat first, but not in the command.
+        d.turn(message("/compact keep the plan")).await;
+        assert_eq!(d.asked(), ["new", "prompt new /compact keep the plan"]);
+        // It is told with the next message.
+        d.acp.prompt(d.id, message("go on")).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(
+            d.asked(),
+            ["prompt new ALL\n\nThe user's message to you now:\n\ngo on"]
+        );
+        // Messages that waited behind a command are turns of their own.
+        let mut two = message("/init");
+        two.messages
+            .push(message("and then this").messages.remove(0));
+        d.acp.prompt(d.id, two).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new /init", "prompt new and then this"]);
+        // A path is no command.
+        d.acp
+            .prompt(d.id, message("/usr/bin/env is broken"))
+            .unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new /usr/bin/env is broken"]);
+    }
+
+    #[tokio::test]
+    async fn what_the_agent_offers_is_reported_whole() {
+        let mut d = desk(false).await;
+        std::fs::write(d.file("commands"), "").unwrap();
+        let seen = d.turn(message("hi")).await;
+        let offered: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                DaemonEvent::Commands { harness, commands } => Some((*harness, commands)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].0, HarnessKind::ClaudeCode);
+        let names: Vec<_> = offered[0].1.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["compact", "init"]);
+        assert_eq!(offered[0].1[0].hint.as_deref(), Some("<what to keep>"));
+    }
+
+    #[tokio::test]
+    async fn a_cleared_chat_gets_a_new_session_that_knows_nothing_before() {
+        let mut d = desk(true).await;
+        d.turn(message("one")).await;
+        d.asked();
+        d.cleared.store(true, std::sync::atomic::Ordering::SeqCst);
+        d.acp.stop_and_wait(d.id).await;
+        d.turn(message("two")).await;
+        // No `resume`, no `fork`: new, and the agent is told what the Hub says.
+        assert_eq!(
+            d.asked(),
+            [
+                "new",
+                "prompt new ALL\n\nThe user's message to you now:\n\ntwo"
+            ]
+        );
     }
 
     #[tokio::test]

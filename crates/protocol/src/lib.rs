@@ -24,6 +24,7 @@ pub mod api;
 pub mod artifacts;
 pub mod cas;
 pub mod collab;
+pub mod commands;
 pub mod commit_message;
 pub mod config;
 pub mod credentials;
@@ -92,6 +93,9 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<artifacts::ArtifactList>()
         .register_mut::<artifacts::MoveArtifactRequest>()
         .register_mut::<artifacts::ArtifactViewUrl>();
+
+    t.register_mut::<commands::AgentCommand>()
+        .register_mut::<commands::AgentCommands>();
 
     t.register_mut::<collab::BringIn>()
         .register_mut::<collab::Incoming>()

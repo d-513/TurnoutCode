@@ -240,6 +240,12 @@ pub enum DaemonEvent {
         block_id: BlockId,
         supported: bool,
     },
+    /// What the chat's agent offers as slash commands (ACP `available_commands_update`), whole,
+    /// whenever it changes ([`crate::commands`]). Never queued: the next session sends it again.
+    Commands {
+        harness: HarnessKind,
+        commands: Vec<crate::commands::AgentCommand>,
+    },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
         chunk: LiveChunk,
@@ -401,6 +407,9 @@ pub enum HubResponse {
         kept: u32,
         /// What to tell a session that knows just those.
         missed: Option<String>,
+        /// The user cleared the chat after some of `known` (`/clear`): the session is not to be
+        /// resumed or forked, the agent starts a new one.
+        reset: bool,
     },
     /// `(request_id, answer)`: those that have one.
     Answers(Json<Vec<(String, Answer)>>),

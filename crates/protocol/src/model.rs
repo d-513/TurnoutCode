@@ -159,6 +159,7 @@ string_enum!(
         SubagentTool = "subagent_tool",
         AgentMessage = "agent_message",
         Plan = "plan",
+        Cleared = "cleared",
     }
 );
 string_enum!(
@@ -614,6 +615,9 @@ pub enum SessionPayload {
         session_id: Option<String>,
         entries: Vec<crate::plans::PlanEntry>,
     },
+    /// The user cleared the chat (`/clear`): what came before stays visible, but no agent is told
+    /// of it any more; the next message starts a new session.
+    Cleared {},
 }
 
 /// One answer an agent offers with a request.
@@ -649,6 +653,7 @@ impl SessionPayload {
             SessionPayload::SubagentTool { .. } => SessionEventType::SubagentTool,
             SessionPayload::AgentMessage { .. } => SessionEventType::AgentMessage,
             SessionPayload::Plan { .. } => SessionEventType::Plan,
+            SessionPayload::Cleared { .. } => SessionEventType::Cleared,
         }
     }
 }

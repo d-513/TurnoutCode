@@ -120,6 +120,7 @@ TurnoutCode/
 │   ├── hub/0033_agent_chats.sql     # agent_chats (who started a chat), agent_families (agent-started turn count, paused), agent_waits, held_reports
 │   ├── hub/0034_plans.sql           # index session_events(block_id, event_type, seq): finding a chat's latest task list
 │   ├── hub/0035_node_executors.sql  # nodes recorded before 0032: `providers` → empty `executors` in capabilities_json
+│   ├── hub/0039_agent_commands.sql  # agent_commands (node, harness, commands_json): what each agent offers as `/commands`
 │   ├── hub/0036_one_shot_agents.sql # agent_chats.persistent (old rows 1), made_branch (a one-shot's branch until deleted), told_kept
 │   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
 │   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
@@ -134,6 +135,7 @@ TurnoutCode/
 │   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup,link}.rs
 │   │   ├── src/sync.rs                   # what is not synced to the Hub yet (BranchSync, SyncProgress, SyncMode)
 │   │   ├── src/{artifacts,questions,media}.rs  # artifact kinds/paths/agent note; questions agents ask (fields, answers); files agents show
+│   │   ├── src/commands.rs               # `/commands`: AgentCommand(s), parse_available (ACP update), split_command, routes
 │   │   ├── src/voice.rs                  # voice providers (OpenAI, xAI, OpenRouter): endpoints, models, settings DTOs
 │   │   └── examples/export_bindings.rs   # `make bindings`
 │   ├── cas/        # turnout-cas — store (BlobStore, `<root>/<hex[0..2]>/<hex>`), walker (git status -z),
@@ -724,6 +726,26 @@ type is sniffed) and forwards it as multipart (`prompt` and `language` before `f
 before a piece of live dictation; the last 600 characters are kept) is forwarded only if `VoiceProvider::takes_prompt` (OpenAI), never to xAI/OpenRouter; provider errors are 409 with the
 provider's words. Tests point the Hub at a fake provider with `Extension<voice::VoiceBaseUrl>` on the router.
 
+Slash commands (`protocol/src/commands.rs`, Hub `db/commands.rs` + `scheduler/commands.rs` + `api/commands.rs`, migration 0039, daemon `runner/acp.rs` + `memory.rs`, web `lib/commands.ts` +
+`features/commands/{CommandMenu,useAgentCommands}`; tests `commands.rs`/`memory.rs` units, `hub-tests/tests/hub/commands_tests.rs`, `lib/commands.test.ts`, `__tests__/Commands.test.tsx`): typing `/` at the start of a message bar
+(`Composer.tsx`, `ChatComposer.tsx`) opens a menu (arrows, Tab completes, Enter completes unless the name is whole and takes nothing, Esc closes until the text changes).
+**Agent commands**: the daemon takes `available_commands_update` out of the session's updates (`acp.rs`, own session only; `protocol::commands::parse_available` reads the v1 shape and v2 `type: command|skill`,
+drops duplicates, cuts descriptions at 400) and sends `DaemonEvent::Commands {harness, commands}` (never queued: `hub_client.rs::emit`) → `db::commands::set` per (node, harness) → `ServerEvent::AgentCommandsChanged` only when
+the list changed. `GET /agent-commands?harness=&node_id=&block_id=` → `AgentCommands` (node: given, else the chat's hold node, lease holder or target; else the latest from any node; else empty), so an idle chat, a new chat and a
+chat offline (client GET cache) all have a list. The agent runs a command only when it is the **only** text of its prompt (verified live: `claude-agent-acp` concatenates text blocks, so `["/context","extra"]` became
+"/contextFrom Turnout: extra" and did not run), so in `acp.rs` a turn whose first message is a command sends just that text (attachments line aside); further messages go as the next turn (`queue.push_front`), and what the
+session missed (`input.missed`, `owed`) and `Told` notes wait for the next non-command turn. `Input::command()` = `split_command`. `withQuotes` puts quotes after text that starts with `/`.
+**Turnout's own** (`lib/commands.ts::TURNOUT_COMMANDS`, run in the browser, never sent): `/clear` (chat only), `/plan` `/build` `/review` (the steps: completing puts the instruction in via `typeDraft`), `/stop` (chat only,
+while it runs), `/agent <name>` (next message's agent: `updateBlock` / the bar's remembered choice), `/effort <level>` (hidden when the agent has its own `effort`). **Collisions**: Turnout's names win and shadow the agent's
+(opencode's `/review`); everything else of the agent's stays its own (`compact`, `context`, `model`, skills, which agents already list as commands: there is no `/skill` of ours). Text after a runnable command is the message
+(`/clear start with the tests`); a bad argument toasts and the draft stays. **`/clear`**: `POST /blocks/{id}/clear` (`Scheduler::clear`): only an idle chat (planned/completed/failed/stopped, no `work`, no undelivered
+message; else 409) gets a `SessionPayload::Cleared` event (`cleared`; ordered like a handoff, shown as one quiet line "Cleared. The agent starts over, and doesn't see what is above", the chat stays fully visible). `CatchUp`
+ignores everything up to the last marker (`commands::after_clear`), and when the node's `known` messages lie before it the answer has `reset: true`: the node drops its live session and starts a new one (never resume or
+fork), which gets only what came after. Rewinding past the marker removes it. Files and branch are untouched.
+**What agents advertise** (probed live with `session/new`): Claude (`claude-agent-acp` 0.117) ~60 incl. `compact <optional custom summarization instructions>`, `context`, `code-review`, `effort`, `model`, plugin and user skills; no
+`clear`. OpenCode: `init review goal automation compact opencode report browser` + skills, no hints. Codex, Kimi, Copilot, Grok, Qwen, Cursor, Antigravity: not probed (not installed or no login); whatever they send is taken
+the same way.
+
 Steps (`model::StepKind`, daemon `runner/steps.rs`, web `lib/steps.ts`, `blocks/StepPicker.tsx`): one per message (`UserPrompt.step`, `step` on
 prompt/create/rewind requests); a plain chat has none. `StartBlockSpec.step` = the last message's step, or `reconcile` for a chat with a reconcile message
 (see Merging; `Block.reconciling`). Plan and Review run in the agent's plan
@@ -857,6 +879,11 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Slash commands**: `/` in a message bar lists Turnout's commands (`/clear`, `/plan` `/build` `/review`, `/stop`, `/agent`, `/effort`) and the agent's own
+  (what it advertises over ACP, kept on the Hub per node and agent, so idle chats, new chats and the offline cache have the list). `/clear` records a marker and the agent starts over
+  with a new session. Verified live with `claude-agent-acp` through a Hub + node (69 commands, `/context` runs as a command, `/clear` then `/context` made a fresh session) and in Chromium,
+  light and dark. **Not tested:** commands of Codex, Kimi, Copilot, Grok, Qwen, Cursor (not installed), touch, the desktop window.
 
 * **Offline first**: the desktop app bundles its own UI (no start page, nothing loaded from the Hub) and opens without a Hub; it reads
   this computer's projects, branch folders (files, diffs, commits), artifacts and chats through the daemon (`local` IPC, chats cached

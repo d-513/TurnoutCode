@@ -27,6 +27,7 @@
 mod agents;
 mod cleanup;
 mod collab;
+mod commands;
 mod commit;
 mod conversation;
 mod credentials;

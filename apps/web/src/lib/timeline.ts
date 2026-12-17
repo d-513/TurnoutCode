@@ -15,6 +15,8 @@ export type TimelineItem = Base &
     | { kind: "tool"; payload: P<"tool_call">; toolKind?: string; live?: { input?: string; output?: string } }
     | { kind: "handoff"; payload: P<"handoff"> }
     | { kind: "moved"; payload: P<"moved"> }
+    /** The user cleared the chat (`/clear`): what is above is no longer told to any agent. */
+    | { kind: "cleared"; payload: P<"cleared"> }
     | { kind: "approval"; payload: P<"approval_req">; resolution: P<"approval_res"> | null }
     /** `stopped`: the agent no longer waits for the answer (its turn ended); an answer goes with the next message. */
     /** `replaced`: the agent asked for the same credential again later; the newer request is the one to answer. */
@@ -113,6 +115,9 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
         break;
       case "moved":
         items.push({ kind: "moved", ...base, payload: p });
+        break;
+      case "cleared":
+        items.push({ kind: "cleared", ...base, payload: p });
         break;
       case "approval_req":
         approvals.set(p.request_id, items.length);
@@ -429,7 +434,9 @@ export function splitInlineCode(text: string): string[] {
 
 /** A prompt that answers to pieces of the conversation: they come first, as Markdown quotes. */
 export function withQuotes(quotes: string[], text: string): string {
-  return [...quotes.map((q) => q.trim().replace(/^/gm, "> ").replace(/ +$/gm, "")), text].filter(Boolean).join("\n\n");
+  const quoted = quotes.map((q) => q.trim().replace(/^/gm, "> ").replace(/ +$/gm, ""));
+  // A `/command` only is one at the very start of the message: the quotes follow it.
+  return (text.startsWith("/") ? [text, ...quoted] : [...quoted, text]).filter(Boolean).join("\n\n");
 }
 
 /** One line that tells a message from the others: how it begins, without Markdown. */

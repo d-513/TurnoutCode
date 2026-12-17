@@ -463,6 +463,7 @@ pub fn event(e: &SessionEvent) -> String {
                 .count();
             format!("plan  {done}/{}", entries.len())
         }
+        SessionPayload::Cleared {} => "clear (new session from here)".to_string(),
         SessionPayload::SubagentTool { title, status, .. } => {
             format!("  sub tool {title} [{status}]")
         }

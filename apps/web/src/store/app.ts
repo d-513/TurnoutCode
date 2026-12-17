@@ -426,6 +426,12 @@ export async function sendPrompt(id: BlockId, text: string, attachments: string[
   return ev;
 }
 
+/** `/clear`: the agent starts over with the next message; the chat keeps what it shows. */
+export async function clearChat(id: BlockId) {
+  const ev = await guarded(api.clearBlock(id), "Clear");
+  handleServerEvent({ type: "session_event_appended", event: ev });
+}
+
 /** Send now. The Hub says why a message that could not be steered keeps waiting. */
 export async function steerMessage(id: BlockId, event: SessionEventId) {
   const r = await guarded(api.steer(id, event), "Send now");

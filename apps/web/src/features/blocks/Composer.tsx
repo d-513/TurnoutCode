@@ -3,9 +3,9 @@
 // the up arrow in an empty bar edits your last message.
 // OWNER: W5 (Team B — session workspace).
 import { useHubLink } from "../../api/hub";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
-import { blockAction, forceUnlock, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
+import { blockAction, clearChat, forceUnlock, notify, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
 import { harnessLabel } from "../../lib/format";
 import { withQuotes } from "../../lib/timeline";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
@@ -17,6 +17,9 @@ import { ACCESS, RunSettings } from "./RunSettings";
 import { latestPlan } from "../../lib/steps";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
 import { MicButton } from "../voice/MicButton";
+import { commandList, ownCommand, runCommand, type RunContext } from "../../lib/commands";
+import { useAgentCommands } from "../commands/useAgentCommands";
+import { useCommandMenu } from "../commands/CommandMenu";
 
 /** How long the second Escape may take. */
 const ESCAPE_MS = 2500;
@@ -45,6 +48,9 @@ export function Composer({
   const [busy, setBusy] = useState<"send" | "stop" | "run" | null>(null);
   const [armed, setArmed] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const offered = useAgentCommands(b.harness, { blockId: b.id });
+  const commands = useMemo(() => commandList("chat", offered), [offered]);
+  const menu = useCommandMenu({ text, onText: (v) => typeDraft(b.id, v), field, commands, agent: b.harness });
 
   const readOnly = b.status === "merged";
   const files = useAttach(b.project_id, b.id, readOnly);
@@ -74,7 +80,26 @@ export function Composer({
   /** `now`: Send now, into the turn that is running. */
   const send = async (now = false) => {
     if (!canSend) return;
-    const ev = await sendPrompt(b.id, withQuotes(quotes, text.trim()), attachments, step);
+    let said = text.trim();
+    // Turnout's own commands are done here, not sent. What follows one is the message.
+    const own = ownCommand(said, commands);
+    if (own) {
+      const context: RunContext = {
+        harness: b.harness,
+        clear: () => clearChat(b.id),
+        stop: canStop ? () => blockAction(b.id, { action: "cancel" }) : undefined,
+        setAgent: (harness) => updateBlock(b.id, { harness }, "Switch agent"),
+        setEffort: (effort) => updateBlock(b.id, { effort }, "Change effort"),
+      };
+      // A failure has been shown, and the draft stays.
+      const ran = await runCommand(own, context).catch(() => null);
+      if (!ran) return;
+      if (!ran.ok) return notify("error", ran.message);
+      said = ran.rest;
+      changeDraft(b.id, { text: said });
+      if (!said && !quotes.length && !attachments.length) return;
+    }
+    const ev = await sendPrompt(b.id, withQuotes(quotes, said), attachments, step);
     changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [], step: null });
     // If it can't go now it keeps waiting, and the Hub says why.
     if (now) await steerMessage(b.id, ev.id).catch(() => {});
@@ -91,7 +116,7 @@ export function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || menu.onKeyDown(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canSteer && canSend && !start) {
       // While the agent works: send it into the turn, not after it.
       e.preventDefault();
@@ -159,7 +184,11 @@ export function Composer({
             onValue={(v) => typeDraft(b.id, v)}
             onSubmit={() => void submit()}
             onKeyDown={onKeyDown}
-            onBlur={() => setArmed(false)}
+            onFocus={menu.onFocus}
+            onBlur={() => {
+              setArmed(false);
+              menu.onBlur();
+            }}
             onPaste={files.onPaste}
             disabled={readOnly}
             placeholder={placeholder}
@@ -213,6 +242,7 @@ export function Composer({
           {files.over ? <DropHint /> : null}
         </div>
       </form>
+      {menu.menu}
       {files.dialogs}
     </>
   );

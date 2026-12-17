@@ -16,6 +16,9 @@ import { Button, cx, IconButton } from "../../components/ui";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
 import { MicButton } from "../voice/MicButton";
+import { commandList, ownCommand, runCommand } from "../../lib/commands";
+import { useAgentCommands } from "../commands/useAgentCommands";
+import { useCommandMenu } from "../commands/CommandMenu";
 import { Uncommitted, uncommittedText } from "../../components/status";
 import { IconBranch, IconCpu, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
@@ -222,9 +225,31 @@ export function ChatComposer({
   useEffect(() => forkCb.current?.(preview), [preview]);
   useEffect(() => () => forkCb.current?.(null), []);
 
+  const offered = useAgentCommands(harness, { nodeId: nodeId || null });
+  const commands = useMemo(() => commandList("new", offered), [offered]);
+  const menu = useCommandMenu({ text: prompt, onText: setPrompt, field: ref, commands, agent: harness });
+
   async function submit() {
     if (!ready || busy) return;
-    const goal = task ? taskGoal(prompt) : "";
+    // Turnout's own commands are done here, not sent. What follows one is the message.
+    let said = prompt;
+    const own = ownCommand(prompt.trim(), commands);
+    if (own) {
+      const context = {
+        harness,
+        setAgent: (h: HarnessKind) => remember({ harness: h }),
+        setEffort: (e: Effort | null) => remember({ effort: e ?? "" }),
+      };
+      const ran = await runCommand(own, context);
+      if (!ran.ok) {
+        setError(ran.message);
+        return;
+      }
+      said = ran.rest;
+      setPrompt(said);
+      if (!said.trim() && !attachments.length) return;
+    }
+    const goal = task ? taskGoal(said) : "";
     if (task && !goal) {
       setError("Say what the task is for, below the instruction.");
       return;
@@ -234,7 +259,7 @@ export function ChatComposer({
     // A task works on a branch of its own: a new one, named after it, unless one was named.
     const [on, from] = task && !isNew ? [taskBranch(goal), branch] : [branch, isNew ? base : null];
     const spec = task ? { goal, review: task.review, limit: task.limit } : null;
-    const req = chatRequest({ prompt, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step, permission: permission || null, effort: effort || null, task: spec });
+    const req = chatRequest({ prompt: said, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step, permission: permission || null, effort: effort || null, task: spec });
     try {
       if (task && task.tries > 1) {
         // The first try is the agent chosen in the bar.
@@ -256,7 +281,7 @@ export function ChatComposer({
   }
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !onClose) return;
+    if (menu.onKeyDown(e) || e.key !== "Escape" || !onClose) return;
     e.preventDefault();
     e.stopPropagation();
     onClose();
@@ -320,6 +345,8 @@ export function ChatComposer({
           onValue={setPrompt}
           onSubmit={() => void submit()}
           onKeyDown={onKey}
+          onFocus={menu.onFocus}
+          onBlur={menu.onBlur}
           onPaste={files.onPaste}
           maxHeight={page ? 360 : 200}
           rows={page ? 3 : 2}
@@ -390,6 +417,7 @@ export function ChatComposer({
         </div>
         {files.over ? <DropHint /> : null}
       </form>
+      {menu.menu}
       {files.dialogs}
       {viewing ? (
         <aside className="fixed inset-y-0 right-0 z-40 flex w-full flex-col bg-bg shadow-modal md:w-[min(46rem,60vw)] md:border-l md:border-line">

@@ -96,6 +96,11 @@ pub enum ServerEvent {
     /// Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
     /// (executors also change with `NodeUpserted`).
     SandboxBackendsChanged,
+    /// What an agent offers as slash commands changed on a node: reload `GET /agent-commands`.
+    AgentCommandsChanged {
+        node_id: NodeId,
+        harness: crate::model::HarnessKind,
+    },
     PrUpdated {
         pr: PullRequest,
     },

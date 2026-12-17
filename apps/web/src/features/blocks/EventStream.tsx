@@ -11,7 +11,7 @@ import { Elapsed, ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
 import { Question } from "./Question";
-import { IconBranch, IconCamera, IconChevron, IconFile, IconServer, IconSwap } from "../../components/icons";
+import { IconBranch, IconCamera, IconChevron, IconFile, IconRefresh, IconServer, IconSwap } from "../../components/icons";
 import { CodeBlock, Markdown } from "./Markdown";
 import { MessageActions, type Revising } from "./MessageActions";
 import { Pins, type Pin } from "./Pins";
@@ -471,6 +471,8 @@ function Item({
       return <Took icon={<IconSwap size={13} />}>{harnessLabel(it.payload.to)} took over</Took>;
     case "moved":
       return <Moved it={it} />;
+    case "cleared":
+      return <Took icon={<IconRefresh size={13} />}>Cleared. The agent starts over, and doesn’t see what is above</Took>;
     case "approval":
       return <Approval blockId={blockId} it={it} />;
     case "credential":
