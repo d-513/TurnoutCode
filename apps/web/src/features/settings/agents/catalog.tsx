@@ -9,9 +9,10 @@ export const Cmd = ({ children }: { children: string }) => (
 export const INSTALL: Partial<Record<HarnessKind, string>> = {
   claude_code: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
+  opencode: "npm install -g opencode-ai",
 };
 
-export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity"];
+export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "opencode"];
 
 export const KIND_NAME: Record<AgentEntryKind, string> = {
   variable: "Variable",
@@ -25,7 +26,7 @@ export function fileLabel(path: string): string | null {
   if (/\/agents\/.*\.md$/.test(path)) return "Subagent";
   if (/\/(?:commands|prompts)\/.*\.md$/.test(path)) return "Command";
   if (/^(?:CLAUDE|AGENTS|GEMINI)\.md$/.test(name)) return "Instructions";
-  if (/^(?:settings|config)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
+  if (/^(?:settings|config|opencode)\.(?:json|jsonc|toml)$/.test(name)) return "Settings";
   return null;
 }
 

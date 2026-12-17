@@ -5,6 +5,7 @@ export const HARNESSES: { kind: HarnessKind; label: string }[] = [
   { kind: "claude_code", label: "Claude Code" },
   { kind: "codex", label: "Codex" },
   { kind: "antigravity", label: "Antigravity" },
+  { kind: "opencode", label: "OpenCode" },
 ];
 
 export function harnessLabel(h: HarnessKind): string {
@@ -18,6 +19,7 @@ export const EFFORTS: Record<HarnessKind, Effort[]> = {
   claude_code: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh"],
   antigravity: ["low", "medium", "high", "xhigh"],
+  opencode: ["low", "medium", "high", "max"],
 };
 
 /** Choices for an effort picker; `""` = the agent's default. */

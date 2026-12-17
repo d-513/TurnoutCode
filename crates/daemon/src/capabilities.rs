@@ -16,11 +16,12 @@ pub fn harness_binaries(kind: HarnessKind) -> &'static [&'static str] {
         HarnessKind::ClaudeCode => &["claude-code-acp", "claude-agent-acp", "claude"],
         HarnessKind::Codex => &["codex-acp", "codex"],
         HarnessKind::Antigravity => &["agy"],
+        HarnessKind::Opencode => &["opencode"],
     }
 }
 
 /// Other agent CLIs we report (informational; not a `HarnessKind` yet).
-pub const EXTRA_AGENT_CLIS: &[&str] = &["opencode", "goose", "aider", "amp", "cursor-agent"];
+pub const EXTRA_AGENT_CLIS: &[&str] = &["goose", "aider", "amp", "cursor-agent"];
 
 /// Host facts not part of the wire `NodeCapabilities` (protocol is frozen); surfaced via IPC
 /// `status` and logs.

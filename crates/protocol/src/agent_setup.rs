@@ -27,6 +27,13 @@ pub fn login_vars(harness: HarnessKind) -> &'static [&'static str] {
         ],
         HarnessKind::Codex => &["CODEX_API_KEY", "OPENAI_API_KEY"],
         HarnessKind::Antigravity => &["GEMINI_API_KEY", "AGY_ADC_AUTH"],
+        // Keys of the providers it talks to; most people have its own `auth login` file instead.
+        HarnessKind::Opencode => &[
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+        ],
     }
 }
 
@@ -37,12 +44,14 @@ pub fn login_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Codex => &[".codex/auth.json"],
         // Only where there is no system keyring, which is where `agy` prefers to keep it.
         HarnessKind::Antigravity => &[".gemini/antigravity-cli/antigravity-oauth-token"],
+        HarnessKind::Opencode => &[".local/share/opencode/auth.json"],
     }
 }
 
-/// Whether the agent has a login at all.
+/// Whether the agent has to be signed in to work. opencode ships free models and may be set up
+/// with a local one, so it doesn't.
 pub fn needs_login(harness: HarnessKind) -> bool {
-    !login_vars(harness).is_empty()
+    harness != HarnessKind::Opencode
 }
 
 /// Files an agent reads its MCP servers from; later ones win.
@@ -51,6 +60,10 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::ClaudeCode => &[".claude/settings.json", ".claude.json"],
         HarnessKind::Codex => &[".codex/config.toml"],
         HarnessKind::Antigravity => &[".gemini/config/mcp_config.json"],
+        HarnessKind::Opencode => &[
+            ".config/opencode/opencode.json",
+            ".config/opencode/opencode.jsonc",
+        ],
     }
 }
 
@@ -69,6 +82,15 @@ pub fn mcp_servers(harness: HarnessKind, text: &str) -> BTreeMap<String, Value> 
     .unwrap_or_default();
     let servers = match harness {
         HarnessKind::Codex => &root["mcp_servers"],
+        HarnessKind::Opencode => {
+            // opencode 2 nests them under `servers`.
+            let nested = &root["mcp"]["servers"];
+            if nested.is_object() && nested["type"].is_null() {
+                nested
+            } else {
+                &root["mcp"]
+            }
+        }
         _ => &root["mcpServers"],
     };
     let Some(servers) = servers.as_object() else {
@@ -855,6 +877,16 @@ mod tests {
                 HarnessKind::Antigravity,
                 r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
                    "h":{"serverUrl":"https://x/mcp","headers":{"Authorization":"Bearer ${T}"}}}}"#,
+            ),
+            (
+                HarnessKind::Opencode,
+                r#"{"mcp":{"s":{"type":"local","command":["npx","-y","x"],"environment":{"A":"1"}},
+                   "h":{"type":"remote","url":"https://x/mcp","headers":{"Authorization":"Bearer {env:T}"},},}}"#,
+            ),
+            (
+                HarnessKind::Opencode,
+                r#"{"mcp":{"servers":{"s":{"type":"local","command":["npx","-y","x"],"environment":{"A":"1"}},
+                   "h":{"type":"remote","url":"https://x/mcp","headers":{"Authorization":"Bearer {env:T}"}}}}}"#,
             ),
         ] {
             let got = mcp_servers(h, text);

@@ -71,6 +71,7 @@ pub const SSH_KEY: &str = ".ssh/turnout_git_key";
 const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
+const OPENCODE: &[HarnessKind] = &[HarnessKind::Opencode];
 
 const fn tool(id: &'static str, label: &'static str, name: &'static str, read: Read) -> Preset {
     Preset {
@@ -246,6 +247,7 @@ pub const PRESETS: &[Preset] = &[
         "Antigravity · login",
         ANTIGRAVITY,
     ),
+    agent("opencode", "OpenCode", "OpenCode · login", OPENCODE),
     tool("custom", "Custom", "", Read::NamedFile),
 ];
 

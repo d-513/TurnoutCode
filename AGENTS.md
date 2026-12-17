@@ -32,8 +32,8 @@ this file wins.
 
 A **single-user, self-hosted coding-agent control plane** that decouples **state** (chats,
 diffs, dirty files, branch graph, PRs) from **compute** (local PC, servers, Incus, Proxmox,
-Firecracker). You can switch branches, CLI agents (Claude Code, Codex, Antigravity, local
-models via ACP), machines, and devices (desktop ↔ mobile PWA) without losing state.
+Firecracker). You can switch branches, CLI agents (Claude Code, Codex, Antigravity, OpenCode
+via ACP), machines, and devices (desktop ↔ mobile PWA) without losing state.
 
 ```
  Desktop (Tauri v2) ─┐                                   ┌─ turnoutd (laptop: runner+executor)
@@ -514,6 +514,7 @@ an entry) edit the encrypted harness profiles and only ever return names. `GET /
 masking. `GET /agent-access/{harness}/sync` sends `HubRequest::InspectAgentSetup` (hashes keyed with a nonce per node); `GET …/entry` uses
 `ReadAgentEntry`, masked on the node. Import paths may be `mcp:<name>`. Instructions go with the ACP session on computers and into the agent's file
 in sandboxes (`runner/profile.rs`).
+**Agents** (`HarnessKind`): `claude_code`, `codex`, `antigravity`, `opencode` (OpenCode, `opencode acp`, the user's own config and models in `~/.config/opencode/`; no sign-in is required (free models), `auth.json` and provider keys are the optional login; ACP: steering, `session/resume`, HTTP MCP, effort as `thought_level`, modes `build`/`plan`; asks questions itself; not a task reviewer).
 Sandboxes (`protocol/src/sandboxes.rs` = contract + route table; Hub `sandboxes/`, `scheduler/sandboxes.rs`, `api/sandboxes.rs`, `db/sandboxes.rs`; daemon
 `executor/`; tests `hub-tests/tests/hub/sandbox_tests.rs`): every way to get a sandbox is a `SandboxBackend` (`GET /sandbox-backends`), driven through one
 Hub trait (`sandboxes::SandboxBackend`: probe, create, destroy, status). **API backends** (Incus, Proxmox) are rows in `sandbox_backends`, configured on
@@ -792,7 +793,7 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`; quote values with s
 | `TURNOUT_HUB_GUEST_URL`, `TURNOUT_GUEST_DAEMON_DIR` | Hub: the address guests reach it at; folder with `turnoutd` per arch (`<arch>/turnoutd` or `turnoutd-<arch>`) |
 | `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (daemon/desktop) | Hub discovery via `/health` + auto-enroll when not joined and no `TURNOUT_JOIN_TOKEN` (`crates/daemon/src/enroll.rs`) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (defaults 64KiB / 2000 / 15 / 60) |
-| `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`; `runner/acp.rs`) |
+| `TURNOUT_HARNESS_CMD_<KIND>` | override harness ACP command (e.g. `TURNOUT_HARNESS_CMD_CLAUDE_CODE`, `_CODEX`, `_ANTIGRAVITY` = `agy acp`, `_OPENCODE` = `opencode acp`; `runner/acp.rs`) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker executor (`executor/firecracker.rs`; KERNEL + ROOTFS required) |
 | *(set by daemon in workspaces)* `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_OFFSET`, `TURNOUT_SLOT_ID`, `TURNOUT_PORT_RANGE_START/_END`, `TURNOUT_VNC_PORT`, `TURNOUT_PROFILE_DIR` | per-block env (not configured by users) |
 | `TURNOUT_HUB_URL` | CLI target; desktop: the Hub to connect to (the start page and Settings → This computer override it) |

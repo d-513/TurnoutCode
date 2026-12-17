@@ -113,6 +113,7 @@ string_enum!(
         ClaudeCode = "claude_code",
         Codex = "codex",
         Antigravity = "antigravity",
+        Opencode = "opencode",
     }
 );
 string_enum!(

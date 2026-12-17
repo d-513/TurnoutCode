@@ -58,6 +58,7 @@ pub(super) fn label(h: HarnessKind) -> &'static str {
         HarnessKind::ClaudeCode => "Claude Code",
         HarnessKind::Codex => "Codex",
         HarnessKind::Antigravity => "Antigravity",
+        HarnessKind::Opencode => "OpenCode",
     }
 }
 

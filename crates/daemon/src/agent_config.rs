@@ -31,6 +31,7 @@ struct Known {
 const CLAUDE: &[HarnessKind] = &[HarnessKind::ClaudeCode];
 const CODEX: &[HarnessKind] = &[HarnessKind::Codex];
 const ANTIGRAVITY: &[HarnessKind] = &[HarnessKind::Antigravity];
+const OPENCODE: &[HarnessKind] = &[HarnessKind::Opencode];
 
 const fn known(
     harnesses: &'static [HarnessKind],
@@ -58,6 +59,9 @@ const KNOWN: &[Known] = &[
         "Settings",
     ),
     known(ANTIGRAVITY, ".gemini/config/mcp_config.json", "MCP servers"),
+    known(OPENCODE, ".config/opencode/AGENTS.md", "Instructions"),
+    known(OPENCODE, ".config/opencode/opencode.json", "Settings"),
+    known(OPENCODE, ".config/opencode/opencode.jsonc", "Settings"),
 ];
 
 /// `~/.claude.json` also holds Claude's whole history, so it can be big.

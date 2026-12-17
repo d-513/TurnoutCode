@@ -1056,7 +1056,7 @@ export type GraphTag = {
 };
 
 /**  `blocks.harness` — external ACP CLI coding agent. */
-export type HarnessKind = "claude_code" | "codex" | "antigravity";
+export type HarnessKind = "claude_code" | "codex" | "antigravity" | "opencode";
 
 /**  `harness_profiles.id` */
 export type HarnessProfileId = string;

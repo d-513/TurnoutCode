@@ -14,7 +14,8 @@
 //! Harness commands (override with `TURNOUT_HARNESS_CMD_<KIND>`, e.g.
 //! `TURNOUT_HARNESS_CMD_CLAUDE_CODE="claude-code-acp"`):
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
-//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`.
+//! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`,
+//! `opencode` -> `opencode acp`.
 
 use crate::{
     hub_client::HubLink,
@@ -321,6 +322,7 @@ pub fn harness_command(kind: HarnessKind) -> String {
         ),
         HarnessKind::Codex => first(&["codex-acp"], "npx -y @agentclientprotocol/codex-acp"),
         HarnessKind::Antigravity => "agy acp".into(),
+        HarnessKind::Opencode => "opencode acp".into(),
     }
 }
 
@@ -328,7 +330,7 @@ pub fn harness_command(kind: HarnessKind) -> String {
 ///
 /// Claude: `default acceptEdits plan auto bypassPermissions`; codex: `read-only
 /// workspace-write agent agent-full-access`;
-/// agy: `default accept-edits auto plan`.
+/// agy: `default accept-edits auto plan`; opencode: `build plan` (its permissions are in its own config).
 pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'static str] {
     if plan_mode {
         return &["plan", "read-only", "readonly"];
@@ -341,11 +343,19 @@ pub fn preferred_modes(mode: PermissionMode, plan_mode: bool) -> &'static [&'sta
             "yolo",
             // agy has no such mode: it is started with a flag instead.
             "auto",
+            "build",
         ],
-        PermissionMode::Auto => &["acceptEdits", "accept-edits", "autoEdit", "auto", "default"],
+        PermissionMode::Auto => &[
+            "acceptEdits",
+            "accept-edits",
+            "autoEdit",
+            "auto",
+            "default",
+            "build",
+        ],
         // Not simply "leave it": the user's own settings, or codex by default, may let the
         // agent decide for itself. codex asks before edits only in `read-only`.
-        PermissionMode::Ask => &["default", "read-only"],
+        PermissionMode::Ask => &["default", "read-only", "build"],
     }
 }
 

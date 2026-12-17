@@ -86,6 +86,6 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
 }
 
 function toolName(tool: string): string {
-  const agent = ["claude_code", "codex", "antigravity"].includes(tool);
+  const agent = ["claude_code", "codex", "antigravity", "opencode"].includes(tool);
   return agent ? harnessLabel(tool as Parameters<typeof harnessLabel>[0]) : tool;
 }
