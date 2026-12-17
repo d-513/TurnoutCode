@@ -10,7 +10,6 @@ import {
   isDeleted,
   laneState,
   layout,
-  shifted,
   MAX_CHATLESS,
   neighbour,
   NOW_COLUMN,
@@ -163,36 +162,10 @@ describe("branches and time", () => {
     const left = m.byBranch.get("feat/left")!;
     expect(left).toBeDefined();
     expect(c.from).toBe(ago(3));
-    expect(c.came).toEqual({ branch: "feat/left", lane: left, at: ago(3) });
+    expect(c.came).toEqual({ branch: "feat/left", at: ago(3) });
     expect(m.lanes[m.byBranch.get("feat/other")!].from).toBe(ago(3));
     expect(m.lanes[left].from).toBeLessThanOrEqual(ago(5));
     expect(m.lanes[left].to).toBeGreaterThanOrEqual(ago(3));
-  });
-
-  it("draws a chat's move from the old line to the new one, the same at any pointer or scroll", () => {
-    const moved = chat("feat/other", 5, { updated_at: ago(1) });
-    const lanes = [
-      lane({ branch: "main", blocks: [] }),
-      lane({ branch: "feat/left", parent_branch: "main", blocks: [], created_at: ago(30) }),
-      lane({ branch: "feat/other", parent_branch: "feat/left", blocks: [moved], created_at: ago(3) }),
-    ];
-    const g = { ...graph(lanes), moves: [{ block_id: moved.id, from_branch: "feat/left", to_branch: "feat/other", at: ago(3) }] };
-    const l = layout(buildModel(g, { defaultBranch: "main", now: NOW }));
-    expect(l.moves).toHaveLength(1);
-    const [mv] = l.moves;
-    const c = l.chats[mv.chat];
-    expect(c.block.id).toBe(moved.id);
-    expect(mv.from).toBe(l.model.byBranch.get("feat/left"));
-    expect(mv.fromY).toBe(l.lanes[mv.from].railY);
-    expect(mv.toY).toBe(c.y);
-    expect(mv.toX).toBe(c.x);
-    expect(mv.fromX).toBeLessThan(mv.toX);
-    expect(layout(buildModel(g, { defaultBranch: "main", now: NOW })).moves).toEqual(l.moves);
-    // Rows on their way to a new place carry it along.
-    const by = l.lanes.map((_, i) => (i === mv.from ? 7 : 0));
-    expect(shifted(l, by).moves[0].fromY).toBe(mv.fromY + 7);
-    // No move, no line.
-    expect(layout(buildModel(graph(lanes), { defaultBranch: "main", now: NOW })).moves).toEqual([]);
   });
 
   it("forks from a quiet parent that had stopped long before", () => {

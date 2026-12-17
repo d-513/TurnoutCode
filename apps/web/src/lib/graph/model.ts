@@ -65,8 +65,8 @@ export interface ModelChat {
   /** Next chat on the same row. */
   next: number | null;
   /** The branch it was on before it moved here (the user moved it, or its agent switched), and when. `from` is then
-   *  that moment; `lane` is that branch's line, if it has one. */
-  came: { branch: string; lane: number | null; at: number } | null;
+   *  that moment, and the branch it left has a line until then. */
+  came: { branch: string; at: number } | null;
 }
 
 /** Chats `first`…`last` on `row`, next to the rail. */
@@ -305,7 +305,7 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
       from,
       to: live ? Infinity : waits ? from : Math.max(from, block.updated_at),
       next: null,
-      came: m ? { branch: m.from_branch, lane: byBranch.get(m.from_branch) ?? null, at: m.at } : null,
+      came: m ? { branch: m.from_branch, at: m.at } : null,
     };
   });
   chats.forEach((c, i) => lanes[c.lane].chats.push(i));
@@ -326,6 +326,9 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     events.push({ t: c.from, order: 2, lane: c.lane, chat: i, kind: "chat", rank: i });
     if (c.to > c.from && c.to < Infinity) events.push({ t: c.to, order: 1, lane: c.lane, chat: i, kind: "end", rank: i });
   });
+  // The spine's history (its commits) reaches back before anything else happened: the timeline starts there, so its
+  // oldest commits are where they were made and not piled up at the left edge.
+  if (lanes[0] && lanes[0].from < now) events.push({ t: lanes[0].from, order: 0, lane: -1, chat: -1, kind: "mark", rank: -1 });
   // Quiet branches older than everything else get a stretch of their own; the rest sit between the events.
   const firstT = events.reduce((t, e) => Math.min(t, e.t), now);
   const groups = groupQuiet(quiet, now);

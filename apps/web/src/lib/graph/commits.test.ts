@@ -127,10 +127,39 @@ describe("commits on the timeline", () => {
     expect(l.model.commits.has("gone")).toBe(false);
   });
 
-  it("before the line begins they gather at its start", () => {
-    const l = lay(lanes, new Map([["main", newest(commit(10 * DAY / MIN), commit(9 * DAY / MIN), commit(5))]]));
+  it("the default branch's history older than any chat is where it was made, not piled up at the start", () => {
+    const old = newest(commit((30 * DAY) / MIN), commit((20 * DAY) / MIN), commit((10 * DAY) / MIN), commit(5));
+    const l = lay(lanes, new Map([["main", old]]));
     const main = of(l, "main");
-    expect(Math.min(...l.commits.map((m) => m.x))).toBeGreaterThanOrEqual(main.spanStart);
+    const marks = l.commits.filter((m) => m.lane === main.index);
+    expect(marks).toHaveLength(4);
+    for (const m of marks) expect(m.x).toBeGreaterThanOrEqual(main.spanStart);
+    // Each one where its time is on the ruler.
+    for (const m of marks) expect(m.x + m.w / 2).toBeCloseTo(l.scale.at(m.commits[0].at), 0);
+    expect(l.scale.timeAt(main.spanStart + 1)).toBeLessThanOrEqual(old.at(-1)!.at + DAY);
+  });
+
+  it("a merge commit of a branch with its own curve is where that curve arrives", () => {
+    const side = commit(200);
+    const merge = commit(150, { parents: ["x", side.sha] });
+    const b = lane({ branch: "feat/b", parent_branch: "main", blocks: [chat("feat/b", 250, 140)], merged_into: { head: "feat/b", base: "main", commit: merge.sha, merged_at: NOW - 150 * MIN } });
+    for (const zoom of [ZOOM_START / 4, ZOOM_START, ZOOM_START * 3]) {
+      const l = lay([...lanes, b], new Map([["main", newest(commit(400), merge, commit(140), commit(100))], ["feat/b", [side]]]), { zoom });
+      const fb = of(l, "feat/b");
+      const xs = l.commits.filter((m) => m.lane === 0).flatMap((m) => m.commits.map(() => m.x + m.w / 2));
+      const mark = l.commits.find((m) => m.commits.some((c) => c.sha === merge.sha))!;
+      if (mark.commits.length === 1) expect(mark.x + mark.w / 2).toBeCloseTo(fb.spanEnd + l.forkW, 5);
+      expect(xs).toEqual([...xs].sort((p, q) => p - q));
+    }
+  });
+
+  it("a merge from another line leaves it just before it arrives, not at the commit it brings in", () => {
+    const side = commit(400);
+    const merge = commit(15, { parents: ["x", side.sha] });
+    const l = lay(lanes, new Map([["feat/a", newest(...own, merge)], ["main", [side]]]));
+    const [m] = l.commitMerges;
+    expect(m.from).toBe(0);
+    expect(m.toX - m.fromX).toBeCloseTo(l.forkW, 5);
   });
 });
 

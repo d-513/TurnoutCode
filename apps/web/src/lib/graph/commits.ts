@@ -63,16 +63,40 @@ export function gather(xs: number[]): { first: number; last: number }[] {
 
 /** Where the commits of every line go, at one zoom. */
 export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => number, nowX: number, forkW: number): { commits: CommitMark[]; commitMerges: CommitMerge[] } {
-  const commits: CommitMark[] = [];
   const where = new Map<string, { lane: number; x: number }>();
-  const xOn = (l: LaneLayout, t: number) => Math.min(Math.max(at(t), l.spanStart + COMMIT_W / 2), (l.state === "spine" || l.state === "current" ? nowX : l.spanEnd) - COMMIT_W / 2);
+  const end = (l: LaneLayout) => (l.state === "spine" || l.state === "current" ? nowX : l.spanEnd);
+  const xOn = (l: LaneLayout, x: number) => Math.min(Math.max(x, l.spanStart + COMMIT_W / 2), end(l) - COMMIT_W / 2);
+  const placed: { l: LaneLayout; old: GraphCommit[]; xs: number[] }[] = [];
   for (const l of lanes) {
     const list = m.commits.get(l.lane.branch);
     if (!list?.length) continue;
     const old = [...list].reverse();
-    const xs = old.map((c) => xOn(l, c.at));
-    // Clamped to the line, the order of the times stays.
-    for (let i = 1; i < xs.length; i++) xs[i] = Math.max(xs[i], xs[i - 1]);
+    const xs = old.map((c) => xOn(l, at(c.at)));
+    old.forEach((c, i) => where.set(c.sha, { lane: l.index, x: xs[i] }));
+    placed.push({ l, old, xs });
+  }
+  /** The line a parent of a merge commit is on, if it has one. */
+  const sourceOf = (p: string) => where.get(p) ?? tipOf(lanes, p);
+  const commits: CommitMark[] = [];
+  for (const { l, old, xs } of placed) {
+    // A merge commit of a branch that came back with its own curve is where that curve arrives, not a few pixels
+    // off: the walk makes room for the branch's chats before it lets the branch come back.
+    const fixed = old.map((c) => {
+      for (const p of c.parents.slice(1)) {
+        const src = sourceOf(p);
+        const from = src && lanes[src.lane];
+        if (from && from.index !== l.index && from.state === "merged" && from.mergeTo === l.index) return xOn(l, from.spanEnd + forkW);
+      }
+      return null;
+    });
+    // Clamped to the line or moved to their curve, the order of the times stays.
+    for (let i = 0; i < xs.length; i++) {
+      const f = fixed[i];
+      if (f !== null) {
+        xs[i] = f;
+        for (let j = i - 1; j >= 0 && xs[j] > f; j--) xs[j] = f;
+      } else if (i) xs[i] = Math.max(xs[i], xs[i - 1]);
+    }
     old.forEach((c, i) => where.set(c.sha, { lane: l.index, x: xs[i] }));
     for (const { first, last } of gather(xs)) {
       const n = last - first + 1;
@@ -86,13 +110,16 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
     const to = lanes[mark.lane];
     for (const c of mark.commits) {
       for (const p of c.parents.slice(1)) {
-        const src = where.get(p) ?? tipOf(lanes, p);
+        const src = sourceOf(p);
         if (!src || src.lane === to.index) continue;
         const from = lanes[src.lane];
         // A merged branch already comes back with its own curve.
         if (from.mergeTo === to.index && from.state === "merged") continue;
         const toX = where.get(c.sha)!.x;
-        commitMerges.push({ from: from.index, to: to.index, sha: c.sha, fromX: Math.min(src.x, toX - forkW), fromY: from.railY, toX, toY: to.railY });
+        // It leaves the other line just before it arrives, like a merged branch, or where that line ended, if it ended
+        // before; never before the commit it brings in.
+        const fromX = Math.max(Math.min(src.x, toX - forkW), Math.min(toX - forkW, end(from)));
+        commitMerges.push({ from: from.index, to: to.index, sha: c.sha, fromX, fromY: from.railY, toX, toY: to.railY });
       }
     }
   }

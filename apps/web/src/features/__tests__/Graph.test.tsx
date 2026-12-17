@@ -397,12 +397,11 @@ describe("BranchGraph", () => {
     ]);
   });
 
-  it("draws a merge that isn't finished as an open line, and says when it needs you", () => {
+  it("draws no line for a merge that isn't finished, and says on the branch when it needs you", () => {
     const fix = recent({ id: "fix-3", branch: "main", reconciling: true, status: "completed" });
     const reconcile = { block_id: "fix-3", source: "feat/x", from: "feat/x", paths: ["src/a.ts"], approve: false, then: [], since: Date.now() };
     const g = graph([lane({ branch: "main", blocks: [fix], reconcile }), lane({ branch: "feat/x", parent_branch: "main", blocks: [recent({ branch: "feat/x" })] })]);
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
-    expect(screen.getAllByTestId("pending-merge")).toHaveLength(1);
     expect(screen.queryAllByTestId("merge-edge")).toHaveLength(0);
     expect(screen.getByRole("link", { name: "Merge needs you" }).getAttribute("href")).toBe("#/blocks/fix-3");
   });

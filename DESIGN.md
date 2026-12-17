@@ -205,7 +205,7 @@ Flat. Depth comes from the neutral steps and from lines.
 
 ## Shapes
 
-Edges are softened, never round: 5px on controls, 6px on chats on the timeline, 8px on code and tool output in a chat, 12px on what you wrote in a chat and on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. A dashed line means "not committed yet".
+Edges are softened, never round: 5px on controls, 6px on chats on the timeline, 8px on code and tool output in a chat, 12px on what you wrote in a chat and on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. Lines are never dashed or dotted; amber on a line means "not committed yet".
 
 **The Pixel Rule.** A line covers whole screen pixels, at every scale (1, 1.25, 1.5, 2, and the desktop app's zoom). A CSS pixel is often 1.25 or 1.5 screen pixels; a line that falls between them turns into a grey smear two pixels wide.
 - Hairlines are a `border`, or an `outline` when they must not take room (inset: `outline -outline-offset-1`). Never `ring-*`, an inset `box-shadow` or a box 1px high: browsers snap borders and outlines to screen pixels, nothing else. Box shadows are for shadows and the focus ring.

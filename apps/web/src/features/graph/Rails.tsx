@@ -10,7 +10,7 @@ import { inView, type TimelineView } from "./useTimeline";
 
 /** From Now to the button that goes on with the branch. Loops end in between. */
 export const TIP_X = 24;
-/** Longest dashed stretch: it says "after the last commit", days of it would shout. */
+/** Longest amber stretch: it says "after the last commit", days of it would shout. */
 const LOOSE = 120;
 
 export const laneColor = (l: Pick<LaneLayout, "lane" | "rail">) => (isQuarantineBranch(l.lane.branch) ? "var(--color-err)" : railVar(l.rail));
@@ -89,26 +89,6 @@ export function Rails({
         );
       })}
 
-      {/* Chats that moved: dashed, from the line they left to where they are, in the colour of their new branch */}
-      {layout.moves.map((m) => {
-        const to = lanes[layout.chats[m.chat].lane];
-        if (!inView({ left: m.fromX, right: m.toX }, view)) return null;
-        const w = railWidth(layout);
-        const dim = !!family && !family.has(m.from) && !family.has(to.index);
-        return (
-          <path
-            key={layout.chats[m.chat].block.id}
-            data-testid="chat-move"
-            d={railCurve(m.fromX, lineAt(m.fromY, w, r), m.toX, lineAt(m.toY, w, r))}
-            fill="none"
-            stroke={laneColor(to)}
-            strokeWidth={strokeWidth(w, r)}
-            strokeDasharray="4 3"
-            opacity={dim ? 0.25 : lit === m.from || lit === to.index ? 1 : 0.85}
-          />
-        );
-      })}
-
       {byId
         ? layout.model.deps.map((d) => {
             const a = byId.get(d.parent_block_id)!;
@@ -123,7 +103,7 @@ export function Rails({
           className="animate-fade-in"
           d={railCurve(nowX + TIP_X - 8, railY(composer.lane), nowX + TIP_X + 32, railY(composer.lane) + 22)}
           stroke={laneColor(composer.lane)}
-          strokeDasharray="4 4"
+          strokeOpacity={0.5}
           strokeWidth={strokeWidth(2, r)}
           fill="none"
         />
@@ -147,8 +127,6 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
   const dirty = !!l.lane.dirty?.files;
   const tip = nowX + TIP_X;
   const intoY = l.mergeTo === null ? null : Y(lanes[l.mergeTo].railY);
-  // Being brought into another branch, and that isn't finished: the line goes there but stays open.
-  const into = lanes.find((o) => o.lane.reconcile?.from === l.lane.branch);
   const stop = snap(chatH < 14 ? 4 : 6, r);
   const marks: Record<MarkKind, string> = { plain: "", warn: "", err: "", settled: "" };
   const h = Math.min(10, chatH);
@@ -187,8 +165,6 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
     looseTo: open ? nowX : l.spanEnd + forkW / 2,
     fork: l.parent === null ? "" : railCurve(l.spanStart - forkW, Y(lanes[l.parent].railY), l.spanStart, y),
     merge: intoY === null ? "" : railCurve(l.spanEnd, y, l.spanEnd + forkW, intoY),
-    /** Not finished yet: from the end of this branch towards the one it is being brought into. */
-    pending: !into ? "" : open ? railCurve(nowX - forkW, y, nowX, Y(into.railY)) : railCurve(l.spanEnd, y, l.spanEnd + forkW, Y(into.railY)),
     /** Corner of the stop where it comes back. */
     mergeX: snap(l.spanEnd + forkW - stop / 2, r),
     mergeY: snap((intoY ?? 0) - stop / 2, r),
@@ -217,13 +193,8 @@ const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean
   const open = spine || p.state === "current";
   // Branches that are over keep a hint of their colour.
   const color = open ? own : `color-mix(in oklab, ${own} 55%, var(--color-ghost))`;
-  const line = {
-    fill: "none",
-    stroke: p.lit ? own : color,
-    strokeWidth: p.width,
-    strokeDasharray: isQuarantineBranch(p.branch) ? "3 4" : undefined,
-  };
-  const loose = { stroke: "var(--color-warn)", strokeDasharray: "5 4" };
+  const line = { fill: "none", stroke: p.lit ? own : color, strokeWidth: p.width };
+  const loose = { stroke: "var(--color-warn)" };
   const edge = p.edge ? { stroke: "var(--color-bg)", strokeWidth: p.edge, paintOrder: "stroke" } : {};
   return (
     <g data-testid="rail" data-branch={p.branch} opacity={p.dim ? 0.25 : p.lit ? 1 : spine ? 0.6 : 0.85}>
@@ -237,10 +208,9 @@ const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean
           <rect x={p.mergeX} y={p.mergeY} width={stop} height={stop} fill={color} />
         </>
       ) : null}
-      {p.pending ? <path data-testid="pending-merge" d={p.pending} {...line} strokeDasharray="2 4" /> : null}
       {open ? <line x1={nowX} x2={nowX + TIP_X} y1={y} y2={y} {...line} {...(dirty ? loose : {})} /> : null}
       {dirty ? <line data-testid="uncommitted-tip" x1={p.loose} x2={p.looseTo} y1={y} y2={y} {...line} {...loose} /> : null}
-      {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} strokeDasharray={undefined} /> : null}
+      {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} /> : null}
       {/* Chats too small for a sheet, and settled ones. Solid: worth opening. Hollow: settled. */}
       {p.settled ? <path d={p.settled} fill="var(--color-bg)" stroke={color} strokeWidth={p.settledStroke} /> : null}
       {p.plain ? <path data-testid="chat-marks" d={p.plain} fill={color} {...edge} /> : null}
@@ -260,7 +230,6 @@ function Waits({ dep, a, b, half, marker }: { dep: BlockDependency; a: ChatLayou
       fill="none"
       stroke={gate ? "var(--color-warn)" : "var(--color-muted)"}
       strokeOpacity={gate ? 0.75 : 0.5}
-      strokeDasharray={gate ? "4 3" : "2 3"}
       strokeWidth={1.25}
       markerEnd={`url(#${marker}-${gate ? "warn" : "muted"})`}
     />
