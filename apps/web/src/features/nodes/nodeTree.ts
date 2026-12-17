@@ -7,7 +7,7 @@
 //    is drawn inside the backend that made it.
 //
 // A computer is a runner, an executor host and/or a route; it is listed wherever it has a job.
-import type { Block, BranchGraph, Node, SandboxBackend } from "../../bindings";
+import type { Block, BranchGraph, Node, NodeLink, SandboxBackend } from "../../bindings";
 
 /** A backend and the sandboxes it made. */
 export interface BackendGroup {
@@ -75,4 +75,12 @@ export function activeSessionsByNode(graphs: BranchGraph[]): Map<string, Block[]
     }
   }
   return out;
+}
+
+/** How the Hub reaches a node, in words: "Direct, 2 ms" / "Through a relay, 48 ms". */
+export function linkWords(link: NodeLink): { text: string; title: string } {
+  const ms = link.rtt_ms < 1 ? "under 1 ms" : `${link.rtt_ms} ms`;
+  return link.path === "direct"
+    ? { text: `Direct, ${ms}`, title: `Straight to ${link.via}` }
+    : { text: `Through a relay, ${ms}`, title: `No direct path yet; through ${link.via}` };
 }

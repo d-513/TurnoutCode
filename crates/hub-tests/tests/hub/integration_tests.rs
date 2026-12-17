@@ -84,6 +84,7 @@ struct Hub {
 async fn local_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
     iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .alpns(alpns)
+        .transport_config(transport::transport_config())
         .bind()
         .await
         .expect("bind endpoint")
@@ -784,4 +785,47 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     assert_eq!(resp.status(), 404);
     let resp = reqwest::get(format!("http://{addr}/")).await.unwrap();
     assert_eq!(resp.status(), 404);
+}
+
+/// Hub -> node streams beyond iroh's default limit of 100 open at once (PTYs, preview
+/// connections, forwards), and the path the Hub reports for the node.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_streams_and_the_path_of_a_node() {
+    assert_eq!(turnout_daemon::link::MAX_STREAMS, transport::MAX_STREAMS);
+    let hub = start_hub().await;
+    let node_id = hub.handler.node_id;
+    let (d, reply) = dial(&hub, Some("good")).await;
+    assert!(matches!(reply, HubToDaemon::Welcome(_)));
+    let nodes = hub.state.nodes.clone();
+    for _ in 0..100 {
+        if nodes.is_online(node_id).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let links = nodes.links().await;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].node_id, node_id);
+    assert_eq!(links[0].path, turnout_protocol::link::LinkPath::Direct);
+
+    // The node never accepts them: every one stays open.
+    let mut held = Vec::new();
+    for port in 0..300u16 {
+        let s = tokio::time::timeout(
+            Duration::from_secs(5),
+            nodes.open_stream(
+                node_id,
+                StreamHeader::Tcp {
+                    project_id: ProjectId::new(),
+                    branch: "main".into(),
+                    port,
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("stream {port} waited for credit"))
+        .unwrap();
+        held.push(s);
+    }
+    drop(d);
 }

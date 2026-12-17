@@ -522,6 +522,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(params.secret_key.clone())
+        .transport_config(crate::link::transport_config())
         .bind()
         .await?;
     tracing::info!(endpoint_id = %endpoint.id(), "daemon iroh endpoint bound");
@@ -537,7 +538,7 @@ pub async fn run(
     let mut warned_no_token = false;
 
     while !shutdown.is_cancelled() {
-        let (hub, from_file) = match resolve_hub(&params.cfg).await {
+        let (hub, hints) = match resolve_hub(&params.cfg).await {
             Ok(Some(h)) => h,
             Ok(None) => {
                 tracing::warn!(
@@ -565,13 +566,11 @@ pub async fn run(
             .cache()
             .meta_set(meta_keys::HUB_ENDPOINT_ID, &hub)
             .await;
-        // A local Hub publishes its bound sockets next to `hub.endpoint`: dial them directly
-        // (works offline, no relay/DNS round-trip); discovery still runs alongside.
+        // Direct addresses first (same computer or LAN: no relay, no internet needed); n0's DNS
+        // lookup and the relay still run alongside, and iroh moves to the best path it finds.
         let mut hub_addr = iroh::EndpointAddr::new(hub_id);
-        if from_file && let Some(path) = params.cfg.hub_addrs_file() {
-            for a in crate::enroll::read_addr_hints(&path).await {
-                hub_addr = hub_addr.with_ip_addr(a);
-            }
+        for a in hints {
+            hub_addr = hub_addr.with_ip_addr(a);
         }
 
         let mut used_token: Option<TokenSource> = None;
@@ -582,6 +581,9 @@ pub async fn run(
             )
             .await
             .map_err(|_| anyhow::anyhow!("connect timed out"))??;
+            let path = crate::link::selected(&conn);
+            tracing::info!(?path, "connected to the hub");
+            let _paths = crate::link::LogPaths::spawn(&conn);
             let node_id = link.cache().node_id().await?;
             let join_token = if node_id.is_none() || rejoin {
                 match pick_join_token(&params, configured_token_failed).await? {
@@ -680,12 +682,23 @@ enum TokenSource {
     Minted,
 }
 
-/// Hub EndpointId: `--hub` / `--hub-endpoint-file`, else discovered via `GET {hub_url}/health`.
-/// The bool is true when the id came from the endpoint file (address hints apply).
-async fn resolve_hub(cfg: &crate::config::DaemonConfig) -> anyhow::Result<Option<(String, bool)>> {
-    if let Some(h) = cfg.resolve_hub_endpoint().await? {
-        let explicit = cfg.hub.as_deref().is_some_and(|s| !s.trim().is_empty());
-        return Ok(Some((h, !explicit)));
+/// Hub EndpointId and its direct addresses to dial.
+///
+/// The id: `--hub` / `--hub-endpoint-file`, else `GET {hub_url}/health`. Addresses: the
+/// `hub.addrs` next to the endpoint file (a Hub on this computer: loopback), plus the
+/// addresses `/health` reports whenever `TURNOUT_HUB_URL` is set (a Hub on the LAN). Without
+/// any, iroh finds the Hub through n0's DNS and a relay, which needs the internet.
+async fn resolve_hub(
+    cfg: &crate::config::DaemonConfig,
+) -> anyhow::Result<Option<(String, Vec<std::net::SocketAddr>)>> {
+    let mut addrs = Vec::new();
+    let mut id = cfg.resolve_hub_endpoint().await?;
+    // `hub.addrs` belongs to the endpoint file, not to an id given by hand.
+    if id.is_some()
+        && cfg.hub.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(path) = cfg.hub_addrs_file()
+    {
+        addrs = crate::enroll::read_addr_hints(&path).await;
     }
     if let Some(url) = cfg
         .hub_url
@@ -693,11 +706,29 @@ async fn resolve_hub(cfg: &crate::config::DaemonConfig) -> anyhow::Result<Option
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Ok(crate::enroll::discover_endpoint(url)
-            .await?
-            .map(|h| (h, false)));
+        match crate::enroll::discover(url).await {
+            Ok(health) => {
+                let theirs = health.endpoint_id.as_deref().map(str::trim);
+                if id.is_none() {
+                    id = theirs.filter(|s| !s.is_empty()).map(str::to_owned);
+                }
+                // Only addresses of the Hub we are about to dial.
+                if theirs.is_some() && theirs == id.as_deref() {
+                    for a in crate::enroll::health_addrs(&health) {
+                        if !addrs.contains(&a) {
+                            addrs.push(a);
+                        }
+                    }
+                }
+            }
+            // The id is known: dial without the addresses (relay / DNS lookup).
+            Err(e) if id.is_some() => {
+                tracing::debug!(error = %e, "hub /health unreachable; dialing without addresses")
+            }
+            Err(e) => return Err(e),
+        }
     }
-    Ok(None)
+    Ok(id.map(|id| (id, addrs)))
 }
 
 /// Join token for this `Hello`: configured one (unless the Hub already refused it), else a

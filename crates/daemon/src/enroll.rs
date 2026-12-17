@@ -1,7 +1,8 @@
 //! Zero-config Hub discovery + enrollment over the Hub's HTTP API. OWNER: W4.
 //!
-//! * [`discover_endpoint`]: `GET {hub_url}/api/v1/health` → Hub iroh `EndpointId` (public route),
-//!   used when neither `TURNOUT_HUB_ENDPOINT_ID` nor a readable `TURNOUT_HUB_ENDPOINT_FILE` is set.
+//! * [`discover`]: `GET {hub_url}/api/v1/health` → Hub iroh `EndpointId` (public route), used
+//!   when neither `TURNOUT_HUB_ENDPOINT_ID` nor a readable `TURNOUT_HUB_ENDPOINT_FILE` is set,
+//!   and the Hub's direct UDP addresses, dialed directly (a LAN needs no relay or internet).
 //! * [`mint_join_token`]: auto-enroll. When the node has never joined and no
 //!   `TURNOUT_JOIN_TOKEN` is configured, but `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` are, mint a
 //!   one-time join token via `POST /api/v1/nodes/join-tokens`. The token is used for exactly one
@@ -23,16 +24,23 @@ fn url(base: &str, route: &str) -> String {
     format!("{}{API_PREFIX}{route}", base.trim_end_matches('/'))
 }
 
-/// Ask the Hub for its iroh `EndpointId` (`None` if the Hub didn't report one).
-pub async fn discover_endpoint(hub_url: &str) -> anyhow::Result<Option<String>> {
-    let resp: HealthResponse = client()?
+/// Ask the Hub for its iroh `EndpointId` and direct addresses (`GET /health`, public).
+pub async fn discover(hub_url: &str) -> anyhow::Result<HealthResponse> {
+    Ok(client()?
         .get(url(hub_url, routes::HEALTH))
         .send()
         .await?
         .error_for_status()?
         .json()
-        .await?;
-    Ok(resp.endpoint_id.filter(|s| !s.trim().is_empty()))
+        .await?)
+}
+
+/// The Hub's direct addresses from `/health` (unparsable ones skipped).
+pub fn health_addrs(h: &HealthResponse) -> Vec<std::net::SocketAddr> {
+    h.addrs
+        .iter()
+        .filter_map(|a| a.trim().parse().ok())
+        .collect()
 }
 
 /// Mint a one-time join token for a top-level node called `name`.
@@ -94,6 +102,17 @@ mod tests {
         assert_eq!(cfg.auto_enroll(), Some(("http://127.0.0.1:7878", "tok")));
         cfg.join_token = Some(String::new());
         assert!(cfg.configured_join_token().is_none());
+        let health = HealthResponse {
+            ok: true,
+            version: "1".into(),
+            endpoint_id: None,
+            addrs: vec![
+                "192.168.1.10:4242".into(),
+                "nonsense".into(),
+                "[fd00::1]:4242".into(),
+            ],
+        };
+        assert_eq!(health_addrs(&health).len(), 2);
         assert_eq!(
             url("http://h:1/", routes::HEALTH),
             "http://h:1/api/v1/health"

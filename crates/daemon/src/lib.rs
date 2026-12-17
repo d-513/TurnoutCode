@@ -31,6 +31,7 @@ pub mod executor;
 pub mod hub_client;
 pub mod identity;
 pub mod ipc;
+pub mod link;
 pub mod local_cache;
 pub mod logins;
 pub mod mask;

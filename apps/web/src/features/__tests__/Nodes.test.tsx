@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SandboxBackend } from "../../bindings";
 import { NodesView } from "../nodes/NodesView";
-import { activeSessionsByNode, groupNodes, routeNodes } from "../nodes/nodeTree";
+import { activeSessionsByNode, groupNodes, linkWords, routeNodes } from "../nodes/nodeTree";
 import { joinCommand } from "../nodes/NodeModals";
 import { createBody, draftErrors, draftOf, emptyDraft, updateBody } from "../nodes/backendForm";
 import { setToken } from "../../api/client";
@@ -53,6 +53,31 @@ const micro = backend({ id: "h1/firecracker", name: "Firecracker", kind: "firecr
 const box = node({ id: "c1", name: "sandbox-1", isolation_tier: "sandboxed", sandbox_backend: "lab", provider_instance: "tc-sandbox-1" });
 const vm = node({ id: "c2", name: "vm-1", isolation_tier: "sandboxed", sandbox_backend: "h1/firecracker" });
 const lost = node({ id: "l1", name: "lost", isolation_tier: "sandboxed", sandbox_backend: "gone" });
+
+describe("links", () => {
+  it("says in words how the Hub reaches a node", () => {
+    expect(linkWords({ node_id: "gw", path: "direct", via: "192.168.1.20:4242", rtt_ms: 0 })).toEqual({
+      text: "Direct, under 1 ms",
+      title: "Straight to 192.168.1.20:4242",
+    });
+    expect(linkWords({ node_id: "gw", path: "relay", via: "euc1-1.relay.n0.iroh.link", rtt_ms: 48 }).text).toBe("Through a relay, 48 ms");
+  });
+  it("shows it on the card of a connected node, never on an offline one", async () => {
+    mockFetch({
+      "GET /nodes": () => [gw, off],
+      "GET /sandbox-backends": () => [],
+      "GET /projects": () => [],
+      "GET /nodes/links": () => [
+        { node_id: "gw", path: "relay", via: "euc1-1.relay.n0.iroh.link", rtt_ms: 48 },
+        { node_id: "o1", path: "direct", via: "10.0.0.9:1", rtt_ms: 1 },
+      ],
+    });
+    render(<NodesView />);
+    const card = within(await screen.findByRole("article", { name: "Runner gateway" }));
+    expect((await card.findByText("Through a relay, 48 ms")).getAttribute("title")).toMatch(/euc1-1/);
+    expect(within(screen.getByRole("article", { name: "Runner old-box" })).queryByText(/Direct/)).toBeNull();
+  });
+});
 
 describe("node roles", () => {
   it("puts runners, API backends, executor hosts and sandboxes each in their place, and loses no node", () => {

@@ -1045,6 +1045,11 @@ export type HealthResponse = {
 	version: string,
 	/**  Hub iroh `EndpointId` daemons should dial. */
 	endpoint_id?: string | null,
+	/**
+	 *  The Hub's own UDP addresses for iroh (`192.168.1.10:51820`, `[fd00::1]:51820`): daemons
+	 *  that reached this page dial them directly, so a LAN works without relays or the internet.
+	 */
+	addrs: string[],
 };
 
 /**
@@ -1175,6 +1180,12 @@ export type LaneReconcile = {
 	then: string[],
 	since: number,
 };
+
+export type LinkPath = 
+/**  UDP straight between the two computers. */
+"direct" | 
+/**  Through an iroh relay server (slower; needs the internet). */
+"relay";
 
 /**  The next piece of a live text. */
 export type LiveChunk = {
@@ -1342,6 +1353,15 @@ export type NodeCapabilities = {
 
 /**  `nodes.id` */
 export type NodeId = string;
+
+export type NodeLink = {
+	node_id: NodeId,
+	path: LinkPath,
+	/**  Direct: the node's address as the Hub sees it (`192.168.1.20:41234`). Relay: the relay's host. */
+	via: string,
+	/**  Round-trip time of that path in milliseconds. */
+	rtt_ms: number,
+};
 
 /**  `nodes.status`. `draining` = connected, but receives no new block placements. */
 export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | "draining";

@@ -125,7 +125,7 @@ TurnoutCode/
 │   └── daemon/0001_local_cache.sql  # <state_dir>/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
 │   ├── protocol/   # turnout-protocol — SHARED CONTRACTS (see §5)
-│   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup}.rs
+│   │   ├── src/{ids,model,cas,config,ports,api,events,rpc,framing,agent_setup,link}.rs
 │   │   ├── src/{artifacts,questions,media}.rs  # artifact kinds/paths/agent note; questions agents ask (fields, answers); files agents show
 │   │   ├── src/voice.rs                  # voice providers (OpenAI, xAI, OpenRouter): endpoints, models, settings DTOs
 │   │   └── examples/export_bindings.rs   # `make bindings`
@@ -145,7 +145,7 @@ TurnoutCode/
 │   ├── hub-tests/  # turnout-hub-tests: the Hub's integration tests, ONE binary `tests/hub/main.rs` (a package of their own so the Hub's unit tests don't wait for the daemon)
 │   │   └── tests/hub/{core,integration,editing,unfinished,cleanup,check,history,artifacts,observe,sandbox}_tests.rs   # API/scheduler; iroh/git/proxy; the others: a real Hub and real nodes in one process (`real/mod.rs`)
 │   ├── daemon/     # turnout-daemon (lib `turnout_daemon` + bin `turnoutd`)
-│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,ipc,capabilities,node,agent_config,child_env}.rs,
+│   │   └── src/{main,lib,config,identity,enroll,local_cache,hub_client,link,ipc,capabilities,node,agent_config,child_env}.rs,
 │   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,readonly,stream,switch,tools,tunnels}.rs,
 │   │       executor/{mod,firecracker,forward,uds}.rs   # sandboxes run on this computer; forward = pipes for routes
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
@@ -545,8 +545,19 @@ the Hub accepts `Hello` with a valid one-time `join_token` (new node) **or** a k
 joined (no `node_id` in `local_cache.db`) or the Hub rejected its `node_id`: configured `TURNOUT_JOIN_TOKEN` first,
 else **auto-enroll** — mint one via `POST /nodes/join-tokens` with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (never persisted).
 Hub endpoint resolution: `TURNOUT_HUB_ENDPOINT_ID` → `TURNOUT_HUB_ENDPOINT_FILE` → `GET {TURNOUT_HUB_URL}/api/v1/health`.
-The Hub writes loopback direct-address hints to `<data_dir>/hub.addrs` (one `SocketAddr`/line); the daemon reads the
-sibling `hub.addrs` of its endpoint file and dials them directly (local connect ≈10ms, works offline; n0 discovery still runs).
+**iroh paths** (`hub/src/transport/mod.rs`, `daemon/src/link.rs`, contract `protocol/src/link.rs`): both ends use the n0 preset (n0 relays +
+n0 DNS/pkarr, which publishes only the relay URL; iroh 1.7 has no mDNS). A node dials the Hub's id **with direct addresses**: the loopback
+`<data_dir>/hub.addrs` next to its endpoint file (same computer), plus `HealthResponse.addrs` whenever `TURNOUT_HUB_URL` is set (the Hub's
+current addresses on every interface, kept live from `Endpoint::watch_addr`, re-read on every reconnect). So a LAN is direct from the first
+packet and works with no internet; without addresses (endpoint id only) the connection starts through a relay and needs the internet,
+then holepunches to direct. Measured on an Incus bridge: direct ≈0.1 s to connect; id only: relay (220 ms rtt), direct 0.1 s later,
+LAN-only never; node IP change migrates in ≈1 s without reconnecting; Hub restart → reconnect ≈1.2 s; a node asleep > 30 s is dropped
+(idle timeout) and reconnects ≈1 s after waking. `transport_config()` raises concurrent bi-streams from iroh's 100 to `MAX_STREAMS` (1024)
+on both ends (every PTY, VNC, preview TCP connection, forward, Git and blob transfer is one; at 100 the next `open_bi` waited); the rest
+(keep-alive 5 s, idle 30 s) stays iroh's. Path changes are logged on both ends ("iroh path selected" / "hub path selected");
+`GET /nodes/links` → `NodeLink {node_id, path: direct|relay, via, rtt_ms}` per connected node, shown on the Nodes page under the state
+("Direct, 2 ms" / "Through a relay, 48 ms", `nodeTree.ts::linkWords`, polled every 5 s). `TURNOUT_HUB_IROH_PORT` binds that UDP port on IPv4
+and (if possible) IPv6, for a firewall rule; 0 = random per start, which is fine because nodes re-read `/health`.
 
 Desktop window (`crates/desktop/src/connect.rs`): opens on the bundled start page, which checks the configured Hub (retrying until it is
 up) and then navigates to the UI **the Hub serves** (`TURNOUT_WEB_DIST`), or to `TURNOUT_DESKTOP_URL`. To Tauri that is a remote origin: it
@@ -755,7 +766,7 @@ All in **`.env`** at the repo root (gitignored, `chmod 600`; quote values with s
 | `TURNOUT_SECRET_KEY` | 32-byte hex key encrypting harness profiles |
 | `GITHUB_TOKEN` | optional; Hub-only GitHub credential |
 | `DATABASE_URL` | Hub SQLite (Makefile forces absolute `.dev/hub/hub.db`) |
-| `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_ORIGIN_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub config (`crates/hub/src/config.rs`) |
+| `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_ORIGIN_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` (UDP, v4 + v6; 0 = random) | Hub config (`crates/hub/src/config.rs`) |
 | `TURNOUT_HOME` (unset = XDG dirs), `TURNOUT_RUNTIME_DIR`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon config (`TURNOUT_WORKTREE_ROOT` optional: `<root>/<repo>/<branch>`; `settings.json` overrides env) (`crates/daemon/src/config.rs`); `TURNOUT_JOIN_TOKEN` only used for the first join / re-join; relative `TURNOUT_HOME`/`TURNOUT_CODE_ROOT`/`TURNOUT_HUB_ENDPOINT_FILE` resolve against the loaded `.env`'s dir (`DaemonConfig::resolve_paths_from_env_file`) |
 | `TURNOUT_NO_RUNNER`, `TURNOUT_NO_EXECUTOR` | daemon role: `1` = never run chats / never run sandboxes here (default: both; neither = route only) |
 | `TURNOUT_HUB_GUEST_URL`, `TURNOUT_GUEST_DAEMON_DIR` | Hub: the address guests reach it at; folder with `turnoutd` per arch (`<arch>/turnoutd` or `turnoutd-<arch>`) |
@@ -786,6 +797,13 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **iroh on a LAN**: nodes dialed the Hub's id with no addresses unless they shared its computer, so a LAN node always started through an n0
+  relay and never connected without the internet; and at 100 open streams per connection (iroh's default) the next PTY, preview connection
+  or forward waited. Now `/health` serves the Hub's live direct addresses and nodes dial them (direct from the first packet, LAN-only works),
+  streams go to 1024, path changes are logged and the Nodes page says "Direct, 2 ms" / "Through a relay, 48 ms" (`GET /nodes/links`),
+  `TURNOUT_HUB_IROH_PORT` binds IPv6 too. Measured with a Hub and a node in two Incus containers, internet on and blocked (numbers in §5
+  "iroh paths"). **Not tested:** two physical machines on Wi-Fi, a real laptop sleep, a Hub whose own IP changes, IPv6-only networks.
 
 * **Sandbox backends**: Incus and Proxmox moved from the daemon into the Hub, configured in the app with sealed secrets, reached directly or
   through a computer that forwards bytes only to configured targets; Firecracker stays on nodes as an executor; one `SandboxBackend` trait;

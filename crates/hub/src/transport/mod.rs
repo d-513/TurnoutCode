@@ -3,7 +3,10 @@
 //! * [`bind_endpoint`]: load/create `<data_dir>/hub.key` (iroh `SecretKey`), bind an
 //!   `iroh::Endpoint` with ALPN `turnout_protocol::rpc::ALPN`, write the `EndpointId` to
 //!   `<data_dir>/hub.endpoint` for local daemons, plus loopback direct-address hints in
-//!   `<data_dir>/hub.addrs` (one `SocketAddr` per line) for fast/offline local dials.
+//!   `<data_dir>/hub.addrs` (one `SocketAddr` per line) for fast/offline local dials. The
+//!   endpoint's current direct addresses (all interfaces) are kept in
+//!   [`NodeRegistry::hub_addrs`] and served by `GET /health`, so nodes on a LAN dial them
+//!   directly (no relay, no internet). Relays (n0) and n0 DNS lookup stay on for nodes elsewhere.
 //! * [`serve`]: accept connections; per connection read the `StreamHeader::Control` stream,
 //!   run the `Hello`/`Welcome` handshake through `DaemonHandler::node_connected`, then
 //!   dispatch control frames and accept `Git` / `BlobPut` / `BlobGet` streams.
@@ -43,6 +46,7 @@ use turnout_protocol::{
     PROTOCOL_VERSION,
     framing::{read_frame, write_frame},
     ids::NodeId,
+    link::{LinkPath, NodeLink},
     rpc::{
         BlobAck, DaemonEvent, DaemonRequest, DaemonResponse, DaemonToHub, HubRequest, HubResponse,
         HubToDaemon, ReqId, RpcError, RpcResult, StreamHeader, rpc_error_codes,
@@ -73,9 +77,16 @@ pub async fn bind_endpoint(cfg: &HubConfig) -> anyhow::Result<iroh::Endpoint> {
     };
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(secret)
-        .alpns(vec![turnout_protocol::rpc::ALPN.to_vec()]);
+        .alpns(vec![turnout_protocol::rpc::ALPN.to_vec()])
+        .transport_config(transport_config());
     if cfg.iroh_port != 0 {
-        builder = builder.bind_addr(std::net::SocketAddr::from(([0, 0, 0, 0], cfg.iroh_port)))?;
+        // A fixed port on both families (a firewall rule can name it); IPv6 may be missing.
+        builder = builder
+            .bind_addr(std::net::SocketAddr::from(([0, 0, 0, 0], cfg.iroh_port)))?
+            .bind_addr_with_opts(
+                std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, cfg.iroh_port)),
+                iroh::endpoint::BindOpts::default().set_is_required(false),
+            )?;
     }
     let endpoint = builder.bind().await?;
     tokio::fs::write(cfg.data_dir.join("hub.endpoint"), endpoint.id().to_string()).await?;
@@ -85,6 +96,65 @@ pub async fn bind_endpoint(cfg: &HubConfig) -> anyhow::Result<iroh::Endpoint> {
     tokio::fs::write(cfg.data_dir.join("hub.addrs"), hints.join("\n")).await?;
     tracing::info!(endpoint_id = %endpoint.id(), addrs = ?hints, "iroh endpoint bound");
     Ok(endpoint)
+}
+
+/// QUIC settings shared by the Hub and nodes (`turnoutd` uses the same function's twin).
+///
+/// iroh's defaults allow 100 concurrent bi-streams per direction; every PTY, VNC, preview TCP
+/// connection, sandbox-route forward, Git and blob transfer is one, so a busy preview page
+/// could make the next `open_bi` wait. Everything else (keep-alive 5 s, idle timeout 30 s,
+/// per-path idle 15 s direct / 30 s relay) stays iroh's: tuned for its holepunching.
+pub fn transport_config() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(MAX_STREAMS.into())
+        .build()
+}
+
+/// Concurrent bi-streams each side may open on one Hub <-> node connection.
+pub const MAX_STREAMS: u32 = 1024;
+
+/// What carries a connection now: the selected path, or `None` before one is chosen.
+pub fn selected_path(conn: &iroh::endpoint::Connection) -> Option<(LinkPath, String, Duration)> {
+    let paths = conn.paths();
+    let p = paths.iter().find(|p| p.is_selected())?;
+    let (path, via) = describe(p.remote_addr());
+    Some((path, via, p.rtt()))
+}
+
+/// A path's kind and where it goes, in words for logs and the Nodes page.
+pub fn describe(addr: &iroh::TransportAddr) -> (LinkPath, String) {
+    match addr {
+        iroh::TransportAddr::Ip(a) => (LinkPath::Direct, a.to_string()),
+        iroh::TransportAddr::Relay(url) => (
+            LinkPath::Relay,
+            url.host_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| url.to_string()),
+        ),
+        other => (LinkPath::Relay, format!("{other:?}")),
+    }
+}
+
+/// Log every change of the path that carries `conn` (direct <-> relay, new address after a
+/// network change) until the connection closes.
+pub async fn log_paths(conn: iroh::endpoint::Connection, peer: String) {
+    use futures::StreamExt;
+    let mut events = conn.path_events();
+    while let Some(ev) = events.next().await {
+        match ev {
+            iroh::endpoint::PathEvent::Selected { remote_addr, .. } => {
+                let (path, via) = describe(&remote_addr);
+                tracing::info!(%peer, ?path, %via, "iroh path selected");
+            }
+            iroh::endpoint::PathEvent::Opened { remote_addr, .. } => {
+                tracing::debug!(%peer, addr = ?remote_addr, "iroh path opened")
+            }
+            iroh::endpoint::PathEvent::Closed { remote_addr, .. } => {
+                tracing::debug!(%peer, addr = ?remote_addr, "iroh path closed")
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Bound sockets as dialable local addresses (unspecified IPs -> loopback).
@@ -118,6 +188,7 @@ async fn write_secret(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<(
 /// Accept loop. Runs until the endpoint is closed.
 pub async fn serve(state: AppState, endpoint: iroh::Endpoint, handler: Arc<dyn DaemonHandler>) {
     tracing::info!(endpoint_id = %endpoint.id(), "iroh transport accepting daemons");
+    tokio::spawn(follow_own_addrs(state.nodes.clone(), endpoint.clone()));
     while let Some(incoming) = endpoint.accept().await {
         let state = state.clone();
         let handler = handler.clone();
@@ -140,6 +211,26 @@ pub async fn serve(state: AppState, endpoint: iroh::Endpoint, handler: Arc<dyn D
         });
     }
     tracing::info!("iroh endpoint closed; transport stopped");
+}
+
+/// Keep [`NodeRegistry::hub_addrs`] (served by `GET /health`) at the endpoint's current
+/// direct addresses: they change with the network (Wi-Fi, DHCP, VPN up or down).
+async fn follow_own_addrs(nodes: NodeRegistry, endpoint: iroh::Endpoint) {
+    use iroh::Watcher;
+    let mut watch = endpoint.watch_addr();
+    let closed = endpoint.closed();
+    tokio::pin!(closed);
+    loop {
+        let addrs: Vec<String> = watch.get().ip_addrs().map(|a| a.to_string()).collect();
+        if *nodes.hub_addrs.read().expect("hub_addrs lock") != addrs {
+            tracing::info!(?addrs, "hub iroh addresses");
+            *nodes.hub_addrs.write().expect("hub_addrs lock") = addrs;
+        }
+        tokio::select! {
+            _ = &mut closed => return,
+            r = watch.updated() => if r.is_err() { return },
+        }
+    }
 }
 
 type Pending = Mutex<HashMap<ReqId, oneshot::Sender<RpcResult<DaemonResponse>>>>;
@@ -224,7 +315,9 @@ async fn handle_connection(
         pending: Mutex::new(HashMap::new()),
     });
     state.nodes.register(node_id, node.clone()).await;
-    tracing::info!(%node_id, %endpoint_id, "daemon connected");
+    let path = selected_path(&conn);
+    tracing::info!(%node_id, %endpoint_id, ?path, "daemon connected");
+    let paths = tokio::spawn(log_paths(conn.clone(), node_id.to_string()));
 
     // Writer: serializes all hub->daemon control frames.
     let writer = tokio::spawn(async move {
@@ -266,6 +359,7 @@ async fn handle_connection(
     // ---- teardown ----------------------------------------------------------------------
     drop(ev_tx);
     data.abort();
+    paths.abort();
     writer.abort();
     let _ = events.await;
     node.fail_pending().await;
@@ -413,6 +507,8 @@ async fn handle_data_stream(
 #[derive(Clone)]
 pub struct NodeRegistry {
     hub_endpoint_id: Arc<str>,
+    /// The Hub endpoint's direct addresses (kept current by `serve`).
+    hub_addrs: Arc<std::sync::RwLock<Vec<String>>>,
     nodes: Arc<RwLock<HashMap<NodeId, Arc<NodeConn>>>>,
     next_req: Arc<AtomicU64>,
 }
@@ -421,6 +517,7 @@ impl NodeRegistry {
     pub fn new(hub_endpoint_id: String) -> Self {
         Self {
             hub_endpoint_id: hub_endpoint_id.into(),
+            hub_addrs: Default::default(),
             nodes: Default::default(),
             next_req: Arc::new(AtomicU64::new(1)),
         }
@@ -429,6 +526,30 @@ impl NodeRegistry {
     /// Hub's iroh `EndpointId` as a string (what `turnoutd --hub` dials).
     pub fn hub_endpoint_id(&self) -> String {
         self.hub_endpoint_id.to_string()
+    }
+
+    /// The Hub's direct iroh addresses, for `GET /health`.
+    pub fn hub_addrs(&self) -> Vec<String> {
+        self.hub_addrs.read().expect("hub_addrs lock").clone()
+    }
+
+    /// How each connected node is reached right now.
+    pub async fn links(&self) -> Vec<NodeLink> {
+        let nodes = self.nodes.read().await;
+        let mut out: Vec<NodeLink> = nodes
+            .iter()
+            .filter_map(|(id, n)| {
+                let (path, via, rtt) = selected_path(&n.conn)?;
+                Some(NodeLink {
+                    node_id: *id,
+                    path,
+                    via,
+                    rtt_ms: u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX),
+                })
+            })
+            .collect();
+        out.sort_by_key(|l| l.node_id);
+        out
     }
 
     async fn register(&self, node_id: NodeId, node: Arc<NodeConn>) {

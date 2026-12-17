@@ -15,12 +15,18 @@ use std::sync::Arc;
 use turnout_protocol::{
     api::{CreateJoinTokenRequest, JoinTokenResponse},
     ids::NodeId,
+    link::NodeLink,
     model::{Node, NodeStatus},
     now_ms,
 };
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Node>>> {
     Ok(Json(db::nodes::list(&state.db).await?))
+}
+
+/// How each connected node is reached (direct or through a relay, round trip).
+pub async fn links(State(state): State<AppState>) -> Json<Vec<NodeLink>> {
+    Json(state.nodes.links().await)
 }
 
 pub async fn join_token(

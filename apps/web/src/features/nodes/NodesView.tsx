@@ -1,8 +1,8 @@
 // Nodes page, two sections: runners (computers where chats run) and sandbox backends (Incus and
 // Proxmox driven by the Hub, executors on their computer), each backend with its sandboxes inside.
 // A computer with several jobs is listed for each, cross-linked.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { BackendTestResult, Block, ExecutorCapability, Node, SandboxBackend } from "../../bindings";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { BackendTestResult, Block, ExecutorCapability, Node, NodeLink, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, loadGraph, loadNodes, loadProjects, notify, useApp } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
@@ -12,10 +12,33 @@ import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, EmptyState, ErrorLine, IconButton, Modal, Skeleton, Spinner } from "../../components/ui";
 import { NodeStatusBadge, StatusMark } from "../../components/status";
 import { IconRefresh } from "../../components/icons";
-import { activeSessionsByNode, groupNodes, routesThrough, type BackendGroup } from "./nodeTree";
+import { activeSessionsByNode, groupNodes, linkWords, routesThrough, type BackendGroup } from "./nodeTree";
 import { JoinTokenModal, ProvisionModal, type NodeRolesChoice } from "./NodeModals";
 import { BackendDialog, abilities } from "./BackendDialog";
 import { BACKEND_LABEL, routeWords, statusWords } from "./backendForm";
+
+/** How the Hub reaches each connected node (`GET /nodes/links`), by node id. */
+const Links = createContext<Map<string, NodeLink>>(new Map());
+
+/** Paths change (a relayed node goes direct, Wi-Fi changes, round trips move): look again now and then. */
+function useLinks(nodes: Node[] | null): Map<string, NodeLink> {
+  const [links, setLinks] = useState<Map<string, NodeLink>>(new Map());
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      api.nodeLinks().then(
+        (ls) => live && setLinks(new Map(ls.map((l) => [l.node_id, l]))),
+        () => {},
+      );
+    void load();
+    const t = setInterval(load, 5000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [nodes]);
+  return links;
+}
 
 export function NodesView() {
   const nodes = useApp((s) => s.nodes);
@@ -48,6 +71,7 @@ export function NodesView() {
   }, [nodes, backendsRev]);
 
   const all = nodes ?? [];
+  const links = useLinks(nodes);
   const { runners, apis, hosts, orphans } = useMemo(() => groupNodes(nodes ?? [], backends ?? []), [nodes, backends]);
   const active = useMemo(() => activeSessionsByNode(Object.values(graphs)), [graphs]);
   const online = nodes?.filter((n) => n.status === "online").length ?? 0;
@@ -68,7 +92,7 @@ export function NodesView() {
   );
 
   return (
-    <>
+    <Links.Provider value={links}>
       <PageHeader
         title="Nodes"
         subtitle={nodes?.length ? `${online} of ${nodes.length} online` : undefined}
@@ -184,7 +208,7 @@ export function NodesView() {
       ) : null}
       {provisionOn ? <ProvisionModal backend={provisionOn} onClose={() => setProvisionOn(null)} /> : null}
       {destroying ? <DestroyModal node={destroying} onClose={() => setDestroying(null)} /> : null}
-    </>
+    </Links.Provider>
   );
 }
 
@@ -237,10 +261,19 @@ function Identity({ name, dim, meta, title }: { name: string; dim?: boolean; met
 
 /** Online is the normal case and needs no time; for anything else it matters since when. */
 function State({ node }: { node: Node }) {
+  const link = useContext(Links).get(node.id);
+  const words = link && node.status !== "offline" ? linkWords(link) : null;
   return (
-    <span className="inline-flex h-7 items-center gap-1 text-2xs text-muted" title={new Date(node.last_seen_at).toLocaleString()}>
-      <NodeStatusBadge status={node.status} />
-      {node.status === "offline" ? <span>since {relativeTime(node.last_seen_at)}</span> : null}
+    <span className="inline-flex flex-col items-end">
+      <span className="inline-flex h-7 items-center gap-1 text-2xs text-muted" title={new Date(node.last_seen_at).toLocaleString()}>
+        <NodeStatusBadge status={node.status} />
+        {node.status === "offline" ? <span>since {relativeTime(node.last_seen_at)}</span> : null}
+      </span>
+      {words ? (
+        <span className="text-2xs text-faint" title={words.title}>
+          {words.text}
+        </span>
+      ) : null}
     </span>
   );
 }

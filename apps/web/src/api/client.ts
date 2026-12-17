@@ -67,6 +67,7 @@ import type {
   FollowBaseRequest,
   MergeBranchesResponse,
   Node,
+  NodeLink,
   NodeId,
   Page,
   PrAction,
@@ -296,6 +297,8 @@ export const api = {
     request<SessionEvent[]>("GET", `/blocks/${enc(id)}/events${query({ after_seq: afterSeq })}`),
 
   listNodes: () => request<Node[]>("GET", "/nodes"),
+  /** How the Hub reaches each connected node: direct or through a relay, round trip. */
+  nodeLinks: () => request<NodeLink[]>("GET", "/nodes/links"),
   createJoinToken: (req: CreateJoinTokenRequest) => request<JoinTokenResponse>("POST", "/nodes/join-tokens", req),
   destroyNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/destroy`),
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),

@@ -138,6 +138,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::TRIAL_KEEP, post(tasks::keep))
         .route(routes::NODES, get(nodes::list))
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
+        .route(routes::NODE_LINKS, get(nodes::links))
         .route(routes::NODE_DESTROY, post(nodes::destroy))
         .route(routes::NODE_DRAIN, post(nodes::drain))
         .route(
@@ -249,6 +250,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         ok: true,
         version: env!("CARGO_PKG_VERSION").into(),
         endpoint_id: Some(state.nodes.hub_endpoint_id()),
+        addrs: state.nodes.hub_addrs(),
     })
 }
 

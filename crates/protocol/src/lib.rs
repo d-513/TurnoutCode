@@ -30,6 +30,7 @@ pub mod credentials;
 pub mod events;
 pub mod framing;
 pub mod ids;
+pub mod link;
 pub mod media;
 pub mod model;
 pub mod plans;
@@ -124,6 +125,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::LoginRequest>()
         .register_mut::<api::LoginResponse>()
         .register_mut::<api::HealthResponse>()
+        .register_mut::<link::NodeLink>()
         .register_mut::<api::CreateProjectRequest>()
         .register_mut::<api::CreateBlockRequest>()
         .register_mut::<api::UpdateBlockRequest>()

@@ -65,6 +65,7 @@
 //! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
 //! | GET    | `/nodes`                               | –                    | `Vec<Node>`             |
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
+//! | GET    | `/nodes/links`                         | –                    | `Vec<NodeLink>` (connected nodes: direct or relayed, rtt) |
 //! | POST   | `/nodes/{node_id}/destroy`             | –                    | `Node`                  |
 //! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
 //! | *      | `/sandbox-backends…`, `/guest/turnoutd` | see [`crate::sandboxes`] | sandbox backends (Incus, Proxmox, executors) |
@@ -153,6 +154,7 @@ pub mod routes {
     pub const NODE_DRAIN: &str = "/nodes/{node_id}/drain";
     pub const NODES: &str = "/nodes";
     pub const NODE_JOIN_TOKENS: &str = "/nodes/join-tokens";
+    pub const NODE_LINKS: &str = "/nodes/links";
     pub const NODE_DESTROY: &str = "/nodes/{node_id}/destroy";
     pub const HARNESS_PROFILES: &str = "/harness-profiles";
     /// `DELETE`: remove one harness profile (its harness bindings cascade).
@@ -269,6 +271,9 @@ pub struct HealthResponse {
     pub version: String,
     /// Hub iroh `EndpointId` daemons should dial.
     pub endpoint_id: Option<String>,
+    /// The Hub's own UDP addresses for iroh (`192.168.1.10:51820`, `[fd00::1]:51820`): daemons
+    /// that reached this page dial them directly, so a LAN works without relays or the internet.
+    pub addrs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
