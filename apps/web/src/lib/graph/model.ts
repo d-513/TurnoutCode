@@ -7,9 +7,9 @@
 //
 // Lines are packed into tracks once, at the starting zoom. Zooming scales all distances alike, so a
 // branch never changes places with another one while the user zooms (layout.ts turns this into pixels).
-import type { Block, BlockDependency, BranchGraph, BranchLane, ChatMove, GraphCommit } from "../../bindings";
+import type { Block, BlockDependency, BranchGraph, BranchLane, BranchMerge, ChatMove, GraphCommit } from "../../bindings";
 import { buildFamily, foldedInto, spent } from "../family";
-import { firstActivity, isLive, lastActivity, laneState, OPEN_MS, splitBranches, topoBlocks, type LaneState } from "./branches";
+import { firstActivity, isLive, lastActivity, laneState, mergesOf, OPEN_MS, splitBranches, topoBlocks, type LaneState } from "./branches";
 import { gap, IDLE_MAX, makeScale, ZOOM_START, type Scale } from "./scale";
 
 const DAY = 86_400_000;
@@ -85,8 +85,6 @@ export interface ModelLane {
   rail: number;
   /** Lane the rail forks from (null for the spine). */
   parent: number | null;
-  /** Lane it merged into. */
-  mergeTo: number | null;
   from: number;
   /** End of an idle branch: its last sign of life, or when the last branch left it. */
   to: number;
@@ -98,6 +96,15 @@ export interface ModelLane {
   above: { lane: number; rows: number }[];
 }
 
+/** The branch of a lane went into another lane at `at`: a curve out of its line, which goes on. */
+export interface ModelMerge {
+  /** The lane that goes in, and the one that receives. */
+  lane: number;
+  to: number;
+  at: number;
+  merge: BranchMerge;
+}
+
 interface Event {
   t: number;
   order: number;
@@ -105,6 +112,8 @@ interface Event {
   chat: number;
   kind: "start" | "chat" | "end" | "merge" | "mark";
   rank: number;
+  /** Index into `Model.merges`, for `merge`. */
+  merge?: number;
 }
 
 export interface QuietGroup {
@@ -117,6 +126,8 @@ export interface Model {
   lanes: ModelLane[];
   byBranch: Map<string, number>;
   chats: ModelChat[];
+  /** Every merge of a branch with a line into another with one, oldest first. */
+  merges: ModelMerge[];
   deps: BlockDependency[];
   /** Branches without a line, by when they were last touched. */
   quiet: QuietGroup[];
@@ -254,7 +265,6 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     track: 0,
     rail: 0,
     parent: null,
-    mergeTo: null,
     from: Math.min(startOf(lane) || now, opts.commits?.get(lane.branch)?.at(-1)?.at || Infinity),
     to: 0,
     chats: [],
@@ -312,16 +322,26 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
 
   // --- what happened, in order --------------------------------------------------------------
   const events: Event[] = [];
+  const merges: ModelMerge[] = [];
   for (const l of lanes) {
     l.chats.sort((a, b) => chats[a].from - chats[b].from || a - b);
     assignRows(l, chats);
     if (l.index > 0) events.push({ t: l.from, order: 0, lane: l.index, chat: -1, kind: "start", rank: depth[l.index] });
     l.to = Math.max(lastActivity(l.lane) || now, left.get(l.lane.branch) ?? 0);
-    if (l.state === "merged") {
-      l.to = Math.max(l.lane.merged_into?.merged_at ?? l.to, l.from, ...l.chats.map((i) => chats[i].to));
-      events.push({ t: l.to, order: 3, lane: l.index, chat: -1, kind: "merge", rank: 0 });
+    // Each time the branch went into another one that has a line: a curve, and the line goes on.
+    if (l.index > 0) {
+      for (const m of mergesOf(l.lane)) {
+        const to = byBranch.get(m.base);
+        if (to === undefined || to === l.index) continue;
+        const at = Math.max(m.merged_at, l.from);
+        merges.push({ lane: l.index, to, at, merge: m });
+        events.push({ t: at, order: 3, lane: l.index, chat: -1, kind: "merge", rank: merges.length - 1, merge: merges.length - 1 });
+        l.to = Math.max(l.to, at);
+      }
     }
   }
+  // A line that took a branch in is there at least until then.
+  for (const g of merges) lanes[g.to].to = Math.max(lanes[g.to].to, g.at);
   chats.forEach((c, i) => {
     events.push({ t: c.from, order: 2, lane: c.lane, chat: i, kind: "chat", rank: i });
     if (c.to > c.from && c.to < Infinity) events.push({ t: c.to, order: 1, lane: c.lane, chat: i, kind: "end", rank: i });
@@ -349,16 +369,12 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
       const over = l.state !== "current" && at > l.to;
       if (l.from <= at && !over) return i;
       seen.add(i);
-      i = over && l.lane.merged_into ? byBranch.get(l.lane.merged_into.base) : parents[i];
+      i = parents[i];
     }
     return 0;
   };
   for (const l of lanes.slice(1)) {
     l.parent = aliveAt(parents[l.index], l.from, l.index);
-    if (l.state === "merged") {
-      const base = l.lane.merged_into?.base;
-      l.mergeTo = aliveAt(base ? byBranch.get(base) : parents[l.index], l.to, l.index);
-    }
   }
 
   const ids = new Set(chats.map((c) => c.block.id));
@@ -366,6 +382,7 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     lanes,
     byBranch,
     chats,
+    merges,
     deps: graph.dependencies.filter((d) => ids.has(d.parent_block_id) && ids.has(d.child_block_id)),
     quiet: groups,
     events,
@@ -387,7 +404,9 @@ function assignTracks(m: Model, previous?: ReadonlyMap<string, number>) {
     const left = w.startX[l.index] - ROOM.fork;
     if (l.state === "spine") return { left: -Infinity, right: Infinity };
     if (l.state === "current") return { left, right: Infinity };
-    const end = l.state === "merged" ? w.mergeX[l.index] + ROOM.fork : Math.max(w.scale.at(l.to), w.sheetsEnd[l.index]) + 14;
+    // A curve out of or into the line needs its room too.
+    const curves = m.merges.flatMap((g, k) => (g.lane === l.index || g.to === l.index ? [w.mergeX[k] + ROOM.fork] : []));
+    const end = Math.max(Math.max(w.scale.at(l.to), w.sheetsEnd[l.index]) + 14, ...curves);
     return { left, right: Math.max(end, w.startX[l.index] + nameWidth(l.lane.branch)) + ROOM.between };
   });
   const order = m.lanes
@@ -422,6 +441,7 @@ function assignTracks(m: Model, previous?: ReadonlyMap<string, number>) {
 export interface Walk {
   scale: Scale;
   startX: number[];
+  /** Where each merge (`Model.merges`) leaves its line; it arrives `ROOM.fork` later. */
   mergeX: number[];
   /** Right end of the sheets on each lane, so an idle line reaches past them. */
   sheetsEnd: number[];
@@ -473,9 +493,10 @@ export function walk(m: Model, zoom: number): Walk {
       endX[e.chat] = x;
       alive--;
     } else if (e.kind === "merge") {
-      for (const i of l.chats) x = Math.max(x, chatX[i] + ((m.chats[i].compact ? ROOM.settled : ROOM.next) + (m.chats[i].row ? ROOM.loop : 0)) * k);
+      // After the chats that began before it (the later ones are not placed yet).
+      for (const i of l.chats) if (chatX[i] !== undefined) x = Math.max(x, chatX[i] + ((m.chats[i].compact ? ROOM.settled : ROOM.next) + (m.chats[i].row ? ROOM.loop : 0)) * k);
       x = Math.max(x, startX[e.lane] + ROOM.lead * k);
-      mergeX[e.lane] = x;
+      mergeX[e.merge!] = x;
       need = Math.max(need, x + ROOM.fork * k);
     }
     points.push([e.t, x]);

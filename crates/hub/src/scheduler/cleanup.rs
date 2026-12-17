@@ -86,7 +86,8 @@ impl Scheduler {
                 "{branch} was deleted. Move this chat to another branch to go on."
             )));
         }
-        Ok(())
+        // Work on an archived branch brings it back.
+        self.wake_branch(p, branch).await
     }
 
     /// The user wants to work on a branch of this name (again). Also refuses one that is being

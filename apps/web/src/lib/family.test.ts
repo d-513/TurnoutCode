@@ -78,7 +78,7 @@ describe("family", () => {
     const persistent = sub("top", { id: "per", status: "completed", started_by: { chat: "top", detached: false, persistent: true } });
     expect([oneShot(a), oneShot(persistent), oneShot(detached), oneShot(top)]).toEqual([true, false, false, false]);
     expect([spent(a), spent(b), spent(persistent), spent(detached)]).toEqual([false, true, false, false]);
-    for (const status of ["completed", "stopped", "failed", "merged"] as const) expect(spent({ ...a, status })).toBe(true);
+    for (const status of ["completed", "stopped", "failed"] as const) expect(spent({ ...a, status })).toBe(true);
     // A missing flag (older data) is a one-shot.
     expect(oneShot(block({ started_by: { chat: "top", detached: false } }))).toBe(true);
   });

@@ -67,6 +67,7 @@ import type {
   LoginResponse,
   MergeBranchesRequest,
   MergePreviewRequest,
+  ArchiveBranchesRequest,
   FollowBaseRequest,
   MergeBranchesResponse,
   Node,
@@ -276,6 +277,7 @@ export const api = {
   mergePreview: (id: ProjectId, req: MergePreviewRequest) => request<BranchCompare[]>("POST", `/projects/${enc(id)}/branches/merge/preview`, req),
   mergeBranches: (id: ProjectId, req: MergeBranchesRequest) =>
     request<MergeBranchesResponse>("POST", `/projects/${enc(id)}/branches/merge`, req),
+  archiveBranches: (id: ProjectId, req: ArchiveBranchesRequest) => request<void>("PUT", `/projects/${enc(id)}/branches/archive`, req),
   followBase: (id: ProjectId, req: FollowBaseRequest) => request<void>("PUT", `/projects/${enc(id)}/branches/follow`, req),
   createBranch: (id: ProjectId, req: CreateBranchRequest) => request<BranchLane>("POST", `/projects/${enc(id)}/branches`, req),
   pullBranch: (id: ProjectId, req: PullBranchRequest) =>

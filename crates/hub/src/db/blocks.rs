@@ -492,14 +492,14 @@ pub async fn deps_for_project(
     .collect()
 }
 
-/// Count of DAG parents that are not `completed`/`merged` yet.
+/// Count of DAG parents that are not `completed` yet.
 pub async fn unsatisfied_parent_count(
     e: impl SqliteExecutor<'_>,
     block: BlockId,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM block_dependencies d JOIN blocks p ON p.id = d.parent_block_id \
-         WHERE d.child_block_id = ? AND p.status NOT IN ('completed', 'merged')",
+         WHERE d.child_block_id = ? AND p.status != 'completed'",
     )
     .bind(block.to_string())
     .fetch_one(e)

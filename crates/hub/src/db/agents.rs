@@ -74,7 +74,7 @@ pub async fn made_branches(
         "SELECT a.block_id, b.project_id, a.made_branch FROM agent_chats a \
          JOIN blocks b ON b.id = a.block_id \
          WHERE a.made_branch IS NOT NULL AND a.persistent = 0 AND a.detached = 0 \
-         AND b.status IN ('completed', 'failed', 'stopped', 'merged') \
+         AND b.status IN ('completed', 'failed', 'stopped') \
          ORDER BY a.created_at, a.block_id",
     )
     .fetch_all(e)

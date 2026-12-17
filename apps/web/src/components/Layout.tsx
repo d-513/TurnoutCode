@@ -19,6 +19,7 @@ import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
 import { useProjectChats } from "../store/chats";
 import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
+import { isArchived } from "../lib/graph";
 import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
@@ -478,12 +479,17 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
   const { settled, settle, unsettle } = useSettled();
   const lanes = useApp((s) => s.graphs[projectId]?.lanes);
   const [showSettled, setShowSettled] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   const here = "projectId" in route && route.projectId === projectId ? route.name : null;
 
   // Subagents go with the chat that started them: into its settled state too, and under it.
   const family = useMemo(() => buildFamily(chats), [chats]);
-  const tops = chats.filter((b) => !family.parent.has(b.id));
+  // The chats of archived branches are put away with them: a group of their own, closed until asked for.
+  const archivedOn = new Set((lanes ?? []).filter(isArchived).map((l) => l.branch));
+  const allTops = chats.filter((b) => !family.parent.has(b.id));
+  const archivedChats = allTops.filter((b) => archivedOn.has(b.branch));
+  const tops = allTops.filter((b) => !archivedOn.has(b.branch));
   const activeChats = tops.filter((b) => !settled.has(b.id));
   // Uncommitted work belongs to the branch, so only its newest chat says so.
   const dirtyOn = new Map<string, UncommittedInfo>();
@@ -595,6 +601,25 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
               {showSettled ? (
                 <ul className="flex flex-col gap-px">
                   {settledChats.map((b) => rowsOf(b, true))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
+          {archivedChats.length && !collapsed ? (
+            <div className="mt-1">
+              <button
+                type="button"
+                aria-expanded={showArchived || archivedChats.some((b) => b.id === currentBlock)}
+                onClick={() => setShowArchived((v) => !v)}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted"
+              >
+                <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", (showArchived || archivedChats.some((b) => b.id === currentBlock)) && "rotate-90")} />
+                Archived ({archivedChats.length})
+              </button>
+              {showArchived || archivedChats.some((b) => b.id === currentBlock) ? (
+                <ul className="flex flex-col gap-px">
+                  {archivedChats.map((b) => rowsOf(b, true))}
                 </ul>
               ) : null}
             </div>

@@ -29,7 +29,9 @@ branch that is open in another folder. To do something on another branch and sta
 commit a fix, pull, push), use `open_branch`: it gives you that branch's folder and keeps others out of it \
 until you call `close_branch`. To go on working on another branch use `switch_branch`. Everything else is \
 ordinary git. For example, to merge your branch feat/x into main: commit, `open_branch` main, \
-`git -C <folder> merge feat/x`, solve conflicts there, `close_branch` main. Don't `git stash`: stashes \
+`git -C <folder> merge feat/x`, solve conflicts there, `close_branch` main. A merged branch is not over: \
+it stays and can be worked on again. Put one away with `archive_branch` only when the user wants it \
+(`unarchive_branch` brings it back; it keeps its history and is not deleted). Don't `git stash`: stashes \
 are shared by all folders of the repository and never leave this computer. Commit work in progress \
 instead. To show the user an image, a screenshot, a page or any other file, call `show` with its path.";
 
@@ -278,6 +280,26 @@ fn definitions() -> Value {
             },
         },
         {
+            "name": "archive_branch",
+            "description": "Put a branch away, like `git branch -d` after a merge but without deleting anything: it leaves the timeline, the branch pickers and the sidebar, and keeps its commits and chats. Merging a branch does not archive it, so only do this when the user asked for it. Not the default branch, not one a chat works on, not one with uncommitted work. Work that arrives on the branch later (a chat, a commit) brings it back by itself.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"branch": text("Branch name")},
+                "required": ["branch"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "unarchive_branch",
+            "description": "Bring an archived branch back to the timeline and the branch pickers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"branch": text("Branch name")},
+                "required": ["branch"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "verdict",
             "description": "Only in a review step, which Turnout's message says: your verdict on the changes, as your last call. ok when nothing needs to change; otherwise the problems, each one specific enough to fix without asking you.",
             "inputSchema": {
@@ -343,6 +365,7 @@ async fn call(
         "ask" => r.ask(chat, args).await,
         "verdict" => r.verdict(chat, args).await,
         "move_to_node" => r.move_to_node(chat, need("node")?).await,
+        "archive_branch" | "unarchive_branch" => r.agent_tool(chat, call_id, name, args).await,
         "show" => r.show(chat, args).await,
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
@@ -398,9 +421,10 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 19);
         assert!(names.contains(&"spawn"));
         assert!(names.contains(&"verdict"));
+        assert!(names.contains(&"archive_branch") && names.contains(&"unarchive_branch"));
         assert!(names.contains(&"ask"));
         let other = s.grant(BlockId::new(), false);
         let v: Value = ask(&other.token, "tools/list")
@@ -412,7 +436,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            16,
+            18,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

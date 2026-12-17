@@ -115,9 +115,6 @@ impl Scheduler {
     async fn plan_move(&self, b: &Block, to: MoveChat) -> ApiResult<Plan> {
         let db = &self.state.db;
         let conflict = |m: String| Err(ApiErr::Conflict(m));
-        if b.status == BlockStatus::Merged {
-            return conflict("this chat's branch has been merged".into());
-        }
         if self.finishing.lock().unwrap().contains(&b.id) {
             return conflict("the Hub is finishing this merge right now".into());
         }
@@ -803,6 +800,15 @@ impl Scheduler {
             s.push_str(&format!("- {}", l.branch));
             if l.branch == project.default_branch {
                 s.push_str(" (default)");
+            }
+            if l.archived_at.is_some() {
+                s.push_str(", archived (`unarchive_branch` brings it back)");
+            }
+            if let Some(m) = &l.merged_into {
+                s.push_str(&format!(
+                    ", merged into {} (still a branch you can use)",
+                    m.base
+                ));
             }
             if let Some(d) = l.dirty.as_ref().filter(|d| d.files > 0) {
                 s.push_str(&format!(", {} uncommitted files", d.files));

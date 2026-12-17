@@ -117,6 +117,18 @@ pub enum BranchesCmd {
     /// Delete branches, or only their folders.
     #[command(visible_alias = "rm")]
     Delete(DeleteBranchesArgs),
+    /// Put branches away (not deleted: they keep their history and come back with new work).
+    Archive {
+        project: ProjectId,
+        #[arg(required = true)]
+        branches: Vec<String>,
+    },
+    /// Bring archived branches back.
+    Unarchive {
+        project: ProjectId,
+        #[arg(required = true)]
+        branches: Vec<String>,
+    },
 }
 
 #[derive(Debug, Args)]

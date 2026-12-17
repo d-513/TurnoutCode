@@ -95,6 +95,24 @@ export function Rails({
         );
       })}
 
+      {/* A branch went into another: a curve out of its line, which goes on, to a stop on the one that took it */}
+      {layout.merges.map((g, i) => {
+        if (!inView({ left: g.x, right: g.toX }, view)) return null;
+        const from = lanes[g.from];
+        const w = railWidth(layout);
+        const stop = snap(layout.chatH < 14 ? 4 : 6, r);
+        const color = `color-mix(in oklab, ${laneColor(from)} 70%, var(--color-ghost))`;
+        const dim = !!family && !family.has(g.from) && !family.has(g.to);
+        const on = lit === g.from || lit === g.to;
+        const far = g.crosses > FAR && !on;
+        return (
+          <g key={`${g.merge.base}-${g.merge.commit}-${g.from}-${i}`} data-testid="merge-edge" opacity={dim ? 0.25 : on ? 1 : 0.85}>
+            <path d={railCurve(g.x, lineAt(g.fromY, w, r), g.toX, lineAt(g.toY, w, r))} fill="none" stroke={lit === g.from ? laneColor(from) : color} strokeWidth={far ? strokeWidth(1, r) : strokeWidth(w, r)} strokeOpacity={far ? 0.5 : 1} />
+            <rect x={snap(g.toX - stop / 2, r)} y={snap(lineAt(g.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
+          </g>
+        );
+      })}
+
       {/* Merge commits that brought in another line: from where that line was, like a merged branch */}
       {layout.commitMerges.map((m) => {
         if (!inView({ left: m.fromX, right: m.toX }, view)) return null;
@@ -148,7 +166,6 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
   const open = l.state === "spine" || l.state === "current";
   const dirty = !!l.lane.dirty?.files;
   const tip = nowX + TIP_X;
-  const intoY = l.mergeTo === null ? null : Y(lanes[l.mergeTo].railY);
   const stop = snap(chatH < 14 ? 4 : 6, r);
   const marks: Record<MarkKind, string> = { plain: "", warn: "", err: "", settled: "" };
   const h = Math.min(10, chatH);
@@ -187,12 +204,7 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
     looseTo: open ? nowX : l.spanEnd + forkW / 2,
     fork: l.parent === null ? "" : railCurve(l.spanStart - forkW, Y(lanes[l.parent].railY), l.spanStart, y),
     forkFar: l.forkCrosses > FAR,
-    merge: intoY === null ? "" : railCurve(l.spanEnd, y, l.spanEnd + forkW, intoY),
-    mergeFar: l.mergeCrosses > FAR,
     hair: strokeWidth(1, r),
-    /** Corner of the stop where it comes back. */
-    mergeX: snap(l.spanEnd + forkW - stop / 2, r),
-    mergeY: snap((intoY ?? 0) - stop / 2, r),
     loops: l.tracks
       .map((t) => {
         const end = t.open ? nowX : t.to;
@@ -229,12 +241,6 @@ const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean
       <line x1={p.from} x2={p.workEnd} y1={y} y2={y} {...line} />
       {open && p.workEnd < p.loose ? <line x1={p.workEnd} x2={p.loose} y1={y} y2={y} {...line} strokeOpacity={spine ? 1 : 0.4} /> : null}
       {p.loops ? <path data-testid="loops" d={p.loops} {...line} /> : null}
-      {p.merge ? (
-        <>
-          <path data-testid="merge-edge" d={p.merge} {...line} {...(p.mergeFar ? far : {})} />
-          <rect x={p.mergeX} y={p.mergeY} width={stop} height={stop} fill={color} />
-        </>
-      ) : null}
       {open ? <line x1={nowX} x2={nowX + TIP_X} y1={y} y2={y} {...line} {...(dirty ? loose : {})} /> : null}
       {dirty ? <line data-testid="uncommitted-tip" x1={p.loose} x2={p.looseTo} y1={y} y2={y} {...line} {...loose} /> : null}
       {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} /> : null}

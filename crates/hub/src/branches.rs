@@ -550,6 +550,8 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     let leases = db::leases::list_for_project(db, p.id).await?;
     let prs = db::prs::list_for_project(db, p.id).await?;
     let merges = db::merges::list_for_project(db, p.id).await?;
+    let archived = db::archive::list_for_project(db, p.id).await?;
+    let mut stale_archive: Vec<String> = Vec::new();
     let mut checks = db::checks::list_for_project(db, p.id).await?;
     let mut reconciles: HashMap<String, _> = db::merges::reconciles_in(db, p.id)
         .await?
@@ -624,16 +626,29 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
         let origin = tips.origin.remove(&branch);
         let (on_hub, on_origin) = (head.is_some(), origin.is_some());
         let counted = counts.remove(&branch);
-        // Merged only as long as nothing was added to the branch afterwards.
-        let merged_into = merges
+        // A branch brought up to date with its parent (or main) is an update, not a merge of its own.
+        let parent_of = |base: &str| {
+            rows.get(base)
+                .and_then(|r| r.parent_branch.as_deref())
+                .unwrap_or(&p.default_branch)
+        };
+        let own_merges: Vec<_> = merges
             .iter()
-            .rev()
-            .find(|m| m.merge.head == branch)
+            .filter(|m| {
+                m.merge.head == branch
+                    && branch != p.default_branch
+                    && parent_of(&m.merge.base) != branch
+            })
+            .collect();
+        // Merged only as long as nothing was added to the branch afterwards.
+        let merged_into = own_merges
+            .last()
             .filter(|m| {
                 let tip = head.as_ref().or(origin.as_ref());
-                branch != p.default_branch && tip.is_some_and(|c| c.sha == m.head_commit)
+                tip.is_some_and(|c| c.sha == m.head_commit)
             })
             .map(|m| m.merge.clone());
+        let merges_of: Vec<_> = own_merges.iter().map(|m| m.merge.clone()).collect();
         let tip = match head {
             Some(mut c) => {
                 c.on_origin = matches!(counted, Some((_, 0)));
@@ -645,6 +660,17 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             }),
         };
         let dirty = dirty.remove(&branch);
+        // Archived until work comes: a chat at work, uncommitted files or another tip end it.
+        let archived_at = archived.get(&branch).and_then(|a| {
+            let busy = blocks.iter().any(|b| is_busy(b.status)) || dirty.is_some();
+            let moved = a.tip.is_some() && a.tip.as_deref() != tip.as_ref().map(|c| c.sha.as_str());
+            if busy || moved {
+                stale_archive.push(branch.clone());
+                None
+            } else {
+                Some(a.archived_at)
+            }
+        });
         let pending_commit = pending.remove(&branch);
         let created_at = row.map(|r| r.created_at);
         let last_activity_at = blocks
@@ -689,6 +715,8 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             behind_origin,
             ahead_origin,
             merged_into,
+            merges: merges_of,
+            archived_at,
             on_origin,
             origin_rewritten,
             on_hub,
@@ -709,6 +737,10 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     });
     let cleaned_up = gone.into_iter().flat_map(|l| l.blocks).collect();
     let mut lanes = lanes;
+    // New work ended these archives.
+    for branch in stale_archive {
+        db::archive::clear(db, p.id, &branch).await?;
+    }
     crate::collab::annotate(state, p, &mut lanes, &origin_tips).await;
     let tags = crate::collab::tags(state, p.id, &lanes).await;
     Ok(BranchGraph {
@@ -722,6 +754,14 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
     })
 }
 
+/// A chat that is at work or about to be: it has the branch in use.
+pub fn is_busy(s: BlockStatus) -> bool {
+    matches!(
+        s,
+        BlockStatus::Running | BlockStatus::NeedsApproval | BlockStatus::QueuedForLease
+    )
+}
+
 /// A subagent that did its task and is done ([`turnout_protocol::model::StartedBy`]).
 pub fn finished_one_shot(b: &Block) -> bool {
     b.started_by
@@ -730,10 +770,7 @@ pub fn finished_one_shot(b: &Block) -> bool {
         && b.work.is_none()
         && matches!(
             b.status,
-            BlockStatus::Completed
-                | BlockStatus::Failed
-                | BlockStatus::Stopped
-                | BlockStatus::Merged
+            BlockStatus::Completed | BlockStatus::Failed | BlockStatus::Stopped
         )
 }
 

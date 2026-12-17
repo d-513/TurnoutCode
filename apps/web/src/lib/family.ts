@@ -10,7 +10,7 @@ export type Member = Pick<Block, "id" | "status" | "branch" | "created_at" | "st
 /** The chat that started this one as its subagent; `null` for top-level chats, detached ones too. */
 export const parentOf = (b: Pick<Block, "started_by">): string | null => (b.started_by && !b.started_by.detached ? b.started_by.chat : null);
 
-const FINISHED: ReadonlySet<BlockStatus> = new Set(["completed", "stopped", "failed", "merged"]);
+const FINISHED: ReadonlySet<BlockStatus> = new Set(["completed", "stopped", "failed"]);
 
 /** A subagent that does one task, reports back and is finished (not `persistent`, not detached). */
 export const oneShot = (b: Pick<Block, "started_by">): boolean => !!b.started_by && !b.started_by.detached && !b.started_by.persistent;

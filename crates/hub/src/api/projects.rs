@@ -17,11 +17,12 @@ use axum::{
 use std::sync::Arc;
 use turnout_protocol::{
     api::{
-        BranchCompare, BranchGraph, BranchLane, BranchUsage, CreateBranchRequest,
-        CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse, FollowBaseRequest,
-        ForceUnlockRequest, GraphCommitsRequest, LaneCommits, MergeBranchesRequest,
-        MergeBranchesResponse, MergePreviewRequest, PrAction, PrActionRequest, ProjectSyncResponse,
-        PullBranchRequest, PushBranchRequest, PushBranchResponse, UpdateProjectRequest,
+        ArchiveBranchesRequest, BranchCompare, BranchGraph, BranchLane, BranchUsage,
+        CreateBranchRequest, CreateProjectRequest, DeleteBranchesRequest, DeleteBranchesResponse,
+        FollowBaseRequest, ForceUnlockRequest, GraphCommitsRequest, LaneCommits,
+        MergeBranchesRequest, MergeBranchesResponse, MergePreviewRequest, PrAction,
+        PrActionRequest, ProjectSyncResponse, PullBranchRequest, PushBranchRequest,
+        PushBranchResponse, UpdateProjectRequest,
     },
     collab::RestackRequest,
     events::{NoticeLevel, ServerEvent},
@@ -199,6 +200,20 @@ pub async fn follow(
     let p = project(&state, &id).await?;
     sched
         .follow_base(p.id, req.branch.trim(), req.base.as_deref().map(str::trim))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn archive(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    req: Result<Json<ArchiveBranchesRequest>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let req = body(req)?;
+    let p = project(&state, &id).await?;
+    sched
+        .archive_branches(p.id, &req.branches, req.archived)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

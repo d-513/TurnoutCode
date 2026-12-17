@@ -660,9 +660,6 @@ impl Scheduler {
                     self.backoff.lock().unwrap().remove(&bid);
                     self.emit_block(bid).await;
                 }
-                BlockStatus::Merged => {
-                    return Err(ApiErr::Conflict("block is already merged".into()));
-                }
                 // A finished turn waiting for review (no hold): the user wrote back.
                 BlockStatus::NeedsApproval if db::leases::get_hold(db, bid).await?.is_none() => {
                     db::blocks::set_status(db, bid, BlockStatus::QueuedForLease, now_ms()).await?;

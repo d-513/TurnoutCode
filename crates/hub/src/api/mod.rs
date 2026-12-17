@@ -64,6 +64,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         )
         .route(routes::PROJECT_MERGE_PREVIEW, post(projects::merge_preview))
         .route(routes::PROJECT_FOLLOW, put(projects::follow))
+        .route(routes::PROJECT_ARCHIVE, put(projects::archive))
         .route(routes::PROJECT_MERGE, post(projects::merge))
         .route(routes::PROJECT_BRANCHES, post(projects::create_branch))
         .route(routes::PROJECT_BRANCH_USAGE, get(projects::branch_usage))

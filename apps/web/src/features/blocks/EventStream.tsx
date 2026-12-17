@@ -41,7 +41,6 @@ export function EventStream({
   waiting,
   waitingFor,
   canSteer,
-  readOnly,
   pins,
   revising,
   onRevise,
@@ -65,7 +64,6 @@ export function EventStream({
   /** The running agent takes a waiting message into its turn (Send now). */
   canSteer: boolean;
   /** Nothing can be said here any more. */
-  readOnly: boolean;
   pins: SessionEventId[];
   /** The message being edited or deleted. */
   revising: Revising | null;
@@ -157,7 +155,6 @@ export function EventStream({
       ending={ending === r.it.id}
       since={ending === r.it.id ? since : undefined}
       pin={pinOf.get(r.it.id)}
-      readOnly={readOnly}
       waitingFor={i >= now ? waitingFor : undefined}
       canSteer={i >= now && canSteer}
       revise={i === cutAt ? revising!.mode : undefined}
@@ -216,7 +213,7 @@ export function EventStream({
         </div>
         <div ref={end} />
       </div>
-      {readOnly ? null : <SelectionQuote within={list} onQuote={onQuote} />}
+      <SelectionQuote within={list} onQuote={onQuote} />
       {detached ? (
         // The conversation fades out under it, so the button never sits on top of words.
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-bg from-55% to-transparent pt-12 pb-3">
@@ -326,7 +323,6 @@ type RowProps = Placed & {
   since: number | undefined;
   /** The pinned event in this message. */
   pin: SessionEventId | undefined;
-  readOnly: boolean;
   /** No agent has got it yet: what to say about that. */
   waitingFor: string | undefined;
   canSteer: boolean;
@@ -336,14 +332,14 @@ type RowProps = Placed & {
 } & Omit<Cut, "waits">;
 
 /** Memoised: while text streams in, only its own row is drawn again. */
-const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, aside, wentOn, running, ending, since, pin, readOnly, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
+const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, aside, wentOn, running, ending, since, pin, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
   const [hover, setHover] = useState(false);
   const message = it.kind === "user" || it.kind === "agent";
   const cut = { more, working, waits: !!waitingFor };
   if (!message) {
     return (
       <li data-id={it.id} data-step={step ?? undefined} className={gap}>
-        <Item projectId={projectId} blockId={blockId} it={it} running={running} wentOn={wentOn} ending={ending} since={since} readOnly={readOnly} />
+        <Item projectId={projectId} blockId={blockId} it={it} running={running} wentOn={wentOn} ending={ending} since={since} />
       </li>
     );
   }
@@ -391,7 +387,7 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
           ) : null}
         </>
       )}
-      {revise ? null : <MessageActions blockId={blockId} it={it} pin={pin} hover={hover} readOnly={readOnly} onRevise={onRevise} />}
+      {revise ? null : <MessageActions blockId={blockId} it={it} pin={pin} hover={hover} onRevise={onRevise} />}
     </li>
   );
 });
@@ -447,7 +443,6 @@ function Item({
   wentOn,
   ending,
   since,
-  readOnly,
 }: {
   projectId: ProjectId;
   blockId: BlockId;
@@ -456,11 +451,10 @@ function Item({
   wentOn: boolean;
   ending: boolean;
   since: number | undefined;
-  readOnly: boolean;
 }) {
   switch (it.kind) {
     case "check":
-      return <CheckRun blockId={blockId} it={it} readOnly={readOnly} />;
+      return <CheckRun blockId={blockId} it={it} />;
     case "tool":
       return <ToolCall it={it} running={running} wentOn={wentOn} ending={ending} since={since} />;
     case "subagent":

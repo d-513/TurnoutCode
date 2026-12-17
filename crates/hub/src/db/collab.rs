@@ -25,6 +25,7 @@ const NAMED: &[(&str, &str)] = &[
     ("reconciles", "branch"),
     ("branch_follows", "branch"),
     ("branch_follows", "base"),
+    ("archived_branches", "branch"),
 ];
 
 /// Call `from` `to` everywhere. A branch that came from origin gets a row of its own, since

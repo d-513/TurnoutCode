@@ -1,5 +1,6 @@
-// What a branch is at the moment: being worked on, quiet or merged, and whether it gets a line of its own.
-import type { Block, BlockDependency, BranchLane } from "../../bindings";
+// What a branch is at the moment: being worked on or quiet, and whether it gets a line of its own. Being merged is
+// a fact about a branch (see `mergesOf`), never an end: it goes on, and is only put away when the user archives it.
+import type { Block, BlockDependency, BranchLane, BranchMerge } from "../../bindings";
 
 const DAY = 86_400_000;
 
@@ -11,11 +12,23 @@ export const OPEN_MS = 14 * DAY;
 export const RECENT_MS = 7 * DAY;
 export const MAX_CHATLESS = 6;
 
-/** `current` reaches Now. `idle` stopped at its last activity, `merged` ended in another branch. */
-export type LaneState = "spine" | "current" | "idle" | "merged";
+/** `current` reaches Now. `idle` stopped at its last activity. */
+export type LaneState = "spine" | "current" | "idle";
 
-/** Its work is in another branch and nothing new came since. */
+/** Its work is in another branch and nothing new came since. Information: the branch is still a branch. */
 export const isMerged = (lane: BranchLane) => !!lane.merged_into || lane.pr?.state === "merged";
+
+/** Put away by the user: no line on the timeline, not offered in pickers, its chats under "Archived". */
+export const isArchived = (lane: BranchLane) => lane.archived_at != null;
+
+/** Every time the branch went into another one, oldest first (each is a curve on the timeline). Squash merges
+ *  that Turnout only noticed (`merged_into` without a record) count too. */
+export function mergesOf(lane: BranchLane): BranchMerge[] {
+  const all = [...(lane.merges ?? [])];
+  const m = lane.merged_into;
+  if (m && !all.some((x) => x.base === m.base && x.commit === m.commit)) all.push(m);
+  return all.sort((a, b) => a.merged_at - b.merged_at);
+}
 
 const WAITING = new Set<Block["status"]>(["planned", "blocked", "queued_for_lease"]);
 /** Gone from Turnout and origin, only its chats are left. A branch whose first chat never started isn't there either. */
@@ -49,7 +62,6 @@ export function laneState(lane: BranchLane, o: { defaultBranch?: string; settled
   if (lane.branch === o.defaultBranch) return "spine";
   if (isDeleted(lane)) return "idle";
   if (lane.blocks.some(isLive)) return "current";
-  if (isMerged(lane)) return "merged";
   const last = lastActivity(lane);
   const age = last ? o.now - last : 0;
   const openPr = lane.pr?.state === "open" || lane.pr?.state === "draft";
@@ -59,14 +71,17 @@ export function laneState(lane: BranchLane, o: { defaultBranch?: string; settled
   return age < CURRENT_MS ? "current" : "idle";
 }
 
-/** Split branches into those with a lane and those that are only a mark. */
+/** Split branches into those with a lane and those that are only a mark. Archived ones are neither, unless one is
+ *  asked for (`pinned`: the user looks at it). */
 export function splitBranches(
   lanes: BranchLane[],
   o: { defaultBranch?: string; pinned?: ReadonlySet<string>; now: number },
 ): { shown: BranchLane[]; quiet: BranchLane[] } {
   const shown = new Set<BranchLane>();
   const recent: BranchLane[] = [];
+  const away = new Set(lanes.filter((l) => isArchived(l) && !o.pinned?.has(l.branch)));
   for (const l of lanes) {
+    if (away.has(l)) continue;
     const last = lastActivity(l);
     if (l.branch === o.defaultBranch || o.pinned?.has(l.branch) || l.blocks.length || l.dirty || !last) shown.add(l);
     else if (l.created_at && o.now - last < OPEN_MS) shown.add(l);
@@ -74,7 +89,7 @@ export function splitBranches(
   }
   recent.sort((a, b) => lastActivity(b) - lastActivity(a) || a.branch.localeCompare(b.branch));
   for (const l of recent.slice(0, MAX_CHATLESS)) shown.add(l);
-  return { shown: lanes.filter((l) => shown.has(l)), quiet: lanes.filter((l) => !shown.has(l)) };
+  return { shown: lanes.filter((l) => shown.has(l)), quiet: lanes.filter((l) => !shown.has(l) && !away.has(l)) };
 }
 
 /** Topological order over the DAG, ties broken by creation time. */

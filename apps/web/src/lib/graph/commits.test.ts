@@ -148,7 +148,7 @@ describe("commits on the timeline", () => {
       const fb = of(l, "feat/b");
       const xs = l.commits.filter((m) => m.lane === 0).flatMap((m) => m.commits.map(() => m.x + m.w / 2));
       const mark = l.commits.find((m) => m.commits.some((c) => c.sha === merge.sha))!;
-      if (mark.commits.length === 1) expect(mark.x + mark.w / 2).toBeCloseTo(fb.spanEnd + l.forkW, 5);
+      if (mark.commits.length === 1) expect(mark.x + mark.w / 2).toBeCloseTo(l.merges.find((g) => g.from === fb.index)!.toX, 5);
       expect(xs).toEqual([...xs].sort((p, q) => p - q));
     }
   });
@@ -206,7 +206,8 @@ describe("the read-out", () => {
     const b = lane({ branch: "feat/b", parent_branch: "main", blocks: [chat("feat/b", 250, 190)], merged_into: { head: "feat/b", base: "main", commit: "m", merged_at: NOW - 150 * MIN } });
     const l = lay([...lanes, b], new Map());
     const fb = of(l, "feat/b");
-    expect(hitMerge(l, fb.spanEnd + l.forkW + 2, of(l, "main").railY - 2)).toBe(fb.index);
-    expect(hitMerge(l, fb.spanEnd + l.forkW + 30, of(l, "main").railY)).toBeNull();
+    const g = l.merges.findIndex((x) => x.from === fb.index);
+    expect(hitMerge(l, l.merges[g].toX + 2, of(l, "main").railY - 2)).toBe(g);
+    expect(hitMerge(l, l.merges[g].toX + 30, of(l, "main").railY)).toBeNull();
   });
 });

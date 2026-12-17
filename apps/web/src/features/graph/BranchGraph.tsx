@@ -11,6 +11,7 @@ import {
   hitMerge,
   hitTest,
   isDeleted,
+  isMerged,
   MARK_BAND,
   neighbour,
   NOW_COLUMN,
@@ -156,8 +157,12 @@ export function BranchGraph({
     const i = selected === null ? undefined : model.byBranch.get(selected);
     if (!i) return null;
     const own = model.lanes[i];
-    const out = new Set([i, own.parent ?? 0, own.mergeTo ?? 0]);
-    for (const l of model.lanes) if (l.parent === i || l.mergeTo === i) out.add(l.index);
+    const out = new Set([i, own.parent ?? 0]);
+    for (const l of model.lanes) if (l.parent === i) out.add(l.index);
+    for (const g of model.merges) {
+      if (g.lane === i) out.add(g.to);
+      if (g.to === i) out.add(g.lane);
+    }
     return out;
   }, [model, selected]);
 
@@ -197,7 +202,7 @@ export function BranchGraph({
           ? { lane: Number(label), chat: null }
           : hitTest(layout, ...at);
     const merge = peek || hit?.chat != null ? null : hitMerge(layout, ...at);
-    const next: PeekWhat | null = peek ?? (hit?.chat != null ? { kind: "chat", chat: hit.chat } : merge !== null ? { kind: "merge", lane: merge } : null);
+    const next: PeekWhat | null = peek ?? (hit?.chat != null ? { kind: "chat", chat: hit.chat } : merge !== null ? { kind: "merge", merge } : null);
     if (!samePeek(next, pointed)) setPointed(next);
     if (!sameHit(hit, hover)) setHover(hit);
   };
@@ -368,7 +373,7 @@ export function BranchGraph({
   const drawn = useMemo(
     () =>
       layout.lanes.filter((l) => {
-        const ends = [l.parent, l.mergeTo].flatMap((i) => (i === null ? [] : [layout.lanes[i].railY]));
+        const ends = [l.parent, ...layout.merges.flatMap((g) => (g.from === l.index ? [g.to] : g.to === l.index ? [g.from] : []))].flatMap((i) => (i === null ? [] : [layout.lanes[i].railY]));
         return inView({ left: l.spanStart - layout.forkW, right: Math.max(l.spanEnd + layout.forkW, Math.min(l.free, l.spanStart + 240)) }, view) && nearY(Math.min(l.top, ...ends), Math.max(l.bottom, ...ends));
       }),
     [layout, view, nearY],
@@ -533,7 +538,7 @@ export function BranchGraph({
               )}
 
               {drawn.map((l) =>
-                l.state === "idle" && !isDeleted(l.lane) && !l.lane.merged_into ? (
+                l.state === "idle" && !isDeleted(l.lane) && !isMerged(l.lane) ? (
                   <EndHandle
                     key={l.lane.branch}
                     lane={l}

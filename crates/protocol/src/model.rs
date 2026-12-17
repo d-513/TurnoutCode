@@ -100,7 +100,6 @@ string_enum!(
         Completed = "completed",
         Failed = "failed",
         Stopped = "stopped",
-        Merged = "merged",
     }
 );
 string_enum!(
@@ -225,14 +224,12 @@ impl IsolationTier {
 }
 
 impl BlockStatus {
-    /// Terminal states never transition again (except `completed` -> `merged`).
+    /// Terminal states never transition again. (A branch being merged is a fact about the branch,
+    /// not a state of its chats: they stay `completed` and can be written to.)
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            BlockStatus::Completed
-                | BlockStatus::Failed
-                | BlockStatus::Stopped
-                | BlockStatus::Merged
+            BlockStatus::Completed | BlockStatus::Failed | BlockStatus::Stopped
         )
     }
 }

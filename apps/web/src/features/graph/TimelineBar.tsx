@@ -67,7 +67,7 @@ function Readout({ layout: l, hit, nodes }: { layout: TimelineLayout; hit: Hit; 
   const lane = l.lanes[hit.lane];
   const name = <span className={cx("min-w-0 truncate font-mono", isQuarantineBranch(lane.lane.branch) ? "text-err" : "text-fg")}>{lane.lane.branch}</span>;
   const node = lane.lane.lease?.holder_node_id;
-  const over = lane.state === "idle" || lane.state === "merged";
+  const over = lane.state === "idle";
   return (
     <>
       {name}

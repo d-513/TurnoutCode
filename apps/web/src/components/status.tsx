@@ -7,7 +7,7 @@ import { relativeTime, STATUS_LABEL, STATUS_TONE, type Tone } from "../lib/forma
 import { href } from "../lib/router";
 import { useApp } from "../store/app";
 import { Badge, cx, Spinner, toneText, useHint } from "./ui";
-import { IconAlert, IconArrowDown, IconArrowUp, IconCheck, IconMerge, IconQuarantine, IconReview, IconUncommitted, IconX } from "./icons";
+import { IconAlert, IconArrowDown, IconArrowUp, IconCheck, IconQuarantine, IconReview, IconUncommitted, IconX } from "./icons";
 
 /**
  * What a chat is doing, as a shape: the marks of the track in a chat.
@@ -22,8 +22,6 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
       <span className="size-2 bg-warn" />
     ) : status === "failed" ? (
       <IconX size={12} className="text-err" />
-    ) : status === "merged" ? (
-      <IconMerge size={12} className="text-faint" />
     ) : status === "completed" || status === "stopped" ? (
       <span className="w-2 border-t border-faint" />
     ) : (

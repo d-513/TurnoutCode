@@ -13,14 +13,14 @@ export interface StripLine {
   width: number;
   /** The branch it is, `null` where several share the line (drawn neutral). */
   lane: number | null;
-  /** Every branch on it is over (idle or merged). */
+  /** Every branch on it is over (idle). */
   over: boolean;
 }
 
 export function stripLines(l: TimelineLayout): StripLine[] {
   const k = 1000 / l.width;
   const tracks = l.model.tracks;
-  const spans = l.lanes.map((x) => ({ x1: x.spanStart * k, x2: Math.max(x.spanStart * k + 1, x.spanEnd * k), over: x.state === "idle" || x.state === "merged" }));
+  const spans = l.lanes.map((x) => ({ x1: x.spanStart * k, x2: Math.max(x.spanStart * k + 1, x.spanEnd * k), over: x.state === "idle" }));
   if (tracks <= STRIP_ROWS) {
     const step = Math.min(3, 18 / Math.max(1, tracks));
     return l.lanes.map((x, i) => ({ key: x.lane.branch, ...spans[i], y: 4 + x.track * step, width: Math.min(1.5, step), lane: i }));

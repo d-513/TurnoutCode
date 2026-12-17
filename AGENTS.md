@@ -121,6 +121,7 @@ TurnoutCode/
 │   ├── hub/0034_plans.sql           # index session_events(block_id, event_type, seq): finding a chat's latest task list
 │   ├── hub/0035_node_executors.sql  # nodes recorded before 0032: `providers` → empty `executors` in capabilities_json
 │   ├── hub/0039_agent_commands.sql  # agent_commands (node, harness, commands_json): what each agent offers as `/commands`
+│   ├── hub/0038_archive.sql         # archived_branches (project, branch, archived_at, tip); blocks 'merged' -> 'completed' (the status is gone)
 │   ├── hub/0036_one_shot_agents.sql # agent_chats.persistent (old rows 1), made_branch (a one-shot's branch until deleted), told_kept
 │   ├── hub/0027_observed_merges.sql # branch_merges.block_id + unique (head, base, head_commit); seen_heads (where branches were at the last look)
 │   ├── hub/0028_voice.sql           # voice_settings: the Hub's one cloud transcription provider, model, language, sealed key
@@ -199,7 +200,8 @@ line `forkW` before they arrive; none where a merged branch has its own curve). 
 them. **Message bar** on the timeline: `FloatingComposer.tsx` (pure `placeFloating`), outside the canvas, so it takes no room; above the "+" if it
 fits, follows it while scrolling, Esc closes and gives the focus back to the "+"; the draft stays (`drafts.ts`). **Clean-up** (`CleanUpDialog.tsx`, pure part `cleanup.ts`): one branch or many, only folders or whole branches; polls usage
 while sizes are missing; `force` only for branches whose losses the user accepted. A deleted branch with kept chats is a quiet line called "deleted"
-without actions. **Unfinished merges**: `UnfinishedNote.tsx`, prompt in `finishMerge.ts`.
+without actions. A merged branch is an ordinary line with a curve into the receiver (`layout.merges`, `Rails` group `merge-edge`; its read-out says "merged into X"), no
+read-only chats; archived branches have no line (see Merging). **Unfinished merges**: `UnfinishedNote.tsx`, prompt in `finishMerge.ts`.
 Everything a branch can do lives in `branchActions.tsx::useBranchActions`, shared by timeline and `BranchPanel.tsx`
 (virtualised): add new branch actions there. Uncommitted work is always shown with `components/status.tsx::Uncommitted`; amber means
 uncommitted or needs you and is never a rail colour. `BringTogether.tsx` is the merge dialog; `Reconcile.tsx` holds the shared Reconcile options. `?branch=` on the project and new-chat
@@ -245,7 +247,7 @@ Attachments in the composer: `blocks/{Attachments.tsx,attach.ts}` (disk upload �
 **Questions**: `blocks/Question.tsx` (a `Gate`), pure `answers.ts`; `timeline.ts::waitingForUser`.
 **Chats that started chats** (UI; contract `Block.started_by {chat, detached, persistent}`, `BranchGraph.cleaned_up`, `Block.family_paused`, `SessionPayload::AgentMessage`, `HubSettings.agent_limits`): pure `lib/family.ts`
 (`buildFamily`, `descendants`, `shownBelow`, `spentBelow`, `summarise`/`subagentWords`/`stateWords`, `needsYouInFamily`, `foldedInto`, `nest`; a subagent = `started_by` set and not `detached`, a detached chat is a
-chat of its own; `oneShot` = a subagent that is not `persistent` (missing = one-shot), `spent` = a one-shot that is completed/stopped/failed/merged). **A spent one-shot gets out of the way**: not in the
+chat of its own; `oneShot` = a subagent that is not `persistent` (missing = one-shot), `spent` = a one-shot that is completed/stopped/failed). **A spent one-shot gets out of the way**: not in the
 sidebar (unless it is the open chat), not in the Subagents list (only behind its "Finished (N)" line), nothing on the timeline; its report in the parent's chat is where it is opened from.
 Persistent subagents stay like any chat. `store/chats.ts` (`useProjectChats` = lane blocks ∪ `graph.cleaned_up` ∪ loaded details, `useFamily`, `useChat`) is where the sidebar and chat page get the
 chats; `store/reducer.ts::upsertBlockInGraph` puts a spent one-shot whose branch has no lane into `cleaned_up`, never a new lane. Chat page: `blocks/ChatFamily.tsx` = `StartedChats`
@@ -309,7 +311,7 @@ Hub shows what this computer has; the sign-in page (Hub address field on the des
 app shell (entry assets precached, the rest as loaded, network first) and never `/api`.
 **Sidebar** (`components/Layout.tsx`): the same on every
 page: Turnout mark and Projects on top, Nodes and Settings at the bottom, one project in between (switcher, Timeline, Code, New chat, chats, a collapsed
-`Settled (N)`). Outside a project it keeps the last one (`useShownProject`, localStorage `turnout.sidebar.project`). Other projects appear only as one amber
+`Settled (N)`, `Archived (N)` for chats of archived branches). Outside a project it keeps the last one (`useShownProject`, localStorage `turnout.sidebar.project`). Other projects appear only as one amber
 line when a chat there needs you (`WaitingElsewhere`; the shell loads every project's graph for it). Never swap the navigation per page; the phone's four
 tabs don't change either. There is one top bar: `PageHeader` portals its actions into it. On the desktop that bar is also the title bar
 (`WindowChrome.tsx`: `dragRegion()`, `useWindowButtons()`, `WindowControls`), so a new full-screen view needs `PageHeader` or `BareTitleBar`.
@@ -396,6 +398,18 @@ it is done (`MergeBranchesResponse.merged/stopped_at/remaining`). A step is a ro
 finished when the other side is in the branch and no markers are left, which `settle()` checks at turn end, on Approve (only with `approve`: then the agent
 doesn't commit), on the tick and after `code/commit`; then the chat goes on as a plain chat. Nothing merges through a branch mid-step (`merge_blocker`). Nor through a branch whose task is still going (working, checking,
 reviewing), so keep up to date waits for it; round commits don't go through `merge_blocker`.
+**Merged is not over, like in git**: a merge adds a curve into the receiver and nothing else. The branch keeps its line, its actions and its chats (there is no
+`BlockStatus::Merged`; chats stay `completed` and can be written to, moved and continued); `BranchLane.merges` lists every merge of the branch into another (not "bring
+the parent in" updates; one curve each, so merging again after new commits draws a second one), `merged_into` is only the last of them while the tip hasn't moved
+(information: "merged into X", and nothing left to merge). **Archive** is the explicit way to put a branch away (`archived_branches`, `scheduler/archive.rs`, `db/archive.rs`):
+`PUT /projects/{id}/branches/archive {branches, archived}` (all or nothing; CLI `turnout branches archive|unarchive`; `MergeBranchesRequest.archive` / the dialog's
+"Archive … after merging", off by default, archives heads that merged or were up to date, never ones that stopped at a conflict). It hides the branch from the timeline
+(`BranchLane.archived_at`; `splitBranches` drops it unless pinned), the pickers and the sidebar (chats under a collapsed `Archived (N)`) and lists it under the
+branch panel's "Archived" filter; it keeps the ref, the history and the chats, and deleting stays `cleanup.rs`. Refused (`archivable`): the default branch, a branch with a
+chat at work, a lease holder, a branch lock, a reconcile, an edit session or uncommitted work. It lasts while nothing happens there: any chat, commit or edit on it
+(`Scheduler::usable` → `wake_branch`), a moved tip, a busy chat or dirty work un-archives it (`branches::graph` clears stale rows); `follow_bases` skips archived
+branches. Agents archive through their tools `archive_branch {branch}` / `unarchive_branch {branch}` (`DaemonRequest::AgentTool` → `agents.rs` → `archive_for_agent`,
+same rules, never the branch the caller is on, sandboxed chats only branches whose chats are all of their own family); `status` says which branches are archived.
 Keep up to date: `PUT …/branches/follow {branch, base|null}` → `branch_follows`; `follow_bases` every 10 s brings a moved base into an idle branch (rebase
 where Bring in would, else merge); conflicts → `BranchLane.follow.conflicts` (Needs you). Nothing reaches `origin` without `push`. UI: `BringTogether.tsx`
 (dialog; virtualised lists, Add branches = search + tick boxes; every branch end can be dragged onto another lane, the Tip at Now and
@@ -416,7 +430,7 @@ Merges seen in Git (`hub/src/observe.rs`, `git/observe.rs`): `observe` compares 
 branch whose tip came into a moved one, through a merge commit or a fast-forward of a branch that existed before (agents' `git merge` in folders,
 merges on origin, pushes from anywhere); never the default branch or the receiver's parent coming in, nor a tip that came along with them. A branch
 that arrives after the merge that took it is caught too; the first look reads what is in the default branch. `block_id` = the chat that has the
-branch open, else the one at work on it (none for origin's). Chats of a merged branch become `merged`, as with the Hub's own merges (idle ones at once, working ones when their turn ends and the branch is still at the merged tip: `Scheduler::branch_merged`) (`insert` upserts
+branch open, else the one at work on it (none for origin's). Nothing happens to the branch or its chats (a merge is not an end, see Merging) (`insert` upserts
 over a seen one). Runs in `changed`'s task before `BranchesChanged`, at the end of `received`, and at the start of `graph`. `BranchGraph.moves`
 (`ChatMove`, from `Moved` events: user moves and agents' switches) lets the timeline put a chat on its new branch from the move
 (`model.ts`: `ModelChat.came`, the old branch drawn until then).
@@ -445,7 +459,7 @@ whoever opens the chat meanwhile; UI: `lib/live.ts`, `timeline.ts::withLive`. Cl
 behind is disconnected and reloads.
 Turnout's tools for agents (`daemon/src/runner/tools.rs`): an MCP server on 127.0.0.1 with a token per chat, added to every ACP session whose agent
 supports HTTP servers and `session/resume`. `status`, `open_branch`, `close_branch`, `switch_branch`, `move_to_node` →
-`DaemonRequest::{Overview, OpenBranch, SwitchBranch, MoveToNode}` → `scheduler/moves.rs::{overview, agent_open, agent_switch, agent_move}`, where the rules are. Every branch has its own folder; `switch_branch` moves a **working** chat to the
+`DaemonRequest::{Overview, OpenBranch, SwitchBranch, MoveToNode}` → `scheduler/moves.rs::{overview, agent_open, agent_switch, agent_move}`, where the rules are. `archive_branch` / `unarchive_branch` go through `AgentTool` (see Merging: Archive). Every branch has its own folder; `switch_branch` moves a **working** chat to the
 one of another branch (`runner/switch.rs`), the agent `cd`s there, and its process is resumed there from the next turn on (`acp.rs::Resume`). No merge
 tools: agents open a branch and use plain git. If an agent uses plain `git switch` instead, `Runner::settle` moves the chat (and whoever worked in that folder)
 when its turn ends and puts the folder back; what it does during a turn is its business. Uncommitted work passes through `refs/turnout/carried/`.
@@ -786,7 +800,7 @@ another vendor, `reviewer_for`), effort?, branch? ("this" default | "new" = `<pa
 uncommitted?, node?, context? ("brief" | "fork" = parent's transcript via `agent_chats.fork_*`), persistent?, detached?}`, `wait {chats?, any?}` (holds ≤ 45 s, then "end your turn,
 you are woken once"), `message {to: id|parent|subagents|family, text}`, `read {chat, full?}`, `chats {filter?}`, `stop {chat}` (own descendants only), `report {text}`;
 `status` also prints family and limits left. **One-shot vs persistent**: a subagent is one-shot unless `persistent: true` (detached implies
-persistent; `Block.started_by.persistent`, rows from before 0036 are persistent). A one-shot is finished once it is completed/failed/stopped/merged and not
+persistent; `Block.started_by.persistent`, rows from before 0036 are persistent). A one-shot is finished once it is completed/failed/stopped and not
 at work (`branches::finished_one_shot`); `message` from an agent to a finished one-shot is refused ("…was a one-shot subagent and is finished, so it can't
 be written to. `spawn` a new chat…"; in a group send it is skipped), the user may still write in it. The branch `spawn` made for a one-shot
 (`agent_chats.made_branch`, only a branch spawn created) is deleted whole by `scheduler/tidy.rs` through `delete_branches` (`branch`, never `force`, not on
@@ -884,6 +898,10 @@ and commits `bindings.ts` in the same commit.
   (what it advertises over ACP, kept on the Hub per node and agent, so idle chats, new chats and the offline cache have the list). `/clear` records a marker and the agent starts over
   with a new session. Verified live with `claude-agent-acp` through a Hub + node (69 commands, `/context` runs as a command, `/clear` then `/context` made a fresh session) and in Chromium,
   light and dark. **Not tested:** commands of Codex, Kimi, Copilot, Grok, Qwen, Cursor (not installed), touch, the desktop window.
+
+* **Merged is not over; archive is a choice**: merging a branch no longer ends it (no `merged` chat status, no read-only chats, the line goes on and a second
+  merge draws a second curve); archiving is its own action (menu, merge dialog option, CLI, agent tools) that hides without deleting and undoes itself when work
+  comes back. Old `merged` chats became `completed` (migration 0038). **Not tested:** the screen in light and dark (checked by tests only), real agents calling the tools.
 
 * **Offline first**: the desktop app bundles its own UI (no start page, nothing loaded from the Hub) and opens without a Hub; it reads
   this computer's projects, branch folders (files, diffs, commits), artifacts and chats through the daemon (`local` IPC, chats cached

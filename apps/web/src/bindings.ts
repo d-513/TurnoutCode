@@ -172,6 +172,13 @@ export type ApprovalOption = {
 	kind: ApprovalKind,
 };
 
+/**  `PUT /projects/{project_id}/branches/archive`: put branches away, or bring them back. */
+export type ArchiveBranchesRequest = {
+	branches: string[],
+	/**  `false`: unarchive. */
+	archived: boolean,
+};
+
 /**  One file of the folder, as the Hub knows it. */
 export type Artifact = {
 	path: string,
@@ -344,7 +351,7 @@ export type BlockDetail = {
 export type BlockId = string;
 
 /**  `blocks.status`. `stopped` = by the user. */
-export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "stopped" | "merged";
+export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "stopped";
 
 /**  The repo's check on a branch (`branch_checks`). */
 export type BranchCheck = {
@@ -417,8 +424,21 @@ export type BranchLane = {
 	/**  Commits behind `origin/<branch>` (drives the "behind origin" badge). */
 	behind_origin: number,
 	ahead_origin: number,
-	/**  Set once the branch was merged and has no new commits since. */
+	/**
+	 *  Set while the branch's tip is in another branch: merged and nothing new since. Information, not an
+	 *  end: the branch and its chats go on, and new commits make it `None` again.
+	 */
 	merged_into?: BranchMerge | null,
+	/**
+	 *  Every time this branch was merged into another one (not a branch brought up to date with its
+	 *  parent), oldest first. Each is a curve on the timeline.
+	 */
+	merges?: BranchMerge[],
+	/**
+	 *  When the user archived it (`PUT …/branches/archive`); `None` = not archived. An archived branch
+	 *  keeps its ref and history, and is left out of the timeline's lines, pickers and the sidebar.
+	 */
+	archived_at?: number | null,
 	/**  `origin/<branch>` exists (if not, pushing publishes the branch). */
 	on_origin?: boolean,
 	/**  origin's history was rewritten: `behind_origin` and `ahead_origin` are 0 then. */
@@ -1341,6 +1361,11 @@ export type MergeBranchesRequest = {
 	message?: string | null,
 	/**  On conflicts: a Reconcile step finishes the merge on `base`. `None`: nothing changes. */
 	reconcile?: ReconcileWith | null,
+	/**
+	 *  Archive each branch that went in (or was already in `base`) once it is merged, like
+	 *  `git branch -d` after a merge. Not for one that conflicted. Off by default.
+	 */
+	archive?: boolean,
 };
 
 export type MergeBranchesResponse = {

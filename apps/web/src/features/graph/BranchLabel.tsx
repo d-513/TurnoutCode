@@ -20,10 +20,9 @@ export const chats = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
 export function branchFate(l: { state: LaneLayout["state"]; lane: BranchLane }): string {
   if (isDeleted(l.lane)) return "deleted";
   const last = relativeTime(lastActivity(l.lane));
-  if (l.state === "merged") {
-    const m = l.lane.merged_into;
-    return m ? `merged into ${m.base} ${relativeTime(m.merged_at)}` : "merged";
-  }
+  // Merged is information, not an end: the branch can be written to and merged again.
+  const m = l.lane.merged_into;
+  if (m) return `merged into ${m.base} ${relativeTime(m.merged_at)}`;
   return l.lane.blocks.length ? `last active ${last}` : `last commit ${last}`;
 }
 
@@ -60,7 +59,7 @@ export const BranchLabel = memo(function BranchLabel({
 }) {
   const lane = l.lane;
   const spine = l.state === "spine";
-  const over = l.state === "merged" || l.state === "idle";
+  const over = l.state === "idle";
   const room = end ? end.width : Math.min(right - l.spanStart, maxRoom);
   const small = nameH < 19;
   const merging = reconciling(lane);
@@ -179,7 +178,7 @@ export const BranchLabel = memo(function BranchLabel({
       </span>,
     ]);
   }
-  if (lane.pr && l.state !== "merged" && !isDeleted(lane)) facts.push([120, <PrBadge pr={lane.pr} />]);
+  if (lane.pr && !isDeleted(lane)) facts.push([120, <PrBadge pr={lane.pr} />]);
   if (spine && !small && lane.ahead_origin > 0 && actions.canPush(lane)) {
     facts.push([
       72,

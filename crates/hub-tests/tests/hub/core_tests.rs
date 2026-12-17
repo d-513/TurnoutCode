@@ -3030,7 +3030,7 @@ fn lane<'a>(graph: &'a Value, branch: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn merge_commits_leftovers_then_merges_and_marks_chats() {
+async fn merge_commits_leftovers_then_merges_and_goes_on() {
     let h = harness().await;
     let s = h.serve().await;
     let p = api_project(&s).await;
@@ -3096,7 +3096,13 @@ async fn merge_commits_leftovers_then_merges_and_marks_chats() {
     );
     let heads = h.state.repos.list_branches(p).await.unwrap();
     assert_eq!(heads["main"], heads["feat"]);
-    assert_eq!(h.block(chat.id).await.status, BlockStatus::Merged);
+    // A merge is a fact about the branch: its chat is a chat like any other, and can be written to.
+    assert_eq!(h.block(chat.id).await.status, BlockStatus::Completed);
+    h.sched
+        .prompt(chat.id, "one more thing".into(), vec![], None)
+        .await
+        .unwrap();
+    h.status(node, chat.id, BlockStatus::Completed).await;
 
     let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
     assert_eq!(lane(&g, "feat")["merged_into"]["base"], "main");
@@ -9917,7 +9923,7 @@ async fn persistent_subagents_keep_their_branch() {
 }
 
 #[tokio::test]
-async fn chat_that_was_working_when_its_branch_merged_ends_merged() {
+async fn chat_that_was_working_when_its_branch_merged_stays_a_chat() {
     let h = harness().await;
     let n = h.runner("laptop").await;
     let (p, tip) = repo_project(&h).await;
@@ -9935,6 +9941,220 @@ async fn chat_that_was_working_when_its_branch_merged_ends_merged() {
         .unwrap();
     h.status(n, working.id, BlockStatus::Completed).await;
     h.status(n, beside.id, BlockStatus::Completed).await;
-    assert_eq!(h.block(working.id).await.status, BlockStatus::Merged);
+    assert_eq!(h.block(working.id).await.status, BlockStatus::Completed);
     assert_eq!(h.block(beside.id).await.status, BlockStatus::Completed);
+}
+
+// ---- merged is not over; archiving is a choice -----------------------------------------------
+
+#[tokio::test]
+async fn a_merged_branch_goes_on_and_merges_again_with_a_curve_of_its_own() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "one\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("b.txt", "b\n")]).await;
+    let chat = h.new_block(p, "feat", Some(node)).await;
+    h.status(node, chat.id, BlockStatus::Completed).await;
+    let url = format!("/projects/{p}/branches/merge");
+    let go = json!({"heads": ["feat"], "base": "main"});
+
+    let (_, r) = s.post(&url, go.clone()).await;
+    assert_eq!(r["outcome"], "merged", "{r}");
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    let feat = lane(&g, "feat");
+    assert_eq!(feat["merged_into"]["base"], "main");
+    assert_eq!(feat["merges"].as_array().unwrap().len(), 1);
+    assert_eq!(feat["archived_at"], Value::Null, "merging archives nothing");
+
+    // The chat is a chat: it takes messages and runs again.
+    assert_eq!(h.block(chat.id).await.status, BlockStatus::Completed);
+    h.sched
+        .prompt(chat.id, "and one more".into(), vec![], None)
+        .await
+        .unwrap();
+    h.status(node, chat.id, BlockStatus::Completed).await;
+
+    // New commits: not merged any more (ahead again), the first merge is still on record.
+    push_commit(&h, p, "feat", "main", &[("c.txt", "c\n")]).await;
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    let feat = lane(&g, "feat");
+    assert_eq!(feat["merged_into"], Value::Null);
+    assert_eq!(feat["merges"].as_array().unwrap().len(), 1);
+
+    // Merged a second time: a second curve.
+    let (_, r) = s.post(&url, go).await;
+    assert_eq!(r["outcome"], "merged", "{r}");
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    let feat = lane(&g, "feat");
+    assert_eq!(feat["merges"].as_array().unwrap().len(), 2, "{feat}");
+    assert_eq!(feat["merged_into"]["base"], "main");
+    // Bringing main into feat is an update, not a merge of main.
+    let (_, r) = s
+        .post(&url, json!({"heads": ["main"], "base": "feat"}))
+        .await;
+    assert_ne!(r["outcome"], "conflicts", "{r}");
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    assert_eq!(lane(&g, "main")["merges"], json!([]));
+}
+
+fn archived(g: &Value, branch: &str) -> bool {
+    !lane(g, branch)["archived_at"].is_null()
+}
+
+#[tokio::test]
+async fn archiving_puts_a_branch_away_and_work_brings_it_back() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    let node = h.runner("laptop").await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "one\n")]).await;
+    push_commit(&h, p, "feat", "main", &[("b.txt", "b\n")]).await;
+    push_commit(&h, p, "other", "main", &[("o.txt", "o\n")]).await;
+    let chat = h.new_block(p, "feat", Some(node)).await;
+    h.status(node, chat.id, BlockStatus::Completed).await;
+    let put = |branches: Value, archived: bool| {
+        let s = &s;
+        async move {
+            s.put_json(
+                &format!("/projects/{p}/branches/archive"),
+                json!({"branches": branches, "archived": archived}),
+            )
+            .await
+        }
+    };
+    let graph = || async { s.get(&format!("/projects/{p}/graph")).await.1 };
+
+    // Merging with the option archives what went in; without it nothing happens to the branch.
+    let url = format!("/projects/{p}/branches/merge");
+    s.post(&url, json!({"heads": ["other"], "base": "main"}))
+        .await;
+    assert!(!archived(&graph().await, "other"));
+    let (_, r) = s
+        .post(
+            &url,
+            json!({"heads": ["feat"], "base": "main", "archive": true}),
+        )
+        .await;
+    assert_eq!(r["outcome"], "merged", "{r}");
+    let g = graph().await;
+    assert!(archived(&g, "feat"), "{}", lane(&g, "feat"));
+    assert!(!archived(&g, "other"));
+    // Not deleted: ref, history and chats are there.
+    assert!(h.state.repos.tip(p, "feat").await.unwrap().is_some());
+    assert_eq!(lane(&g, "feat")["blocks"].as_array().unwrap().len(), 1);
+
+    // Back by hand, and away again by hand.
+    assert_eq!(put(json!(["feat"]), false).await.0, 204);
+    assert!(!archived(&graph().await, "feat"));
+    assert_eq!(put(json!(["feat", "other"]), true).await.0, 204);
+    let g = graph().await;
+    assert!(archived(&g, "feat") && archived(&g, "other"));
+
+    // A message to a chat there brings it back; so does a commit.
+    h.sched
+        .prompt(chat.id, "again".into(), vec![], None)
+        .await
+        .unwrap();
+    h.status(node, chat.id, BlockStatus::Completed).await;
+    let g = graph().await;
+    assert!(!archived(&g, "feat") && archived(&g, "other"));
+    push_commit(&h, p, "other", "main", &[("o2.txt", "o\n")]).await;
+    assert!(!archived(&graph().await, "other"));
+
+    // Refused: the default branch, a branch that doesn't exist, one with a chat at work, uncommitted
+    // work; and then nothing changes for the others in the same request.
+    assert_eq!(put(json!(["main"]), true).await.0, 409);
+    assert_eq!(put(json!(["nope"]), true).await.0, 404);
+    h.sched
+        .prompt(chat.id, "work".into(), vec![], None)
+        .await
+        .unwrap();
+    let (st, e) = put(json!(["other", "feat"]), true).await;
+    assert_eq!(st, 409, "{e}");
+    assert!(!archived(&graph().await, "other"), "all or nothing");
+    h.status(node, chat.id, BlockStatus::Completed).await;
+    let lease = h.lease(p, "feat").await;
+    let blob = h.put_blob(b"wip").await;
+    let manifest = CasManifest {
+        branch: "feat".into(),
+        files: [("wip.txt".to_string(), blob)].into(),
+        ..Default::default()
+    };
+    h.sched
+        .commit_cas(node, p, lease.lease_epoch, manifest)
+        .await
+        .unwrap();
+    assert_eq!(put(json!(["feat"]), true).await.0, 409);
+}
+
+#[tokio::test]
+async fn agents_archive_through_the_tool_with_the_same_rules() {
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    h.state
+        .repos
+        .create_branch(p, "old", &tip, false)
+        .await
+        .unwrap();
+    let me = running_chat(&h, p, node, "feat/x").await;
+    let call = |n: &'static str, branch: &'static str| {
+        let h = &h;
+        async move { tool(h, node, me.id, n, "c", json!({"branch": branch})).await }
+    };
+
+    assert!(
+        call("archive_branch", "main").await.is_err(),
+        "the default branch"
+    );
+    let own = call("archive_branch", "feat/x").await.unwrap_err();
+    assert!(own.message.contains("working on"), "{}", own.message);
+    assert!(call("archive_branch", "nope").await.is_err());
+    let said = call("archive_branch", "old").await.unwrap();
+    assert!(said.contains("archived"), "{said}");
+    assert!(
+        graph_of(&h, p)
+            .await
+            .lanes
+            .iter()
+            .any(|l| l.branch == "old" && l.archived_at.is_some())
+    );
+    let overview = match h
+        .sched
+        .on_request(node, DaemonRequest::Overview { block_id: me.id })
+        .await
+        .unwrap()
+    {
+        HubResponse::Overview(s) => s,
+        other => panic!("{other:?}"),
+    };
+    assert!(overview.contains("old, archived"), "{overview}");
+    call("unarchive_branch", "old").await.unwrap();
+    assert!(
+        graph_of(&h, p)
+            .await
+            .lanes
+            .iter()
+            .all(|l| l.archived_at.is_none())
+    );
+
+    // Another chat at work on it: refused. A chat in a sandbox may only touch its family's branches.
+    let other = running_chat(&h, p, node, "old").await;
+    assert!(
+        call("archive_branch", "old")
+            .await
+            .unwrap_err()
+            .message
+            .contains("working on")
+    );
+    h.status(node, other.id, BlockStatus::Completed).await;
+    db::blocks::set_sandbox_only(&h.state.db, me.id, true)
+        .await
+        .unwrap();
+    assert!(
+        call("archive_branch", "old").await.is_err(),
+        "a sandbox's chat, someone else's branch"
+    );
 }

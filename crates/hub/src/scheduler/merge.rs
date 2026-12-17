@@ -210,33 +210,6 @@ fn conflict(e: anyhow::Error) -> ApiErr {
 }
 
 impl Scheduler {
-    /// Whether the branch of a chat, at its tip now, has been merged into another one (the
-    /// default branch, and a branch brought up to date with its parent, are never "merged").
-    /// For a chat whose turn ended after the merge was seen.
-    pub(super) async fn branch_merged(&self, p: ProjectId, branch: &str) -> ApiResult<bool> {
-        let db = &self.state.db;
-        let project = self.project(p).await?;
-        if branch == project.default_branch {
-            return Ok(false);
-        }
-        let Some(tip) = self.state.repos.tip(p, branch).await? else {
-            return Ok(false);
-        };
-        for r in db::merges::list_for_project(db, p).await? {
-            if r.merge.head != branch || r.head_commit != tip {
-                continue;
-            }
-            let parent = db::branches::get(db, p, &r.merge.base)
-                .await?
-                .and_then(|b| b.parent_branch)
-                .unwrap_or_else(|| project.default_branch.clone());
-            if branch != parent {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     pub(super) async fn project(&self, id: ProjectId) -> ApiResult<Project> {
         db::projects::get(&self.state.db, id)
             .await?
@@ -544,8 +517,15 @@ impl Scheduler {
         }
         let order = self.order(&p, &req.base, heads).await?;
         let message = (order.len() == 1).then_some(req.message).flatten();
-        self.bring_in_order(&p, &req.base, order, message, req.reconcile.as_ref())
-            .await
+        self.bring_in_order(
+            &p,
+            &req.base,
+            order,
+            message,
+            req.reconcile.as_ref(),
+            req.archive,
+        )
+        .await
     }
 
     /// One after the other; stops at the first that conflicts. The caller holds `merge_lock`.
@@ -556,12 +536,17 @@ impl Scheduler {
         order: Vec<String>,
         message: Option<String>,
         with: Option<&ReconcileWith>,
+        archive: bool,
     ) -> ApiResult<MergeBranchesResponse> {
         let mut res = MergeBranchesResponse::default();
         for (i, head) in order.iter().enumerate() {
             let job = Job::merge(p.clone(), head, base, message.as_deref());
             let rest = order[i + 1..].to_vec();
             let one = self.merge_one(&job, with, rest).await?;
+            // In `base` now (or already was): put away, if asked. A conflict leaves it where it is.
+            if archive && one.outcome != MergeOutcome::Conflicts {
+                self.archive_after_merge(p.id, head).await;
+            }
             res.merged.extend(one.merged);
             res.commit = one.commit.or(res.commit);
             if one.outcome == MergeOutcome::Conflicts {
@@ -773,7 +758,7 @@ impl Scheduler {
         self.notice(NoticeLevel::Info, job.done());
     }
 
-    /// Keep the merge for the graph and mark the chats it settles.
+    /// Keep the merge for the graph. A merge ends nothing: the branch and its chats go on.
     async fn record_merge(
         &self,
         job: &Job,
@@ -792,23 +777,10 @@ impl Scheduler {
             block_id: by,
         };
         db::merges::insert(db, p.id, head_tip, &merge).await?;
-        // A branch brought up to date with its parent (or main) is an update, not the parent's end.
-        let parent = db::branches::get(db, p.id, base)
-            .await?
-            .and_then(|r| r.parent_branch)
-            .unwrap_or_else(|| p.default_branch.clone());
-        if head != p.default_branch && head != parent {
-            for b in db::blocks::list_for_branch(db, p.id, head).await? {
-                if b.status == BlockStatus::Completed {
-                    db::blocks::set_status(db, b.id, BlockStatus::Merged, now).await?;
-                    self.emit_block(b.id).await;
-                }
-            }
-        }
-        // The "merge quarantined work back" reminder for this very merge is settled too.
+        // The "merge quarantined work back" reminder for this very merge is settled.
         for b in db::blocks::list_for_branch(db, p.id, base).await? {
             if b.status == BlockStatus::Planned && b.parent_branch.as_deref() == Some(head) {
-                db::blocks::set_status(db, b.id, BlockStatus::Merged, now).await?;
+                db::blocks::set_status(db, b.id, BlockStatus::Completed, now).await?;
                 self.emit_block(b.id).await;
             }
         }
@@ -1041,7 +1013,7 @@ impl Scheduler {
             let res = async {
                 let p = me.project(r.project_id).await?;
                 let _merging = me.merge_lock.lock().await;
-                me.bring_in_order(&p, &r.branch, r.queue.clone(), None, Some(&with))
+                me.bring_in_order(&p, &r.branch, r.queue.clone(), None, Some(&with), false)
                     .await
             }
             .await;
@@ -1251,7 +1223,7 @@ impl Scheduler {
 }
 
 /// An error, as people read it.
-fn said(e: ApiErr) -> String {
+pub(super) fn said(e: ApiErr) -> String {
     match e {
         ApiErr::Internal(e) => {
             tracing::error!(error = ?e, "finishing a merge failed");
@@ -1455,7 +1427,11 @@ impl Scheduler {
             }
             return Ok(());
         }
-        if f.tried.as_deref() == Some(base_tip.as_str()) || !self.idle(&p, &f.branch).await? {
+        // Archived: left as it is until the user brings it back (new work does that by itself).
+        if db::archive::get(db, p.id, &f.branch).await?.is_some()
+            || f.tried.as_deref() == Some(base_tip.as_str())
+            || !self.idle(&p, &f.branch).await?
+        {
             return Ok(());
         }
         let _merging = self.merge_lock.lock().await;

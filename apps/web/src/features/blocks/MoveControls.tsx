@@ -62,7 +62,6 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
   };
   const request = (move: MoveChat) => (warnings(move).length || move.with_changes ? setAsking(move) : void run(move));
 
-  const merged = b.status === "merged";
   return (
     <>
       <Picker
@@ -84,7 +83,7 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
           onCreate: (branch) => request({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
         }}
         // A chat that reconciles a branch has no business on another one.
-        disabled={merged || b.reconciling || busy === "node"}
+        disabled={b.reconciling || busy === "node"}
         busy={busy === "branch"}
       />
       <Picker
@@ -95,7 +94,7 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
         display={node?.name ?? "Any node"}
         options={nodeOptions}
         onChange={(node_id) => request({ branch: null, new_from: null, with_changes: false, node_id })}
-        disabled={merged || busy === "branch"}
+        disabled={busy === "branch"}
         busy={busy === "node"}
       />
       {asking ? (

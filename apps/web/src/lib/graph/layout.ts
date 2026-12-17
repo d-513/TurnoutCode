@@ -1,7 +1,7 @@
 // The timeline in pixels, at one zoom. Everything here is a continuous function of the zoom: chats grow from
 // marks into sheets, rows from a line with a name into a line with room for them. Nothing depends on the
 // pointer or on the scroll position.
-import type { BranchLane } from "../../bindings";
+import type { BranchLane, BranchMerge } from "../../bindings";
 import { placeCommits, type CommitMark, type CommitMerge } from "./commits";
 import { NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
 import { placeAt, xOf, ZOOM_START, type Place, type Scale } from "./scale";
@@ -16,7 +16,7 @@ export const SHEET_MIN = 44;
 export const SETTLED_W = 14;
 
 export interface LaneLayout extends ModelLane {
-  /** The line, from its fork to its merge, its last sign of life, or Now. */
+  /** The line, from its fork to its last sign of life (or the last merge in or out of it), or Now. */
   spanStart: number;
   spanEnd: number;
   /** Where committed work ends. Up to `spanEnd` the line is idle. */
@@ -31,10 +31,9 @@ export interface LaneLayout extends ModelLane {
   /** Height of the band below the rail where its commits are (0: none loaded), and its middle. */
   band: number;
   commitY: number;
-  /** How many other lines its fork curve and its merge curve pass over on their way. Far ones are drawn
-   *  quieter, so that with many branches they don't cross out everything between. */
+  /** How many other lines its fork curve passes over on its way. Far ones are drawn quieter, so that with
+   *  many branches they don't cross out everything between. */
   forkCrosses: number;
-  mergeCrosses: number;
   /** Its passing loops. They leave and join the nearest row above that is in use there. `open`: goes on until Now. */
   tracks: { row: number; from: number; to: number; y: number; fromY: number; toY: number; open: boolean }[];
 }
@@ -46,6 +45,21 @@ export interface ChatLayout extends ModelChat {
   y: number;
   /** `false`: only a mark on the line. */
   sheet: boolean;
+}
+
+/** A branch went into another one: a curve out of its line (which goes on) to a stop on the receiving line. */
+export interface MergeLayout {
+  /** Lanes: the branch that went in, and the one that received it. */
+  from: number;
+  to: number;
+  /** Where the curve leaves the line, and where it arrives. */
+  x: number;
+  toX: number;
+  fromY: number;
+  toY: number;
+  /** Lines it passes over (see `LaneLayout.forkCrosses`). */
+  crosses: number;
+  merge: BranchMerge;
 }
 
 /** Branches without a line, at the time of their last commit. */
@@ -74,6 +88,8 @@ export interface TimelineLayout {
   commits: CommitMark[];
   /** Merge commits whose other side is on another line. */
   commitMerges: CommitMerge[];
+  /** Each time a branch with a line went into another one. */
+  merges: MergeLayout[];
 }
 
 export interface LayoutOptions {
@@ -108,6 +124,7 @@ export function shifted(l: TimelineLayout, by: number[]): TimelineLayout {
     chats: l.chats.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
     commits: l.commits.map((c) => (by[c.lane] ? { ...c, y: c.y + by[c.lane] } : c)),
     commitMerges: l.commitMerges.map((c) => (by[c.from] || by[c.to] ? { ...c, fromY: c.fromY + (by[c.from] ?? 0), toY: c.toY + (by[c.to] ?? 0) } : c)),
+    merges: l.merges.map((c) => (by[c.from] || by[c.to] ? { ...c, fromY: c.fromY + (by[c.from] ?? 0), toY: c.toY + (by[c.to] ?? 0) } : c)),
   };
 }
 
@@ -189,7 +206,9 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     const open = l.state === "current" || l.state === "spine";
     const spanStart = l.state === "spine" ? ROOM.left : w.startX[i] + spare;
     const sheetsEnd = w.sheetsEnd[i] ? w.sheetsEnd[i] + spare : 0;
-    const spanEnd = open ? nowX : l.state === "merged" ? w.mergeX[i] + spare : Math.min(nowX - 2, Math.max(spanStart + 24 * k, at(l.to), sheetsEnd + 8 * k));
+    // A line that a branch left or came into reaches the end of that curve.
+    const curves = m.merges.flatMap((g, j) => (g.lane === i || g.to === i ? [w.mergeX[j] + spare + Math.max(3, ROOM.fork * k)] : []));
+    const spanEnd = open ? nowX : Math.min(nowX - 2, Math.max(spanStart + 24 * k, at(l.to), sheetsEnd + 8 * k, ...curves));
     let lastChat = spanStart;
     for (const c of l.chats) lastChat = Math.max(lastChat, m.chats[c].live ? nowX : (w.endX[c] ?? w.chatX[c]) + spare);
     const done = Math.max(lastChat, at(l.lane.tip?.committed_at ?? 0));
@@ -209,7 +228,6 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
       band: band[i],
       commitY: railY + chatH / 2 + band[i] / 2,
       forkCrosses: 0,
-      mergeCrosses: 0,
       tracks: [],
     };
   });
@@ -217,7 +235,7 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   const chats = m.chats.map((c, index): ChatLayout => {
     const l = lanes[c.lane];
     const x = w.chatX[index] + spare;
-    const limit = l.state === "merged" ? l.spanEnd - 8 * k : l.state === "idle" ? l.spanEnd - 6 * k : c.live ? nowX : nowX - 8 * k;
+    const limit = l.state === "idle" ? l.spanEnd - 6 * k : c.live ? nowX : nowX - 8 * k;
     const room = (c.next === null ? limit : w.chatX[c.next] + spare - 8 * k) - x;
     const long = (c.live ? nowX : (w.endX[index] ?? w.chatX[index]) + spare) - x;
     const sheet = chatH >= 20 && room >= SHEET_MIN;
@@ -259,10 +277,14 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     lanes.filter((o) => o.railY > Math.min(a, b) && o.railY < Math.max(a, b) && o.spanStart - forkW <= x && o.spanEnd + forkW >= x).length;
   for (const l of lanes) {
     if (l.parent !== null) l.forkCrosses = crossed(lanes[l.parent].railY, l.railY, l.spanStart);
-    if (l.mergeTo !== null) l.mergeCrosses = crossed(lanes[l.mergeTo].railY, l.railY, l.spanEnd);
   }
-  const placed = placeCommits(m, lanes, at, nowX, forkW);
-  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, ...placed };
+  const merges = m.merges.map((g, j): MergeLayout => {
+    const x = w.mergeX[j] + spare;
+    const [from, to] = [lanes[g.lane], lanes[g.to]];
+    return { from: g.lane, to: g.to, x, toX: x + forkW, fromY: from.railY, toY: to.railY, crosses: crossed(to.railY, from.railY, x), merge: g.merge };
+  });
+  const placed = placeCommits(m, lanes, at, nowX, forkW, merges);
+  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, merges, ...placed };
 }
 
 /** Smooth horizontal S-curve between two points (level at both ends). */

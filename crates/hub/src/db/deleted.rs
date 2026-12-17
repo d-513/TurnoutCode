@@ -121,6 +121,7 @@ pub async fn forget_branch(
         "DELETE FROM reconciles WHERE project_id = ?1 \
          AND (branch = ?2 OR (kind = 'merge' AND source = ?2))",
         "DELETE FROM branch_follows WHERE project_id = ?1 AND ?2 IN (branch, base)",
+        "DELETE FROM archived_branches WHERE project_id = ?1 AND branch = ?2",
     ] {
         sqlx::query(q)
             .bind(p.to_string())

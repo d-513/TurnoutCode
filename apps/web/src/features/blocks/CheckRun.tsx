@@ -37,7 +37,7 @@ export function checkQuote(p: Check): string {
   return tail ? `${head}\n\n${fence}\n${tail}\n${fence}` : head;
 }
 
-export function CheckRun({ blockId, it, readOnly }: { blockId: BlockId; it: ItemOf<"check">; readOnly: boolean }) {
+export function CheckRun({ blockId, it }: { blockId: BlockId; it: ItemOf<"check"> }) {
   const p = it.payload;
   const running = p.state === "running";
   const bad = p.state === "failed" || p.state === "timed_out";
@@ -82,7 +82,7 @@ export function CheckRun({ blockId, it, readOnly }: { blockId: BlockId; it: Item
         <div className="mt-0.5 mb-2">
           <Growing className="max-h-80">{p.output || "It printed nothing."}</Growing>
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            {bad && !readOnly ? (
+            {bad ? (
               <Button size="sm" variant="secondary" title="Put the end of its output into the message bar" onClick={() => quote(blockId, checkQuote(p))}>
                 Send to agent
               </Button>

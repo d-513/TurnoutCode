@@ -7,6 +7,7 @@ import {
   dayTicks,
   fitZoom,
   hitTest,
+  isArchived,
   isDeleted,
   laneState,
   layout,
@@ -96,12 +97,12 @@ describe("packTracks", () => {
 });
 
 describe("branches and time", () => {
-  it("gives a branch a line from its fork to its merge, its last activity or Now", () => {
+  it("gives a branch a line from its fork to its last activity or Now; a merge is a curve off it, not an end", () => {
     const l = lay(history);
     expect(l.lanes.map((x) => [x.lane.branch, x.state])).toEqual([
       ["main", "spine"],
-      ["feat/old", "merged"],
-      ["feat/mid", "merged"],
+      ["feat/old", "idle"],
+      ["feat/mid", "idle"],
       ["feat/left", "idle"],
       ["feat/now", "current"],
     ]);
@@ -110,8 +111,41 @@ describe("branches and time", () => {
     expect(of(l, "feat/old").spanEnd).toBeLessThan(of(l, "feat/mid").spanStart);
     expect(of(l, "feat/left").spanEnd).toBeLessThan(l.nowX);
     expect(of(l, "feat/mid").track).toBe(of(l, "feat/old").track);
-    expect(of(l, "feat/old").mergeTo).toBe(0);
+    expect(l.merges.filter((g) => g.from === of(l, "feat/old").index).map((g) => g.to)).toEqual([0]);
     expect(l.width).toBe(l.nowX + NOW_COLUMN);
+  });
+
+  it("a merged branch goes on: it keeps its line, its chats and its place, and a second merge is a second curve", () => {
+    const at = (min: number) => ({ head: "feat/x", base: "main", commit: `m${min}`, merged_at: NOW - min * MIN });
+    const feat = (o: Partial<BranchLane>) => lane({ branch: "feat/x", parent_branch: "main", blocks: [chat("feat/x", 3), span("feat/x", 20, 0.5)], ...o });
+    const base = lane({ branch: "main", blocks: [chat("main", 4)] });
+    // Merged once, then worked on and running: the line reaches Now, the curve is where the merge was.
+    const l = lay([base, feat({ merged_into: at(30), merges: [at(30)], blocks: [chat("feat/x", 3), span("feat/x", 25), span("feat/x", 5)] })]);
+    const x = of(l, "feat/x");
+    expect(x.state).toBe("current");
+    expect(x.spanEnd).toBe(l.nowX);
+    expect(l.merges).toHaveLength(1);
+    expect(l.merges[0]).toMatchObject({ from: x.index, to: 0 });
+    expect(l.merges[0].x).toBeGreaterThanOrEqual(x.spanStart);
+    expect(l.merges[0].x).toBeLessThan(x.spanEnd);
+    expect(l.chats.filter((c) => c.lane === x.index)).toHaveLength(3);
+    // Merged again later (new commits in between): two curves, left to right, the line runs through both.
+    const twice = lay([base, feat({ merged_into: at(5), merges: [at(30), at(5)], blocks: [chat("feat/x", 3), span("feat/x", 25), span("feat/x", 0.1)] })]);
+    const [a, b] = twice.merges;
+    expect(twice.merges).toHaveLength(2);
+    expect(a.x).toBeLessThan(b.x);
+    expect(b.x).toBeLessThan(of(twice, "feat/x").spanEnd);
+    // A merge only seen as `merged_into` (no record) is a curve too, and not twice.
+    expect(lay([base, feat({ merged_into: at(30) })]).merges).toHaveLength(1);
+  });
+
+  it("an archived branch has no line unless it is asked for", () => {
+    const old = lane({ branch: "feat/old", parent_branch: "main", blocks: [chat("feat/old", 1)], archived_at: ago(0.5) });
+    const base = lane({ branch: "main", blocks: [chat("main", 2)] });
+    expect(model([base, old]).byBranch.has("feat/old")).toBe(false);
+    expect(model([base, old], { pinned: new Set(["feat/old"]) }).byBranch.has("feat/old")).toBe(true);
+    expect(isArchived(old)).toBe(true);
+    expect(isArchived(lane({ branch: "x" }))).toBe(false);
   });
 
   it("keeps time in order and chats on one branch apart", () => {
@@ -138,7 +172,7 @@ describe("branches and time", () => {
     expect(after.nowX - of(after, "feat/new").spanStart).toBeGreaterThan(100);
   });
 
-  it("forks from the parent while it exists, otherwise from what it was merged into", () => {
+  it("forks from the parent, merged or not: its line is drawn at least until the last branch left it", () => {
     const l = lay([
       lane({ branch: "main", blocks: [chat("main", 30)] }),
       merged("feat/base", 20, 15),
@@ -146,7 +180,8 @@ describe("branches and time", () => {
       lane({ branch: "feat/late", parent_branch: "feat/base", blocks: [chat("feat/late", 2)] }),
     ]);
     expect(of(l, "feat/child").parent).toBe(of(l, "feat/base").index);
-    expect(of(l, "feat/late").parent).toBe(0);
+    expect(of(l, "feat/late").parent).toBe(of(l, "feat/base").index);
+    expect(of(l, "feat/base").to).toBeGreaterThanOrEqual(of(l, "feat/late").from);
     const loop = lay([lane({ branch: "a", parent_branch: "b", blocks: [chat("a", 1)] }), lane({ branch: "b", parent_branch: "a", blocks: [chat("b", 1)] })]);
     expect(loop.lanes).toHaveLength(3);
   });

@@ -55,10 +55,22 @@ describe("BringTogetherDialog", () => {
     expect(screen.getByText(/One click, no agent/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Bring into main" }));
     expect(await screen.findByText("Brought into main")).toBeTruthy();
-    expect(callBody(fetch, "POST /projects/p1/branches/merge")).toEqual({ heads: ["feat/a"], base: "main", message: null, reconcile: null });
+    expect(callBody(fetch, "POST /projects/p1/branches/merge")).toEqual({ heads: ["feat/a"], base: "main", message: null, reconcile: null, archive: false });
     await userEvent.click(screen.getByRole("button", { name: "Push main to origin" }));
     await waitFor(() => expect(callBody(fetch, "POST /projects/p1/branches/push")).toEqual({ branch: "main" }));
     expect(await screen.findByText(/Origin is up to date/)).toBeTruthy();
+  });
+
+  it("doesn't archive what it merges unless asked, like git branch -d is a choice", async () => {
+    const fetch = mount([compare()], result({ commit: "def5678aaaa", merged: ["feat/a"] }));
+    expect(await screen.findByText("Add login")).toBeTruthy();
+    const box = screen.getByRole("checkbox", { name: /Archive feat\/a after merging/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Bring into main" }));
+    expect(await screen.findByText("Brought into main")).toBeTruthy();
+    expect(callBody(fetch, "POST /projects/p1/branches/merge")).toMatchObject({ heads: ["feat/a"], archive: true });
+    expect(screen.getByText(/They are archived now/)).toBeTruthy();
   });
 
   it("shows several in the Hub's order and stops at the first conflict with a Reconcile step in an existing chat", async () => {
@@ -82,6 +94,7 @@ describe("BringTogetherDialog", () => {
       heads: ["feat/a", "feat/b", "feat/c"],
       base: "main",
       message: null,
+      archive: false,
       reconcile: { chat: "talk", harness: null, approve: true },
     });
   });
@@ -99,6 +112,7 @@ describe("BringTogetherDialog", () => {
       heads: ["feat/a"],
       base: "main",
       message: null,
+      archive: false,
       reconcile: { chat: null, harness: "codex", approve: false },
     });
   });

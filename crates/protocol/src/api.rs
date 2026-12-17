@@ -21,6 +21,7 @@
 //! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename, change or remove origin) |
 //! | POST   | `/projects/{project_id}/branches/merge/preview` | `MergePreviewRequest` | `Vec<BranchCompare>` (in the order they would go) |
 //! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` (one or several branches into one) |
+//! | PUT    | `/projects/{project_id}/branches/archive` | `ArchiveBranchesRequest` | – (204; archive or unarchive branches) |
 //! | PUT    | `/projects/{project_id}/branches/follow` | `FollowBaseRequest` | – (204; keep a branch up to date with another) |
 //! | GET    | `/projects/{project_id}/code/files`   | `?branch&version\|commit` | `CodeTree` (every file + uncommitted work) |
 //! | GET    | `/projects/{project_id}/code/file`    | `… &path`            | `CodeFile`            |
@@ -177,6 +178,7 @@ pub mod routes {
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
     /// `PUT`: keep a branch up to date with another, or stop.
     pub const PROJECT_FOLLOW: &str = "/projects/{project_id}/branches/follow";
+    pub const PROJECT_ARCHIVE: &str = "/projects/{project_id}/branches/archive";
     /// `POST`: create a branch without starting a chat.
     pub const PROJECT_BRANCHES: &str = "/projects/{project_id}/branches";
     /// `POST`: bring `origin/<branch>` into the branch.
@@ -607,9 +609,19 @@ pub struct BranchLane {
     pub behind_origin: i64,
     #[specta(type = specta_typescript::Number)]
     pub ahead_origin: i64,
-    /// Set once the branch was merged and has no new commits since.
+    /// Set while the branch's tip is in another branch: merged and nothing new since. Information, not an
+    /// end: the branch and its chats go on, and new commits make it `None` again.
     #[serde(default)]
     pub merged_into: Option<BranchMerge>,
+    /// Every time this branch was merged into another one (not a branch brought up to date with its
+    /// parent), oldest first. Each is a curve on the timeline.
+    #[serde(default)]
+    pub merges: Vec<BranchMerge>,
+    /// When the user archived it (`PUT …/branches/archive`); `None` = not archived. An archived branch
+    /// keeps its ref and history, and is left out of the timeline's lines, pickers and the sidebar.
+    #[serde(default)]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub archived_at: Option<i64>,
     /// `origin/<branch>` exists (if not, pushing publishes the branch).
     #[serde(default)]
     pub on_origin: bool,
@@ -883,6 +895,18 @@ pub struct MergeBranchesRequest {
     /// On conflicts: a Reconcile step finishes the merge on `base`. `None`: nothing changes.
     #[serde(default)]
     pub reconcile: Option<ReconcileWith>,
+    /// Archive each branch that went in (or was already in `base`) once it is merged, like
+    /// `git branch -d` after a merge. Not for one that conflicted. Off by default.
+    #[serde(default)]
+    pub archive: bool,
+}
+
+/// `PUT /projects/{project_id}/branches/archive`: put branches away, or bring them back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct ArchiveBranchesRequest {
+    pub branches: Vec<String>,
+    /// `false`: unarchive.
+    pub archived: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

@@ -41,6 +41,25 @@ async fn main() {
     }
 }
 
+async fn archive(
+    c: &HubClient,
+    json: bool,
+    project: turnout_protocol::ids::ProjectId,
+    branches: Vec<String>,
+    archived: bool,
+) -> anyhow::Result<()> {
+    let path = fill(
+        routes::PROJECT_ARCHIVE,
+        &[("project_id", &project.to_string())],
+    );
+    let body = serde_json::json!({"branches": branches, "archived": archived});
+    c.call_value(Method::PUT, &path, Some(&body)).await?;
+    emit(json, &body, |_| {
+        let verb = if archived { "Archived" } else { "Unarchived" };
+        format!("{verb} {}\n", branches.join(", "))
+    })
+}
+
 async fn artifacts(c: &HubClient, json: bool, cmd: ArtifactsCmd, now: i64) -> anyhow::Result<()> {
     use std::io::Read;
     use turnout_protocol::artifacts::{Artifact, ArtifactList};
@@ -283,6 +302,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if !r.refused.is_empty() {
                 bail!("{} of {} not deleted", r.refused.len(), a.branches.len());
             }
+        }
+
+        Cmd::Branches(BranchesCmd::Archive { project, branches }) => {
+            archive(&c, json, project, branches, true).await?
+        }
+        Cmd::Branches(BranchesCmd::Unarchive { project, branches }) => {
+            archive(&c, json, project, branches, false).await?
         }
 
         Cmd::Artifacts(cmd) => artifacts(&c, json, cmd, now).await?,

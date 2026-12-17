@@ -3,13 +3,13 @@
 import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { BranchGraph, BranchLane, DeleteWhat, Node, PrAction, Project, RewriteChoice } from "../../bindings";
-import { isDeleted, isMerged } from "../../lib/graph";
+import { isArchived, isDeleted, isMerged } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
 import { prWords } from "../../lib/forge";
 import { navigate } from "../../lib/router";
-import { cancelCommit, followBase, forceUnlock, prAction, pushBranch, resolveRewrite, syncNow } from "../../store/app";
+import { archiveBranches, cancelCommit, followBase, forceUnlock, prAction, pushBranch, resolveRewrite, syncNow } from "../../store/app";
 import { Button, Modal, type MenuItem } from "../../components/ui";
-import { IconArrowDown, IconArrowUp, IconBack, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconRefresh, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
+import { IconArchive, IconArrowDown, IconArrowUp, IconBack, IconBranch, IconChat, IconCode, IconCommit, IconFolder, IconGraph, IconMerge, IconPR, IconRefresh, IconReview, IconTrash, IconUncommitted, IconUnlock, IconWrench } from "../../components/icons";
 import { availablePrActions, prCandidate } from "../projects/PrActions";
 import { agentAtWork, canCommit, CommitDialog } from "../commit/Commit";
 import { branchOptions } from "./ChatComposer";
@@ -224,6 +224,15 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     if (here) {
       out.push({ label: "Go back to…", icon: <IconBack size={size} />, onSelect: () => setOpen({ kind: "goBack", branch: l.branch }) });
       out.push({ label: "Free disk space…", icon: <IconFolder size={size} />, onSelect: () => cleanUp("folders", l.branch) });
+      // Putting a branch away is a choice, never something a merge does by itself. It keeps the branch and its history.
+      if (!isDefault(l)) {
+        const set = (on: boolean) => void archiveBranches(project.id, [l.branch], on).catch(() => {});
+        out.push(
+          isArchived(l)
+            ? { label: "Unarchive", icon: <IconArchive size={size} />, onSelect: () => set(false) }
+            : { label: "Archive", icon: <IconArchive size={size} />, onSelect: () => set(true) },
+        );
+      }
       if (!isDefault(l)) out.push({ label: "Delete branch…", icon: <IconTrash size={size} />, danger: true, onSelect: () => cleanUp("branch", l.branch) });
     }
     return whileAway(out);

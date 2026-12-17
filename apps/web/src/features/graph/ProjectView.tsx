@@ -7,6 +7,7 @@ import { useSettled } from "../../store/settled";
 import { PageHeader } from "../../components/Layout";
 import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, Spinner, railVar } from "../../components/ui";
 import { relativeTime } from "../../lib/format";
+import { isArchived } from "../../lib/graph";
 import { IconEye, IconEyeOff, IconRefresh } from "../../components/icons";
 import { BranchGraph, type ComposerState } from "./BranchGraph";
 
@@ -61,7 +62,7 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
 
   const chatCount = graph?.lanes.reduce((n, l) => n + l.blocks.length, 0) ?? 0;
   const settledCount = graph?.lanes.reduce((n, l) => n + l.blocks.filter((b) => settled.has(b.id)).length, 0) ?? 0;
-  const branchCount = graph ? Math.max(graph.lanes.length, 1) : 0;
+  const branchCount = graph ? Math.max(graph.lanes.filter((l) => !isArchived(l)).length, 1) : 0;
 
   // Nothing but a default branch: the composer is already open on it, just start typing.
   useEffect(() => {

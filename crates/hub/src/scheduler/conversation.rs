@@ -118,9 +118,6 @@ impl Scheduler {
                 ));
             }
             let b = self.block(id).await?;
-            if b.status == BlockStatus::Merged {
-                return Err(ApiErr::Conflict("block is merged".into()));
-            }
             self.usable(b.project_id, &b.branch).await?;
             self.check_attached(b.project_id, &attachments).await?;
             let idle = matches!(
@@ -262,9 +259,6 @@ impl Scheduler {
             .map(|t| said(t, req.attachments).map(|(t, a)| (t, a, step)))
             .transpose()?;
         let b = self.block(id).await?;
-        if b.status == BlockStatus::Merged {
-            return Err(ApiErr::Conflict("block is merged".into()));
-        }
         if let Some((_, attached, _)) = &text {
             self.usable(b.project_id, &b.branch).await?;
             self.check_attached(b.project_id, attached).await?;

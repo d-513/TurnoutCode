@@ -2,7 +2,7 @@
 // only a mark there.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { BranchGraph, BranchLane, Project } from "../../bindings";
-import { isDeleted, isMerged, lastActivity, reconciling } from "../../lib/graph";
+import { isArchived, isDeleted, isMerged, lastActivity, reconciling } from "../../lib/graph";
 import { relativeTime } from "../../lib/format";
 import { Button, cx, IconButton, Menu, Segmented } from "../../components/ui";
 import { SearchInput } from "../../components/form";
@@ -13,7 +13,7 @@ import { VirtualRows } from "../code/parts";
 import { onlyOnOrigin, type BranchActions } from "./branchActions";
 
 const ROW = 58;
-type Filter = "all" | "here" | "origin" | "dirty";
+type Filter = "all" | "here" | "origin" | "dirty" | "archived";
 
 /** What the panel is limited to when opened from a mark: those branches, and when they were last touched. */
 export interface PanelScope {
@@ -27,6 +27,8 @@ export function filterBranches(lanes: BranchLane[], o: { query: string; filter: 
   return lanes
     .filter((l) => {
       if (scope && !scope.has(l.branch)) return false;
+      // Archived branches have a list of their own.
+      if (!scope && (o.filter === "archived") !== isArchived(l)) return false;
       if (o.filter === "here" && onlyOnOrigin(l)) return false;
       if (o.filter === "origin" && !onlyOnOrigin(l)) return false;
       if (o.filter === "dirty" && !l.dirty?.files) return false;
@@ -63,6 +65,7 @@ export function BranchPanel({
   const list = useRef<HTMLDivElement>(null);
   const lanes = useMemo(() => filterBranches(graph.lanes, { query, filter, scope, defaultBranch: project.default_branch }), [graph.lanes, query, filter, scope, project.default_branch]);
   const dirty = graph.lanes.filter((l) => l.dirty?.files).length;
+  const archived = graph.lanes.filter(isArchived).length;
   const remote = graph.lanes.filter(onlyOnOrigin).length;
 
   useEffect(() => setCursor(-1), [query, filter, scope]);
@@ -89,7 +92,7 @@ export function BranchPanel({
     <section aria-label="All branches" onKeyDown={onKey} className="flex h-full min-h-0 flex-col bg-surface">
       <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
         <h2 className="min-w-0 flex-1 truncate pl-1 text-sm font-medium text-fg">
-          Branches <span className="ml-1 font-normal text-faint tabular-nums">{graph.lanes.length}</span>
+          Branches <span className="ml-1 font-normal text-faint tabular-nums">{graph.lanes.length - archived}</span>
         </h2>
         <Button size="sm" variant="ghost" title="Delete branches, or only their folders to free disk space" onClick={() => actions.cleanUp("folders")}>
           Clean up
@@ -110,7 +113,7 @@ export function BranchPanel({
               Show all
             </button>
           </div>
-        ) : remote || dirty ? (
+        ) : remote || dirty || archived ? (
           <Segmented<Filter>
             label="Which branches"
             value={filter}
@@ -120,6 +123,7 @@ export function BranchPanel({
               { value: "all", label: "All" },
               ...(remote ? [{ value: "here" as const, label: "Here" }, { value: "origin" as const, label: "Only on origin" }] : []),
               ...(dirty ? [{ value: "dirty" as const, label: `Uncommitted ${dirty}` }] : []),
+              ...(archived ? [{ value: "archived" as const, label: `Archived ${archived}` }] : []),
             ]}
           />
         ) : null}
@@ -150,7 +154,7 @@ export function BranchPanel({
         </div>
       ) : (
         <p className="px-4 py-6 text-sm text-muted">
-          {query ? `No branch matches “${query}”.` : "No branches here."}{" "}
+          {query ? `No branch matches “${query}”.` : filter === "archived" ? "Nothing is archived." : "No branches here."}{" "}
           {query || filter !== "all" ? (
             <button
               type="button"
@@ -212,7 +216,7 @@ function Row({
             <span className="ml-auto shrink-0 text-2xs text-faint tabular-nums">{relativeTime(lastActivity(l))}</span>
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 pl-5 text-2xs text-faint">
-            {merging ? <span className={cx("shrink-0", merging.needsYou ? "text-warn" : "text-muted")}>{merging.needsYou ? "Merge needs you" : "Reconciling"}</span> : isMerged(l) ? <span className="shrink-0 text-muted">Merged{l.merged_into ? ` into ${l.merged_into.base}` : ""}</span> : where ? <span className="shrink-0 text-muted">{where}</span> : null}
+            {merging ? <span className={cx("shrink-0", merging.needsYou ? "text-warn" : "text-muted")}>{merging.needsYou ? "Merge needs you" : "Reconciling"}</span> : isArchived(l) ? <span className="shrink-0 text-muted">Archived</span> : isMerged(l) ? <span className="shrink-0 text-muted">Merged{l.merged_into ? ` into ${l.merged_into.base}` : ""}</span> : where ? <span className="shrink-0 text-muted">{where}</span> : null}
             <span className="min-w-0 truncate">{l.tip?.subject || (l.blocks.length ? `${l.blocks.length} chat${l.blocks.length === 1 ? "" : "s"}` : "No commits yet")}</span>
           </div>
         </div>

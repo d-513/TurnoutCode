@@ -32,15 +32,13 @@ export function placePeek(box: Box, view: { left: number; top: number; width: nu
   return { left, top: above ? box.y - GAP : box.y + box.h + GAP, above, width };
 }
 
-/** Where a branch that came back with its own curve arrives, if the point is on that stop. */
+/** Where a branch went into another one (`TimelineLayout.merges`), if the point is on that stop. */
 export function hitMerge(l: TimelineLayout, x: number, y: number): number | null {
-  let best: { lane: number; d: number } | null = null;
-  for (const lane of l.lanes) {
-    if (lane.mergeTo === null || lane.state !== "merged") continue;
-    const dx = x - (lane.spanEnd + l.forkW);
-    const dy = y - l.lanes[lane.mergeTo].railY;
-    const d = Math.hypot(dx, dy);
-    if (d <= 8 && (!best || d < best.d)) best = { lane: lane.index, d };
-  }
-  return best?.lane ?? null;
+  let best: number | null = null;
+  let bestD = 8;
+  l.merges.forEach((g, i) => {
+    const d = Math.hypot(x - g.toX, y - g.toY);
+    if (d <= bestD) [best, bestD] = [i, d];
+  });
+  return best;
 }

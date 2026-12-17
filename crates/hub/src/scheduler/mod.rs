@@ -25,6 +25,7 @@
 //! tests can inject a recorder instead of the iroh `NodeRegistry`.
 
 mod agents;
+mod archive;
 mod cleanup;
 mod collab;
 mod commands;

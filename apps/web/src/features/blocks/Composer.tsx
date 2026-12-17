@@ -52,14 +52,13 @@ export function Composer({
   const commands = useMemo(() => commandList("chat", offered), [offered]);
   const menu = useCommandMenu({ text, onText: (v) => typeDraft(b.id, v), field, commands, agent: b.harness });
 
-  const readOnly = b.status === "merged";
-  const files = useAttach(b.project_id, b.id, readOnly);
+  const files = useAttach(b.project_id, b.id, false);
   const waiting = b.status === "queued_for_lease" || b.status === "blocked";
   const canStop = working || b.status === "queued_for_lease";
   const uploading = uploads.some((u) => !u.error);
   // Without the Hub nothing can be sent; the draft stays and the button says why.
   const offline = useHubLink().state === "offline";
-  const canSend = !readOnly && !uploading && !offline && (!!text.trim() || attachments.length > 0);
+  const canSend = !uploading && !offline && (!!text.trim() || attachments.length > 0);
   // A chat that has not begun goes off with what is in the bar, if anything.
   const start = b.status === "planned" ? "Start" : (b.status === "failed" || b.status === "stopped") && !canSend ? "Retry" : null;
 
@@ -137,9 +136,7 @@ export function Composer({
     }
   };
 
-  const placeholder = readOnly
-    ? "This branch has been merged, so the chat is read-only"
-    : working && writing !== b.harness
+  const placeholder = working && writing !== b.harness
       ? `Your next message goes to ${harnessLabel(b.harness)}`
       : b.status === "completed" || b.status === "failed" || b.status === "stopped"
         ? "Send a follow-up"
@@ -154,7 +151,6 @@ export function Composer({
           className={cx(
             "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field transition-colors duration-150",
             "has-[textarea:focus]:border-faint",
-            readOnly && "opacity-60",
           )}
         >
           {quotes.length ? (
@@ -190,17 +186,16 @@ export function Composer({
               menu.onBlur();
             }}
             onPaste={files.onPaste}
-            disabled={readOnly}
             placeholder={placeholder}
             className="min-h-11 px-3.5 pt-3 pb-1.5 text-[15px]"
           />
           <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3 pt-1 pb-1.5" />
           <div className="flex items-center gap-1 px-2 pb-2">
-            {readOnly ? null : files.menu}
-            {readOnly ? null : <StepPicker draftKey={b.id} plan={plan} />}
+            {files.menu}
+            <StepPicker draftKey={b.id} plan={plan} />
             <HowItWorks block={b} />
             <div className="flex shrink-0 items-center gap-1.5">
-              {readOnly ? null : <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />}
+              <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />
               {canStop ? (
                 <Button
                   size="sm"
@@ -269,7 +264,6 @@ function HowItWorks({ block: b }: { block: Block }) {
       usualAccess="auto"
       onAccess={(v) => void change("access", { permission_mode: v as PermissionMode }, "Change access")}
       busy={busy}
-      disabled={b.status === "merged"}
     />
   );
 }

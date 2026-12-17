@@ -50,7 +50,6 @@ export const STATUS_LABEL: Record<BlockStatus, string> = {
   completed: "Completed",
   failed: "Failed",
   stopped: "Stopped",
-  merged: "Merged",
 };
 
 /** Tailwind text/bg tone per status (see `@theme` tokens in index.css). */
@@ -63,7 +62,6 @@ export const STATUS_TONE: Record<BlockStatus, Tone> = {
   completed: "muted",
   failed: "err",
   stopped: "muted",
-  merged: "merge",
 };
 
 export const NODE_TONE: Record<NodeStatus, Tone> = {

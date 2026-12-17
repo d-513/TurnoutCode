@@ -48,6 +48,8 @@ export function BringTogetherDialog({
   const [done, setDone] = useState<MergeBranchesResponse | null>(null);
   const [pushed, setPushed] = useState(false);
   const [adding, setAdding] = useState(false);
+  /** Off unless chosen: a merge doesn't end a branch, like in git. */
+  const [archive, setArchive] = useState(false);
   const [choice, setChoice] = useReconcileChoice(project.id, base);
   const lanes = useApp((s) => s.graphs[project.id]?.lanes);
   const baseLane = lanes?.find((l) => l.branch === base);
@@ -72,7 +74,7 @@ export function BringTogetherDialog({
     setError(null);
     try {
       const reconcile = preview?.some((c) => c.status === "conflicts") ? reconcileWith(choice) : null;
-      const res = await mergeBranches(project.id, { heads, base, message: null, reconcile });
+      const res = await mergeBranches(project.id, { heads, base, message: null, reconcile, archive });
       if (res.outcome === "conflicts" && !res.chat) {
         // Committing leftover changes revealed conflicts the preview couldn't know about.
         setHeads([res.stopped_at!, ...res.remaining]);
@@ -146,7 +148,7 @@ export function BringTogetherDialog({
                     (<span className="font-mono text-xs">{done.commit.slice(0, 7)}</span>)
                   </>
                 ) : null}
-                .{" "}
+                .{archive ? " They are archived now: out of the timeline, still in Archived." : ""}{" "}
                 {pushed
                   ? "Origin is up to date."
                   : behind
@@ -235,6 +237,14 @@ export function BringTogetherDialog({
             )
           ) : null}
         </div>
+        {heads.length ? (
+          <Checkbox
+            label={`Archive ${listText(heads)} after merging`}
+            description="Puts it away like git branch -d would, but keeps the branch and its history. Without this it stays where it is, and can be merged again."
+            checked={archive}
+            onValue={setArchive}
+          />
+        ) : null}
       </div>
 
       <ErrorLine error={error} />

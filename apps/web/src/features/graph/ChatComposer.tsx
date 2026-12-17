@@ -52,7 +52,8 @@ export function normalizeBranchName(raw: string): string {
 /** Branches for a `Picker`. Each says when it has uncommitted work, or only exists on origin. */
 export function branchOptions(names: string[], lanes: BranchLane[] | undefined): PickerOption<string>[] {
   const byName = new Map(lanes?.map((l) => [l.branch, l]));
-  return names.map((b) => {
+  // Archived branches are put away: not offered (they come back by themselves when work starts there).
+  return names.filter((b) => !byName.get(b)?.archived_at).map((b) => {
     const l = byName.get(b);
     const hint = l?.dirty?.files ? uncommittedText(l.dirty) : l?.on_hub === false && l.on_origin ? "Only on origin so far" : undefined;
     return { value: b, label: b, hint, icon: l?.dirty?.files ? <IconUncommitted size={13} className="text-warn" /> : undefined };

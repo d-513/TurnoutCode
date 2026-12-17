@@ -465,9 +465,7 @@ impl Scheduler {
             let Some(turn) = self.still_said(bid, turn).await? else {
                 return Ok(());
             };
-            if b.status.is_terminal()
-                && !(b.status == BlockStatus::Completed && status == BlockStatus::Merged)
-            {
+            if b.status.is_terminal() {
                 return Ok(());
             }
             let now = now_ms();
@@ -521,15 +519,12 @@ impl Scheduler {
                             self.gated(&b).await? || !self.open_questions(bid).await?.is_empty();
                         Some(if gated {
                             BlockStatus::NeedsApproval
-                        } else if self.branch_merged(b.project_id, &b.branch).await? {
-                            // Its branch was merged while it worked.
-                            BlockStatus::Merged
                         } else {
                             BlockStatus::Completed
                         })
                     }
                 }
-                BlockStatus::Failed | BlockStatus::Merged => {
+                BlockStatus::Failed => {
                     self.release_all(bid).await?;
                     if status == BlockStatus::Failed {
                         self.task_interrupted(bid, "The agent failed.").await?;

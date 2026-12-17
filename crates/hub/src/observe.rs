@@ -22,7 +22,6 @@ use std::{
 };
 use turnout_protocol::{
     api::{BranchMerge, ChatMove},
-    events::ServerEvent,
     ids::{BlockId, NodeId, ProjectId},
     model::{BlockStatus, SessionPayload},
     now_ms,
@@ -297,15 +296,6 @@ impl Look<'_> {
             return Ok(false);
         }
         tracing::info!(project = %p, %head, %base, commit = %merge.commit, "merge seen");
-        // As after a merge by the Hub: the chats of the branch are done.
-        for b in db::blocks::list_for_branch(db, p, head).await? {
-            if b.status == BlockStatus::Completed {
-                db::blocks::set_status(db, b.id, BlockStatus::Merged, now_ms()).await?;
-                if let Some(block) = db::blocks::get(db, b.id).await? {
-                    self.state.emit(ServerEvent::BlockUpserted { block });
-                }
-            }
-        }
         Ok(true)
     }
 }

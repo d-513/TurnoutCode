@@ -232,6 +232,12 @@ export async function mergeBranches(projectId: ProjectId, req: MergeBranchesRequ
   return res;
 }
 
+/** Put branches away (they keep their history and can come back), or bring them back. */
+export async function archiveBranches(projectId: ProjectId, branches: string[], archived: boolean) {
+  await api.archiveBranches(projectId, { branches, archived });
+  await loadGraph(projectId).catch(() => {});
+}
+
 /** Keep `branch` up to date with `base` by itself, or stop (`base` null). */
 export async function followBase(projectId: ProjectId, branch: string, base: string | null) {
   await api.followBase(projectId, { branch, base });

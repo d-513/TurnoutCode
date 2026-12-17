@@ -165,7 +165,6 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 waiting={waiting}
                 canSteer={canSteer}
                 waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
-                readOnly={b.status === "merged"}
                 pins={detail.pins}
                 revising={revising}
                 onRevise={setRevising}
@@ -324,7 +323,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
   const { busy, run } = useAction(b.id);
 
   const offline = useHubLink().state === "offline";
-  const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "stopped" || b.status === "merged");
+  const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "stopped");
 
   const items: MenuItem[] = [
     {

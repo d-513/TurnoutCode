@@ -18,7 +18,6 @@ export function MessageActions({
   it,
   pin,
   hover,
-  readOnly,
   onRevise,
 }: {
   blockId: BlockId;
@@ -27,17 +26,16 @@ export function MessageActions({
   pin: string | undefined;
   /** The pointer is on the message. */
   hover: boolean;
-  readOnly: boolean;
   onRevise: (r: Revising) => void;
 }) {
   const [copied, copy] = useCopied();
   const { text } = it.payload;
   const actions: Action[] = [
     { label: "Copy", icon: (s) => (copied ? <IconCheck size={s} /> : <IconCopy size={s} />), run: () => copy(text) },
-    ...(readOnly ? [] : [{ label: "Quote", icon: (s: number) => <IconQuote size={s} />, run: () => quote(blockId, text) }]),
+    { label: "Quote", icon: (s) => <IconQuote size={s} />, run: () => quote(blockId, text) },
     // Text that is still being written can't be pinned yet.
     ...(it.ids.length ? [{ label: pin ? "Unpin" : "Pin", icon: (s: number) => <IconPin size={s} fill={pin ? "currentColor" : "none"} />, run: () => void pinMessage(blockId, pin ?? it.id, !pin) }] : []),
-    ...(it.kind === "user" && !readOnly
+    ...(it.kind === "user"
       ? [
           { label: "Edit", icon: (s: number) => <IconEdit size={s} />, run: () => onRevise({ id: it.id, mode: "edit" }) },
           { label: "Delete", icon: (s: number) => <IconTrash size={s} />, run: () => onRevise({ id: it.id, mode: "delete" }), danger: true },

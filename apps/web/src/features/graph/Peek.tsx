@@ -13,7 +13,7 @@ import type { TimelineView } from "./useTimeline";
 export type PeekWhat =
   | { kind: "chat"; chat: number }
   | { kind: "commit"; mark: number }
-  | { kind: "merge"; lane: number }
+  | { kind: "merge"; merge: number }
   /** An element that says what it is in `data-peek`. */
   | { kind: "text"; text: string; box: Box };
 
@@ -35,15 +35,14 @@ export function peekBox(l: TimelineLayout, what: PeekWhat): Box | null {
     const m = l.commits[what.mark];
     return m ? { x: m.x, y: m.y - 7, w: m.w, h: 14 } : null;
   }
-  const lane = l.lanes[what.lane];
-  if (!lane || lane.mergeTo === null) return null;
-  return { x: lane.spanEnd + l.forkW - 5, y: l.lanes[lane.mergeTo].railY - 5, w: 10, h: 10 };
+  const g = l.merges[what.merge];
+  return g ? { x: g.toX - 5, y: g.toY - 5, w: 10, h: 10 } : null;
 }
 
 export function Peek({ layout: l, what, by, view, now }: { layout: TimelineLayout; what: PeekWhat; by: PeekBy; view: TimelineView; now: number }) {
   const box = peekBox(l, what);
   if (!box) return null;
-  const content = what.kind === "chat" ? chatPeek(l, what.chat, by, now) : what.kind === "commit" ? commitPeek(l, what.mark, by, now) : what.kind === "merge" ? mergePeek(l, what.lane, now) : <p className="whitespace-pre-line">{what.text}</p>;
+  const content = what.kind === "chat" ? chatPeek(l, what.chat, by, now) : what.kind === "commit" ? commitPeek(l, what.mark, by, now) : what.kind === "merge" ? mergePeek(l, what.merge, now) : <p className="whitespace-pre-line">{what.text}</p>;
   if (!content) return null;
   // A sheet says most of it already: its read-out waits a little longer, so moving across sheets stays calm.
   const sheet = what.kind === "chat" && by === "pointer" && l.chats[what.chat].sheet && !l.chats[what.chat].compact;
@@ -53,7 +52,7 @@ export function Peek({ layout: l, what, by, view, now }: { layout: TimelineLayou
       <div
         role="tooltip"
         data-testid="peek"
-        key={`${what.kind} ${what.kind === "text" ? what.text : what.kind === "chat" ? what.chat : what.kind === "commit" ? what.mark : what.lane}`}
+        key={`${what.kind} ${what.kind === "text" ? what.text : what.kind === "chat" ? what.chat : what.kind === "commit" ? what.mark : what.merge}`}
         className={cx(
           "absolute left-0 flex w-max max-w-full animate-fade-in flex-col gap-0.5 rounded-md bg-overlay px-2.5 py-1.5 text-xs leading-snug text-fg shadow-pop",
           sheet ? "[animation-delay:450ms]" : "[animation-delay:90ms]",
@@ -152,20 +151,18 @@ function commitPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
 }
 
 function mergePeek(l: TimelineLayout, i: number, now: number) {
-  const lane = l.lanes[i];
-  if (!lane || lane.mergeTo === null) return null;
-  const m = lane.lane.merged_into;
+  const g = l.merges[i];
+  if (!g) return null;
+  const m = g.merge;
   return (
     <>
       <p className="font-medium">
-        <span className="font-mono">{lane.lane.branch}</span> merged into <span className="font-mono">{l.lanes[lane.mergeTo].lane.branch}</span>
+        <span className="font-mono">{l.lanes[g.from].lane.branch}</span> merged into <span className="font-mono">{l.lanes[g.to].lane.branch}</span>
       </p>
-      {m ? (
-        <Facts>
-          <span>{relativeTime(m.merged_at, now)}</span>
-          <span className="font-mono">{short(m.commit)}</span>
-        </Facts>
-      ) : null}
+      <Facts>
+        <span>{relativeTime(m.merged_at, now)}</span>
+        <span className="font-mono">{short(m.commit)}</span>
+      </Facts>
     </>
   );
 }

@@ -115,7 +115,6 @@ fn ended(b: &Block) -> bool {
         BlockStatus::Completed
             | BlockStatus::Failed
             | BlockStatus::Stopped
-            | BlockStatus::Merged
             | BlockStatus::NeedsApproval
     )
 }
@@ -143,7 +142,6 @@ fn state_word(b: &Block) -> &'static str {
         BlockStatus::Completed => "idle (its last turn is done)",
         BlockStatus::Failed => "failed",
         BlockStatus::Stopped => "stopped",
-        BlockStatus::Merged => "merged",
     }
 }
 
@@ -189,6 +187,12 @@ impl Scheduler {
             "chats" => self.list_chats(b, &args).await,
             "stop" => self.stop_chat(b, &args).await,
             "report" => self.set_report(b, &args).await,
+            "archive_branch" | "unarchive_branch" => {
+                let archived = tool == "archive_branch";
+                let branch = arg(&args, "branch")
+                    .ok_or_else(|| ApiErr::BadRequest("branch is missing".into()))?;
+                self.archive_for_agent(&b, &branch, archived).await
+            }
             t => Err(ApiErr::BadRequest(format!("there is no tool {t:?}"))),
         }
     }
@@ -201,7 +205,7 @@ impl Scheduler {
     // ---- families, limits ---------------------------------------------------------------------
 
     /// The user's chat at the top, and how deep `id` is.
-    async fn family_of(&self, id: BlockId) -> ApiResult<(BlockId, u32)> {
+    pub(super) async fn family_of(&self, id: BlockId) -> ApiResult<(BlockId, u32)> {
         Ok(match db::agents::get(&self.state.db, id).await? {
             Some(a) => (a.root, a.depth),
             None => (id, 0),
@@ -671,7 +675,6 @@ impl Scheduler {
         let (root, _) = self.family_of(to.id).await?;
         let paused = db::agents::family_state(db, root).await?.1;
         match (b.status, hold.is_some()) {
-            (BlockStatus::Merged, _) => Ok(Delivery::Waits("recorded; its branch is merged")),
             (
                 BlockStatus::Planned
                 | BlockStatus::Completed

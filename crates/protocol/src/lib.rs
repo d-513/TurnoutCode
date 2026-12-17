@@ -170,6 +170,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::MergeBranchesRequest>()
         .register_mut::<api::MergePreviewRequest>()
         .register_mut::<api::FollowBaseRequest>()
+        .register_mut::<api::ArchiveBranchesRequest>()
         .register_mut::<api::MergeBranchesResponse>()
         .register_mut::<api::PushBranchRequest>()
         .register_mut::<api::PushBranchResponse>()

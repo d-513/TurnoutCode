@@ -1,8 +1,8 @@
 // Commits on the lines: small square stops in a band below each rail, at the time they were made. Where they
 // are too close to tell apart they gather into one mark with a count, as long as the run they cover. Merge
-// commits whose other side is on another line get a curve from there, like a merged branch.
+// commits whose other side is on another line get a curve from there, like a recorded merge of a branch.
 import type { GraphCommit } from "../../bindings";
-import type { LaneLayout } from "./layout";
+import type { LaneLayout, MergeLayout } from "./layout";
 import type { Model } from "./model";
 
 /** A commit on its own. */
@@ -62,7 +62,7 @@ export function gather(xs: number[]): { first: number; last: number }[] {
 }
 
 /** Where the commits of every line go, at one zoom. */
-export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => number, nowX: number, forkW: number): { commits: CommitMark[]; commitMerges: CommitMerge[] } {
+export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => number, nowX: number, forkW: number, merges: MergeLayout[] = []): { commits: CommitMark[]; commitMerges: CommitMerge[] } {
   const where = new Map<string, { lane: number; x: number }>();
   const end = (l: LaneLayout) => (l.state === "spine" || l.state === "current" ? nowX : l.spanEnd);
   const xOn = (l: LaneLayout, x: number) => Math.min(Math.max(x, l.spanStart + COMMIT_W / 2), end(l) - COMMIT_W / 2);
@@ -79,15 +79,11 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
   const sourceOf = (p: string) => where.get(p) ?? tipOf(lanes, p);
   const commits: CommitMark[] = [];
   for (const { l, old, xs } of placed) {
-    // A merge commit of a branch that came back with its own curve is where that curve arrives, not a few pixels
-    // off: the walk makes room for the branch's chats before it lets the branch come back.
+    // A merge commit of a branch that has its own curve is where that curve arrives, not a few pixels off: the
+    // walk makes room for the branch's chats before it lets the branch go in.
     const fixed = old.map((c) => {
-      for (const p of c.parents.slice(1)) {
-        const src = sourceOf(p);
-        const from = src && lanes[src.lane];
-        if (from && from.index !== l.index && from.state === "merged" && from.mergeTo === l.index) return xOn(l, from.spanEnd + forkW);
-      }
-      return null;
+      const own = c.parents.length > 1 ? merges.find((g) => g.to === l.index && g.merge.commit === c.sha) : undefined;
+      return own ? xOn(l, own.toX) : null;
     });
     // Clamped to the line or moved to their curve, the order of the times stays.
     for (let i = 0; i < xs.length; i++) {
@@ -113,8 +109,8 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
         const src = sourceOf(p);
         if (!src || src.lane === to.index) continue;
         const from = lanes[src.lane];
-        // A merged branch already comes back with its own curve.
-        if (from.mergeTo === to.index && from.state === "merged") continue;
+        // A branch that went in with a curve of its own is drawn by that.
+        if (merges.some((g) => g.from === from.index && g.to === to.index && g.merge.commit === c.sha)) continue;
         const toX = where.get(c.sha)!.x;
         // It leaves the other line just before it arrives, like a merged branch, or where that line ended, if it ended
         // before; never before the commit it brings in.
