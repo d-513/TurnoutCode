@@ -126,6 +126,7 @@ TurnoutCode/
 │   ├── hub/0032_sandbox_backends.sql # sandbox_backends (Incus/Proxmox configured on the Hub, sealed secrets), nodes.sandbox_backend
 │   ├── hub/0031_no_gemini.sql       # the Gemini CLI agent is gone: its chats go to Claude Code, its bindings and login are dropped (Google's agent is Antigravity, which keeps its files under `~/.gemini/`)
 │   ├── daemon/0003_artifacts.sql    # what each node last had of the artifacts from the Hub
+│   ├── daemon/0005_offline_view.sql # cached_session_events.turn, user prompts kept too (seq no longer unique): chats readable offline
 │   ├── daemon/0002_agent_memory.sql # what each agent's session was given
 │   └── daemon/0001_local_cache.sql  # <state_dir>/local_cache.db: meta, cached_*, local_leases, local_workspaces, outbox
 ├── crates/
@@ -155,9 +156,9 @@ TurnoutCode/
 │   │       runner/{mod,workspace,git,acp,cas_sync,cleanup,edit,git_proxy,memory,open,reconcile,profile,publish,pty,readonly,stream,switch,tools,tunnels}.rs,
 │   │       executor/{mod,firecracker,forward,uds}.rs   # sandboxes run on this computer; forward = pipes for routes
 │   ├── cli/        # turnout-cli (bin `turnout`) — src/{main,args,client,output}.rs
-│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect,links,titlebar,scale}.rs + start/index.html (start page); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
+│   └── desktop/    # turnout-desktop — Tauri v2, src/{main,daemon,connect,links,titlebar,scale}.rs; bundles apps/web/dist (`frontendDist`); frameless window: tauri.conf.json, macOS: tauri.macos.conf.json
 └── apps/web/       # React PWA + desktop UI (Vite); public/{sw.js,manifest.webmanifest,icon*.svg}
-    └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws}.ts,
+    └── src/{main.tsx,App.tsx,index.css,bindings.ts(generated)}, api/{client,ws,hub,offline,snapshot}.ts,
         components/{Layout,Popover,Toasts,WindowChrome,icons,status,ui}.tsx, features/{auth,projects,graph,blocks,code,nodes,settings}/,
         components/form/ (all inputs), components/AgentLogo.tsx, features/settings/SettingsView.tsx + agents/ (`#/settings/<agents|local|hub>`), lib/{clipboard,format,live,math,router,timeline,tauri}.ts, lib/graph/ (timeline layout),
         store/{app,reducer,settled,store}.ts, test/, types/
@@ -170,7 +171,7 @@ light values in `@theme`, dark ones in the `prefers-color-scheme` block (`bg/sur
 signals `warn·err·ok`, branches `--rail-0…5`); primitives in `components/ui.tsx`. Use tokens, never raw Tailwind palette colours. The interface is ink:
 colour only says "needs you / uncommitted", "failed", "passed" or which branch. Projects carry a letter logo made from their name (`ProjectLogo`; keep it). No status dots, pills, other initials, icon tiles, side stripes or boxed lists;
 text buttons and tabs carry no icon (the sidebar and phone navigation do). Check every change in light **and** dark. `index.html`, `lib/tauri.ts::setPageBackdrop`, `TerminalPane.tsx`,
-`crates/desktop/start/index.html` and the page for previews in `hub/src/proxy.rs` repeat the page colours as hex.
+and the page for previews in `hub/src/proxy.rs` repeat the page colours as hex.
 User-facing copy says **chat / session / branch / node**, never "block" or "machine" (identifiers, API types and
 `#/blocks/…` routes keep the protocol names). The project page is a **timeline you scroll through time**.
 **Timeline** (`lib/graph/`, pure, tested): `branches.ts` (state of a branch; `isDeleted` = only its chats are left), `model.ts` (events in order, forks,
@@ -291,6 +292,19 @@ tested: `buffers.ts` (tabs, text against the Hub's hash, conflicts), `tree.ts`, 
 must only be imported lazily (types are fine); colours are `--syntax-*` in `index.css`, sizes in `code.css` (a character is exactly 8px, 10px while typing on
 phones). Reloads follow `branchRevs` in the app store. `Patch.tsx` shows unified diffs (also in Settings → Compare). Tests that mount the page call
 `resetWorkspaces()`.
+**Offline** (the rule at the top): `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the
+Hub is (`""` = this origin; the bundled desktop UI asks `hub_address`) and whether it answers (`hubLink`: `online|offline|unknown`, `seen` in
+localStorage `turnout.hub.seen`; a request that never reached a server = offline; then `/health` is pinged 3 s → 30 s, `onHubBack` makes
+`store/app.ts::reloadAll` reload what is open, no page reload). Every successful GET (and `graph/commits`, per lane) is kept in IndexedDB
+`turnout-offline` (`api/snapshot.ts`; a chat's events are one list; cleared on sign-out). While offline GETs are answered by `api/offline.ts`:
+on the desktop the daemon (`local_view`: files, diffs, commits and artifacts from the folders, which win; projects, timeline, chats and events =
+the copy with this computer's folders and chats laid over it, `mergeGraph`/`mergeEvents`), else the copy; anything else fails with
+`offlineError` (`HubError` code `offline`). Changes are never queued: controls that need the Hub are disabled with `NEEDS_HUB` (Send/Start in
+the message bars, branch menus except looking, Commit, Merge, New project); drafts are kept in localStorage `turnout.drafts.v1`. The only
+word about it is `components/Offline.tsx::OfflineNote` in the top bar ("Offline, showing what's on this computer. Hub last seen 12m ago." +
+Try now); this computer's own node counts as online meanwhile, and "None online" is not said. The desktop app without a token and without a
+Hub shows what this computer has; the sign-in page (Hub address field on the desktop) appears once the Hub answers. `public/sw.js` caches the
+app shell (entry assets precached, the rest as loaded, network first) and never `/api`.
 **Sidebar** (`components/Layout.tsx`): the same on every
 page: Turnout mark and Projects on top, Nodes and Settings at the bottom, one project in between (switcher, Timeline, Code, New chat, chats, a collapsed
 `Settled (N)`). Outside a project it keeps the last one (`useShownProject`, localStorage `turnout.sidebar.project`). Other projects appear only as one amber
@@ -563,8 +577,13 @@ Daemon local settings (`config.rs::{LocalSettings, SettingsStore}`): `<config_di
 `worktree_root`, `hub_url`, `cas_debounce_ms`) overlays env/CLI at startup; folder changes apply live, the rest set
 `restart_required`. `worktree_root` ⇒ worktrees at `<worktree_root>/<repo>/<branch-slug>` (default `<code_root>/<repo>-turnout/`).
 Daemon IPC ops (`ipc.rs`): `get_settings`, `update_settings {patch}` (empty string / `0` clears an override),
-`inspect_local_dir {path}` → `LocalDirInfo`. Desktop Tauri commands (`crates/desktop/src/main.rs`): `get_local_settings`,
-`update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (macOS osascript, Linux portal via `rfd`), `daemon_status`.
+`inspect_local_dir {path}` → `LocalDirInfo`, `local {query}` → what this computer has, read-only (`local_view.rs::LocalQuery`, tagged `what`:
+`overview` → projects (cached from `StartBlock`, else named after the folder) + branch folders (tip, uncommitted count) + chats it ran; `events
+{block_id}`; `tree|file|diff {project_id, branch, commit?}` in the shapes of the Hub's `code/*`, from the folder (`git status`/`ls-files`/`diff`,
+ignored files and links out of the folder refused, `locked` says read-only); `commits {project_id, branches}` → `LaneCommits`; `artifacts`,
+`artifact_file` (base64) from the artifacts folder; 30 s timeout). Desktop Tauri commands (`crates/desktop/src/main.rs`): `get_local_settings`,
+`update_local_settings {patch}`, `inspect_local_dir {path}`, `pick_folder {title}` (macOS osascript, Linux portal via `rfd`), `daemon_status`,
+`hub_address` (configured Hub, default `http://127.0.0.1:7878`), `local_view {query}` (IPC `local`, else read from `local_cache.db` directly).
 Desktop (`crates/desktop`) loads `.env` via dotenvy (like hub/daemon/cli), builds `DaemonConfig` from env, and polls the
 daemon's IPC `status` every 5s: tray label + `daemon_status` IPC (`DaemonStatusView { mode…, hub_online, node_id }`) show Hub connectivity.
 Node join / enrollment (`daemon/src/hub_client.rs::run` + `enroll.rs`; Hub side `scheduler/daemon.rs::hello_inner`):
@@ -587,15 +606,18 @@ on both ends (every PTY, VNC, preview TCP connection, forward, Git and blob tran
 ("Direct, 2 ms" / "Through a relay, 48 ms", `nodeTree.ts::linkWords`, polled every 5 s). `TURNOUT_HUB_IROH_PORT` binds that UDP port on IPv4
 and (if possible) IPv6, for a firewall rule; 0 = random per start, which is fine because nodes re-read `/health`.
 
-Desktop window (`crates/desktop/src/connect.rs`): opens on the bundled start page, which checks the configured Hub (retrying until it is
-up) and then navigates to the UI **the Hub serves** (`TURNOUT_WEB_DIST`), or to `TURNOUT_DESKTOP_URL`. To Tauri that is a remote origin: it
-may only call what `UI_PERMISSIONS` grants, so a new Tauri command goes in `build.rs`, `generate_handler!` and that list. `main.rs` builds the
+Desktop window (`crates/desktop/src/connect.rs`): shows the web UI **bundled into the app** (`frontendDist` = `apps/web/dist`, Tauri's own
+protocol, origin `tauri://localhost`), never the Hub's: it opens with or without a Hub. The UI calls the Hub cross-origin at `hub_address` (the Hub
+always allows the app's origins, `hub/src/api/mod.rs::DESKTOP_ORIGINS`; the token is a Bearer from localStorage, WebSockets take `?token=`).
+Capabilities: `capabilities/default.json` for the bundled UI; `TURNOUT_DESKTOP_URL` (Vite, `make dev-desktop`) gets `UI_PERMISSIONS` at runtime
+(a test keeps both equal), so a new Tauri command goes in `build.rs`, `generate_handler!`, `default.json` and that list. The desktop crate doesn't
+compile without `apps/web/dist` (`make web-dist`). Debug builds write the page's console to stdout. `main.rs` builds the
 window (`"create": false`), because `target="_blank"` links need a handler: `links.rs` hands web and mail addresses to the user's browser (portal).
 Window buttons follow the desktop. macOS floats its own (`titleBarStyle: Overlay`). On Linux `window_buttons` (`crates/desktop/src/titlebar.rs`) has GTK draw
-them with the user's theme, in the order and on the side of `gtk-decoration-layout`; `WindowChrome.tsx` and the start page show those images, or our own
+them with the user's theme, in the order and on the side of `gtk-decoration-layout`; `WindowChrome.tsx` shows those images, or our own
 glyphs if a theme draws nothing. They are drawn in an offscreen window embedded in the app's, which gives them its scale (else GTK takes the theme's 1x pictures
 and enlarges them); at a fractional scale on Xwayland, on a second X connection at the next whole scale (`sharper`), and made smaller. `WindowChrome.tsx`
-sizes and places them in whole screen pixels (`device`), or WebKit resamples them. `titlebar.rs` sends the page a `window-buttons` event when the theme or the scale changes, and both pages ask again. `WindowControls` only keeps
+sizes and places them in whole screen pixels (`device`), or WebKit resamples them. `titlebar.rs` sends the page a `window-buttons` event when the theme or the scale changes, and the page asks again. `WindowControls` only keeps
 room in a bar; the buttons themselves are drawn over dialogs (`z-[60]`), so keep other layers but menus and toasts below that. GTK 3 has whole scales only: at 1.25 the page is drawn at 2 and the compositor shrinks it.
 On Wayland GTK only reads GNOME's settings, so `follow_desktop` applies `gtk-3.0/settings.ini` (KDE) where those are unset, and
 watches it. Test window looks on Wayland, not only under Xvfb: they get their settings from different places. There is no Windows build (the daemon needs Unix sockets).
@@ -825,6 +847,15 @@ Only one agent at a time runs `make bindings`; whoever changes `crates/protocol`
 and commits `bindings.ts` in the same commit.
 
 ## 9. Status log (append newest first)
+
+* **Offline first**: the desktop app bundles its own UI (no start page, nothing loaded from the Hub) and opens without a Hub; it reads
+  this computer's projects, branch folders (files, diffs, commits), artifacts and chats through the daemon (`local` IPC, chats cached
+  in `local_cache.db`). Browsers keep every answer in IndexedDB and the service worker keeps the shell. One quiet top-bar line says
+  so, controls that need the Hub are greyed, drafts survive, and the UI switches back by itself when the Hub answers. Fixed: the
+  service worker never served its cached scripts (CORS `Vary: origin`). Verified live: the desktop app under Xvfb (Hub down from the
+  start, Hub started mid-session → sign-in, Hub killed → chat, timeline, code, artifacts from the folders; light and dark) and
+  Chromium (Hub killed after the first load, reload, back without a reload). **Not tested:** macOS window, a phone, offline hand edits
+  (not built: files are read-only offline).
 
 * **iroh on a LAN**: nodes dialed the Hub's id with no addresses unless they shared its computer, so a LAN node always started through an n0
   relay and never connected without the internet; and at 100 open streams per connection (iroh's default) the next PTY, preview connection

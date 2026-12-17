@@ -15,7 +15,7 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// PWA: offline app shell (production only; never caches /api).
+// PWA: the app shell works offline (production only; never caches /api, see src/api/snapshot.ts).
 if (import.meta.env.PROD && "serviceWorker" in navigator && !("__TAURI_INTERNALS__" in window)) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {});

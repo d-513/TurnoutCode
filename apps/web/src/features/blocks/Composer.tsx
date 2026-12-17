@@ -2,6 +2,7 @@
 // send, stop, retry or start. Enter sends, Shift+Enter starts a new line, Escape twice stops the agent,
 // the up arrow in an empty bar edits your last message.
 // OWNER: W5 (Team B — session workspace).
+import { useHubLink } from "../../api/hub";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
 import { blockAction, forceUnlock, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
@@ -50,7 +51,9 @@ export function Composer({
   const waiting = b.status === "queued_for_lease" || b.status === "blocked";
   const canStop = working || b.status === "queued_for_lease";
   const uploading = uploads.some((u) => !u.error);
-  const canSend = !readOnly && !uploading && (!!text.trim() || attachments.length > 0);
+  // Without the Hub nothing can be sent; the draft stays and the button says why.
+  const offline = useHubLink().state === "offline";
+  const canSend = !readOnly && !uploading && !offline && (!!text.trim() || attachments.length > 0);
   // A chat that has not begun goes off with what is in the bar, if anything.
   const start = b.status === "planned" ? "Start" : (b.status === "failed" || b.status === "stopped") && !canSend ? "Retry" : null;
 
@@ -181,7 +184,7 @@ export function Composer({
                 </Button>
               ) : null}
               {start ? (
-                <Button type="submit" variant="primary" size="sm" busy={busy === "run"}>
+                <Button type="submit" variant="primary" size="sm" busy={busy === "run"} disabled={offline} title={offline ? OFFLINE_SEND : undefined}>
                   {start}
                 </Button>
               ) : canSend || !canStop ? (
@@ -193,7 +196,9 @@ export function Composer({
                   busy={busy === "send"}
                   disabled={!canSend}
                   title={
-                    uploading
+                    offline
+                      ? OFFLINE_SEND
+                      : uploading
                       ? "Waiting for the files to upload"
                       : canSteer
                         ? "Send when the turn ends with Enter, now with Ctrl/⌘+Enter, new line with Shift+Enter"
@@ -212,6 +217,8 @@ export function Composer({
     </>
   );
 }
+
+const OFFLINE_SEND = "The Hub can't be reached, so nothing can be sent. What you write stays here until it is back.";
 
 /** Agent, effort and access. They can change at any time and count from the next message on. */
 function HowItWorks({ block: b }: { block: Block }) {

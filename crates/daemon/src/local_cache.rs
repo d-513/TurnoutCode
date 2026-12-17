@@ -357,8 +357,8 @@ impl LocalCache {
     pub async fn cache_session_event(&self, ev: &SessionEvent) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO cached_session_events \
-             (id, block_id, seq, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT DO NOTHING",
+             (id, block_id, seq, event_type, payload_json, created_at, turn) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(ev.id.to_string())
         .bind(ev.block_id.to_string())
@@ -366,9 +366,109 @@ impl LocalCache {
         .bind(ev.event_type.as_str())
         .bind(serde_json::to_string(&ev.payload)?)
         .bind(ev.created_at)
+        .bind(ev.turn.map(|t| t.to_string()))
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// The user's messages the Hub sent with a `StartBlock`, so the conversation can be read
+    /// here while the Hub can't be reached. They take the seq of the event before them.
+    pub async fn cache_prompts(
+        &self,
+        block_id: BlockId,
+        prompts: &[turnout_protocol::rpc::UserMessage],
+        step: Option<turnout_protocol::model::StepKind>,
+    ) -> anyhow::Result<()> {
+        let seq = self.max_event_seq(block_id).await?;
+        let last = prompts.len().saturating_sub(1);
+        for (i, p) in prompts.iter().enumerate() {
+            let payload = turnout_protocol::model::SessionPayload::UserPrompt {
+                text: p.text.clone(),
+                attachments: p.attachments.clone(),
+                step: if i == last { step } else { None },
+            };
+            self.cache_session_event(&SessionEvent {
+                id: p.event_id,
+                block_id,
+                seq,
+                event_type: payload.event_type(),
+                payload,
+                turn: Some(p.event_id),
+                created_at: now_ms(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// What this node has of a chat's conversation, in the order it was written down here.
+    pub async fn cached_events(&self, block_id: BlockId) -> anyhow::Result<Vec<SessionEvent>> {
+        let rows = sqlx::query(
+            "SELECT id, seq, payload_json, created_at, turn FROM cached_session_events \
+             WHERE block_id = ? ORDER BY seq, event_type = 'user_prompt', rowid",
+        )
+        .bind(block_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            // A payload an older version wrote that this one can't read is left out.
+            let Ok(payload) = serde_json::from_str::<turnout_protocol::model::SessionPayload>(
+                &r.get::<String, _>(2),
+            ) else {
+                continue;
+            };
+            out.push(SessionEvent {
+                id: r.get::<String, _>(0).parse()?,
+                block_id,
+                seq: r.get(1),
+                event_type: payload.event_type(),
+                payload,
+                turn: r
+                    .get::<Option<String>, _>(4)
+                    .map(|t| t.parse())
+                    .transpose()?,
+                created_at: r.get(3),
+            });
+        }
+        Ok(out)
+    }
+
+    // ---------------------------------------------------------------- projects
+
+    /// Remember a project this node works on (the desktop app lists it while the Hub is away).
+    pub async fn cache_project(&self, p: &turnout_protocol::model::Project) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO cached_projects (id, body_json, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET body_json = excluded.body_json, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(p.id.to_string())
+        .bind(serde_json::to_string(p)?)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn cached_projects(&self) -> anyhow::Result<Vec<turnout_protocol::model::Project>> {
+        Ok(sqlx::query("SELECT body_json FROM cached_projects")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .filter_map(|r| serde_json::from_str(&r.get::<String, _>(0)).ok())
+            .collect())
+    }
+
+    /// Every chat this node ran, as it last knew them.
+    pub async fn cached_blocks(&self) -> anyhow::Result<Vec<Block>> {
+        Ok(sqlx::query("SELECT body_json FROM cached_blocks")
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .filter_map(|r| serde_json::from_str(&r.get::<String, _>(0)).ok())
+            .collect())
     }
 
     /// Highest cached `seq` for a block (0 if none).
@@ -996,5 +1096,56 @@ mod tests {
         cache.cache_session_event(&ev).await.unwrap();
         cache.cache_session_event(&ev).await.unwrap();
         assert_eq!(cache.max_event_seq(b).await.unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn conversation_is_kept_for_offline_reading() {
+        let cache = LocalCache::in_memory().await.unwrap();
+        let b = BlockId::new();
+        let first = SessionEventId::new();
+        let msg = |event_id, text: &str| turnout_protocol::rpc::UserMessage {
+            event_id,
+            text: text.into(),
+            attachments: vec![],
+        };
+        cache
+            .cache_prompts(b, &[msg(first, "hello")], None)
+            .await
+            .unwrap();
+        let answer = SessionEvent {
+            id: SessionEventId::new(),
+            block_id: b,
+            seq: 1,
+            event_type: SessionEventType::AgentMsg,
+            payload: SessionPayload::AgentMsg {
+                text: "hi".into(),
+                harness: HarnessKind::ClaudeCode,
+            },
+            turn: Some(first),
+            created_at: now_ms(),
+        };
+        cache.cache_session_event(&answer).await.unwrap();
+        let second = SessionEventId::new();
+        cache
+            .cache_prompts(
+                b,
+                &[msg(second, "build it")],
+                Some(turnout_protocol::model::StepKind::Build),
+            )
+            .await
+            .unwrap();
+        let events = cache.cached_events(b).await.unwrap();
+        let ids: Vec<_> = events.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![first, answer.id, second]);
+        assert_eq!(events[1].turn, Some(first));
+        assert!(matches!(
+            &events[2].payload,
+            SessionPayload::UserPrompt {
+                step: Some(turnout_protocol::model::StepKind::Build),
+                ..
+            }
+        ));
+        // The agent's next event still gets a seq of its own.
+        assert_eq!(cache.max_event_seq(b).await.unwrap(), 1);
     }
 }

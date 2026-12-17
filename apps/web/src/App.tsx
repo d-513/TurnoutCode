@@ -1,6 +1,8 @@
 // Root: auth gate → realtime stream → routed views inside the app shell. OWNER: W5.
 import { useEffect } from "react";
 import { startRealtime, useApp } from "./store/app";
+import { ping, useHubLink } from "./api/hub";
+import { onThisComputer } from "./components/Offline";
 import { href, useRoute } from "./lib/router";
 import { Layout, useActiveProjectId, type Crumb } from "./components/Layout";
 import { ProjectLogo } from "./components/ui";
@@ -19,9 +21,16 @@ import { SettingsView } from "./features/settings/SettingsView";
 
 export function App() {
   const token = useApp((s) => s.token);
+  const hub = useHubLink().state;
+  // The desktop app finds out at once whether its Hub answers: without one it still shows
+  // what this computer has, signed in or not.
+  useEffect(() => {
+    if (onThisComputer()) void ping();
+  }, []);
+  const local = onThisComputer() && hub === "offline";
   return (
     <>
-      {token ? (
+      {token || local ? (
         <Authed />
       ) : (
         <>
@@ -36,7 +45,8 @@ export function App() {
 
 function Authed() {
   const route = useRoute();
-  useEffect(() => startRealtime(), []);
+  const token = useApp((s) => s.token);
+  useEffect(() => (token ? startRealtime() : undefined), [token]);
 
   const blockId = route.name === "block" ? route.blockId : null;
   const block = useApp((s) => (blockId ? s.details[blockId]?.block : undefined));

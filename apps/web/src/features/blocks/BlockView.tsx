@@ -1,6 +1,7 @@
 // Session workspace: context bar (branch, status, node), Chat / Terminal switcher, in-flow approval + plan
 // gates, and the docked message bar, which also starts, stops and retries.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
+import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, BlockAction, BlockDetail, Project } from "../../bindings";
 import { errorMessage } from "../../api/client";
@@ -322,6 +323,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
   const base = lane?.parent_branch ?? b.parent_branch ?? project?.default_branch;
   const { busy, run } = useAction(b.id);
 
+  const offline = useHubLink().state === "offline";
   const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "stopped" || b.status === "merged");
 
   const items: MenuItem[] = [
@@ -346,7 +348,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
         <SettleButton blockId={b.id} />
       </span>
       {canMerge ? (
-        <Button size="sm" title={`Merge ${b.branch} into ${base}`} onClick={() => setMerging(true)}>
+        <Button size="sm" title={offline ? NEEDS_HUB : `Merge ${b.branch} into ${base}`} disabled={offline} onClick={() => setMerging(true)}>
           Merge
         </Button>
       ) : null}

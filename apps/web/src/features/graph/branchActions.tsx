@@ -1,5 +1,6 @@
 // Everything you can do with a branch, in one place: the same menu opens from its name on the
 // timeline and from the All branches panel. Also hosts the dialogs those actions open.
+import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { BranchGraph, BranchLane, DeleteWhat, Node, PrAction, Project, RewriteChoice } from "../../bindings";
 import { isDeleted, isMerged } from "../../lib/graph";
@@ -51,6 +52,9 @@ type Open =
   | { kind: "unlock"; lane: BranchLane }
   | { kind: "cleanup"; what: DeleteWhat; branch?: string };
 
+/** Branch actions that need nothing but this device. */
+const LOOKING = new Set(["Show on the timeline", "New chat", "Browse code", "See uncommitted changes"]);
+
 export function useBranchActions({
   project,
   graph,
@@ -71,7 +75,8 @@ export function useBranchActions({
     newChat.current = onNewChat;
   });
   // The same object until something about the branches changes: every name on the timeline gets it.
-  const { names, actions } = useMemo(() => actionsFor(project, graph, setOpen, (b) => newChat.current(b)), [project, graph]);
+  const offline = useHubLink().state === "offline";
+  const { names, actions } = useMemo(() => actionsFor(project, graph, setOpen, (b) => newChat.current(b), offline), [project, graph, offline]);
 
   const dialogs =
     open?.kind === "goBack" ? (
@@ -95,7 +100,7 @@ export function useBranchActions({
   return { actions, dialogs };
 }
 
-function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => void, onNewChat: (branch: string) => void): { names: string[]; actions: BranchActions } {
+function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => void, onNewChat: (branch: string) => void, offline = false): { names: string[]; actions: BranchActions } {
   // A branch whose first chat hasn't started yet exists only as a lane.
   const listed = graph.branches ? new Set(graph.branches) : null;
   const inRepo = (l: BranchLane) => l.on_hub || l.on_origin || (l.on_hub === undefined && (!listed || listed.has(l.branch)));
@@ -121,6 +126,11 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     void prAction(project.id, action, label)
       .then((chat) => navigate({ name: "block", blockId: chat.id, tab: "session" }))
       .catch(() => {});
+
+  // Without the Hub only looking works; the rest stays in the menu, greyed (the top bar says why).
+  // A new chat can still be written; its Start waits for the Hub.
+  const whileAway = (out: MenuItem[]): MenuItem[] =>
+    offline ? out.map((i) => (i === "separator" || (typeof i.label === "string" && LOOKING.has(i.label)) ? i : { ...i, disabled: true })) : out;
 
   const items: BranchActions["items"] = (l, o = {}) => {
     const size = 14;
@@ -216,7 +226,7 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
       out.push({ label: "Free disk space…", icon: <IconFolder size={size} />, onSelect: () => cleanUp("folders", l.branch) });
       if (!isDefault(l)) out.push({ label: "Delete branch…", icon: <IconTrash size={size} />, danger: true, onSelect: () => cleanUp("branch", l.branch) });
     }
-    return out;
+    return whileAway(out);
   };
 
   const next: BranchActions["next"] = (l) => {
@@ -227,7 +237,7 @@ function actionsFor(project: Project, graph: BranchGraph, setOpen: (o: Open) => 
     if (!l.pending_commit && canCommit(l)) out.push({ label: agentAtWork(l) ? "Commit after this turn…" : "Commit…", icon: <IconCommit size={size} />, onSelect: () => setOpen({ kind: "commit", lane: l }) });
     const target = mergeTarget(l);
     if (target) out.push({ label: `Merge into ${target}…`, icon: <IconMerge size={size} />, onSelect: () => merge([l.branch], target) });
-    return out;
+    return whileAway(out);
   };
 
   return { names, actions: { items, next, mergeTarget, canPush, merge, create, pull, restack, push, cleanUp } };

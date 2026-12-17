@@ -1,9 +1,22 @@
-// Turnout PWA service worker: network-first app shell, never touches /api (live state).
-const CACHE = "turnout-shell-v1";
+// Turnout PWA service worker: the app shell, so the UI opens without the Hub. Network first, the
+// cached copy when the Hub can't be reached. Never /api: what the Hub last said is kept by the
+// app itself (src/api/snapshot.ts) and shown as such.
+const CACHE = "turnout-shell-v2";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
 
+/** The scripts and styles the start page loads (hashed names that change with every build). */
+async function entryAssets() {
+  const html = await (await fetch("/index.html", { cache: "no-store" })).text();
+  return [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
+}
+
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches
+      .open(CACHE)
+      .then(async (c) => c.addAll([...SHELL, ...(await entryAssets().catch(() => []))]))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener("activate", (e) => {
@@ -28,6 +41,13 @@ self.addEventListener("fetch", (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request).then((r) => r || caches.match("/index.html"))),
+      // Pages of the app are all index.html (hash routes); anything else as it was cached. The Hub
+      // answers with `Vary: origin` (CORS) and module scripts are requested with an Origin, the
+      // precached copies without one: without ignoreVary nothing would match.
+      .catch(() =>
+        caches
+          .match(e.request, { ignoreVary: true })
+          .then((r) => r || (e.request.mode === "navigate" ? caches.match("/index.html", { ignoreVary: true }) : Response.error())),
+      ),
   );
 });

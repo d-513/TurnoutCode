@@ -1,6 +1,9 @@
 // Login: Hub admin credentials or a dev bearer token (TURNOUT_API_TOKEN). OWNER: W5.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { errorMessage } from "../../api/client";
+import { relocateHub, useHubLink } from "../../api/hub";
+import { onThisComputer } from "../../components/Offline";
+import { updateLocalSettings } from "../../lib/tauri";
 import { login, loginWithToken } from "../../store/app";
 import { Button, ErrorLine, Segmented } from "../../components/ui";
 import { Field, SecretInput, TextField } from "../../components/form";
@@ -17,6 +20,9 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const link = useHubLink();
+  const desktop = onThisComputer();
+  const [address, setAddress] = useState<string | null>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
 
   // Username is prefilled, so land the cursor where the user needs to type.
@@ -30,6 +36,12 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
+      // The desktop app can be pointed at another Hub here (also Settings → This computer).
+      if (desktop && address !== null && address.trim() !== link.base) {
+        await updateLocalSettings({ hub_url: address.trim() });
+        await relocateHub();
+        setAddress(null);
+      }
       if (mode === "password") await login(username.trim(), password);
       else await loginWithToken(token.trim());
     } catch (err) {
@@ -49,9 +61,16 @@ export function Login() {
         <div className="mb-7">
           <TurnoutLogo size={40} />
           <h1 className="mt-6 text-2xl font-semibold tracking-[-0.02em] text-fg">Sign in to Turnout</h1>
-          <p className="mt-1 text-sm text-muted">
-            Your Hub at <span className="font-mono text-xs text-fg">{location.host || "localhost"}</span>
-          </p>
+          {desktop ? null : (
+            <p className="mt-1 text-sm text-muted">
+              Your Hub at <span className="font-mono text-xs text-fg">{location.host || "localhost"}</span>
+            </p>
+          )}
+          {link.state === "offline" ? (
+            <p role="status" className="mt-1 text-sm text-muted">
+              The Hub can&rsquo;t be reached right now. Turnout keeps trying; sign in once it answers.
+            </p>
+          ) : null}
         </div>
 
         <form
@@ -71,6 +90,12 @@ export function Login() {
           />
 
           <ErrorLine error={error} />
+
+          {desktop ? (
+            <Field label="Hub address">
+              <TextField mono spellCheck={false} autoCapitalize="none" placeholder="http://127.0.0.1:7878" value={address ?? link.base} onValue={setAddress} />
+            </Field>
+          ) : null}
 
           {mode === "password" ? (
             <>

@@ -24,6 +24,8 @@ import type {
 } from "../bindings";
 import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
 import { connectEvents } from "../api/ws";
+import { hubLink, hubOffline, markOnline, onHubBack, onThisComputer } from "../api/hub";
+import { getDaemonStatus } from "../lib/tauri";
 import { applyChunk } from "../lib/live";
 import { createStore, useStore } from "./store";
 import { initialState, mergeEvents, pushNotice, reduceServerEvent, upsertLane, type AppState } from "./reducer";
@@ -116,20 +118,48 @@ function reloadGraph(id: ProjectId) {
     });
 }
 
+/** Everything loaded, again: after a reconnect, and when the Hub is back after being away. */
+let reloaded = 0;
+function reloadAll() {
+  // The Hub coming back and the event stream reconnecting are usually the same moment.
+  if (Date.now() - reloaded < 1_000) return;
+  reloaded = Date.now();
+  const s = appStore.get();
+  modeLoaded = false;
+  void loadProjects().catch(() => {});
+  if (s.nodes) void loadNodes().catch(() => {});
+  Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
+  Object.keys(s.events).forEach((bid) => void loadEvents(bid, true).catch(() => {}));
+  Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
+}
+
+// Without the Hub, what the store last heard of this computer's node (often "offline", said by a
+// Hub that was shutting down) is wrong: this computer is right here. The Hub's word comes back
+// with everything else when it answers.
+hubLink.subscribe(() => {
+  if (!hubOffline() || !onThisComputer()) return;
+  void getDaemonStatus()
+    .then(({ node_id }) => {
+      if (!node_id) return;
+      set((s) => (s.nodes?.some((n) => n.id === node_id && n.status !== "online") ? { ...s, nodes: s.nodes.map((n) => (n.id === node_id ? { ...n, status: "online" } : n)) } : s));
+    })
+    .catch(() => {});
+});
+
+// What was shown from this device's copy is replaced by the Hub's as soon as it answers again.
+onHubBack(() => {
+  if (appStore.get().token) reloadAll();
+});
+
 /** Connect the realtime stream; refetches loaded views after a reconnect. */
 export function startRealtime(): () => void {
   return connectEvents({
     onEvent: handleServerEvent,
-    onStatus: (connection) => set((s) => ({ ...s, connection })),
-    onReconnect: () => {
-      const s = appStore.get();
-      modeLoaded = false;
-      void loadProjects().catch(() => {});
-      if (s.nodes) void loadNodes().catch(() => {});
-      Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
-      Object.keys(s.events).forEach((bid) => void loadEvents(bid, true).catch(() => {}));
-      Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
+    onStatus: (connection) => {
+      if (connection === "open") markOnline();
+      set((s) => ({ ...s, connection }));
     },
+    onReconnect: reloadAll,
   });
 }
 

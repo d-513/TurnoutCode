@@ -228,6 +228,30 @@ pub async fn update_local_settings(
         .and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()))
 }
 
+/// What this computer has (`turnout_daemon::local_view`), from the running daemon, else read
+/// from its cache and folders here.
+pub async fn local_view(
+    cfg: &DaemonConfig,
+    query: turnout_daemon::local_view::LocalQuery,
+) -> Result<serde_json::Value, String> {
+    let req = IpcRequest::Local {
+        query: query.clone(),
+    };
+    if let Some(v) = via_daemon(cfg, &req).await? {
+        return Ok(v);
+    }
+    let path = cfg.local_cache_path();
+    if !path.exists() {
+        return Err("This computer has not worked on anything yet.".into());
+    }
+    let cache = turnout_daemon::local_cache::LocalCache::open(&path)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    turnout_daemon::local_view::answer(&cache, query)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Native folder picker. `Ok(None)` = user cancelled.
 pub async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]

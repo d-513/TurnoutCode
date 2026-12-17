@@ -94,6 +94,25 @@ export function getDaemonStatus(): Promise<{ node_id?: string | null }> {
   return invoke("daemon_status");
 }
 
+/** The Hub this computer is set up for, e.g. `http://127.0.0.1:7878` (`crates/desktop/src/connect.rs`). */
+export function hubAddress(): Promise<string> {
+  return invoke<string>("hub_address");
+}
+
+/** What this computer has on disk and in the daemon's cache (`crates/daemon/src/local_view.rs`). */
+export type LocalQuery =
+  | { what: "overview" }
+  | { what: "events"; block_id: string }
+  | { what: "tree" | "diff"; project_id: string; branch: string; commit?: string | null }
+  | { what: "file"; project_id: string; branch: string; path: string; commit?: string | null }
+  | { what: "commits"; project_id: string; branches: string[]; limit?: number | null }
+  | { what: "artifacts"; project_id: string }
+  | { what: "artifact_file"; project_id: string; path: string };
+
+export function localView<T>(query: LocalQuery): Promise<T> {
+  return invoke<T>("local_view", { query });
+}
+
 /** Native folder picker; resolves `null` when cancelled. */
 export function pickFolder(title?: string): Promise<string | null> {
   return invoke<string | null>("pick_folder", { title: title ?? null });

@@ -486,6 +486,18 @@ impl Runner {
             tracing::warn!(error = %e, "caching block status failed");
         }
         self.cache.set_turn(block.id, spec.turn).await?;
+        // Kept for reading while the Hub can't be reached (`local_view.rs`).
+        if let Err(e) = self.cache.cache_project(&spec.project).await {
+            tracing::warn!(error = %e, "caching project failed");
+        }
+        if !spec.again
+            && let Err(e) = self
+                .cache
+                .cache_prompts(block.id, &spec.prompts, spec.step)
+                .await
+        {
+            tracing::warn!(error = %e, "caching messages failed");
+        }
         let emitter = SessionEmitter::new(block.id, self.link.clone(), self.cache.clone()).await?;
         if let Err(e) = self.free_branch(spec.project.id, &block.branch).await {
             emitter

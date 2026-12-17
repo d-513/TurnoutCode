@@ -3,6 +3,7 @@
 //  * `page`: the New chat page (`NewChatView`).
 // Both define the chat right in the bar: step, branch (existing, or a new one and where it
 // starts from), agent, access and node.
+import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, TaskSpec } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -165,7 +166,9 @@ export function ChatComposer({
   const files = useAttach(project.id, key);
   const [viewing, setViewing] = useState<string | null>(null);
   const uploading = uploads.some((u) => !u.error);
-  const ready = !uploading && (!!prompt.trim() || attachments.length > 0);
+  // Without the Hub nothing starts; what is typed stays (`drafts`).
+  const offline = useHubLink().state === "offline";
+  const ready = !offline && (!uploading && (!!prompt.trim() || attachments.length > 0));
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
   const [{ harness, permission, effort, node }, setSettings] = useState(remembered);
@@ -374,7 +377,13 @@ export function ChatComposer({
             busy={busy}
             disabled={!ready}
             aria-label={task ? (task.tries > 1 ? `Start ${task.tries} tries` : "Start task") : "Start chat"}
-            title={has(harness) ? "Start (Enter)" : `Start. ${harnessLabel(harness)} must be installed on a node first`}
+            title={
+              offline
+                ? "The Hub can't be reached, so nothing can start. What you write stays here until it is back."
+                : has(harness)
+                  ? "Start (Enter)"
+                  : `Start. ${harnessLabel(harness)} must be installed on a node first`
+            }
           >
             Start
           </Button>

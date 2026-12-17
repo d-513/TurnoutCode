@@ -7,6 +7,8 @@
 //  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
 //  the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
 //  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
+import { OfflineNote } from "./Offline";
+import { useHubLink } from "../api/hub";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
@@ -19,12 +21,11 @@ import { useProjectChats } from "../store/chats";
 import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
 import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
-import { cx, IconButton, Kbd, ProjectLogo, Spinner, Tooltip } from "./ui";
+import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
 import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
 import { IconArtifacts } from "../features/artifacts/glyphs";
 import {
-  IconAlert,
   IconChat,
   IconCheck,
   IconChevron,
@@ -226,7 +227,7 @@ export function Layout({
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
               {actions}
-              <HubStatus className="md:hidden" />
+              <OfflineNote />
             </div>
             {right.length ? <WindowControls buttons={right} className="-ml-1" /> : <span className="w-1 md:w-2" />}
           </div>
@@ -299,6 +300,8 @@ function SidebarChrome({ collapsed, onToggle, onClose }: Pick<SidebarProps, "col
 function SidebarContent({ route, project, collapsed, onToggle, onClose }: SidebarProps) {
   const projects = useApp((s) => s.projects);
   const online = useApp((s) => (s.nodes ? s.nodes.filter((n) => n.status === "online").length : null));
+  // Without the Hub nobody knows which nodes are up.
+  const hubAway = useHubLink().state === "offline";
 
   return (
     <>
@@ -340,7 +343,6 @@ function SidebarContent({ route, project, collapsed, onToggle, onClose }: Sideba
 
         <WaitingElsewhere shownId={project?.id} collapsed={collapsed} onOpen={onClose} />
         <div className={cx("flex shrink-0 flex-col gap-px border-t border-line", collapsed ? "p-2" : "px-2.5 py-2")}>
-          <HubStatus compact={collapsed} className="max-md:hidden px-2 py-1.5" />
           <NavItem
             to="#/nodes"
             active={route.name === "nodes"}
@@ -348,7 +350,7 @@ function SidebarContent({ route, project, collapsed, onToggle, onClose }: Sideba
             icon={<IconNodes size={16} />}
             onClick={onClose}
             // Nothing online means no chat can run: the only case worth a word here.
-            note={online === 0 ? <span className="text-warn">None online</span> : undefined}
+            note={online === 0 && !hubAway ? <span className="text-warn">None online</span> : undefined}
           >
             Nodes
           </NavItem>
@@ -787,18 +789,6 @@ function NavItem({
 }
 
 /** Says so while the Hub can't be reached; a working connection is not news. */
-function HubStatus({ compact, className }: { compact?: boolean; className?: string }) {
-  const c = useApp((s) => s.connection);
-  if (c === "open") return null;
-  const label = c === "connecting" ? "Reconnecting" : "Hub offline";
-  return (
-    <p role="status" title={compact ? label : undefined} className={cx("flex items-center gap-2 text-2xs", c === "closed" ? "text-err" : "text-warn", className)}>
-      {c === "connecting" ? <Spinner /> : <IconAlert size={13} />}
-      <span className={compact ? "sr-only" : undefined}>{label}</span>
-    </p>
-  );
-}
-
 // --- header -----------------------------------------------------------------------------
 
 function Breadcrumbs({ trail, chat }: { trail: Crumb[]; chat: boolean }) {

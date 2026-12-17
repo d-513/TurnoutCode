@@ -100,6 +100,9 @@ import type {
   TranscribeResponse,
   VoiceSettings,
 } from "../bindings";
+import { hubOffline, hubUrl, locateHub, markOffline, markOnline, unreachable } from "./hub";
+import { answer as offlineAnswer, NotHere, saveLaneCommits } from "./offline";
+import { forgetAll, save } from "./snapshot";
 
 export const API_PREFIX = "/api/v1";
 const TOKEN_KEY = "turnout.token";
@@ -133,7 +136,11 @@ export function getToken(): string | null {
 }
 export function setToken(token: string | null) {
   if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  else {
+    localStorage.removeItem(TOKEN_KEY);
+    // What was kept for offline use belongs to the session.
+    void forgetAll();
+  }
   tokenListeners.forEach((l) => l(token));
 }
 /** Subscribe to login/logout (incl. forced logout on 401). Returns unsubscribe. */
@@ -142,13 +149,61 @@ export function onTokenChange(l: TokenListener): () => void {
   return () => tokenListeners.delete(l);
 }
 
+/** Code of the error a request gets when it needs the Hub and the Hub can't be reached. */
+export const OFFLINE = "offline";
+
+/** The Hub can't be reached: say so, and that it is not the user's doing. */
+export function offlineError(message = "This needs the Hub, which can't be reached right now."): HubError {
+  return new HubError(0, { code: OFFLINE, message });
+}
+
+export const isOffline = (e: unknown) => e instanceof HubError && e.body.code === OFFLINE;
+
+/** POSTs that only read; answered from this device while the Hub can't be reached. */
+const READS = /\/graph\/commits$/;
+
+/**
+ * Every request goes through here, and this is the one place that decides where its answer comes
+ * from: the Hub when it answers, else what this device has (`offline.ts`). Reads are kept for
+ * later (`snapshot.ts`); a change while the Hub can't be reached fails with [`offlineError`].
+ */
+async function through(method: string, path: string, init: RequestInit): Promise<Response> {
+  await locateHub();
+  const read = method === "GET" || READS.test(path);
+  const fallback = async (): Promise<Response> => {
+    if (!read) throw offlineError();
+    try {
+      const v = await offlineAnswer(method, path, typeof init.body === "string" ? JSON.parse(init.body) : undefined);
+      return v instanceof Response ? v : new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json", "X-Turnout-Offline": "1" } });
+    } catch (e) {
+      throw e instanceof NotHere ? offlineError(e.message) : e;
+    }
+  };
+  if (hubOffline()) return fallback();
+  let res: Response;
+  try {
+    res = await fetch(hubUrl(`${API_PREFIX}${path}`), { ...init, method });
+  } catch (e) {
+    if (!unreachable(e)) throw e;
+    markOffline();
+    return fallback();
+  }
+  markOnline();
+  return res;
+}
+
+/** Keep a read's answer for when the Hub can't be reached. */
+function keep(method: string, path: string, value: unknown) {
+  if (method === "GET") void save(path, value);
+  else if (READS.test(path)) saveLaneCommits(decodeURIComponent(path.split("/")[2]), value as LaneCommits[]);
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(`${API_PREFIX}${path}`, {
-    method,
+  const res = await through(method, path, {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -160,7 +215,9 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  const value = (text ? JSON.parse(text) : undefined) as T;
+  if (!res.headers.get("X-Turnout-Offline") && value !== undefined) keep(method, path, value);
+  return value;
 }
 
 /** A request whose body or answer isn't JSON (artifact files). */
@@ -169,7 +226,7 @@ async function send(method: string, path: string, body?: Blob | string): Promise
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/octet-stream";
-  const res = await fetch(`${API_PREFIX}${path}`, { method, headers, body });
+  const res = await through(method, path, { headers, body });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({ code: "internal", message: res.statusText }))) as ApiError;
     if (res.status === 401 && token) setToken(null);
@@ -359,8 +416,10 @@ export const api = {
     request<Block>("POST", `/blocks/${enc(blockId)}/credential-requests/${enc(requestId)}`, { allow }),
 };
 
-/** `ws(s)://<host>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */
+/** `ws(s)://<hub>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */
 export function wsUrl(path: string, loc: Pick<Location, "protocol" | "host"> = location): string {
-  const proto = loc.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${loc.host}${API_PREFIX}${path}?token=${enc(getToken() ?? "")}`;
+  const base = hubUrl("");
+  const at = base ? new URL(base) : loc;
+  const proto = at.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${at.host}${API_PREFIX}${path}?token=${enc(getToken() ?? "")}`;
 }

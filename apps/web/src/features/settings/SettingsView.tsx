@@ -5,6 +5,7 @@
 //  * This computer: the local node's `settings.json`, edited over the desktop app's
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
 //  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
+import { relocateHub } from "../../api/hub";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { AgentLimits, HubSettings, SyncMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -188,6 +189,8 @@ function LocalNodeSettings() {
     setError(null);
     try {
       apply(await updateLocalSettings(p));
+      // The app talks to the Hub this computer is set up for.
+      if (p.hub_url !== undefined) void relocateHub();
       notify("info", msg);
     } catch (e) {
       setError(errorMessage(e));

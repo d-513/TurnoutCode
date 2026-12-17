@@ -123,8 +123,13 @@ build-rust: db ## cargo build (hub, daemon, cli, protocol, cas)
 build-web: ## Type-check + bundle apps/web -> apps/web/dist
 	cd $(WEB_DIR) && $(PNPM) run build
 
+# The desktop app bundles apps/web/dist and doesn't compile without it.
+.PHONY: web-dist
+web-dist:
+	@test -f $(WEB_DIR)/dist/index.html || $(MAKE) --no-print-directory build-web
+
 .PHONY: build-desktop
-build-desktop: doctor-desktop build-web ## Build the desktop app (release; shows the UI the Hub serves)
+build-desktop: doctor-desktop build-web ## Build the desktop app (release; the web UI is bundled into it)
 	$(CARGO) build -p turnout-desktop -p turnout-daemon --features turnout-desktop/custom-protocol --release
 
 .PHONY: release
@@ -164,7 +169,7 @@ dev-web: ## Run Vite dev server (proxies /api -> Hub)
 	cd $(WEB_DIR) && $(PNPM) run dev
 
 .PHONY: dev-desktop
-dev-desktop: doctor-desktop ## Run the desktop app on the Vite dev server (start `make dev` first)
+dev-desktop: doctor-desktop web-dist ## Run the desktop app on the Vite dev server (start `make dev` first)
 	$(CARGO) build --workspace  # with turnoutd, which is installed into new sandboxes
 	TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} ./target/debug/turnout-desktop
 

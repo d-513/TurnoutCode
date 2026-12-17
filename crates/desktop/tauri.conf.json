@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "dev.turnout.code",
   "build": {
-    "frontendDist": "./start"
+    "frontendDist": "../../apps/web/dist"
   },
   "app": {
     "windows": [

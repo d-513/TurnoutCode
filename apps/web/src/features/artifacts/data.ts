@@ -1,5 +1,6 @@
 // What the UI knows of each project's artifacts: the list (reloaded when the Hub announces a newer version),
 // file contents by hash, the URL that serves files sandboxed, and the changes the user makes.
+import { hubUrl } from "../../api/hub";
 import { useEffect, useMemo, useState } from "react";
 import type { Artifact, ArtifactList, ArtifactViewUrl, ProjectId } from "../../bindings";
 import { api, errorMessage, HubError } from "../../api/client";
@@ -144,7 +145,7 @@ export function useViewUrl(id: ProjectId): ((path: string, version?: string) => 
   }, [view]);
   return useMemo(() => {
     if (!view) return null;
-    const base = view.url.replace(/\/+$/, "");
+    const base = hubUrl(view.url).replace(/\/+$/, "");
     // `v` makes a changed file load again instead of coming from the cache.
     return (path: string, version?: string) => `${base}/${encodePath(path)}${version ? `?v=${version.slice(-12)}` : ""}`;
   }, [view]);

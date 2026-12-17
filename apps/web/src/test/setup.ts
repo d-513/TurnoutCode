@@ -3,6 +3,9 @@ import { cleanup } from "@testing-library/react";
 import { clearSettled } from "../store/settled";
 import { drafts } from "../features/blocks/drafts";
 import { resetArtifactFiles } from "../features/blocks/artifactFiles";
+import { resetHubLink } from "../api/hub";
+import { resetSnapshots } from "../api/snapshot";
+import { forgetOverview } from "../api/offline";
 
 afterEach(() => {
   cleanup();
@@ -10,6 +13,9 @@ afterEach(() => {
   clearSettled();
   drafts.set({});
   resetArtifactFiles();
+  resetHubLink();
+  resetSnapshots();
+  forgetOverview();
   localStorage.clear();
   location.hash = "";
 });

@@ -223,12 +223,17 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .with_state(state)
 }
 
+/// Where the desktop app's bundled UI runs (Tauri's custom protocol: Linux/macOS, Windows). It
+/// talks to the Hub from there, so it is always allowed.
+pub const DESKTOP_ORIGINS: &[&str] = &["tauri://localhost", "http://tauri.localhost"];
+
 fn cors(state: &AppState) -> CorsLayer {
     let origins: Vec<HeaderValue> = state
         .config
         .cors_origins
         .iter()
         .map(|o| o.trim())
+        .chain(DESKTOP_ORIGINS.iter().copied())
         .filter(|o| !o.is_empty())
         .filter_map(|o| HeaderValue::from_str(o).ok())
         .collect();

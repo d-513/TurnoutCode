@@ -1,7 +1,8 @@
 //! Turnout Code desktop (Tauri v2). OWNER: W5.
 //!
-//! * The window opens on a bundled start page that finds the Hub and then loads the UI the
-//!   Hub serves ([`connect`]). Tauri IPC is only for OS plumbing (tray, windows, daemon attach).
+//! * The window shows the web UI bundled into the app, with or without a Hub ([`connect`]): it
+//!   talks to the Hub cross-origin when it answers, and reads this computer's folders, artifacts
+//!   and chats through the daemon (`local_view`) when it doesn't.
 //! * Smart Attach (blueprint §3): `turnout_daemon::smart_attach` attaches to a standalone
 //!   `turnoutd` via `daemon.sock`, else runs the daemon in-process. The handle is
 //!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
@@ -186,8 +187,8 @@ fn main() {
         .manage(Quitting::default())
         .manage(DesktopConfig(daemon_cfg.clone()))
         .invoke_handler(tauri::generate_handler![
-            connect::connect_hub,
             connect::hub_address,
+            connect::local_view,
             daemon_status,
             get_local_settings,
             update_local_settings,
@@ -212,7 +213,7 @@ fn main() {
                 .inner_size(config.width * zoom, config.height * zoom)
                 .min_inner_size(min.0 * zoom, min.1 * zoom)
                 .on_new_window(|url, _| links::open(url))
-                // Dictation in the message bars (apps/web/src/features/voice). Only the Hub's UI runs in this window.
+                // Dictation in the message bars (apps/web/src/features/voice). Only our own UI runs in this window.
                 .on_permission_request(|_, kind| match kind {
                     tauri::webview::PermissionKind::Microphone => {
                         tauri::webview::PermissionResponse::Allow
@@ -226,6 +227,9 @@ fn main() {
             scale::follow(window, min);
             #[cfg(not(target_os = "linux"))]
             let _ = (window, min);
+            if let Err(e) = connect::use_dev_ui(app.handle()) {
+                tracing::error!(error = %e, "TURNOUT_DESKTOP_URL: showing the bundled UI instead");
+            }
             build_tray(app.handle())?;
             let handle = app.handle().clone();
             let socket = daemon_cfg.socket_path();
@@ -294,6 +298,8 @@ fn enable_microphone(window: &tauri::WebviewWindow) {
         use webkit2gtk::{SettingsExt, WebViewExt};
         if let Some(settings) = WebViewExt::settings(&w.inner()) {
             settings.set_enable_media_stream(true);
+            // Debug builds: the page's console goes to the terminal.
+            settings.set_enable_write_console_messages_to_stdout(cfg!(debug_assertions));
         }
     });
 }

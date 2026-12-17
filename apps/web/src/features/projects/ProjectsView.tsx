@@ -1,5 +1,6 @@
 // Projects command center: repositories, sync state, active sessions, PRs + CI, and branch
 // quick actions. OWNER: W5 (Team C).
+import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useEffect, useState, type FormEvent } from "react";
 import type { BranchLane, ForgeKind, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -31,8 +32,9 @@ export function ProjectsView() {
   };
   useEffect(refresh, []);
 
+  const offline = useHubLink().state === "offline";
   const newProject = (
-    <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+    <Button size="sm" variant="primary" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setCreating(true)}>
       New project
     </Button>
   );

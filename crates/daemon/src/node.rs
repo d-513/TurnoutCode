@@ -250,4 +250,11 @@ impl IpcHandler for Node {
             "runner": self.runner.as_ref().map(|r| r.status()),
         })
     }
+
+    async fn local(
+        &self,
+        query: crate::local_view::LocalQuery,
+    ) -> anyhow::Result<serde_json::Value> {
+        crate::local_view::answer(&self.cache, query).await
+    }
 }

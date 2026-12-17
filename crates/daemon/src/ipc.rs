@@ -13,6 +13,7 @@
 //! | `get_settings` | [`LocalSettings`] (effective in-app Local Daemon settings) |
 //! | `update_settings` `{patch: LocalSettingsPatch}` | validated, saved to `<config_dir>/settings.json`, applied live where safe; returns [`LocalSettings`] |
 //! | `inspect_local_dir` `{path}` | [`LocalDirInfo`] (exists, git repo, name, branch, origin) |
+//! | `local` `{query: LocalQuery}` | what this computer has on disk and in its cache, read-only ([`crate::local_view`]) |
 
 use crate::config::{LocalSettings, LocalSettingsPatch, SettingsStore, normalize_user_path};
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,10 @@ pub enum IpcRequest {
     },
     InspectLocalDir {
         path: String,
+    },
+    /// Read what this computer has (the desktop app while the Hub can't be reached).
+    Local {
+        query: crate::local_view::LocalQuery,
     },
 }
 
@@ -157,6 +162,13 @@ pub struct PingInfo {
 #[async_trait::async_trait]
 pub trait IpcHandler: Send + Sync + 'static {
     async fn status(&self) -> serde_json::Value;
+    /// IPC `local`.
+    async fn local(
+        &self,
+        _query: crate::local_view::LocalQuery,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("this daemon has nothing to show yet")
+    }
 }
 
 /// Static handler (tests, early boot).
@@ -170,7 +182,12 @@ impl IpcHandler for NullHandler {
 
 /// Send one request to `socket` and wait for the answer.
 pub async fn request(socket: &Path, req: &IpcRequest) -> anyhow::Result<IpcResponse> {
-    tokio::time::timeout(PROBE_TIMEOUT, async {
+    // Reading a large folder or its history takes longer than a ping.
+    let limit = match req {
+        IpcRequest::Local { .. } => Duration::from_secs(30),
+        _ => PROBE_TIMEOUT,
+    };
+    tokio::time::timeout(limit, async {
         let stream = UnixStream::connect(socket).await?;
         let (r, mut w) = stream.into_split();
         let mut line = serde_json::to_string(req)?;
@@ -325,6 +342,10 @@ async fn serve_conn(
                 Ok(info) => ok(serde_json::to_value(info)?),
                 Err(e) => err(format!("{e:#}")),
             },
+            Ok(IpcRequest::Local { query }) => match handler.local(query).await {
+                Ok(v) => ok(v),
+                Err(e) => err(format!("{e:#}")),
+            },
             Err(e) => err(format!("bad request: {e}")),
         };
         let mut out = serde_json::to_string(&resp)?;
@@ -365,6 +386,49 @@ mod tests {
         async fn status(&self) -> serde_json::Value {
             serde_json::json!({"hub": "offline"})
         }
+    }
+
+    struct LocalHandler;
+    #[async_trait::async_trait]
+    impl IpcHandler for LocalHandler {
+        async fn status(&self) -> serde_json::Value {
+            serde_json::Value::Null
+        }
+        async fn local(
+            &self,
+            query: crate::local_view::LocalQuery,
+        ) -> anyhow::Result<serde_json::Value> {
+            match query {
+                crate::local_view::LocalQuery::Overview => Ok(serde_json::json!({"projects": []})),
+                _ => anyhow::bail!("no folder"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_queries_go_to_the_handler() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("daemon.sock");
+        let server = IpcServer::bind(&sock).await.unwrap();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(
+            Arc::new(LocalHandler),
+            dir.path().to_path_buf(),
+            shutdown.clone(),
+        ));
+        // The wire shape the desktop app sends.
+        let req: IpcRequest =
+            serde_json::from_str(r#"{"op":"local","query":{"what":"overview"}}"#).unwrap();
+        let r = request(&sock, &req).await.unwrap();
+        assert!(r.ok);
+        assert_eq!(r.result["projects"], serde_json::json!([]));
+        let req: IpcRequest = serde_json::from_str(
+            r#"{"op":"local","query":{"what":"tree","project_id":"0190f5c0-0000-7000-8000-000000000000","branch":"main"}}"#,
+        )
+        .unwrap();
+        let r = request(&sock, &req).await.unwrap();
+        assert_eq!((r.ok, r.error.as_deref()), (false, Some("no folder")));
+        shutdown.cancel();
     }
 
     #[tokio::test]

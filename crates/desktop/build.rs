@@ -1,11 +1,11 @@
 fn main() {
     // They are compiled in.
     println!("cargo:rerun-if-changed=icons");
-    // Listing the commands makes each one need an `allow-…` permission, which is what lets
-    // the Hub's UI (a remote origin to Tauri) call some of them and not others.
+    // Listing the commands makes each one need an `allow-…` permission
+    // (`capabilities/default.json`, and `src/connect.rs` for the Vite dev server).
     let commands = &[
-        "connect_hub",
         "hub_address",
+        "local_view",
         "daemon_status",
         "get_local_settings",
         "update_local_settings",

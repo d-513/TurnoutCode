@@ -33,6 +33,7 @@ pub mod identity;
 pub mod ipc;
 pub mod link;
 pub mod local_cache;
+pub mod local_view;
 pub mod logins;
 pub mod mask;
 pub mod node;

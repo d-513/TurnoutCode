@@ -1,6 +1,7 @@
 // Committing from wherever uncommitted work is shown: the chat, the timeline, the Code page's Changes.
 // One form: a message (an agent on the branch's node suggests one; what the user types wins), the files,
 // Commit and Commit and push. While an agent works on the branch the commit waits for the end of its turn.
+import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { BranchLane, CommitOutcome, CommitSuggestion, FileDiff, PendingCommit, Project, ProjectId, UnfinishedKind, UnfinishedOp } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -320,12 +321,13 @@ export function CommitDialog({ project, lane, onClose }: { project: Project; lan
  */
 export function CommitButton({ project, lane, className }: { project: Project | undefined; lane: BranchLane | undefined; className?: string }) {
   const [open, setOpen] = useState(false);
+  const offline = useHubLink().state === "offline";
   if (!project || !lane) return null;
   if (lane.pending_commit) return <PendingCommitNote projectId={project.id} branch={lane.branch} pending={lane.pending_commit} className={className} />;
   if (!canCommit(lane)) return null;
   return (
     <>
-      <button type="button" className={cx(link, "font-medium text-fg", className)} onClick={() => setOpen(true)}>
+      <button type="button" className={cx(link, "font-medium text-fg", className)} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setOpen(true)}>
         {agentAtWork(lane) ? "Commit after this turn" : "Commit"}
       </button>
       {open ? <CommitDialog project={project} lane={lane} onClose={() => setOpen(false)} /> : null}

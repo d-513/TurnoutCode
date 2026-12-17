@@ -21,7 +21,36 @@ export type Draft = {
 };
 
 const EMPTY: Draft = { text: "", quotes: [], attachments: [], uploads: [], step: null };
-export const drafts = createStore<Record<DraftKey, Draft>>({});
+
+// Kept on this device, so a reload, a crash or a long time without the Hub loses nothing.
+const KEY = "turnout.drafts.v1";
+
+function stored(): Record<DraftKey, Draft> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<DraftKey, Partial<Draft>>;
+    return Object.fromEntries(Object.entries(raw).map(([k, d]) => [k, { ...EMPTY, ...d, uploads: [] }])) as Record<DraftKey, Draft>;
+  } catch {
+    return {};
+  }
+}
+
+export const drafts = createStore<Record<DraftKey, Draft>>(stored());
+
+let saving: ReturnType<typeof setTimeout> | null = null;
+drafts.subscribe(() => {
+  saving ??= setTimeout(() => {
+    saving = null;
+    const keep = Object.entries(drafts.get())
+      .filter(([, d]) => d.text.trim() || d.quotes.length || d.attachments.length)
+      .map(([k, { uploads: _, ...d }]) => [k, d]);
+    try {
+      if (keep.length) localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(keep)));
+      else localStorage.removeItem(KEY);
+    } catch {
+      /* full or private mode */
+    }
+  }, 300);
+});
 
 export const useDraft = (key: DraftKey): Draft => useStore(drafts, (s) => s[key] ?? EMPTY);
 
