@@ -148,6 +148,7 @@ export function Composer({
         {waiting ? <Waiting detail={detail} /> : null}
         <div
           {...files.drop}
+          data-bar
           className={cx(
             "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field transition-colors duration-150",
             "has-[textarea:focus]:border-faint",

@@ -64,6 +64,15 @@ describe("archiving", () => {
     await waitFor(() => expect(puts()).toEqual([{ branches: ["feat/x"], archived: true }, { branches: ["feat/x"], archived: false }]));
   });
 
+  it("a refused Archive says why", async () => {
+    mockFetch({ "PUT /projects/p1/branches/archive": () => new Response(JSON.stringify({ code: "conflict", message: "\"Chat\" is working on feat/x" }), { status: 409 }) });
+    const main = lane({ branch: "main", on_hub: true });
+    const feat = lane({ branch: "feat/x", parent_branch: "main", on_hub: true });
+    render(<Items l={feat} lanes={[main, feat]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toMatch(/Not archived.*working on feat\/x/));
+  });
+
   it("archived branches are listed under their own filter, and not offered in pickers", () => {
     const lanes = [lane({ branch: "main" }), lane({ branch: "feat/x" }), lane({ branch: "feat/old", archived_at: 5 })];
     const o = { query: "", scope: null, defaultBranch: "main" };

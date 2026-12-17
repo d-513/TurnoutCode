@@ -88,9 +88,9 @@ function CommandList({
   onClose: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
-  // Next to the whole bar, not only its text: it must not cover the controls under the text.
+  // Next to the whole bar (`data-bar`, else its form), not only its text: it must not cover the controls under the text.
   const anchor = useRef<HTMLElement | null>(null);
-  anchor.current = field.current?.closest("form") ?? field.current;
+  anchor.current = field.current?.closest<HTMLElement>("[data-bar], form") ?? field.current;
   useEffect(() => {
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [active]);

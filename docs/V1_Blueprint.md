@@ -246,7 +246,7 @@ CREATE TABLE blocks (
     parent_branch   TEXT,
     title           TEXT NOT NULL,
     kind            TEXT NOT NULL,          -- 'chat' | 'task' | 'plan' | 'merge'
-    status          TEXT NOT NULL,          -- 'planned'|'blocked'|'queued_for_lease'|'running'|'needs_approval'|'completed'|'failed'|'merged'
+    status          TEXT NOT NULL,          -- 'planned'|'blocked'|'queued_for_lease'|'running'|'needs_approval'|'completed'|'failed'
     harness         TEXT NOT NULL,
     permission_mode TEXT NOT NULL,          -- 'auto' | 'bypass' | 'ask'
     target_node_id  TEXT REFERENCES nodes(id),

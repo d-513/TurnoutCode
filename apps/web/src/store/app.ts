@@ -234,7 +234,7 @@ export async function mergeBranches(projectId: ProjectId, req: MergeBranchesRequ
 
 /** Put branches away (they keep their history and can come back), or bring them back. */
 export async function archiveBranches(projectId: ProjectId, branches: string[], archived: boolean) {
-  await api.archiveBranches(projectId, { branches, archived });
+  await guarded(api.archiveBranches(projectId, { branches, archived }), archived ? "Not archived" : "Not unarchived");
   await loadGraph(projectId).catch(() => {});
 }
 
