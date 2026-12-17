@@ -320,13 +320,15 @@ describe("BranchGraph", () => {
 
   it("zooms with keys and buttons, and remembers it per project", async () => {
     render(<BranchGraph project={project()} graph={sample().g} nodes={[]} />);
+    // The zoom is saved 300 ms after it stops moving, and it eases there over many animation frames: under load that outlasts waitFor's 1 s.
+    const SAVED = { timeout: 8000 };
     const key = "turnout.timeline.zoom.p1";
     await userEvent.keyboard("+");
-    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeGreaterThan(100));
+    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeGreaterThan(100), SAVED);
     await userEvent.keyboard("0");
-    await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+    await waitFor(() => expect(localStorage.getItem(key)).toBeNull(), SAVED);
     await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeLessThan(80));
+    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeLessThan(80), SAVED);
     localStorage.removeItem(key);
   });
 

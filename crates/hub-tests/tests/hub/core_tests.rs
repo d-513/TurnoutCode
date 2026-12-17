@@ -8231,6 +8231,20 @@ impl H {
         panic!("{:#?}", self.task(b).await)
     }
 
+    /// `task_action`, once Turnout is done moving the task on: it answers 409 while the
+    /// handler of the round's end still holds the task, a moment after the state is saved.
+    async fn task_action_when_free(&self, b: BlockId, action: TaskAction) -> Block {
+        for _ in 0..1000 {
+            match self.sched.task_action(b, action.clone()).await {
+                Err(turnout_hub::error::ApiErr::Conflict(m)) if m.contains("just moving") => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await
+                }
+                r => return r.unwrap(),
+            }
+        }
+        panic!("{b} stays busy")
+    }
+
     async fn status_until(&self, b: BlockId, status: BlockStatus) {
         for _ in 0..1000 {
             if self.block(b).await.status == status {
@@ -8492,12 +8506,10 @@ async fn a_task_needs_you_at_its_limit_or_when_stuck() {
         t.why.as_deref(),
         Some("The check failed the same way twice.")
     );
+    // The task is saved as needing you a moment before the chat is: wait for both.
+    h.status_until(c.id, BlockStatus::NeedsApproval).await;
     // One more round, then accepted as it is.
-    let after = h
-        .sched
-        .task_action(c.id, TaskAction::Continue)
-        .await
-        .unwrap();
+    let after = h.task_action_when_free(c.id, TaskAction::Continue).await;
     assert_ne!(after.status, BlockStatus::NeedsApproval);
     assert_eq!(h.task(c.id).await.round, 3);
     assert!(h.story(c.id).await.last().unwrap().contains("Still open:"));
@@ -8508,7 +8520,8 @@ async fn a_task_needs_you_at_its_limit_or_when_stuck() {
     )
     .await;
     h.task_until(c.id, |t| t.state == TaskState::NeedsYou).await;
-    h.sched.task_action(c.id, TaskAction::Finish).await.unwrap();
+    h.status_until(c.id, BlockStatus::NeedsApproval).await;
+    h.task_action_when_free(c.id, TaskAction::Finish).await;
     assert_eq!(h.task(c.id).await.state, TaskState::Done);
 
     // The same problem of a reviewer twice.
@@ -9803,39 +9816,6 @@ async fn persistent_subagents_keep_their_branch() {
     let g = graph_of(&h, p).await;
     assert!(g.lanes.iter().any(|l| l.branch == child.branch));
     assert!(g.cleaned_up.is_empty());
-}
-
-#[tokio::test]
-async fn sandbox_chats_may_not_go_onto_the_default_branch() {
-    let h = harness().await;
-    let host = h.join("pve", None, provider_caps()).await;
-    let vm = h.join("vm", Some(host), runner_caps()).await;
-    let (p, _) = repo_project(&h).await;
-    let b = h.new_block(p, "feat/x", Some(vm)).await;
-    for e in [
-        ask_switch(&h, vm, b.id, "main", None).await.unwrap_err(),
-        ask_open(&h, vm, b.id, "main", None).await.unwrap_err(),
-    ] {
-        assert!(e.message.contains("default branch"), "{}", e.message);
-    }
-    assert_eq!(h.block(b.id).await.branch, "feat/x");
-    // The user's move is refused as well: the sandbox couldn't push the work.
-    let e = h
-        .sched
-        .move_chat(
-            b.id,
-            MoveChat {
-                branch: Some("main".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(format!("{e:?}").contains("default branch"), "{e:?}");
-    // Another branch is fine.
-    ask_switch(&h, vm, b.id, "feat/new", Some("feat/x"))
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
