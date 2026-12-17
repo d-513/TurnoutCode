@@ -100,6 +100,7 @@ describe("SettingsView — Hub", () => {
     const fetch = mockFetch({
       "GET /settings": () => hub,
       "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
       "PATCH /settings": (b) => ({ ...hub, origin_poll_secs: (b as { origin_poll_secs: number }).origin_poll_secs }),
     });
     render(<SettingsView tab="hub" />);
@@ -121,6 +122,7 @@ describe("SettingsView — Hub", () => {
     const fetch = mockFetch({
       "GET /settings": () => hub,
       "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
       "PATCH /settings": (b) => ({ ...hub, agent_limits: (b as { agent_limits: HubSettings["agent_limits"] }).agent_limits }),
     });
     render(<SettingsView tab="hub" />);
@@ -151,6 +153,7 @@ describe("SettingsView — Hub", () => {
     const fetch = mockFetch({
       "GET /settings": () => hub,
       "GET /git-hosts": () => hosts,
+      "GET /git-ssh-key": () => null,
       "POST /git-hosts": (b) => {
         const req = b as { kind: GitHost["kind"]; base_url: string };
         const h = { id: "h1", kind: req.kind, base_url: req.base_url, host: "git.example.com", token_set: true, from_env: false };
@@ -189,5 +192,41 @@ describe("SettingsView — Hub", () => {
     await userEvent.click(within(list).getByRole("button", { name: "Remove" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(within(list).queryByText("https://git.example.com:8443/")).toBeNull());
+  });
+
+  it("makes the Hub's SSH key for Git, takes a pasted one, says why one is refused, and removes it", async () => {
+    const made = { public_key: "ssh-ed25519 AAAAmade turnout-hub", fingerprint: "SHA256:made" };
+    const pasted = { public_key: "ssh-ed25519 AAAApasted me@laptop", fingerprint: "SHA256:pasted" };
+    const fetch = mockFetch({
+      "GET /settings": () => hub,
+      "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
+      "PUT /git-ssh-key": (b) => {
+        const key = (b as { private_key: string | null }).private_key;
+        if (key === null) return made;
+        if (!key.includes("PRIVATE KEY")) return new Response(JSON.stringify({ code: "bad_request", message: "that is not a private key" }), { status: 400 });
+        return pasted;
+      },
+      "DELETE /git-ssh-key": () => new Response(null, { status: 204 }),
+    });
+    render(<SettingsView tab="hub" />);
+    const section = await screen.findByRole("region", { name: "SSH key for Git" });
+    await userEvent.click(await within(section).findByRole("button", { name: "Make a key" }));
+    expect(await within(section).findByText(made.public_key)).toBeTruthy();
+    expect(callBody(fetch, "PUT /git-ssh-key")).toEqual({ private_key: null });
+
+    await userEvent.click(within(section).getByRole("button", { name: "Paste another" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Private key"), "ssh-ed25519 AAAA");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Replace the key" }));
+    expect(await within(dialog).findByText("that is not a private key")).toBeTruthy();
+    await userEvent.clear(within(dialog).getByLabelText("Private key"));
+    await userEvent.type(within(dialog).getByLabelText("Private key"), "-----BEGIN OPENSSH PRIVATE KEY-----");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Replace the key" }));
+    expect(await within(section).findByText(pasted.public_key)).toBeTruthy();
+
+    await userEvent.click(within(section).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    expect(await within(section).findByText("No key yet.")).toBeTruthy();
   });
 });

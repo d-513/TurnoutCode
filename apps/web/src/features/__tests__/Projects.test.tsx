@@ -64,6 +64,39 @@ describe("ProjectsView", () => {
     expect(fetch.mock.calls.some(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "DELETE")).toBe(true);
   });
 
+  it("changes the origin, says why the Hub refused one, and removes it", async () => {
+    let refuse = true;
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /projects/p1/graph": () => graph([]),
+      "PATCH /projects/p1": (b) => {
+        const url = (b as { origin_url: string | null }).origin_url;
+        if (url && refuse) {
+          refuse = false;
+          return new Response(JSON.stringify({ code: "bad_request", message: "can't reach it: Permission denied (publickey)" }), { status: 400 });
+        }
+        return project({ origin_url: url, repo: null, forge: null });
+      },
+    });
+    render(<ProjectsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Change origin…" }));
+    const field = screen.getByLabelText("Origin");
+    await userEvent.clear(field);
+    await userEvent.type(field, "git@github.com:acme/gateway.git{Enter}");
+    expect(await screen.findByText(/Permission denied/)).toBeTruthy();
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change" }));
+    expect(await screen.findByText("git@github.com:acme/gateway.git")).toBeTruthy();
+    expect(callBody(fetch, "PATCH /projects/p1")).toEqual({ origin_url: "git@github.com:acme/gateway.git" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Change origin…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove origin" }));
+    expect(await screen.findByText("Only on the Hub, no origin")).toBeTruthy();
+    const patches = fetch.mock.calls.filter(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "PATCH");
+    expect(JSON.parse(String(patches.at(-1)![1]!.body))).toEqual({ origin_url: null });
+  });
+
   it("creates a project, deriving the name from the origin", async () => {
     const fetch = mockFetch({
       "GET /projects": () => [],

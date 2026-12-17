@@ -965,6 +965,88 @@ async fn git(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 #[tokio::test]
+async fn origin_can_be_set_changed_and_removed() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let up = tmp.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
+    git(&up, &["init", "-q", "-b", "main"]).await;
+    std::fs::write(up.join("README.md"), "hi").unwrap();
+    git(&up, &["add", "."]).await;
+    git(&up, &["commit", "-q", "-m", "first"]).await;
+    git(&up, &["branch", "feature"]).await;
+    let up_sha = git(&up, &["rev-parse", "HEAD"]).await;
+    let up_str = up.display().to_string();
+
+    // A project that is only on the Hub: its main is the empty first commit.
+    let (st, p) = srv
+        .post("/projects", json!({"name": "silo", "origin_url": null}))
+        .await;
+    assert_eq!(st, 200, "{p}");
+    let id = p["id"].as_str().unwrap().to_owned();
+    let pid: ProjectId = id.parse().unwrap();
+    let seed = h.state.repos.list_branches(pid).await.unwrap()["main"].clone();
+    assert!(h.state.repos.is_seed(pid, &seed).await.unwrap());
+
+    // Somewhere the Hub can't reach: refused, nothing changes.
+    for bad in ["/nowhere/at/all", "https://127.0.0.1:1/x.git", "-uhoh"] {
+        let (st, e) = srv
+            .patch(&format!("/projects/{id}"), json!({"origin_url": bad}))
+            .await;
+        assert_eq!(st, 400, "{bad}: {e}");
+    }
+    let (_, got) = srv.get(&format!("/projects/{id}")).await;
+    assert!(got["origin_url"].is_null(), "{got}");
+
+    // Set: origin's history replaces the empty commit; its other branches are seen.
+    let (st, p) = srv
+        .patch(&format!("/projects/{id}"), json!({"origin_url": up_str}))
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["origin_url"], up_str.as_str());
+    assert_eq!(
+        h.state.repos.list_branches(pid).await.unwrap()["main"],
+        up_sha
+    );
+    let project = db::projects::get(&h.state.db, pid).await.unwrap().unwrap();
+    let g = turnout_hub::branches::graph(&h.state, &project)
+        .await
+        .unwrap();
+    assert!(
+        g.lanes.iter().any(|l| l.branch == "feature"),
+        "{:?}",
+        g.lanes
+    );
+
+    // A name change alone leaves the origin as it is.
+    let (st, p) = srv
+        .patch(&format!("/projects/{id}"), json!({"name": "app"}))
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert_eq!(p["origin_url"], up_str.as_str());
+
+    // Removed: what origin had is forgotten, the Hub's branches stay.
+    let (st, p) = srv
+        .patch(&format!("/projects/{id}"), json!({"origin_url": null}))
+        .await;
+    assert_eq!(st, 200, "{p}");
+    assert!(p["origin_url"].is_null(), "{p}");
+    assert!(
+        h.state
+            .repos
+            .list_refs(pid, "refs/remotes/origin/")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        h.state.repos.list_branches(pid).await.unwrap()["main"],
+        up_sha
+    );
+}
+
+#[tokio::test]
 async fn projects_import_existing_local_repo() {
     let h = harness().await;
     let srv = h.serve().await;

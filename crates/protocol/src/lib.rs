@@ -155,6 +155,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::GitHost>()
         .register_mut::<api::UpsertGitHostRequest>()
         .register_mut::<api::GitHostCheck>()
+        .register_mut::<api::GitSshKey>()
+        .register_mut::<api::SetGitSshKeyRequest>()
         .register_mut::<api::UpdateProjectRequest>()
         .register_mut::<api::BranchCompare>()
         .register_mut::<api::CreateBranchRequest>()

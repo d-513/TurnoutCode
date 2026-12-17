@@ -14,7 +14,7 @@
 //! `refs/remotes/origin/*` is composed from them. Its remote can't be reached: the last
 //! successful fetch counts, or, if there never was one, the tracking refs.
 
-use super::{RepoStore, browse::parse_log, check_branch, git_in, local_repo_path};
+use super::{RepoStore, browse::parse_log, check_branch, git_in, local_repo_path, ssh::Ssh};
 use futures::{StreamExt, TryStreamExt};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -391,7 +391,7 @@ impl RepoStore {
             let lease = format!("--force-with-lease=refs/heads/{branch}:{sha}");
             let spec = format!(":refs/heads/{branch}");
             let args = ["push", "--quiet", "--no-verify", &lease, "origin", &spec];
-            if let Err(e) = self.net(project_id, &[], None, &args).await {
+            if let Err(e) = self.net(project_id, &[], Ssh::Hub, &args).await {
                 let text = e.to_string();
                 if text.contains("(stale info)") {
                     anyhow::bail!("it has changed there meanwhile. Sync and look again");
@@ -526,7 +526,7 @@ impl RepoStore {
         &self,
         project_id: ProjectId,
         config: &[(&str, &str)],
-        ssh_command: Option<&str>,
+        ssh: Ssh<'_>,
         args: &[&str],
     ) -> anyhow::Result<String> {
         let mut config = config.to_vec();
@@ -536,26 +536,31 @@ impl RepoStore {
         cmd.env("GIT_ASKPASS", "")
             .env("GCM_INTERACTIVE", "never")
             .env("SSH_ASKPASS_REQUIRE", "never");
-        // ssh would ask on the terminal the Hub was started from.
-        let ssh = match ssh_command {
-            Some(c) => Some(c.to_owned()),
-            None => match std::env::var("GIT_SSH_COMMAND") {
-                Ok(c) => Some(c),
-                Err(_) => {
-                    self.git_opt(project_id, &["config", "core.sshCommand"])
-                        .await?
-                }
-            },
+        let (configured, hub_key) = match ssh {
+            Ssh::Folder(c) => (c.map(str::to_owned), None),
+            Ssh::Hub => {
+                let c = match std::env::var("GIT_SSH_COMMAND") {
+                    Ok(c) => Some(c),
+                    Err(_) => {
+                        self.git_opt(project_id, &["config", "core.sshCommand"])
+                            .await?
+                    }
+                };
+                (c, self.hub_ssh_options())
+            }
         };
-        let ssh = ssh.unwrap_or_else(|| "ssh".into());
-        let program = ssh.split_whitespace().next().unwrap_or_default();
+        let explicit = configured.is_some();
+        let command = configured.unwrap_or_else(|| "ssh".into());
+        let program = command.split_whitespace().next().unwrap_or_default();
         if Path::new(program).file_name().is_some_and(|n| n == "ssh") {
-            cmd.env(
-                "GIT_SSH_COMMAND",
-                format!("{ssh} -o BatchMode=yes -o ConnectTimeout=15"),
-            );
-        } else if ssh_command.is_some() {
-            cmd.env("GIT_SSH_COMMAND", ssh);
+            // ssh would ask on the terminal the Hub was started from.
+            let mut c = format!("{command} -o BatchMode=yes -o ConnectTimeout=15");
+            if let Some(o) = hub_key {
+                c = format!("{c} {o}");
+            }
+            cmd.env("GIT_SSH_COMMAND", c);
+        } else if explicit {
+            cmd.env("GIT_SSH_COMMAND", command);
         }
         let what = args.first().copied().unwrap_or_default();
         let out = tokio::time::timeout(NET_TIMEOUT, cmd.args(args).output())
@@ -575,7 +580,7 @@ impl RepoStore {
         project_id: ProjectId,
         remote: &str,
         config: &[(&str, &str)],
-        ssh_command: Option<&str>,
+        ssh: Ssh<'_>,
         specs: &[&str],
     ) -> anyhow::Result<()> {
         let mut args = vec![
@@ -589,9 +594,61 @@ impl RepoStore {
             remote,
         ];
         args.extend(specs);
-        self.net(project_id, config, ssh_command, &args)
-            .await
-            .map(drop)
+        self.net(project_id, config, ssh, &args).await.map(drop)
+    }
+
+    /// Can the Hub's `git` reach `url` with its logins? A folder must be a repository's root.
+    pub async fn check_remote(&self, project_id: ProjectId, url: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!url.starts_with('-'), "that is not a Git address");
+        if let Some(folder) = local_repo_path(url) {
+            super::inspect_local_repo(&folder).await?;
+            return Ok(());
+        }
+        self.net(
+            project_id,
+            &[],
+            Ssh::Hub,
+            &["ls-remote", "--symref", url, "HEAD"],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Point `origin` at `url`, or remove it, and forget all the old one had: its branches,
+    /// what the Hub last agreed with it on, a folder's branches. The project's own branches stay.
+    pub async fn set_origin(&self, project_id: ProjectId, url: Option<&str>) -> anyhow::Result<()> {
+        let had = self
+            .git_opt(project_id, &["remote", "get-url", "origin"])
+            .await?
+            .is_some();
+        match (had, url) {
+            (true, Some(u)) => drop(
+                self.git(project_id, &["remote", "set-url", "origin", u])
+                    .await?,
+            ),
+            (false, Some(u)) => drop(
+                self.git(project_id, &["remote", "add", "origin", u])
+                    .await?,
+            ),
+            (true, None) => drop(
+                self.git(project_id, &["remote", "remove", "origin"])
+                    .await?,
+            ),
+            (false, None) => {}
+        }
+        let folder = format!("{FOLDER_REFS}/");
+        let mut script = String::new();
+        for prefix in [ORIGIN, super::history::SEEN_REFS, folder.as_str()] {
+            for name in self.list_refs(project_id, prefix).await?.keys() {
+                script.push_str(&format!("delete {prefix}{name}\n"));
+            }
+        }
+        self.update_refs(project_id, script).await?;
+        // Unset already: exit code 5.
+        let _ = self
+            .git_opt(project_id, &["config", "--unset", "turnout.folderRemote"])
+            .await;
+        Ok(())
     }
 
     /// Update `refs/remotes/origin/*` from `origin`; branches deleted there disappear. For a
@@ -603,7 +660,7 @@ impl RepoStore {
                 project_id,
                 "origin",
                 &[],
-                None,
+                Ssh::Hub,
                 &["+refs/heads/*:refs/remotes/origin/*"],
             )
             .await?;
@@ -617,7 +674,8 @@ impl RepoStore {
             tracking = format!("+refs/remotes/{}/*:{FOLDER_REFS}/tracking/*", r.name);
             specs.push(&tracking);
         }
-        self.fetch(project_id, "origin", &[], None, &specs).await?;
+        self.fetch(project_id, "origin", &[], Ssh::Folder(None), &specs)
+            .await?;
         self.compose_folder_origin(project_id, &before).await
     }
 
@@ -651,7 +709,7 @@ impl RepoStore {
             project_id,
             "turnout-folder",
             &[("remote.turnout-folder.url", &r.url)],
-            r.ssh_command.as_deref(),
+            Ssh::Folder(r.ssh_command.as_deref()),
             &[&format!("+refs/heads/*:{remote_refs}*")],
         )
         .await?;

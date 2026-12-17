@@ -17,7 +17,7 @@
 use crate::{
     code, db,
     db::branches::BranchRow,
-    error::ApiResult,
+    error::{ApiErr, ApiResult},
     git::refs::{Fetched, name_clash},
     history,
     state::AppState,
@@ -118,6 +118,38 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
 // ---------------------------------------------------------------------------
 // origin
 // ---------------------------------------------------------------------------
+
+/// Give the project another origin, or none: refused, with nothing changed, if the Hub can't
+/// reach it. The Hub's branches stay; ones that are only its empty first commit take origin's.
+/// Nodes' folders get the new origin when a chat next starts there.
+pub async fn set_origin(state: &AppState, project: &Project, url: Option<&str>) -> ApiResult<()> {
+    let p = project.id;
+    if let Some(u) = url {
+        state
+            .repos
+            .check_remote(p, u)
+            .await
+            .map_err(|e| ApiErr::BadRequest(format!("can't reach {u}: {e}")))?;
+    }
+    {
+        let running = {
+            let mut f = state.branches.0.fetches.lock().unwrap();
+            f.entry(p).or_default().running.clone()
+        };
+        let _one = running.lock().await;
+        state.repos.set_origin(p, url).await?;
+        db::projects::set_origin(&state.db, p, url).await?;
+    }
+    let mut project = project.clone();
+    project.origin_url = url.map(str::to_owned);
+    if url.is_some()
+        && let Err(e) = refresh(state, &project).await
+    {
+        tracing::warn!(project = %p, error = %e, "first fetch from the new origin failed");
+    }
+    changed(state, p);
+    Ok(())
+}
 
 /// Fetch `origin` and bring the Hub's branches up to date: unleased ones that are strictly
 /// behind are fast-forwarded, and untouched copies of branches deleted there disappear.

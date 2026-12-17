@@ -1009,6 +1009,17 @@ export type GitHostCheck = {
 	error?: string | null,
 };
 
+/**
+ *  The Hub's SSH key for Git (`/git-ssh-key`): what its own `git` uses to fetch from and push
+ *  to origins over ssh. The private key never leaves the Hub.
+ */
+export type GitSshKey = {
+	/**  One line, `ssh-ed25519 AAAA… comment`: what goes into the Git host. */
+	public_key: string,
+	/**  `SHA256:…` */
+	fingerprint: string,
+};
+
 /**  `POST /projects/{project_id}/branches/undo`. */
 export type GoBackRequest = {
 	branch: string,
@@ -2027,6 +2038,14 @@ plan_id: string;
 /**  The subagent (ACP child session) whose list it is; `None`: the chat's agent. */
 session_id?: string | null; entries: PlanEntry[] };
 
+/**
+ *  `PUT /git-ssh-key`: use this private key (OpenSSH or PEM, without a passphrase), or, without
+ *  one, make a new ed25519 key. Replaces the one there was.
+ */
+export type SetGitSshKeyRequest = {
+	private_key?: string | null,
+};
+
 /**  Who started a chat, if it wasn't the user ([`crate::agents`]). */
 export type StartedBy = {
 	chat: BlockId,
@@ -2328,6 +2347,11 @@ export type UpdateHubSettingsRequest = {
 /**  `PATCH /projects/{project_id}`. */
 export type UpdateProjectRequest = {
 	name?: string | null,
+	/**
+	 *  Missing = unchanged, `null` or `""` = no origin, else a Git URL or a folder on the Hub's
+	 *  computer. Refused, with nothing changed, if the Hub can't reach it.
+	 */
+	origin_url?: string | null,
 };
 
 export type UpdateSandboxBackendRequest = {

@@ -55,6 +55,7 @@ import type {
   ForceUnlockRequest,
   GitHost,
   GitHostCheck,
+  GitSshKey,
   HarnessKind,
   HarnessProfileMeta,
   HealthResponse,
@@ -95,6 +96,7 @@ import type {
   UpdateHubSettingsRequest,
   UpdateProjectRequest,
   UpsertGitHostRequest,
+  SetGitSshKeyRequest,
   UpsertHarnessProfileRequest,
   SaveVoiceSettingsRequest,
   TranscribeResponse,
@@ -392,6 +394,9 @@ export const api = {
   upsertGitHost: (req: UpsertGitHostRequest) => request<GitHost>("POST", "/git-hosts", req),
   deleteGitHost: (id: string) => request<GitHost>("DELETE", `/git-hosts/${enc(id)}`),
   checkGitHost: (id: string) => request<GitHostCheck>("POST", `/git-hosts/${enc(id)}/check`),
+  gitSshKey: () => request<GitSshKey | null>("GET", "/git-ssh-key"),
+  setGitSshKey: (req: SetGitSshKeyRequest) => request<GitSshKey>("PUT", "/git-ssh-key", req),
+  deleteGitSshKey: () => request<void>("DELETE", "/git-ssh-key"),
 
   /** Voice: the Hub's cloud provider (the key is never returned) and transcription through it. */
   getVoice: () => request<VoiceSettings>("GET", "/voice"),

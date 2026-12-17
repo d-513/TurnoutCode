@@ -683,20 +683,32 @@ fn is_hub_url(url: &str) -> bool {
     url.starts_with("http://127.0.0.1:") && remote_project_id(url).is_some()
 }
 
-/// `origin` is the project's origin: added if missing, replaced if it points at the Hub, left
-/// alone otherwise (a folder that had its own, or one an agent changed). A folder origin only
-/// where that folder exists.
+/// `origin` is the project's origin: added if missing, replaced (or removed) if it points at the
+/// Hub or is still the one Turnout set (`turnout.origin`, so a project's new origin reaches its
+/// folders), left alone otherwise (a folder that had its own, or one an agent changed). A folder
+/// origin only where that folder exists.
 pub async fn ensure_origin(repo: &Path, origin_url: Option<&str>) -> anyhow::Result<()> {
+    const OURS: &str = "turnout.origin";
     let want = origin_url.filter(|u| match local_path(u) {
         Some(p) => p.is_dir(),
         None => true,
     });
-    match (git(repo, &["remote", "get-url", "origin"]).await.ok(), want) {
-        (Some(cur), _) if !is_hub_url(&cur) => {}
+    let cur = git(repo, &["remote", "get-url", "origin"]).await.ok();
+    let ours = git(repo, &["config", OURS]).await.ok();
+    let replace = cur
+        .as_deref()
+        .is_some_and(|c| is_hub_url(c) || ours.as_deref() == Some(c) || want == Some(c));
+    match (cur, want) {
+        (Some(_), _) if !replace => return Ok(()),
+        (Some(c), Some(url)) if c == url => {}
         (Some(_), Some(url)) => drop(git(repo, &["remote", "set-url", "origin", url]).await?),
         (Some(_), None) => drop(git(repo, &["remote", "remove", "origin"]).await?),
         (None, Some(url)) => drop(git(repo, &["remote", "add", "origin", url]).await?),
         (None, None) => {}
+    }
+    match want {
+        Some(url) => drop(git(repo, &["config", OURS, url]).await?),
+        None => drop(git(repo, &["config", "--unset", OURS]).await.ok()),
     }
     Ok(())
 }
@@ -1219,7 +1231,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn origin_is_left_alone_unless_it_is_the_hub() {
+    async fn origin_is_left_alone_unless_turnout_set_it() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("r");
         init_repo(&repo).await;
@@ -1264,6 +1276,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(get().await, Some(format!("file://{here}")));
+        // The project got another origin: the one Turnout set follows, then goes.
+        ensure_origin(&repo, Some("git@github.com:g/new.git"))
+            .await
+            .unwrap();
+        assert_eq!(get().await.as_deref(), Some("git@github.com:g/new.git"));
+        ensure_origin(&repo, None).await.unwrap();
+        assert_eq!(get().await, None);
     }
 
     #[tokio::test]

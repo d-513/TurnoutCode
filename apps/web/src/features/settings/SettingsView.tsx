@@ -4,7 +4,7 @@
 //  * Voice: the Hub's cloud transcription and this device's choice (`features/voice/VoiceSettings`).
 //  * This computer: the local node's `settings.json`, edited over the desktop app's
 //    IPC (`lib/tauri.ts`); a plain browser explains where they live.
-//  * Hub: global settings (`/settings`) and accounts on Git hosts (`GitHosts`).
+//  * Hub: global settings (`/settings`), accounts on Git hosts (`GitHosts`) and the SSH key for Git (`GitSshKey`).
 import { relocateHub } from "../../api/hub";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { AgentLimits, HubSettings, SyncMode } from "../../bindings";
@@ -36,6 +36,7 @@ import { appStore, logout, notify, useApp } from "../../store/app";
 import { AgentSettings } from "./agents/AgentSettings";
 import { CredentialsSettings } from "./CredentialsSettings";
 import { GitHosts } from "./GitHosts";
+import { GitSshKey } from "./GitSshKey";
 import { VoiceSettings } from "../voice/VoiceSettings";
 
 export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
@@ -59,6 +60,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
         {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "voice" ? <VoiceSettings /> : tab === "local" ? <LocalNodeSettings /> : <>
             <HubGlobalSettings />
             <GitHosts />
+            <GitSshKey />
             <Button className="mt-8" onClick={logout}>
               Sign out on this device
             </Button>

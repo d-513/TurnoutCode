@@ -148,7 +148,7 @@ pub async fn create(
     Ok(Json(p))
 }
 
-/// `PATCH /projects/{id}`: rename.
+/// `PATCH /projects/{id}`: rename, change or remove the origin.
 pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -163,6 +163,17 @@ pub async fn update(
         }
         db::projects::set_name(&state.db, p.id, name).await?;
         p.name = name.to_owned();
+    }
+    if let Some(url) = req.origin_url {
+        let url = url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned);
+        if url != p.origin_url {
+            branches::set_origin(&state, &p, url.as_deref()).await?;
+            p = project(&state, &id).await?;
+        }
     }
     Ok(Json(p))
 }

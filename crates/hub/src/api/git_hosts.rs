@@ -9,8 +9,11 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State, rejection::JsonRejection},
+    http::StatusCode,
 };
-use turnout_protocol::api::{GitHost, GitHostCheck, UpsertGitHostRequest};
+use turnout_protocol::api::{
+    GitHost, GitHostCheck, GitSshKey, SetGitSshKeyRequest, UpsertGitHostRequest,
+};
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<GitHost>>> {
     Ok(Json(hosts::list(&state).await?))
@@ -56,4 +59,30 @@ pub async fn check(
             error: Some(format!("{e:#}")),
         },
     }))
+}
+
+/// `GET /git-ssh-key`: the public half of the Hub's SSH key for Git, if it has one.
+pub async fn ssh_key(State(state): State<AppState>) -> ApiResult<Json<Option<GitSshKey>>> {
+    Ok(Json(state.repos.ssh_key().await?))
+}
+
+/// `PUT /git-ssh-key`: use a pasted private key, or make a new one.
+pub async fn set_ssh_key(
+    State(state): State<AppState>,
+    req: Result<Json<SetGitSshKeyRequest>, JsonRejection>,
+) -> ApiResult<Json<GitSshKey>> {
+    let req = body(req)?;
+    let pasted = req.private_key.as_deref().filter(|k| !k.trim().is_empty());
+    state
+        .repos
+        .set_ssh_key(pasted)
+        .await
+        .map(Json)
+        .map_err(|e| ApiErr::BadRequest(e.to_string()))
+}
+
+/// `DELETE /git-ssh-key`.
+pub async fn delete_ssh_key(State(state): State<AppState>) -> ApiResult<StatusCode> {
+    state.repos.delete_ssh_key().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

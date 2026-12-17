@@ -208,6 +208,14 @@ export async function renameProject(id: ProjectId, name: string) {
   return p;
 }
 
+/** `null` removes the origin. The Hub refuses one it can't reach. */
+export async function setProjectOrigin(id: ProjectId, origin_url: string | null) {
+  const p = await api.updateProject(id, { origin_url });
+  set((s) => ({ ...s, projects: (s.projects ?? []).map((x) => (x.id === id ? p : x)) }));
+  await loadGraph(id).catch(() => undefined);
+  return p;
+}
+
 export async function deleteProject(id: ProjectId) {
   await api.deleteProject(id);
   set((s) => {

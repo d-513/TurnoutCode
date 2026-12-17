@@ -189,6 +189,12 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         )
         .route(routes::GIT_HOST, delete(git_hosts::delete))
         .route(routes::GIT_HOST_CHECK, post(git_hosts::check))
+        .route(
+            routes::GIT_SSH_KEY,
+            get(git_hosts::ssh_key)
+                .put(git_hosts::set_ssh_key)
+                .delete(git_hosts::delete_ssh_key),
+        )
         .route(routes::VOICE, get(voice::get).put(voice::put))
         .route(
             routes::VOICE_TRANSCRIBE,

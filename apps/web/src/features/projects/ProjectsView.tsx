@@ -4,7 +4,7 @@ import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useEffect, useState, type FormEvent } from "react";
 import type { BranchLane, ForgeKind, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { deleteProject, loadGraph, loadProjects, notify, renameProject, useApp } from "../../store/app";
+import { deleteProject, loadGraph, loadProjects, notify, renameProject, setProjectOrigin, useApp } from "../../store/app";
 import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch } from "../../lib/format";
 import { PageHeader } from "../../components/Layout";
@@ -81,7 +81,7 @@ function ProjectCard({ project }: { project: Project }) {
   const graph = useApp((s) => s.graphs[project.id]);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "origin" | "delete" | null>(null);
   useEffect(() => {
     loadGraph(project.id).catch((e) => setError(errorMessage(e)));
   }, [project.id]);
@@ -131,6 +131,7 @@ function ProjectCard({ project }: { project: Project }) {
           items={[
             { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
             { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
+            { label: project.origin_url ? "Change origin…" : "Set origin…", icon: <IconTool size={14} />, onSelect: () => setDialog("origin") },
             "separator",
             { label: "Delete…", icon: <IconTrash size={14} />, danger: true, onSelect: () => setDialog("delete") },
           ]}
@@ -186,6 +187,7 @@ function ProjectCard({ project }: { project: Project }) {
         </div>
       )}
       {dialog === "rename" ? <RenameModal project={project} onClose={() => setDialog(null)} /> : null}
+      {dialog === "origin" ? <OriginModal project={project} onClose={() => setDialog(null)} /> : null}
       {dialog === "delete" ? <DeleteModal project={project} chats={sessions.length} onClose={() => setDialog(null)} /> : null}
     </section>
   );
@@ -225,6 +227,64 @@ function RenameModal({ project, onClose }: { project: Project; onClose: () => vo
       <form id="rename-project" onSubmit={submit} className="pt-1">
         <Field label="Project name" error={error} className="mb-0">
           <TextField value={name} onValue={setName} onFocus={(e) => e.target.select()} autoComplete="off" spellCheck={false} />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+function OriginModal({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [url, setUrl] = useState(project.origin_url ?? "");
+  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const trimmed = url.trim();
+  const apply = async (to: string | null) => {
+    setBusy(to === null ? "remove" : "save");
+    setError(null);
+    try {
+      await setProjectOrigin(project.id, to);
+      notify("info", to ? `${project.name} now follows ${to}` : `${project.name} has no origin now`);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(null);
+    }
+  };
+  return (
+    <Modal
+      title={project.origin_url ? "Change origin" : "Set origin"}
+      onClose={onClose}
+      footer={
+        <>
+          {project.origin_url ? (
+            <Button variant="ghost" className="mr-auto" busy={busy === "remove"} disabled={busy !== null} onClick={() => void apply(null)}>
+              Remove origin
+            </Button>
+          ) : null}
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="project-origin" busy={busy === "save"} disabled={!trimmed || trimmed === project.origin_url || busy !== null}>
+            {project.origin_url ? "Change" : "Set origin"}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="project-origin"
+        className="pt-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (trimmed && trimmed !== project.origin_url) void apply(trimmed);
+        }}
+      >
+        <Field
+          label="Origin"
+          hint="A Git address (https://… or git@…), or a folder on the Hub's computer. The Hub checks that it can reach it first. The branches in Turnout stay; node folders get the new origin when a chat next starts there."
+          error={error}
+          className="mb-0"
+        >
+          <TextField mono value={url} onValue={setUrl} placeholder="git@github.com:acme/api.git" autoComplete="off" spellCheck={false} />
         </Field>
       </form>
     </Modal>

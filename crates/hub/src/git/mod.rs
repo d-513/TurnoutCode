@@ -21,6 +21,7 @@ pub mod collab;
 pub mod history;
 pub mod observe;
 pub mod refs;
+pub mod ssh;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -37,6 +38,8 @@ type Counts = HashMap<(String, String), (i64, i64)>;
 #[derive(Clone)]
 pub struct RepoStore {
     root: PathBuf,
+    /// `<data_dir>/ssh`: the Hub's SSH key for Git ([`ssh`]).
+    ssh_dir: PathBuf,
     /// `(url prefix, header)`: `http.<prefix>.extraHeader` for every Git host with a token.
     credentials: Arc<RwLock<Vec<(String, String)>>>,
     /// See [`RepoStore::behind_ahead_all`].
@@ -97,6 +100,7 @@ pub enum FastForward {
 impl RepoStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            ssh_dir: root.parent().unwrap_or(&root).join("ssh"),
             root,
             credentials: Default::default(),
             counts: Default::default(),
@@ -291,6 +295,22 @@ impl RepoStore {
         Ok(Some(sha))
     }
 
+    /// `commit` is the empty "Initial commit" of [`Self::ensure_initial_commit`], with nothing
+    /// before it.
+    pub async fn is_seed(&self, project_id: ProjectId, commit: &str) -> anyhow::Result<bool> {
+        let body = self
+            .git(project_id, &["cat-file", "commit", commit])
+            .await?;
+        let (head, message) = body.split_once("\n\n").unwrap_or((&body, ""));
+        let (_, email) = turnout();
+        Ok(message.trim() == "Initial commit"
+            && !head.lines().any(|l| l.starts_with("parent "))
+            && head
+                .lines()
+                .any(|l| l.starts_with("author ") && l.contains(&format!("<{email}>")))
+            && self.git(project_id, &["ls-tree", commit]).await?.is_empty())
+    }
+
     /// Point the bare repo's `HEAD` at `refs/heads/<branch>`.
     pub async fn set_head(&self, project_id: ProjectId, branch: &str) -> anyhow::Result<()> {
         check_branch(branch)?;
@@ -311,7 +331,7 @@ impl RepoStore {
             .net(
                 project_id,
                 &[],
-                None,
+                ssh::Ssh::Hub,
                 &["ls-remote", "--symref", "origin", "HEAD"],
             )
             .await
@@ -428,7 +448,8 @@ impl RepoStore {
             return Ok(FastForward::UpToDate);
         }
         let (behind, ahead) = self.behind_ahead(project_id, branch).await?;
-        if ahead > 0 {
+        // The empty commit a project without history started with gives way to origin's.
+        if ahead > 0 && !self.is_seed(project_id, &from).await? {
             return Ok(FastForward::Diverged { behind, ahead });
         }
         self.git(
@@ -806,7 +827,7 @@ impl RepoStore {
         let lease = lease.map(|sha| format!("--force-with-lease=refs/heads/{branch}:{sha}"));
         args.extend(lease.as_deref());
         args.extend(["origin", &spec]);
-        if let Err(e) = self.net(project_id, &[], None, &args).await {
+        if let Err(e) = self.net(project_id, &[], ssh::Ssh::Hub, &args).await {
             let text = e.to_string();
             if text.contains("(stale info)") {
                 anyhow::bail!(

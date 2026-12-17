@@ -144,7 +144,7 @@ TurnoutCode/
 │   │   ├── src/db/{mod,projects,blocks,nodes,leases,events,sessions,join_tokens,harness,prs,workspaces,settings,merges,branches,deleted,edits,pins}.rs
 │   │   ├── src/scheduler/{mod,engine,ops,daemon,merge,moves,conversation,transcript,edit,cleanup,agents,tidy}.rs   # DAG+lease passes / user ops / DaemonHandler / branch merges / moving chats / messages + rewind / what an agent missed / editing by hand / deleting branches / chats started by chats / one-shot subagents' branches
 │   │   ├── src/transport/{mod,git_stream,vault}.rs          # iroh accept loop, NodeRegistry, Git + blob streams
-│   │   ├── src/git/{mod,browse,refs}.rs                     # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching
+│   │   ├── src/git/{mod,browse,refs,ssh}.rs                 # RepoStore (bare mirrors); browse = tree/blob/log/diff reads; refs = tips, ahead/behind, fetching, origin; ssh = the Hub's SSH key for Git
 │   │   ├── src/forge/{mod,origin,http,github,gitlab,gitea,hosts,sync,actions}.rs   # git hosts: PR/MR + CI sync and actions (reqwest)
 │   │   ├── src/{artifacts}.rs + api/artifacts.rs + db/artifacts.rs   # artifacts store, conflicts, view tokens
 │   │   ├── src/scheduler/questions.rs                      # questions of agents, answers
@@ -668,6 +668,16 @@ UI: `lib/timeline.ts` makes one `subagent` item with `inner` (`SubItem`: agent, 
 it as a closed line (logo, title, state word, Stop) that opens into a nested `.track`; tests `__tests__/Subagents.test.tsx`.
 Git hosts (`hub/src/forge/`): GitHub, GitLab (incl. self-hosted) and Gitea/Forgejo over reqwest; `Project.forge`/`repo` derived from origin; `PullRequest`
 replaces `GithubPr`; `/git-hosts` routes (UI `GitHosts.tsx`, `lib/forge.ts`); `origin` is the real upstream, `DaemonEvent::OriginMoved`. Poll: `TURNOUT_ORIGIN_POLL_SECS`.
+**Who talks to origin**: the Hub's own `git` (fetch, push, `ls-remote`; all in `git/refs.rs::net`, never asks) with Git host tokens over https and,
+over ssh, the Hub's SSH key (`git/ssh.rs`: `<data_dir>/ssh/git_key{,.pub}` + `known_hosts`, made or checked with the system `ssh-keygen`, passphrase-less;
+used with `IdentitiesOnly`, `IdentityAgent=none` and trust on first use; without one the Hub user's own ssh setup). `GET|PUT|DELETE /git-ssh-key`
+(`GitSshKey` = public half only; `PUT {private_key: null}` makes an ed25519 key), UI `features/settings/GitSshKey.tsx` under Settings → Hub. A folder's own
+remote (`Ssh::Folder`) keeps the folder's ssh setup. Nodes fetch origin in their folders with their own keys (`workspace.rs::link_origin`).
+**Changing the origin**: `PATCH /projects/{id} {origin_url}` (missing = keep, `null`/`""` = none; `branches::set_origin`): refused with 400 unless the Hub
+reaches it (`RepoStore::check_remote`); then the mirror's remote is switched and `refs/remotes/origin/*`, `seen` and folder refs, pull requests and
+`origin_sync_state` are dropped, and it fetches. The Hub's branches stay; a branch that is only the empty seed commit (`RepoStore::is_seed`) takes origin's
+(`fast_forward_branch`). Node folders follow at the next chat start: `ensure_origin` replaces an origin that is the Hub's or the one Turnout set
+(`turnout.origin` in the folder's git config). UI: project menu "Set origin…"/"Change origin…" (`ProjectsView.tsx::OriginModal`).
 
 Repo check (`daemon/src/runner/check.rs`): after a turn the user didn't stop, the node runs `.turnout.toml` `check_cmd` in the branch folder with the
 workspace env, in its own process group (10 min, killpg, last 64 KiB, ANSI stripped), once nobody else works there, and reports to every chat that waited. New

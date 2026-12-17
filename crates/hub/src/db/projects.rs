@@ -72,6 +72,30 @@ pub async fn delete(e: impl SqliteExecutor<'_>, id: ProjectId) -> Result<bool, s
         > 0)
 }
 
+/// A new origin (or none). Pull requests and the forge poll's memory were the old one's.
+pub async fn set_origin(
+    db: &sqlx::SqlitePool,
+    id: ProjectId,
+    origin_url: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let id = id.to_string();
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE projects SET origin_url = ? WHERE id = ?")
+        .bind(origin_url)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM pull_requests WHERE project_id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM origin_sync_state WHERE project_id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
 pub async fn set_name(
     e: impl SqliteExecutor<'_>,
     id: ProjectId,

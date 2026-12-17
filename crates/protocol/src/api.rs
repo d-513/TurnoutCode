@@ -18,7 +18,7 @@
 //! | GET    | `/projects/{project_id}`               | –                    | `Project`               |
 //! | DELETE | `/projects/{project_id}`               | –                    | `Project` (deleted; 409 while a chat is running) |
 //! | POST   | `/projects/{project_id}/sync`          | –                    | `ProjectSyncResponse` (pull request sync + `git fetch origin` now) |
-//! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename)    |
+//! | PATCH  | `/projects/{project_id}`               | `UpdateProjectRequest` | `Project` (rename, change or remove origin) |
 //! | POST   | `/projects/{project_id}/branches/merge/preview` | `MergePreviewRequest` | `Vec<BranchCompare>` (in the order they would go) |
 //! | POST   | `/projects/{project_id}/branches/merge` | `MergeBranchesRequest` | `MergeBranchesResponse` (one or several branches into one) |
 //! | PUT    | `/projects/{project_id}/branches/follow` | `FollowBaseRequest` | – (204; keep a branch up to date with another) |
@@ -88,6 +88,9 @@
 //! | POST   | `/git-hosts`                           | `UpsertGitHostRequest` | `GitHost` (new, or replaces the one of that host) |
 //! | DELETE | `/git-hosts/{host_id}`                 | –                    | `GitHost` (deleted)     |
 //! | POST   | `/git-hosts/{host_id}/check`           | –                    | `GitHostCheck` (who the token belongs to) |
+//! | GET    | `/git-ssh-key`                         | –                    | `GitSshKey \| null` (public half only) |
+//! | PUT    | `/git-ssh-key`                         | `SetGitSshKeyRequest` | `GitSshKey` (pasted, or a new ed25519 key) |
+//! | DELETE | `/git-ssh-key`                         | –                    | 204                     |
 //! | GET    | `/credentials`                         | –                    | `Vec<Credential>` (names, never values; where each is) |
 //! | POST   | `/credentials`                         | `SaveCredentialRequest` | `Credential`         |
 //! | PUT    | `/credentials/{credential_id}`         | `SaveCredentialRequest` | `Credential` (rewritten everywhere it is) |
@@ -168,6 +171,7 @@ pub mod routes {
     pub const GIT_HOSTS: &str = "/git-hosts";
     pub const GIT_HOST: &str = "/git-hosts/{host_id}";
     pub const GIT_HOST_CHECK: &str = "/git-hosts/{host_id}/check";
+    pub const GIT_SSH_KEY: &str = "/git-ssh-key";
     /// `POST`: preview of bringing branches into one.
     pub const PROJECT_MERGE_PREVIEW: &str = "/projects/{project_id}/branches/merge/preview";
     pub const PROJECT_MERGE: &str = "/projects/{project_id}/branches/merge";
@@ -798,6 +802,15 @@ pub struct BranchMerge {
 pub struct UpdateProjectRequest {
     #[serde(default)]
     pub name: Option<String>,
+    /// Missing = unchanged, `null` or `""` = no origin, else a Git URL or a folder on the Hub's
+    /// computer. Refused, with nothing changed, if the Hub can't reach it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub origin_url: Option<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -1203,6 +1216,24 @@ pub struct GitHost {
     pub token_set: bool,
     /// Comes from the Hub's environment (`GITHUB_TOKEN`); can't be changed here.
     pub from_env: bool,
+}
+
+/// The Hub's SSH key for Git (`/git-ssh-key`): what its own `git` uses to fetch from and push
+/// to origins over ssh. The private key never leaves the Hub.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct GitSshKey {
+    /// One line, `ssh-ed25519 AAAA… comment`: what goes into the Git host.
+    pub public_key: String,
+    /// `SHA256:…`
+    pub fingerprint: String,
+}
+
+/// `PUT /git-ssh-key`: use this private key (OpenSSH or PEM, without a passphrase), or, without
+/// one, make a new ed25519 key. Replaces the one there was.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SetGitSshKeyRequest {
+    #[serde(default)]
+    pub private_key: Option<String>,
 }
 
 /// `POST /git-hosts`: add an account, or replace the one of the same host.
