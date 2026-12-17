@@ -413,6 +413,9 @@ supports HTTP servers and `session/resume`. `status`, `open_branch`, `close_bran
 one of another branch (`runner/switch.rs`), the agent `cd`s there, and its process is resumed there from the next turn on (`acp.rs::Resume`). No merge
 tools: agents open a branch and use plain git. If an agent uses plain `git switch` instead, `Runner::settle` moves the chat (and whoever worked in that folder)
 when its turn ends and puts the folder back; what it does during a turn is its business. Uncommitted work passes through `refs/turnout/carried/`.
+If another chat still works in that folder, the folder goes back to its branch at once (`settle`/`give_back`: `git checkout`, uncommitted files stay there)
+and only the chat moves; both get a note. If it can't (unfinished merge, git refuses), it stays a stray: both are told, and whoever finishes last takes
+everybody along with all that is in the folder. Entering a branch (`switch.rs::enter`) drops it from the chat's open branches. Tests `hub-tests/tests/hub/switch_tests.rs`.
 A branch that leaves a node leaves a clean folder. Sessions are remembered per chat and resumed after a daemon restart.
 Open branches (`runner/open.rs`, `branch_locks`): `open_branch` gives a working chat the folder of another branch (made if needed) while it stays on its
 own, for merging, committing or pushing there. Meanwhile no other chat starts on that branch (they queue) and the Hub doesn't merge it; if somebody works

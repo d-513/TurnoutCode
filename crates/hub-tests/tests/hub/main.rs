@@ -14,5 +14,6 @@ mod integration_tests;
 mod observe_tests;
 mod sandbox_tests;
 mod steer_tests;
+mod switch_tests;
 mod unfinished_tests;
 mod voice_tests;

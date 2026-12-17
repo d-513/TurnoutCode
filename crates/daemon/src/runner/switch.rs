@@ -294,6 +294,10 @@ impl Runner {
             cwd: ws.path.clone(),
             env: self.chat_env(id, &ws),
         };
+        // A branch it had open is its own now: no longer open, and the Hub has dropped that lock.
+        if let Some(all) = self.opened.lock().unwrap().get_mut(&id) {
+            all.retain(|w| w.project_id != spec.project.id || w.branch != spec.block.branch);
+        }
         if let Some(b) = self.blocks.lock().unwrap().get_mut(&id) {
             b.branch = spec.block.branch.clone();
             b.lease_epoch = spec.lease_epoch;
@@ -340,11 +344,6 @@ impl Runner {
             emitter.note("branch", &what, true, String::new()).await;
             return Ok(());
         };
-        if self.shared_now(id, p, &b.branch) {
-            // Not under another agent's feet. Whoever finishes last tidies up for both.
-            self.strays.lock().unwrap().insert(id);
-            return Ok(());
-        }
         match self.renamed(id, on).await {
             Ok(true) => {
                 self.strays.lock().unwrap().remove(&id);
@@ -359,6 +358,48 @@ impl Runner {
                 return Ok(());
             }
         }
+        // Another agent works in this folder and expects its branch there: give it back at once.
+        let shared = self.shared_now(id, p, &b.branch);
+        let mut stayed = 0;
+        if shared {
+            let back = match op {
+                Some(op) => Err(format!("a {op} is not finished there")),
+                None => self.give_back(&dir, &b.branch).await,
+            };
+            match back {
+                Ok(n) => {
+                    stayed = n;
+                    let what = format!("The folder of {} was on {on} for a while", b.branch);
+                    let why = format!(
+                        "Another chat switched it with git and goes on with {on}. It is back on {} \
+                         now; anything committed in it meanwhile is on {on}.",
+                        b.branch
+                    );
+                    self.tell_others(id, p, &b.branch, &what, true, why).await;
+                }
+                Err(why) => {
+                    // Whoever finishes last takes everybody along, with all that is in the folder.
+                    self.strays.lock().unwrap().insert(id);
+                    let what = format!("The folder of {} is on {on}", b.branch);
+                    let mine = format!(
+                        "Another chat is working in it, and it can't go back to {} ({why}). Once \
+                         that chat's turn ends, both chats go on with {on}.",
+                        b.branch
+                    );
+                    emitter.note("branch", &what, false, mine).await;
+                    let theirs = format!(
+                        "Another chat switched it with git and left it there ({why}). Until it is \
+                         back on {0}, commits made in it go to {on}, and when this turn ends this chat \
+                         goes on with {on} too. To stay on {0}, sort that out and switch the folder \
+                         back with git.",
+                        b.branch
+                    );
+                    self.tell_others(id, p, &b.branch, &what, false, theirs)
+                        .await;
+                    return Ok(());
+                }
+            }
+        }
         let mut movers = vec![id];
         {
             let mut strays = self.strays.lock().unwrap();
@@ -368,8 +409,11 @@ impl Runner {
                 }
             }
         }
+        let what = match shared {
+            true => format!("The folder of {} went back to it, not to {on}", b.branch),
+            false => format!("The folder of {} is on {on}", b.branch),
+        };
         if b.step == Some(StepKind::Reconcile) || !self.acp.can_move(id) {
-            let what = format!("The folder of {} is on {on}", b.branch);
             let why = "This chat can't follow there. Ask the agent to switch back, or start a \
                        chat on that branch.";
             emitter.note("branch", &what, false, why.into()).await;
@@ -381,17 +425,29 @@ impl Runner {
         let spec = match self.ask_switch(id, on, None).await {
             Ok(s) => s,
             Err(e) => {
-                let what = format!("The folder of {} is on {on}", b.branch);
                 emitter.note("branch", &what, false, format!("{e:#}")).await;
                 return Ok(());
             }
         };
-        let carried = pick_up(&dir, on).await?;
+        // What is in a shared folder may be the other agent's too: it stays.
+        let carried = match shared {
+            true => None,
+            false => pick_up(&dir, on).await?,
+        };
         self.return_home(&dir, &b.branch).await?;
         if let Err(e) = self.enter(id, &spec, carried.as_ref()).await {
             let what = format!("Going on on {on} did not work out completely");
             emitter.note("branch", &what, false, format!("{e:#}")).await;
             return Err(e);
+        }
+        if stayed > 0 {
+            let what = format!("{} stayed on {}", files(stayed), b.branch);
+            let why = format!(
+                "Another chat is working in the folder of {}, so that folder went back to it, with \
+                 what was not committed there.",
+                b.branch
+            );
+            emitter.note("branch", &what, true, why).await;
         }
         for other in movers.into_iter().skip(1) {
             if let Ok(spec) = self.ask_switch(other, on, None).await {
@@ -399,6 +455,39 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Put a folder that is on another branch back on `branch`, uncommitted changes and all.
+    /// `Ok`: how many uncommitted files are in it; `Err`: why it can't go back.
+    async fn give_back(&self, dir: &Path, branch: &str) -> Result<usize, String> {
+        if let Err(e) = git(dir, &["checkout", "--quiet", branch, "--"]).await {
+            let e = format!("{e:#}");
+            let why = e.lines().find(|l| !l.trim().is_empty()).unwrap_or(&e);
+            return Err(format!("git refused: {}", why.trim()));
+        }
+        let left = git(dir, &["status", "--porcelain"]).await;
+        Ok(left.map(|l| l.lines().count()).unwrap_or(0))
+    }
+
+    /// A note in every other chat that works on this branch right now.
+    async fn tell_others(
+        &self,
+        id: BlockId,
+        p: ProjectId,
+        branch: &str,
+        what: &str,
+        ok: bool,
+        why: String,
+    ) {
+        for other in self.blocks_on(p, branch) {
+            if other == id || !self.acp.is_busy(other) {
+                continue;
+            }
+            match SessionEmitter::new(other, self.link.clone(), self.cache.clone()).await {
+                Ok(e) => e.note("branch", what, ok, why.clone()).await,
+                Err(e) => tracing::warn!(error = %e, "can't tell another chat"),
+            }
+        }
     }
 
     /// Put a clean folder back on its branch.
