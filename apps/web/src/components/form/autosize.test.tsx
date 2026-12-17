@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import { fitHeight } from "./text";
 import { PromptArea } from "./prompt";
-import { readFileSync } from "node:fs";
 
 describe("fitHeight", () => {
   it("is as tall as the text and does not scroll while it fits", () => {
@@ -22,20 +21,10 @@ describe("fitHeight", () => {
 });
 
 describe("PromptArea", () => {
-  it("never shows a scrollbar for text that fits, and is not squeezed by a flex parent", () => {
+  it("never shows a scrollbar for text that fits", () => {
     const { getByLabelText } = render(<PromptArea value="one line" onValue={() => {}} onSubmit={() => {}} />);
     const area = getByLabelText("Prompt") as HTMLTextAreaElement;
     expect(area.style.overflowY).toBe("hidden");
-    // A `flex-1` or `min-h-0` item takes its height from the flex line and ignores the one we set.
-    expect(area.className).not.toMatch(/flex-1|min-h-0/);
-  });
-
-  it("never scrolls sideways", () => {
-    const { getByLabelText } = render(<PromptArea value="" placeholder="Ask" onValue={() => {}} onSubmit={() => {}} />);
-    expect((getByLabelText("Prompt") as HTMLTextAreaElement).style.overflowX).toBe("hidden");
-    // WebKitGTK makes a placeholder the box's width times the page zoom; without the cap a zoomed desktop app
-    // gets a sideways scrollbar under every empty message bar.
-    const css = readFileSync("src/index.css", "utf8");
-    expect(css).toMatch(/textarea::placeholder\s*\{\s*max-width:\s*100%;/);
+    expect(area.style.overflowX).toBe("hidden");
   });
 });

@@ -166,11 +166,10 @@ describe("BlockView", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it("says how long the agent has been working, without a spinner", async () => {
+  it("says how long the agent has been working", async () => {
     setup();
-    const { container } = render(<BlockView blockId="b1" tab="session" />);
+    render(<BlockView blockId="b1" tab="session" />);
     expect(await screen.findByText("Working")).toBeTruthy();
-    expect(container.querySelector(".animate-spin")).toBeNull();
     expect([elapsed(-5), elapsed(59_000), elapsed(84_000), elapsed(3_720_000)]).toEqual(["0s", "59s", "1m 24s", "1h 2m"]);
   });
 

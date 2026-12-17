@@ -72,6 +72,15 @@ describe("highlight", () => {
     expect(of("a.kt", `val s = """a "b" c"""`, "string")).toEqual([`"""a "b" c"""`]);
   });
 
+  it("colours without losing a character", () => {
+    const src = `// don't "stop"\nconst s = 'it\\'s'; /* a\nb */ let n = 0x1f + "//no";\n`;
+    const tokens = highlight("a.ts", src);
+    expect(tokens.map((t) => t.text).join("")).toBe(src);
+    expect(tokens.filter((t) => t.kind === "comment").map((t) => t.text)).toEqual([`// don't "stop"`, "/* a\nb */"]);
+    expect(tokens.filter((t) => t.kind === "string").map((t) => t.text)).toEqual(["'it\\'s'", '"//no"']);
+    expect(highlight("notes.txt", src)).toEqual([{ text: src }]);
+  });
+
   it("leaves unknown files and huge ones alone", () => {
     expect(highlight("notes.txt", "# a")).toEqual([{ text: "# a" }]);
     expect(highlight("a.md", "x".repeat(200_001))).toHaveLength(1);

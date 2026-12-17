@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import type { Artifact, ArtifactList } from "../../bindings";
 import { setToken } from "../../api/client";
-import { parseRoute, useRoute } from "../../lib/router";
+import { useRoute } from "../../lib/router";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { block, graph, lane, project } from "../../test/fixtures";
 import { ArtifactsView } from "../artifacts/ArtifactsView";
@@ -122,11 +122,6 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("artifacts page", () => {
-  it("has its own address", () => {
-    expect(parseRoute("#/projects/p1/artifacts?path=plans/a b.md")).toEqual({ name: "artifacts", projectId: "p1", path: "plans/a b.md" });
-    expect(parseRoute("#/projects/p1/artifacts")).toEqual({ name: "artifacts", projectId: "p1" });
-  });
-
   it("lists the newest files first, with who wrote them, and filters by kind and name", async () => {
     mount();
     const recent = await screen.findByRole("region", { name: "Recent" });

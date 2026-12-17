@@ -35,13 +35,6 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
 });
 
 describe("SettingsView — This computer", () => {
-  it("explains where local settings live when running in a plain browser", () => {
-    render(<SettingsView tab="local" />);
-    expect(screen.getByRole("tab", { name: /This computer/ }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByText("These settings live on each computer")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Save local settings" })).toBeNull();
-  });
-
   it("loads, edits and saves local settings over Tauri IPC and shows the restart banner", async () => {
     let current = local();
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {

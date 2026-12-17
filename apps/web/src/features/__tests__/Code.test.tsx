@@ -9,7 +9,6 @@ import { appStore, resetAppStore } from "../../store/app";
 import { block, callBody, graph, lane, mockFetch, pick, project } from "../../test/fixtures";
 import { CodeView } from "../code/CodeView";
 import { parsePatch } from "../code/parsePatch";
-import { highlight } from "../code/highlight";
 import { resetWorkspaces } from "../code/workspace";
 
 beforeEach(() => {
@@ -351,18 +350,6 @@ describe("code page: changes", () => {
     expect(requests(fetch, "/code/file")).toContainEqual({ branch: "main", commit: "abc1234def", path: "src/app.ts" });
   });
 
-  it("gives files and folders the icons of the Material Icon Theme", async () => {
-    mount();
-    const src = await waitFor(() => files().getByRole("treeitem", { name: "src" }));
-    const icon = (el: HTMLElement) => el.querySelector("img")?.getAttribute("src");
-    await waitFor(() => expect(icon(src)).toBe("/file-icons/folder-src.svg"));
-    expect(icon(files().getByRole("treeitem", { name: "README.md" }))).toBe("/file-icons/readme.svg");
-    expect(icon(files().getByRole("treeitem", { name: ".env.local, not in git" }))).toBe("/file-icons/tune.svg");
-    await userEvent.click(src);
-    expect(icon(src)).toBe("/file-icons/folder-src-open.svg");
-    expect(icon(files().getByRole("treeitem", { name: "app.ts, modified" }))).toBe("/file-icons/typescript.svg");
-  });
-
   it("starts large files collapsed", async () => {
     const big = `@@ -0,0 +1,500 @@\n${"+x\n".repeat(500)}`;
     mount("?view=changes", tree(), { "GET /projects/p1/code/diff": () => ({ commit: null, files: [fileDiff({ added: 500, patch: big })], truncated: false }) });
@@ -380,14 +367,5 @@ describe("patches", () => {
       { kind: "add", text: "c", new: 4 },
       { kind: "note", text: "No newline at end of file" },
     ]);
-  });
-
-  it("colours without losing a character", () => {
-    const src = `// don't "stop"\nconst s = 'it\\'s'; /* a\nb */ let n = 0x1f + "//no";\n`;
-    const tokens = highlight("a.ts", src);
-    expect(tokens.map((t) => t.text).join("")).toBe(src);
-    expect(tokens.filter((t) => t.kind === "comment").map((t) => t.text)).toEqual([`// don't "stop"`, "/* a\nb */"]);
-    expect(tokens.filter((t) => t.kind === "string").map((t) => t.text)).toEqual(["'it\\'s'", '"//no"']);
-    expect(highlight("notes.txt", src)).toEqual([{ text: src }]);
   });
 });

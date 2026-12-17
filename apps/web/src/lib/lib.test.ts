@@ -26,6 +26,8 @@ describe("router", () => {
       { name: "block", blockId: "b1", tab: "terminal" },
       { name: "block", blockId: "b1", tab: "session", artifact: "plans/a b&c.md", attach: ["uploads/x (2).png", "plans/a.md"] },
       { name: "new-chat", projectId: "p1", attach: ["plans/login.md"] },
+      { name: "artifacts", projectId: "p1", path: "plans/a b.md" },
+      { name: "artifacts", projectId: "p1" },
       { name: "nodes" },
     ] satisfies Route[]) {
       expect(parseRoute(href(r))).toEqual(r);
