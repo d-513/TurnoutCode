@@ -169,15 +169,23 @@ User-facing copy says **chat / session / branch / node**, never "block" or "mach
 `#/blocks/…` routes keep the protocol names). The project page is a **timeline you scroll through time**.
 **Timeline** (`lib/graph/`, pure, tested): `branches.ts` (state of a branch; `isDeleted` = only its chats are left), `model.ts` (events in order, forks,
 rows for parallel chats, tracks; independent of zoom), `scale.ts` (log-compressed time, `placeAt`/`xOf` = anchoring), `layout.ts` (pixels at one zoom,
-`hitTest`, `neighbour`, `placeIn`; `moves` = a dashed curve in the new branch's colour from the line a chat left to where it is now), `ruler.ts`. Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
+`hitTest`, `neighbour`, `placeIn`; a chat that moved sits on its new branch from the move, the old one drawn until then, nothing joins them: its read-out
+says where it came from), `peek.ts` (`placePeek`, `hitMerge`), `ruler.ts`. **No dashed or dotted lines** anywhere on it (uncommitted = amber, solid). Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
 fill reserved places, nothing else. Drawing in `features/graph/`: `BranchGraph` (composition, keys), `useTimeline` (scroll, drag, zoom; localStorage
 `turnout.timeline.zoom.<project>`), `Rails` (one SVG; pass plain values to `Rail`, never the layout: React's dev build diffs props), `ChatSheet`,
-`BranchLabel` (what fits is calculated, most important first), `Ruler`, `TimelineBar` (read-out, overview, zoom). What goes on ends at Now; its actions
+`BranchLabel` (what fits is calculated, most important first), `Ruler`, `TimelineBar` (the branch under the pointer or a hint, overview, zoom; Show all stays
+whole while the model grows, `useTimeline` `whole`). **Read-out** (`Peek.tsx`): the one way the canvas says what a thing is, never a `title`: chats (also marks),
+commits, gatherings, merge stops (`hitMerge`), and any element with `data-peek` (branch ends, the "+", signs on names); shared badges write `data-peek`
+instead of `title` inside `PeekHints` (`components/ui.tsx::useHint`). Pointer first, then keyboard focus (`:focus-visible` only), then the arrow-key
+chat; above the thing if there is room, from its left edge, kept in view; ends with what a click or Enter does; on sheets it waits 450 ms. On touch a tap on
+a commit lists it first. What goes on ends at Now; its actions
 are in the column behind it: the "+" opens a menu (`BranchActions.next`: New chat `C`, New branch from here `B`, Commit, Merge into). **Commits**
 (`lib/graph/commits.ts`): `useLaneCommits` (`CommitMarks.tsx`) loads `POST …/graph/commits` for the shown lanes whose tip moved; the model takes them
-(`ModelOptions.commits`; a line starts no later than its oldest one), the layout gives such a lane a `band` below its rail (row-1 chats move below it)
-and `layout.commits` (square stops, gathered with a count when closer than `COMMIT_GAP`, never overlapping) + `commitMerges` (merge commits whose
-other parent is on another line; none where a merged branch has its own curve). One opens `#/projects/:id/code?branch=&commit=`, a gathering lists
+(`ModelOptions.commits`; a line starts no later than its oldest one, and the timeline starts no later than the default branch's oldest loaded commit, so
+old history is where it was made, not piled up at the left), the layout gives such a lane a `band` below its rail (row-1 chats move below it)
+and `layout.commits` (square stops hanging off the rail by a hairline, gathered with a count when closer than `COMMIT_GAP`, never overlapping; a merge
+commit of a branch with its own curve sits where that curve arrives) + `commitMerges` (merge commits whose other parent is on another line, leaving that
+line `forkW` before they arrive; none where a merged branch has its own curve). One opens `#/projects/:id/code?branch=&commit=`, a gathering lists
 them. **Message bar** on the timeline: `FloatingComposer.tsx` (pure `placeFloating`), outside the canvas, so it takes no room; above the "+" if it
 fits, follows it while scrolling, Esc closes and gives the focus back to the "+"; the draft stays (`drafts.ts`). **Clean-up** (`CleanUpDialog.tsx`, pure part `cleanup.ts`): one branch or many, only folders or whole branches; polls usage
 while sizes are missing; `force` only for branches whose losses the user accepted. A deleted branch with kept chats is a quiet line called "deleted"
@@ -368,8 +376,8 @@ reviewing), so keep up to date waits for it; round commits don't go through `mer
 Keep up to date: `PUT …/branches/follow {branch, base|null}` → `branch_follows`; `follow_bases` every 10 s brings a moved base into an idle branch (rebase
 where Bring in would, else merge); conflicts → `BranchLane.follow.conflicts` (Needs you). Nothing reaches `origin` without `push`. UI: `BringTogether.tsx`
 (dialog; virtualised lists, Add branches = search + tick boxes; every branch end can be dragged onto another lane, the Tip at Now and
-`EndHandle` on branches that ended earlier, by mouse at once or by touch after a 400 ms hold, with the target named while dragging), `Reconcile.tsx` (`ReconcileOptions`, `AgentStarted`), `Rails` draws an unfinished merge as a dotted
-`pending-merge` line.
+`EndHandle` on branches that ended earlier, by mouse at once or by touch after a 400 ms hold, with the target named while dragging), `Reconcile.tsx` (`ReconcileOptions`, `AgentStarted`); an unfinished merge has no line of its own, the receiving branch's name says
+"Reconciling" / "Merge needs you".
 Branches (`hub/src/branches.rs`, `git/refs.rs`): the graph has a lane for every Hub branch and every `refs/remotes/origin/*`;
 `POST …/graph/commits {branches, limit}` → `LaneCommits[]` (`branches::lane_commits`: first-parent line back to the parent's first-parent line, the
 default branch its latest; `limit` default 80, max 1000, `more` when cut); the Hub's copy of an
