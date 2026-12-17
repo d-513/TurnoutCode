@@ -171,7 +171,8 @@ User-facing copy says **chat / session / branch / node**, never "block" or "mach
 **Timeline** (`lib/graph/`, pure, tested): `branches.ts` (state of a branch; `isDeleted` = only its chats are left), `model.ts` (events in order, forks,
 rows for parallel chats, tracks; independent of zoom), `scale.ts` (log-compressed time, `placeAt`/`xOf` = anchoring), `layout.ts` (pixels at one zoom,
 `hitTest`, `neighbour`, `placeIn`; a chat that moved sits on its new branch from the move, the old one drawn until then, nothing joins them: its read-out
-says where it came from), `peek.ts` (`placePeek`, `hitMerge`), `ruler.ts`. **No dashed or dotted lines** anywhere on it (uncommitted = amber, solid). Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
+says where it came from; `forkCrosses`/`mergeCrosses` = lines a curve passes over, `Rails` draws those over 2 as quiet hairlines), `peek.ts` (`placePeek`, `hitMerge`),
+`overview.ts` (`stripLines`: the strip under the timeline; past `STRIP_ROWS` tracks they share neutral rows), `ruler.ts`. **No dashed or dotted lines** anywhere on it (uncommitted = amber, solid). Layout depends on data + zoom only, **never on pointer or scroll position**: hovering may change ink and
 fill reserved places, nothing else. Drawing in `features/graph/`: `BranchGraph` (composition, keys), `useTimeline` (scroll, drag, zoom; localStorage
 `turnout.timeline.zoom.<project>`), `Rails` (one SVG; pass plain values to `Rail`, never the layout: React's dev build diffs props), `ChatSheet`,
 `BranchLabel` (what fits is calculated, most important first), `Ruler`, `TimelineBar` (the branch under the pointer or a hint, overview, zoom; Show all stays

@@ -2,7 +2,7 @@
 // and the zoom. It always has the same size, so nothing moves when it changes what it says.
 import { memo } from "react";
 import type { Node } from "../../bindings";
-import { layout, placeAt, xOf, type Hit, type Model, type TimelineLayout } from "../../lib/graph";
+import { layout, placeAt, stripLines, xOf, type Hit, type Model, type TimelineLayout } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
 import { Button, cx, IconButton, Tooltip } from "../../components/ui";
 import { IconMinus, IconPlus } from "../../components/icons";
@@ -124,20 +124,18 @@ function overviewOf(m: Model): TimelineLayout {
 }
 
 const StripLines = memo(function StripLines({ layout: l }: { layout: TimelineLayout }) {
-  const step = Math.min(3, 18 / Math.max(1, l.model.tracks));
-  const k = 1000 / l.width;
   return (
     <>
-      {l.lanes.map((x) => (
+      {stripLines(l).map((s) => (
         <line
-          key={x.lane.branch}
-          x1={x.spanStart * k}
-          x2={Math.max(x.spanStart * k + 1, x.spanEnd * k)}
-          y1={4 + x.track * step}
-          y2={4 + x.track * step}
-          stroke={laneColor(x)}
-          strokeOpacity={x.state === "idle" || x.state === "merged" ? 0.5 : 0.9}
-          strokeWidth={Math.min(1.5, step)}
+          key={s.key}
+          x1={s.x1}
+          x2={s.x2}
+          y1={s.y}
+          y2={s.y}
+          stroke={s.lane === null ? "var(--color-muted)" : laneColor(l.lanes[s.lane])}
+          strokeOpacity={(s.over ? 0.5 : 0.9) * (s.lane === null ? 0.6 : 1)}
+          strokeWidth={s.width}
           vectorEffect="non-scaling-stroke"
         />
       ))}

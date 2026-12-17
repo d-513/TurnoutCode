@@ -17,6 +17,8 @@ import {
   placeAt,
   placeIn,
   SETTLED_W,
+  STRIP_ROWS,
+  stripLines,
   timeTicks,
   topoBlocks,
   xOf,
@@ -411,5 +413,41 @@ describe("ruler", () => {
     const labels = timeTicks(l, dayTicks(l), l.nowX - 1400, l.nowX).map((t) => t.label);
     expect(labels).toContain("15:40");
     expect(timeTicks(l, dayTicks(l), l.nowX - 1400, l.nowX).every((t, i, all) => !i || t.x - all[i - 1].x >= 60)).toBe(true);
+  });
+});
+
+describe("many branches", () => {
+  // 56 branches, each forked from main an hour after the one before and still worked on: all reach Now.
+  const many = [
+    lane({ branch: "main", blocks: [chat("main", 3)] }),
+    ...Array.from({ length: 55 }, (_, i) => {
+      const branch = `feat/b${i + 1}`;
+      return lane({ branch, parent_branch: "main", blocks: [span(branch, (56 - i) * 60, 10)] });
+    }),
+  ];
+
+  it("draws forks that pass over many lines quieter, the near ones as before", () => {
+    const l = lay(many, { zoom: 1 });
+    expect(l.model.tracks).toBe(56);
+    expect(of(l, "feat/b1").forkCrosses).toBe(0);
+    expect(of(l, "feat/b2").forkCrosses).toBe(1);
+    expect(of(l, "feat/b55").forkCrosses).toBe(54);
+  });
+
+  it("keeps the overview strip to a few rows of lines", () => {
+    const lines = stripLines(lay(many, { zoom: 1 }));
+    const ys = new Set(lines.map((x) => x.y));
+    expect(ys.size).toBeLessThanOrEqual(STRIP_ROWS);
+    expect(lines.length).toBeLessThan(20);
+    expect(lines.every((x) => x.width === 1 && x.y <= 24)).toBe(true);
+    // Shared rows are neutral; the spine keeps its own.
+    expect(lines.find((x) => x.y === Math.min(...ys))?.lane).toBe(0);
+    expect(lines.filter((x) => x.lane === null).length).toBeGreaterThan(0);
+  });
+
+  it("gives every branch of a small project its own line in its colour", () => {
+    const l = lay(history);
+    const lines = stripLines(l);
+    expect(lines.map((x) => x.lane)).toEqual(l.lanes.map((x) => x.index));
   });
 });

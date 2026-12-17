@@ -31,6 +31,10 @@ export interface LaneLayout extends ModelLane {
   /** Height of the band below the rail where its commits are (0: none loaded), and its middle. */
   band: number;
   commitY: number;
+  /** How many other lines its fork curve and its merge curve pass over on their way. Far ones are drawn
+   *  quieter, so that with many branches they don't cross out everything between. */
+  forkCrosses: number;
+  mergeCrosses: number;
   /** Its passing loops. They leave and join the nearest row above that is in use there. `open`: goes on until Now. */
   tracks: { row: number; from: number; to: number; y: number; fromY: number; toY: number; open: boolean }[];
 }
@@ -204,6 +208,8 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
       railY,
       band: band[i],
       commitY: railY + chatH / 2 + band[i] / 2,
+      forkCrosses: 0,
+      mergeCrosses: 0,
       tracks: [],
     };
   });
@@ -248,6 +254,13 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   }
 
   const forkW = Math.max(3, ROOM.fork * k);
+  /** Lines between heights `a` and `b` that are there at `x`. */
+  const crossed = (a: number, b: number, x: number) =>
+    lanes.filter((o) => o.railY > Math.min(a, b) && o.railY < Math.max(a, b) && o.spanStart - forkW <= x && o.spanEnd + forkW >= x).length;
+  for (const l of lanes) {
+    if (l.parent !== null) l.forkCrosses = crossed(lanes[l.parent].railY, l.railY, l.spanStart);
+    if (l.mergeTo !== null) l.mergeCrosses = crossed(lanes[l.mergeTo].railY, l.railY, l.spanEnd);
+  }
   const placed = placeCommits(m, lanes, at, nowX, forkW);
   return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, ...placed };
 }
