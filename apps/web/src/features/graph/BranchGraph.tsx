@@ -409,7 +409,8 @@ export function BranchGraph({
             setHover(null);
             setPointed(null);
           }}
-          onFocus={(e) => setFocused(e.target === e.currentTarget ? null : peekOf(e.target))}
+          // Only focus the keyboard moved: a click focuses a button too, and that read-out would stay behind.
+          onFocus={(e) => setFocused(e.target === e.currentTarget || !e.target.matches(":focus-visible") ? null : peekOf(e.target))}
           onBlur={() => setFocused(null)}
           onDoubleClick={onDouble}
           onKeyDown={onKeyDown}
