@@ -385,13 +385,13 @@ Merges seen in Git (`hub/src/observe.rs`, `git/observe.rs`): `observe` compares 
 branch whose tip came into a moved one, through a merge commit or a fast-forward of a branch that existed before (agents' `git merge` in folders,
 merges on origin, pushes from anywhere); never the default branch or the receiver's parent coming in, nor a tip that came along with them. A branch
 that arrives after the merge that took it is caught too; the first look reads what is in the default branch. `block_id` = the chat that has the
-branch open, else the one at work on it (none for origin's). Chats of a merged branch become `merged`, as with the Hub's own merges (`insert` upserts
+branch open, else the one at work on it (none for origin's). Chats of a merged branch become `merged`, as with the Hub's own merges (idle ones at once, working ones when their turn ends and the branch is still at the merged tip: `Scheduler::branch_merged`) (`insert` upserts
 over a seen one). Runs in `changed`'s task before `BranchesChanged`, at the end of `received`, and at the start of `graph`. `BranchGraph.moves`
 (`ChatMove`, from `Moved` events: user moves and agents' switches) lets the timeline put a chat on its new branch from the move
 (`model.ts`: `ModelChat.came`, the old branch drawn until then).
 Sandboxes are not trusted (agents are root there and can speak as their node), so the Hub enforces: `blocks.sandbox_only` chats are only placed in
 sandboxes unless the user moves them (`pick_node`); Git access only to projects with a chat on that node, pushes only to branches it holds and its
-own side refs (`transport/git_stream.rs::sandbox_may_push`); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
+own side refs, never the default branch (`transport/git_stream.rs::sandbox_may_push`; `moves.rs::plan_move` therefore refuses every move, the user's too, that puts a chat on a sandbox on the default branch); only credentials its chats may have (`credentials::allowed`). New node-facing requests need the
 same thought.
 Live text (streaming): `daemon/src/runner/stream.rs` (pure, tested) turns ACP updates into `LiveChunk`s (text, thoughts, tool input while it is being
 written, tool output) and, once something is finished, session events. Chunks skip outbox and databases (`DaemonEvent::Live` → `hub/src/live.rs`, in

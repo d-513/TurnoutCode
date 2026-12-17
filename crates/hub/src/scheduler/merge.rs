@@ -210,6 +210,33 @@ fn conflict(e: anyhow::Error) -> ApiErr {
 }
 
 impl Scheduler {
+    /// Whether the branch of a chat, at its tip now, has been merged into another one (the
+    /// default branch, and a branch brought up to date with its parent, are never "merged").
+    /// For a chat whose turn ended after the merge was seen.
+    pub(super) async fn branch_merged(&self, p: ProjectId, branch: &str) -> ApiResult<bool> {
+        let db = &self.state.db;
+        let project = self.project(p).await?;
+        if branch == project.default_branch {
+            return Ok(false);
+        }
+        let Some(tip) = self.state.repos.tip(p, branch).await? else {
+            return Ok(false);
+        };
+        for r in db::merges::list_for_project(db, p).await? {
+            if r.merge.head != branch || r.head_commit != tip {
+                continue;
+            }
+            let parent = db::branches::get(db, p, &r.merge.base)
+                .await?
+                .and_then(|b| b.parent_branch)
+                .unwrap_or_else(|| project.default_branch.clone());
+            if branch != parent {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) async fn project(&self, id: ProjectId) -> ApiResult<Project> {
         db::projects::get(&self.state.db, id)
             .await?

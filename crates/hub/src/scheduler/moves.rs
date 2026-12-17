@@ -200,6 +200,18 @@ impl Scheduler {
             }
         };
         let node_id = node.as_ref().map(|n| n.id);
+        // Sandboxes may not push the default branch (`git_stream::sandbox_may_push`), so a chat
+        // there could never hand its work in: no move puts one on it, the user's included.
+        if branch == project.default_branch
+            && node
+                .as_ref()
+                .is_some_and(|n| n.isolation_tier == IsolationTier::Sandboxed)
+        {
+            return conflict(format!(
+                "{branch} is the default branch, and a sandbox can't work on it. Work on a \
+                 branch of its own: merging into {branch} is for the user (or a Reconcile step)."
+            ));
+        }
         if !switches && node_id == from_node.as_ref().map(|n| n.id) {
             return Err(ApiErr::BadRequest("the chat is already there".into()));
         }

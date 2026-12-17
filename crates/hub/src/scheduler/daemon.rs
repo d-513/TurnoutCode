@@ -516,6 +516,9 @@ impl Scheduler {
                             self.gated(&b).await? || !self.open_questions(bid).await?.is_empty();
                         Some(if gated {
                             BlockStatus::NeedsApproval
+                        } else if self.branch_merged(b.project_id, &b.branch).await? {
+                            // Its branch was merged while it worked.
+                            BlockStatus::Merged
                         } else {
                             BlockStatus::Completed
                         })

@@ -9793,3 +9793,59 @@ async fn persistent_subagents_keep_their_branch() {
     assert!(g.lanes.iter().any(|l| l.branch == child.branch));
     assert!(g.cleaned_up.is_empty());
 }
+
+#[tokio::test]
+async fn sandbox_chats_may_not_go_onto_the_default_branch() {
+    let h = harness().await;
+    let host = h.join("pve", None, provider_caps()).await;
+    let vm = h.join("vm", Some(host), runner_caps()).await;
+    let (p, _) = repo_project(&h).await;
+    let b = h.new_block(p, "feat/x", Some(vm)).await;
+    for e in [
+        ask_switch(&h, vm, b.id, "main", None).await.unwrap_err(),
+        ask_open(&h, vm, b.id, "main", None).await.unwrap_err(),
+    ] {
+        assert!(e.message.contains("default branch"), "{}", e.message);
+    }
+    assert_eq!(h.block(b.id).await.branch, "feat/x");
+    // The user's move is refused as well: the sandbox couldn't push the work.
+    let e = h
+        .sched
+        .move_chat(
+            b.id,
+            MoveChat {
+                branch: Some("main".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{e:?}").contains("default branch"), "{e:?}");
+    // Another branch is fine.
+    ask_switch(&h, vm, b.id, "feat/new", Some("feat/x"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn chat_that_was_working_when_its_branch_merged_ends_merged() {
+    let h = harness().await;
+    let n = h.runner("laptop").await;
+    let (p, tip) = repo_project(&h).await;
+    let working = h.new_block(p, "feat/x", Some(n)).await;
+    let beside = h.new_block(p, "main", Some(n)).await; // moved here: sits on main
+    let merge = turnout_protocol::api::BranchMerge {
+        head: "feat/x".into(),
+        base: "main".into(),
+        commit: tip.clone(),
+        merged_at: now_ms(),
+        block_id: None,
+    };
+    db::merges::insert(&h.state.db, p, &tip, &merge)
+        .await
+        .unwrap();
+    h.status(n, working.id, BlockStatus::Completed).await;
+    h.status(n, beside.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(working.id).await.status, BlockStatus::Merged);
+    assert_eq!(h.block(beside.id).await.status, BlockStatus::Completed);
+}
