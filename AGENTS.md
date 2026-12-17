@@ -17,6 +17,11 @@
 > reasons to leave it). Find the cause and fix it in the same piece of work; never skip, ignore, `#[ignore]` or filter it out.
 > Only if a fix truly needs the user (credentials, hardware, a product decision) say so plainly, with what you found.
 
+> **OFFLINE FIRST: THE HUB IS NEVER A GATE.** Like Bitwarden: when the Hub can't be reached, the app still opens and shows
+> what is on this computer (projects, branch folders, files, git, artifacts, cached chats), degraded and honest about it. The
+> desktop app bundles its own UI and never loads it from the Hub; no blocking "can't reach the Hub" screens, anywhere.
+> Every feature must say what it does offline. The user asked for this explicitly; an earlier build ignored it.
+
 Authoritative product spec: [`docs/V1_Blueprint.md`](docs/V1_Blueprint.md). If this file and the
 blueprint disagree on *product behavior*, the blueprint wins; for *implementation layout*
 this file wins.
