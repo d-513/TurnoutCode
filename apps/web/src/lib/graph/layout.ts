@@ -3,7 +3,7 @@
 // pointer or on the scroll position.
 import type { BranchLane, BranchMerge } from "../../bindings";
 import { placeCommits, type CommitMark, type CommitMerge } from "./commits";
-import { bendR, bundleRadii, curveW, NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
+import { bendR, bundleRadii, curveW, FORK_GAP, NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
 import { placeAt, xOf, ZOOM_START, type Place, type Scale } from "./scale";
 
 export const RULER_H = 32;
@@ -158,17 +158,31 @@ export function placeIn(was: TimelineLayout, next: TimelineLayout, p: Place): Pl
   return index < 0 ? placeAt(next.scale, next.scale.at(was.scale.timeAt(xOf(was.scale, p)))) : { ...p, index };
 }
 
+/** Furthest out the timeline goes. */
+const MIN_ZOOM = 0.05;
+
 /** The zoom at which the whole project fits into the view. */
 export function fitZoom(m: Model, width: number): number {
   const room = width - nowColumn(0, width) - ROOM.left;
+  const fits = (z: number) => walk(m, z).nowX - ROOM.left <= room + 0.5;
   // Up to the starting zoom nearly all distances shrink alike; bends keep a smallest size, so look again a few times.
+  // That comes closer from above; where the smallest sizes are most of the room it may not get there in time.
   let zoom = ZOOM_START;
   for (let i = 0; i < 8; i++) {
-    const next = Math.max(0.05, Math.min(ZOOM_START, (zoom * room) / (walk(m, zoom).nowX - ROOM.left)));
-    if (Math.abs(next - zoom) < 1e-4 * zoom) return next;
+    const next = Math.max(MIN_ZOOM, Math.min(ZOOM_START, (zoom * room) / (walk(m, zoom).nowX - ROOM.left)));
+    if (Math.abs(next - zoom) < 1e-4 * zoom) break;
     zoom = next;
   }
-  return zoom;
+  if (zoom <= MIN_ZOOM || fits(zoom)) return zoom;
+  // The width grows with the zoom: the largest zoom that fits, or the smallest there is.
+  let [lo, hi] = [MIN_ZOOM, zoom];
+  if (!fits(lo)) return lo;
+  for (let i = 0; i < 24 && hi - lo > 1e-4 * lo; i++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
@@ -274,18 +288,41 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     };
   });
 
-  // A sheet is drawn longer than its chat took, to be read; that never covers the commit a branch leaves from.
+  const forkW = curveW(k);
+  const merges = m.merges.map((g, j): MergeLayout => {
+    const x = w.mergeX[j] + spare;
+    const [from, to] = [lanes[g.lane], lanes[g.to]];
+    return { from: g.lane, to: g.to, x, toX: x + forkW, fromY: from.railY, toY: to.railY, crosses: 0, merge: g.merge };
+  });
+  const { commits, commitMerges, commitX } = placeCommits(m, lanes, at, nowX, forkW, merges);
+
+  // A branch leaves exactly at the commit it was made from: where that commit is on its mark (the middle of a mark of
+  // its own; inside a gathered one, its own place). The walk put both at the same time, so this only moves it where
+  // marks were clamped to their line.
+  for (const l of lanes) {
+    const x = l.fork && l.base ? commitX.get(`${l.parent} ${l.base.sha}`) : undefined;
+    if (x === undefined || !l.fork) continue;
+    const d = x - l.fork.x;
+    l.fork = { ...l.fork, x };
+    l.spanStart += d;
+    if (l.state === "idle") l.spanEnd = Math.max(l.spanEnd, l.spanStart + 24 * k);
+    l.workEnd = Math.max(l.workEnd, l.spanStart);
+  }
+
+  // A sheet is drawn longer than its chat took, to be read. It ends before a branch leaves its line, but never gets
+  // shorter than it would before a next chat (the walk keeps that room, see `walk`): its title stays readable.
   const leaves: number[][] = m.lanes.map(() => []);
   for (const l of lanes) if (l.parent !== null && l.fork) leaves[l.parent].push(l.fork.x);
+  const readable = (ROOM.next - 8) * k;
   const chats = m.chats.map((c, index): ChatLayout => {
     const l = lanes[c.lane];
     const x = w.chatX[index] + spare;
     const limit = l.state === "idle" ? l.spanEnd - 6 * k : c.live ? nowX : nowX - 8 * k;
-    const fork = leaves[c.lane].reduce((a, f) => (f > x + 1 ? Math.min(a, f - 6 * k) : a), Infinity);
+    const fork = leaves[c.lane].reduce((a, f) => (f > x + 1 ? Math.min(a, f - FORK_GAP * k) : a), Infinity);
     const room = (c.next === null ? limit : w.chatX[c.next] + spare - 8 * k) - x;
     const long = (c.live ? nowX : (w.endX[index] ?? w.chatX[index]) + spare) - x;
-    const sheet = chatH >= 20 && Math.min(room, Math.max(long, fork - x)) >= SHEET_MIN;
-    const width = c.compact ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? Math.min(ROOM.sheet * k, fork - x) : 0));
+    const sheet = chatH >= 20 && room >= SHEET_MIN;
+    const width = c.compact ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? Math.min(ROOM.sheet * k, Math.max(fork - x, readable)) : 0));
     return { ...c, index, x, w: Math.max(3, width), y: l.railY + c.row * (chatH + rowGap) + (c.row ? l.band : 0), sheet };
   });
   const loopW = curveW(k);
@@ -317,35 +354,13 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     } else marks.push({ x, lanes: [...g.lanes], from: g.from, to: g.to });
   }
 
-  const forkW = curveW(k);
-  const merges = m.merges.map((g, j): MergeLayout => {
-    const x = w.mergeX[j] + spare;
-    const [from, to] = [lanes[g.lane], lanes[g.to]];
-    return { from: g.lane, to: g.to, x, toX: x + forkW, fromY: from.railY, toY: to.railY, crosses: 0, merge: g.merge };
-  });
-  const placed = placeCommits(m, lanes, at, nowX, forkW, merges);
-
-  // A branch leaves exactly at the mark of the commit it was made from. The walk put both at the same time, so
-  // this only moves it where marks were clamped or gathered.
-  const markOf = new Map<string, { lane: number; x: number }>();
-  for (const c of placed.commits) for (const x of c.commits) markOf.set(`${c.lane} ${x.sha}`, { lane: c.lane, x: c.x + c.w / 2 });
-  for (const l of lanes) {
-    const mark = l.fork && l.base && markOf.get(`${l.parent} ${l.base.sha}`);
-    if (!mark || !l.fork) continue;
-    const d = mark.x - l.fork.x;
-    l.fork = { ...l.fork, x: mark.x };
-    l.spanStart += d;
-    if (l.state === "idle") l.spanEnd = Math.max(l.spanEnd, l.spanStart + 24 * k);
-    l.workEnd = Math.max(l.workEnd, l.spanStart);
-  }
-
   /** Rails strictly between heights `a` and `b` that a line straight up or down at `x` passes over. */
   const crossed = (a: number, b: number, x: number) => lanes.filter((o) => o.railY > Math.min(a, b) && o.railY < Math.max(a, b) && o.spanStart <= x && o.spanEnd >= x).length;
   for (const l of lanes) {
     if (l.parent !== null && l.fork) l.forkCrosses = crossed(lanes[l.parent].railY, l.railY, l.fork.x + l.fork.outer);
   }
   for (const g of merges) g.crosses = crossed(g.toY, g.fromY, g.x + bend);
-  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, bend, forkW, loopW, nameH, chatH, merges, ...placed };
+  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, bend, forkW, loopW, nameH, chatH, merges, commits, commitMerges };
 }
 
 /** A line from one rail to another (see `ForkLayout`): it leaves `(x0, y0)` level, turns with radius `vx - x0`

@@ -163,14 +163,31 @@ describe("branches and time", () => {
   it("stays still when new work arrives", () => {
     const before = lay(history);
     const previous = new Map(before.lanes.map((l) => [trackKey(l), l.track]));
-    const after = lay([...history, lane({ branch: "feat/new", parent_branch: "main", created_at: NOW, last_activity_at: NOW })], { previous });
+    // A new chat on a branch, and a new branch off the bottom one: it fits right below without moving anything.
+    const more = history.map((l) => (l.branch === "feat/left" ? { ...l, blocks: [...l.blocks, chat("feat/left", 0.5)] } : l));
+    const after = lay([...more, lane({ branch: "feat/new", parent_branch: "feat/left", created_at: NOW, last_activity_at: NOW })], { previous });
     for (const l of before.lanes) {
       expect(of(after, l.lane.branch).track).toBe(l.track);
       expect(of(after, l.lane.branch).top).toBeCloseTo(l.top);
       expect(of(after, l.lane.branch).spanStart).toBeCloseTo(l.spanStart);
     }
-    expect(of(after, "feat/new")).toMatchObject({ state: "current" });
+    expect(of(after, "feat/new")).toMatchObject({ state: "current", track: of(after, "feat/left").track + 1 });
     expect(after.nowX - of(after, "feat/new").spanStart).toBeGreaterThan(100);
+  });
+
+  it("moves rows for a new branch that belongs nearest its parent rather than let it cross them", () => {
+    const before = lay(history);
+    const previous = new Map(before.lanes.map((l) => [trackKey(l), l.track]));
+    const after = lay([...history, lane({ branch: "feat/new", parent_branch: "main", created_at: NOW, last_activity_at: NOW })], { previous });
+    expect(of(after, "feat/new").track).toBe(1);
+    for (const l of after.lanes) expect(l.forkCrosses).toBe(0);
+    // Only rows move: every branch stays where it is in time.
+    for (const l of before.lanes) expect(of(after, l.lane.branch).spanStart).toBeCloseTo(l.spanStart);
+    // And once moved, they stay.
+    const again = lay([...history, lane({ branch: "feat/new", parent_branch: "main", created_at: NOW, last_activity_at: NOW })], {
+      previous: new Map(after.lanes.map((l) => [trackKey(l), l.track])),
+    });
+    for (const l of after.lanes) expect(of(again, l.lane.branch).track).toBe(l.track);
   });
 
   it("forks from the parent, merged or not: its line is drawn at least until the last branch left it", () => {

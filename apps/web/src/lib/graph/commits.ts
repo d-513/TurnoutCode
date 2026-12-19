@@ -62,7 +62,14 @@ export function gather(xs: number[]): { first: number; last: number }[] {
 }
 
 /** Where the commits of every line go, at one zoom. */
-export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => number, nowX: number, forkW: number, merges: MergeLayout[] = []): { commits: CommitMark[]; commitMerges: CommitMerge[] } {
+export function placeCommits(
+  m: Model,
+  lanes: LaneLayout[],
+  at: (t: number) => number,
+  nowX: number,
+  forkW: number,
+  merges: MergeLayout[] = [],
+): { commits: CommitMark[]; commitMerges: CommitMerge[]; commitX: Map<string, number> } {
   const where = new Map<string, { lane: number; x: number }>();
   const end = (l: LaneLayout) => (l.state === "spine" || l.state === "current" ? nowX : l.spanEnd);
   const xOn = (l: LaneLayout, x: number) => Math.min(Math.max(x, l.spanStart + COMMIT_W / 2), end(l) - COMMIT_W / 2);
@@ -78,6 +85,8 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
   /** The line a parent of a merge commit is on, if it has one. */
   const sourceOf = (p: string) => where.get(p) ?? tipOf(lanes, p);
   const commits: CommitMark[] = [];
+  /** Where each commit is on its line, by `${lane} ${sha}`: inside its mark, the middle of a mark of its own. */
+  const commitX = new Map<string, number>();
   for (const { l, old, xs } of placed) {
     // A merge commit of a branch that has its own curve is where that curve arrives, not a few pixels off: the
     // walk makes room for the branch's chats before it lets the branch go in.
@@ -93,7 +102,10 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
         for (let j = i - 1; j >= 0 && xs[j] > f; j--) xs[j] = f;
       } else if (i) xs[i] = Math.max(xs[i], xs[i - 1]);
     }
-    old.forEach((c, i) => where.set(c.sha, { lane: l.index, x: xs[i] }));
+    old.forEach((c, i) => {
+      where.set(c.sha, { lane: l.index, x: xs[i] });
+      commitX.set(`${l.index} ${c.sha}`, xs[i]);
+    });
     for (const { first, last } of gather(xs)) {
       const n = last - first + 1;
       const w = Math.max(xs[last] - xs[first] + COMMIT_W, markWidth(n));
@@ -119,7 +131,7 @@ export function placeCommits(m: Model, lanes: LaneLayout[], at: (t: number) => n
       }
     }
   }
-  return { commits, commitMerges };
+  return { commits, commitMerges, commitX };
 }
 
 /** A line whose tip is `sha`, even without its commits loaded. */

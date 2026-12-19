@@ -22,7 +22,7 @@ export const ROOM = {
   bend: 12,
   /** Between the parallel tracks of branches that leave one commit together. */
   spread: 5,
-  /** Widest such a bundle gets, however many branches it has. */
+  /** Widest such a bundle gets, as long as its tracks stay 2.5 px apart (more than 17 branches: wider). */
   bundle: 40,
   /** From where a branch starts to its first chat. */
   lead: 18,
@@ -465,7 +465,24 @@ function assignTracks(m: Model, previous?: ReadonlyMap<string, number>) {
   visit(0);
   // Parents that lead in a circle: after the rest.
   order.push(...m.lanes.slice(1).filter((l) => !seen.has(l.index)).sort(newest));
-  const tracks = packTracks(order.map((l) => ({ key: trackKey(l), ...box[l.index] })), previous);
+  const items = order.map((l) => ({ key: trackKey(l), ...box[l.index] }));
+  const fresh = packTracks(items);
+  /** Rails that forks pass over with these tracks: one that lies between a branch's row and its parent's where the
+   *  fork turns down (or up), at the starting zoom. */
+  const crossings = (t: Map<string, number>) => {
+    const row = (l: ModelLane) => (l.index === 0 ? 0 : t.get(trackKey(l))!);
+    let n = 0;
+    for (const l of order) {
+      const [a, b] = [row(m.lanes[l.parent ?? 0]), row(l)].sort((x, y) => x - y);
+      const x = box[l.index].left + bundleRadii(l.bundle, 1)[0];
+      for (const o of order) if (row(o) > a && row(o) < b && box[o.index].left + forkRoom(o.bundle, 1) < x && box[o.index].right - ROOM.between > x) n++;
+    }
+    return n;
+  };
+  // Rows stay where they were while that crosses no more lines than the tree's order would; a new branch that
+  // belongs nearer its parent moves the others, as a reload would.
+  const kept = previous?.size ? packTracks(items, previous) : fresh;
+  const tracks = kept === fresh || crossings(kept) <= crossings(fresh) ? kept : fresh;
   for (const l of order) {
     l.track = tracks.get(trackKey(l))!;
     l.rail = railFor(l.track);
@@ -524,6 +541,9 @@ export function bundleRadii(n: number, k: number): number[] {
   return Array.from({ length: n }, (_, i) => r + (n - 1 - i) * gap);
 }
 
+/** Between a sheet and a bend next to it, at the starting zoom. */
+export const FORK_GAP = 6;
+
 /** From where a branch leaves its parent to where its rail begins, for a bundle of `n`. */
 export const forkRoom = (n: number, k: number) => bundleRadii(n, k)[0] + bendR(k);
 
@@ -537,6 +557,11 @@ export function walk(m: Model, zoom: number): Walk {
   const chatX: number[] = [];
   const endX: number[] = [];
   const rowX = new Map<number, number>();
+  /** Per lane: where the sheets of its chats that are over leave room for what comes next (like `rowX`). A chat still
+   *  going on is as long as it takes and covers what happens meanwhile anyway. */
+  const nextAt: number[] = m.lanes.map(() => 0);
+  /** Per lane: where the branches that left it so far have turned away from its rows. */
+  const clear: number[] = m.lanes.map(() => 0);
   const room = (i: number) => (m.lanes[i].state === "spine" ? 0 : forkRoom(m.lanes[i].bundle, k));
   let x = ROOM.left + curveW(k);
   let alive = 0;
@@ -551,22 +576,28 @@ export function walk(m: Model, zoom: number): Walk {
     advance(e.t);
     const l = m.lanes[e.lane];
     if (e.kind === "start") {
-      // It leaves the parent's rail after that one began.
+      // It leaves the parent's rail after that one began, and like a next chat after the parent's finished sheets:
+      // a sheet before it keeps its title, and the branch does not leave from under one.
       if (l.parent) x = Math.max(x, startX[l.parent] + room(l.parent) + 12 * k);
+      if (l.parent !== null) x = Math.max(x, nextAt[l.parent]);
       startX[e.lane] = x;
+      if (l.parent !== null) clear[l.parent] = Math.max(clear[l.parent], x + bundleRadii(l.bundle, k)[0] + FORK_GAP * k);
       if (l.state === "current") need = Math.max(need, x + ROOM.fresh * k);
     } else if (e.kind === "chat") {
       const c = m.chats[e.chat];
       const key = e.lane * 1000 + c.row;
-      x = Math.max(x, startX[e.lane] + room(e.lane) + ROOM.lead * k, rowX.get(key) ?? 0);
+      // A sheet on a line starts where the branches that left it before have turned away, never over their bends.
+      x = Math.max(x, startX[e.lane] + room(e.lane) + ROOM.lead * k, rowX.get(key) ?? 0, clear[e.lane]);
       chatX[e.chat] = x;
       if (c.to > c.from) alive++;
       rowX.set(key, x + (c.compact ? ROOM.settled : ROOM.next) * k);
+      if (c.to <= c.from) nextAt[e.lane] = Math.max(nextAt[e.lane], rowX.get(key)!);
       sheetsEnd[e.lane] = Math.max(sheetsEnd[e.lane], x + (c.compact ? ROOM.settled : ROOM.sheet) * k);
       need = Math.max(need, x + (c.compact ? ROOM.settled : c.live ? ROOM.live : ROOM.next) * k);
     } else if (e.kind === "end") {
       endX[e.chat] = x;
       alive--;
+      nextAt[e.lane] = Math.max(nextAt[e.lane], chatX[e.chat] + (m.chats[e.chat].compact ? ROOM.settled : ROOM.next) * k);
     } else if (e.kind === "merge") {
       // After the chats that began before it (the later ones are not placed yet).
       for (const i of l.chats) if (chatX[i] !== undefined) x = Math.max(x, chatX[i] + (m.chats[i].compact ? ROOM.settled : ROOM.next) * k + (m.chats[i].row ? curveW(k) : 0));

@@ -16,6 +16,19 @@ What each larger piece of work did, newest first, including what was not tested.
   and dark. **Not tested:** nil/JSON/CSS/HTML/TOML servers in the page (only that the dev shell has them), the desktop app (only the browser),
   phones (completion stays off on touch as before), this repo's own checkout with its TypeScript 7 `node_modules` (a clone without them was used).
 
+* **Timeline forks: review and fixes.** A finished chat on the parent just before the commit a branch leaves from was cut at the fork
+  down to an empty box (TEstRepo: "create a test node.js app" ten minutes before `dc1aea5`, 44–51 px at the zooms that fit, only its mark).
+  Now the walk treats a fork like a next chat on the parent: it comes after the room a finished sheet keeps before one (`ROOM.next`), so the
+  stretch widens, the commit mark and the fork move together and the sheet keeps its title; the layout never cuts below that room. Chats
+  still going on are not moved or cut. Also fixed: a parent's chat starting right after a commit covered the bundle's bends (it now starts
+  once they have turned away); the sheet cut used the fork's place before it moved to its mark; inside a gathered mark the fork left the
+  mark's middle instead of its commit (now `placeCommits` gives each commit's place); `fitZoom` could return a zoom that doesn't fit (or not
+  the furthest one) where bends' smallest sizes are most of the room (now bisects after the quick steps); a new branch nearest its parent
+  was put below its siblings on a live page, its fork crossing them, until a reload (kept rows now give way when they would cross more
+  rails than the tree's order). Each has a test in `forks.test.ts` / `graph.test.ts`. Checked in the browser with the saved TEstRepo data,
+  light and dark, at the fitting zoom on 1440 and 1000 px and zoomed in. **Not tested in a browser:** the new-branch reorder and the gathered
+  mark (unit tests only); a 55-branch bundle still spreads past `ROOM.bundle` (2.5 px floor between tracks), scaled down by the nearest row.
+
 * **Timeline forks like a transit map.** Branches made from one commit didn't leave from it: a fork was placed by the branch's own start
   (creation, first chat), which the walk pushed right by each earlier sibling's chat room, and its S-curve began a fixed 40 px before that, so
   five branches from one commit left main at five places around the commit; their curves, all one width whatever the drop, crossed each other

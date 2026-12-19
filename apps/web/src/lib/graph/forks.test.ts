@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { BranchLane, GraphCommit } from "../../bindings";
 import { block, graph, lane } from "../../test/fixtures";
-import { buildModel, elbow, elbowPoints, fitZoom, forkElbow, layout, trackKey, ZOOM_MAX, ZOOM_START, type ModelOptions, type TimelineLayout } from ".";
+import { buildModel, elbow, elbowPoints, fitZoom, forkElbow, layout, nowColumn, ROOM, shrink, trackKey, walk, ZOOM_MAX, ZOOM_START, type ModelOptions, type TimelineLayout } from ".";
 
 const NOW = new Date(2026, 5, 17, 16, 0).getTime();
 const MIN = 60_000;
@@ -126,10 +126,60 @@ describe("branches made from one commit", () => {
     expectClean(l);
   });
 
+  it("make room for a branch made later from a newer commit rather than let it cross them", () => {
+    const previous = new Map(layout(fan).lanes.map((x) => [trackKey(x), x.track]));
+    const later = commit(30, base);
+    const lanes = [...fanLanes, lane({ branch: "app/later", parent_branch: "main", created_at: NOW - 20 * MIN, blocks: [chat("app/later", 20, 1)] })];
+    const l = layout(build(lanes, new Map([...fanCommits, ["main", [later, base, c2, c1]], ["app/later", [commit(10, later)]]]), { previous }));
+    expect(of(l, "app/later").track).toBe(1);
+    expect(apps.map((b) => of(l, b).track)).toEqual([2, 3, 4, 5, 6]);
+    expectClean(l);
+  });
+
   it("keep the parent's sheets off the point they leave from", () => {
     const l = layout(fan);
     const x = forkElbow(l, of(l, apps[0]))!.x0;
     for (const c of l.chats.filter((c) => c.lane === 0 && c.x < x)) expect(c.x + c.w).toBeLessThan(x);
+  });
+
+  // The regression: a short chat on main ten minutes before the commit the branches leave from. The sheet was cut at
+  // the fork down to an empty box with only its mark; now the fork comes after it like a next chat would.
+  it("leave after a finished sheet before them, which keeps its title", () => {
+    const lanes = [lane({ branch: "main", blocks: [chat("main", 131, 130, { title: "Create a test app" })] }), ...fanLanes.slice(1)];
+    const m = build(lanes, fanCommits);
+    for (const zoom of [ZOOM_START / 2, ZOOM_START * 0.7, ZOOM_START, ZOOM_START * 4, ZOOM_MAX]) {
+      const l = layout(m, { zoom, minWidth: 1200 });
+      const c = l.chats.find((x) => x.block.title === "Create a test app")!;
+      const x = forkElbow(l, of(l, apps[0]))!.x0;
+      expect(c.sheet).toBe(true);
+      // As long as before a next chat on its row, and ending before the fork.
+      expect(c.w).toBeGreaterThanOrEqual((ROOM.next - 8) * shrink(zoom) - 1e-6);
+      expect(c.x + c.w).toBeLessThan(x);
+      // The fork is still at the commit's mark.
+      const mark = l.commits.find((k) => k.lane === 0 && k.commits.some((y) => y.sha === base.sha))!;
+      expect(x).toBeCloseTo(mark.x + mark.w / 2, 6);
+    }
+    // Room for its title (ChatSheet shows it from 64 px) at the starting zoom.
+    const c = layout(m).chats.find((x) => x.block.title === "Create a test app")!;
+    expect(c.w).toBeGreaterThanOrEqual(120);
+  });
+
+  it("go first: a sheet on the parent right after them starts where they have turned away", () => {
+    const lanes = [lane({ branch: "main", blocks: [chat("main", 119.9, 100, { title: "Right after" })] }), ...fanLanes.slice(1)];
+    const m = build(lanes, fanCommits);
+    for (const zoom of zooms) {
+      const l = layout(m, { zoom, minWidth: 1200 });
+      const c = l.chats.find((x) => x.block.title === "Right after")!;
+      for (const b of apps) expect(c.x).toBeGreaterThan(forkElbow(l, of(l, b))!.vx);
+    }
+  });
+
+  it("a chat still going on when they leave is not cut short", () => {
+    const lanes = [lane({ branch: "main", blocks: [chat("main", 125, 110, { title: "Across" })] }), ...fanLanes.slice(1)];
+    const l = layout(build(lanes, fanCommits));
+    const c = l.chats.find((x) => x.block.title === "Across")!;
+    expect(c.x + c.w).toBeGreaterThanOrEqual(l.scale.at(NOW - 110 * MIN) - 1e-6);
+    expect(c.x + c.w).toBeGreaterThan(forkElbow(l, of(l, apps[0]))!.x0);
   });
 
   it("draw every bend as two quarter circles of the same shape", () => {
@@ -223,10 +273,58 @@ describe("other forks", () => {
     expect(x.from).toBe(NOW - 100 * MIN);
   });
 
+  it("a commit gathered into a counted mark: it leaves from that commit's own place on the mark", () => {
+    // Main commits a run within seconds; the branch was made from the last one of the run.
+    const run = [commit(121)];
+    for (let i = 1; i < 6; i++) run.push(commit(121 - i * 0.02, run[i - 1]));
+    const lanes = [fanLanes[0], fanLanes[1]];
+    const m = build(lanes, new Map([["main", [...run].reverse()], [apps[0], [commit(70, run[5])]]]));
+    for (const zoom of zooms) {
+      const l = layout(m, { zoom, minWidth: 1200 });
+      const mark = l.commits.find((k) => k.lane === 0 && k.commits.some((y) => y.sha === run[5].sha))!;
+      expect(mark.commits.length).toBeGreaterThan(1);
+      const e = forkElbow(l, of(l, apps[0]))!;
+      expect(e.x0).toBeGreaterThanOrEqual(mark.x);
+      expect(e.x0).toBeLessThanOrEqual(mark.x + mark.w);
+      expect(e.x0).toBeCloseTo(l.scale.at(run[5].at), 6);
+      for (const c of l.chats.filter((c) => c.lane === 0 && c.x < e.x0)) expect(c.x + c.w).toBeLessThan(e.x0);
+    }
+  });
+
   it("merges go in with the same bends", () => {
     const b = lane({ branch: "feat/b", parent_branch: "main", blocks: [chat("feat/b", 250, 190)], merged_into: { head: "feat/b", base: "main", commit: "m", merged_at: NOW - 150 * MIN } });
     const l = layout(build([fanLanes[0], b], new Map()));
     const [g] = l.merges;
     expect(g.toX - g.x).toBeCloseTo(2 * l.bend, 6);
+  });
+});
+
+describe("the whole project in the view", () => {
+  const chain = (deep: boolean) => {
+    const lanes = [lane({ branch: "main", blocks: [chat("main", 3, 2)] })];
+    const commits = new Map<string, GraphCommit[]>([["main", [base, c2, c1]]]);
+    for (let i = 0; i < 55; i++) {
+      const b = `b${i}`;
+      lanes.push(lane({ branch: b, parent_branch: deep && i ? `b${i - 1}` : "main", created_at: NOW - (110 - i) * MIN, blocks: [chat(b, 110 - i, 50)] }));
+      if (!deep) commits.set(b, [commit(100 - i, base)]);
+    }
+    return build(lanes, commits);
+  };
+
+  it("fits even where the bends' smallest sizes are most of the room", () => {
+    // 55 branches from one commit: a wide bundle that does not shrink with the zoom.
+    const m = chain(false);
+    for (const width of [390, 600, 1200]) {
+      const zoom = fitZoom(m, width);
+      expect(walk(m, zoom).nowX - ROOM.left).toBeLessThanOrEqual(width - nowColumn(0, width) - ROOM.left + 0.5);
+    }
+  });
+
+  it("goes as far out as it can where nothing fits", () => {
+    // 55 branches each off the one before: more bends than a phone is wide.
+    const m = chain(true);
+    expect(fitZoom(m, 390)).toBe(0.05);
+    const zoom = fitZoom(m, 1200);
+    expect(walk(m, zoom).nowX - ROOM.left).toBeLessThanOrEqual(1200 - nowColumn(0, 1200) - ROOM.left + 0.5);
   });
 });

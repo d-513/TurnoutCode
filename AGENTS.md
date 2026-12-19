@@ -705,9 +705,11 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   `scale.ts` (log time), `layout.ts` (pixels, `hitTest`), `peek.ts`, `overview.ts`, `ruler.ts`, `commits.ts`.
 * **Forks** (DESIGN.md's Fan-out Rule; tests `lib/graph/forks.test.ts`): `ModelLane.base` = the parent's commit a branch was made from (parent
   of its oldest own commit, else its tip, when on a drawn line and older than the branch), `bundle` = branches from that commit. The branch's
-  line starts at that commit's time and `LaneLayout.fork` leaves at the middle of its mark; `bundleRadii` / `bendR` / `forkRoom` (model.ts) are
-  the only bend sizes, shared by the walk and the layout, and every curve between rails is an `elbow` (layout.ts). Tracks follow the branch
-  tree, newest child nearest (`assignTracks`); `trackKey` includes the base so rows are found again once commits load.
+  line starts at that commit's time and `LaneLayout.fork` leaves at that commit's place on its mark (`placeCommits` → `commitX`); `bundleRadii` /
+  `bendR` / `forkRoom` (model.ts) are the only bend sizes, shared by the walk and the layout, and every curve between rails is an `elbow`
+  (layout.ts). The walk keeps a fork after the parent's finished sheets like a next chat, and the parent's later chats after the bundle's bends:
+  sheets are never cut to below a next chat's room. Tracks follow the branch tree, newest child nearest (`assignTracks`); `previous` rows are
+  kept unless that makes forks cross more rails than the tree's order; `trackKey` includes the base so rows are found again once commits load.
 * **Layout depends on data + zoom only, never on pointer or scroll**; hovering may change ink only. **No dashed or dotted lines.**
 * Drawing in `features/graph/`: `BranchGraph`, `useTimeline` (scroll, zoom), `Rails` (one SVG; pass plain values to `Rail`, never the
   layout), `ChatSheet`, `BranchLabel`, `TimelineBar`, `CommitMarks`.
