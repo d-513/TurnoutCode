@@ -33,6 +33,7 @@ pub mod events;
 pub mod framing;
 pub mod ids;
 pub mod link;
+pub mod lsp;
 pub mod media;
 pub mod model;
 pub mod models;
@@ -70,6 +71,9 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::CredentialId>()
         .register_mut::<ids::GrantId>()
         .register_mut::<ids::TrialId>();
+    // language servers
+    t.register_mut::<lsp::LspServer>()
+        .register_mut::<lsp::LspNote>();
     // ports
     t.register_mut::<ports::OpenPort>()
         .register_mut::<ports::ChatPorts>();

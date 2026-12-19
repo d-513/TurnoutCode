@@ -145,12 +145,12 @@ Always through `make` (`make help`).
 | `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`) and the row structs (`Project, Node, Block, SessionEvent + SessionPayload, …`). Every `*_at` is Unix **ms** (`now_ms()`) |
 | `api` | `API_PREFIX=/api/v1`, `routes::*` (axum `{param}` syntax), all DTOs, `ApiError` + `error_codes`. **The route table is the module doc of `api.rs`** |
 | `events` | `ServerEvent`: WS JSON tagged by `type` |
-| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward`); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
+| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `commit_message`, `models`: each topic's shared types, described below |
+| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `lsp`, `commit_message`, `models`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -538,6 +538,37 @@ files only to sandboxes. Instructions go with the session on computers, into the
 (key sealed, never returned). `POST /voice/transcribe` forwards the recording; `prompt` only to OpenAI. Tests use a fake provider via
 `Extension<voice::VoiceBaseUrl>`.
 
+### 5.17 Language servers (Code page)
+
+`protocol/src/lsp.rs`, Hub `proxy.rs::lsp_ws`, daemon `runner/lsp/{mod,mux,table,wire}.rs`, web `features/code/lsp/`.
+* **Path**: editor ↔ WebSocket `GET /projects/{id}/lsp?branch=&server=` (behind `require_auth`, in `proxy::api_routes()`) ↔ Hub ↔
+  `StreamHeader::Lsp {project_id, branch, server: LspServer}` ↔ the node holding the branch (lease holder, else any online node with a workspace;
+  none → 503). One WebSocket text message = one `u32 BE length + JSON` message on the stream (`lsp::write_message`); the Hub never parses them.
+  Node → browser also carries `LspNote`s (`starting`, `ready {command, root, environment}`, `missing {tried}`, `failed`, `reopen {uri}`): objects with a
+  `turnout` key, which no JSON-RPC message has.
+* **The node rewrites nothing** of the server's messages: paths in them are the node's. `ready.root` is the folder; the page builds `file://` URIs
+  from it (`lsp/uri.ts`, `encodeURIComponent` per segment, same as `mux::file_uri`). Only `initialize` is changed: `rootUri`, `rootPath`,
+  `workspaceFolders`, `processId` are the node's.
+* **Which program**: only the node's table (`table.rs`, 15 kinds: rust, typescript, go, python, clang, nix, zig, lua, bash, json, css, html, yaml,
+  toml, markdown), first one found wins; `TURNOUT_LSP_CMD_<KIND>` replaces the list. The browser sends a kind, never a command. Found in the folder's Nix
+  environment first (`nixenv::{choose,key,resolve}`; made if no chat did yet, with progress as `starting` notes; failure = plain `PATH`), then the
+  node's `PATH`. Never installed; nothing from `node_modules`/`.venv` is run (a repo's own binaries would start on opening a file).
+  Child processes follow `child_env` rules; own process group, killed with the daemon.
+* **One server per (folder, kind)**, shared (`mux.rs`, pure, tested): `initialize` answered once and cached, request ids rewritten per viewer,
+  notifications to all, server requests to the first viewer (housekeeping ones answered by the node), the first viewer to open a file owns it
+  (`didChange` of others is dropped; when the owner closes it the others get `reopen`). Stopped after `TURNOUT_LSP_IDLE_SECS` (600) without viewers.
+  A dead server tells every viewer (`failed`) and the next connection starts another; the page gives up after 3 stops in a row.
+* **Web**: `session.ts` (socket, phases, reconnect, pure of CodeMirror) → `sessions.ts` (per branch, `Workspace.lsp`, suspended on `leave()`) →
+  `client.ts` (**loaded with the editor only**: `@codemirror/lsp-client` with our `Workspace` subclass, F12 / Ctrl-click go to definition into
+  workbench tabs, hover, completion, signature help, diagnostics, format when editable) → `extension.ts` (one compartment: the server's features
+  while one answers, else `bundled.ts` = grammar syntax errors for JSON/CSS/HTML/YAML, else nothing). The text sent is the editor buffer (didOpen/didChange),
+  also for read-only views; only local-version files of the branch (not origin, diffs or commits). `status.ts` → `StatusBar.tsx` says in words
+  what serves the file (program / starting / no language server / stopped / built-in checks). Server text is untrusted (a sandbox may write it):
+  `sanitize.ts` is the HTML allow-list for hover docs; never render server output otherwise.
+* **Trust**: opening a file can run what the server runs (rust-analyzer's build scripts and proc macros), like a terminal in that folder; on a
+  sandbox node it runs in the sandbox. Nodes never open `Lsp` streams (the Hub refuses any node-opened one).
+* **Offline**: needs the Hub and a node; without them the status bar says so and the built-in checks still run.
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -627,7 +658,7 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 ### Other pages
 * **Code** (`features/code/`, `#/projects/:id/code?branch=&commit=&path=`): `Workbench.tsx`; `workspace.ts` owns tabs, drafts and the edit
   session (all writes via `Workspace.edit`/`run`). `editor/` is CodeMirror and **must only be imported lazily**. Every diff goes through
-  `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language).
+  `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language). Language servers: §5.17.
 * **Terminal** (`features/blocks/TerminalPane.tsx` = PTY socket + reconnect; `blocks/terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
   font stack, options, keys): feels like Ghostty/Konsole. WebGL renderer (lazy `@xterm/addon-webgl`, DOM on failure or context loss) with
   `customGlyphs` so powerline and box drawing are exact; Unicode 15 graphemes; block cursor (outline when unfocused); padding on `.xterm`
@@ -681,6 +712,7 @@ and docs: `.env.example`. Regenerate with `rm .env && make env`.
 | `TURNOUT_ISOLATE_NETWORK` | daemon, Linux: a network per chat (needs `bwrap`, `pasta`, `nsenter`) |
 | `TURNOUT_BROWSER` | daemon: Chromium for `browser_*` tools |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override an agent's ACP command |
+| `TURNOUT_LSP_CMD_<KIND>`, `TURNOUT_LSP_IDLE_SECS` | daemon: a language server's own command line (e.g. `rust`); idle stop (600) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (64 KiB / 2000 / 15 / 60) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker executor (KERNEL + ROOTFS required) |
 | `TURNOUT_DESKTOP_URL` | desktop: load the UI from here (Vite) |

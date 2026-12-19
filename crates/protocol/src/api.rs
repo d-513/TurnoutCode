@@ -111,6 +111,7 @@
 //! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
 //! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
+//! | GET    | `/projects/{project_id}/lsp`           | `?branch&server&token` | WS of JSON text messages: LSP to and from a language server in the branch's folder on its node (`lsp`) |
 //!
 //! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
 //! `/api/v1/blocks/{block_id}/vnc` and `/api/v1/blocks/{block_id}/tcp/{port}` (binary
@@ -153,6 +154,8 @@ pub mod routes {
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
     /// Raw TCP forward WebSocket to a port inside the block's workspace.
     pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
+    /// WebSocket: a language server for a branch's folder, `?branch=&server=` ([`crate::lsp`]).
+    pub const PROJECT_LSP: &str = "/projects/{project_id}/lsp";
     /// WebSocket: the chat's browser (`crate::browser`).
     pub const BLOCK_BROWSER: &str = "/blocks/{block_id}/browser";
     /// POST: stop what listens on a port of the chat (`HubRequest::StopPort`).

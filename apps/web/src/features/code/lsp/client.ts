@@ -1,0 +1,180 @@
+// The language-server client of the editor: `@codemirror/lsp-client` on a session's transport, with a
+// workspace that is the Code page's (jumps open tabs, one editor shows one file at a time). Loaded with
+// the editor, never before.
+import { LanguageDescription } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { lintGutter } from "@codemirror/lint";
+import {
+  LSPClient,
+  LSPPlugin,
+  Workspace,
+  formatDocument,
+  hoverTooltips,
+  serverCompletion,
+  serverDiagnostics,
+  signatureHelp,
+  type WorkspaceFile,
+} from "@codemirror/lsp-client";
+import { ChangeSet, type Extension, type Text } from "@codemirror/state";
+import { EditorView, keymap, type Command } from "@codemirror/view";
+import { isMac } from "../../../lib/tauri";
+import { lspFile } from "./servers";
+import { sanitizeHTML } from "./sanitize";
+import type { LspSession } from "./session";
+import type { LspSessions } from "./sessions";
+import { fileUri, relativeTo, rootUri } from "./uri";
+
+type Position = { line: number; character: number };
+type Range = { start: Position; end: Position };
+type Place = { uri: string; range: Range } | { targetUri: string; targetSelectionRange: Range };
+
+type Open = WorkspaceFile & { view: EditorView };
+
+/** The branch's files, as a language server sees them: what is open in the editor, as it is typed. */
+class BranchWorkspace extends Workspace {
+  files: Open[] = [];
+  private versions: Record<string, number> = Object.create(null);
+
+  constructor(
+    client: LSPClient,
+    readonly root: string,
+    private sessions: LspSessions,
+  ) {
+    super(client);
+  }
+
+  private next(uri: string) {
+    return (this.versions[uri] = (this.versions[uri] ?? -1) + 1);
+  }
+
+  syncFiles() {
+    const out: { file: WorkspaceFile; prevDoc: Text; changes: ChangeSet }[] = [];
+    for (const file of this.files) {
+      const plugin = LSPPlugin.get(file.view);
+      if (!plugin || plugin.unsyncedChanges.empty) continue;
+      out.push({ file, prevDoc: file.doc, changes: plugin.unsyncedChanges });
+      file.doc = file.view.state.doc;
+      file.version = this.next(file.uri);
+      plugin.clear();
+    }
+    return out;
+  }
+
+  openFile(uri: string, languageId: string, view: EditorView) {
+    if (this.getFile(uri)) this.closeFile(uri);
+    const file: Open = { uri, languageId, version: this.next(uri), doc: view.state.doc, view, getView: () => view };
+    this.files.push(file);
+    this.client.didOpen(file);
+  }
+
+  closeFile(uri: string) {
+    if (!this.getFile(uri)) return;
+    this.files = this.files.filter((f) => f.uri !== uri);
+    this.client.didClose(uri);
+  }
+
+  /** Another window closed what this one still shows: the server needs this one's text. */
+  reopen(uri: string) {
+    const file = this.files.find((f) => f.uri === uri);
+    if (!file) return;
+    LSPPlugin.get(file.view)?.clear();
+    file.doc = file.view.state.doc;
+    file.version = this.next(uri);
+    this.client.didOpen(file);
+  }
+
+  /** Show a place of the branch in the workbench. `false`: it is somewhere else. */
+  show(uri: string, range: Range): boolean {
+    const path = relativeTo(this.root, uri);
+    if (path === null) return false;
+    const { start, end } = range;
+    this.sessions.openFile(path, { line: start.line + 1, from: start.character, to: end.line === start.line ? end.character : start.character });
+    return true;
+  }
+}
+
+type Built = { epoch: number; client: LSPClient; workspace: BranchWorkspace };
+
+/** What the server the session reaches is asked for the editors of this device. */
+export function clientFor(session: LspSession, sessions: LspSessions, touch: boolean): Built | null {
+  const st = session.state.get();
+  if (st.phase !== "ready" || !st.root) return null;
+  const old = session.built as Built | null;
+  if (old?.epoch === st.epoch) return old;
+  old?.client.disconnect();
+  const root = st.root;
+  const client = new LSPClient({
+    rootUri: rootUri(root),
+    // The first answer of a server that is still reading the project can take a while.
+    timeout: 15_000,
+    sanitizeHTML,
+    highlightLanguage: (name) => LanguageDescription.matchLanguageName(languages, name)?.support?.language ?? null,
+    workspace: (c) => new BranchWorkspace(c, root, sessions),
+    // Completion and signatures are a keyboard's; hover and diagnostics are for everybody.
+    extensions: [touch ? [] : [serverCompletion({ override: true }), signatureHelp()], hoverTooltips(), serverDiagnostics()],
+  });
+  const built: Built = { epoch: st.epoch, client, workspace: client.workspace as BranchWorkspace };
+  session.built = built;
+  session.reopen = (uri) => built.workspace.reopen(uri);
+  client.connect(session.transport);
+  return built;
+}
+
+/** F12: go to where the symbol is defined, in this file or another tab of the workbench. */
+export const goToDefinition: Command = (view) => {
+  const plugin = LSPPlugin.get(view);
+  const caps = plugin?.client.serverCapabilities;
+  if (!plugin || (caps && !caps.definitionProvider)) return false;
+  const workspace = plugin.client.workspace as BranchWorkspace;
+  plugin.client.sync();
+  void plugin.client.withMapping((mapping) =>
+    plugin.client
+      .request<unknown, Place | Place[] | null>("textDocument/definition", { textDocument: { uri: plugin.uri }, position: plugin.toPosition(view.state.selection.main.head) })
+      .then(
+        (found) => {
+          const place = Array.isArray(found) ? found[0] : found;
+          if (!place) return plugin.reportError("Nothing to go to", new Error("The server knows no definition here"));
+          const uri = "targetUri" in place ? place.targetUri : place.uri;
+          const range = "targetSelectionRange" in place ? place.targetSelectionRange : place.range;
+          if (uri === plugin.uri) {
+            const at = mapping.mapPosition(uri, range.start);
+            view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }), userEvent: "select.definition" });
+          } else if (!workspace.show(uri, range)) {
+            plugin.reportError("Not in this branch", new Error(uri.replace(/^file:\/\//, "")));
+          }
+        },
+        (e) => plugin.reportError("Go to definition failed", e),
+      ),
+  );
+  return true;
+};
+
+const format: Command = (view) => !view.state.readOnly && formatDocument(view);
+
+const places = (touch: boolean): Extension => [
+  keymap.of([
+    { key: "F12", run: goToDefinition, preventDefault: true },
+    { key: "Shift-Alt-f", run: format, preventDefault: true },
+  ]),
+  touch
+    ? []
+    : EditorView.domEventHandlers({
+        // Ctrl-click (Cmd-click on a Mac) follows a name.
+        mousedown(e, view) {
+          if (e.button !== 0 || !(isMac() ? e.metaKey : e.ctrlKey)) return false;
+          const at = view.posAtCoords({ x: e.clientX, y: e.clientY });
+          if (at === null) return false;
+          view.dispatch({ selection: { anchor: at } });
+          e.preventDefault();
+          return goToDefinition(view);
+        },
+      }),
+];
+
+/** What makes an editor a client of the session's server, or `null` while there is none to talk to. */
+export function serverFeatures(session: LspSession, sessions: LspSessions, path: string, touch: boolean): Extension | null {
+  const file = lspFile(path);
+  const built = file && clientFor(session, sessions, touch);
+  if (!file || !built) return null;
+  return [built.client.plugin(fileUri(built.workspace.root, path), file.languageId), lintGutter(), places(touch)];
+}

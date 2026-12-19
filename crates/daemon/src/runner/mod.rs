@@ -17,6 +17,7 @@ mod edit;
 mod follow;
 pub mod git;
 pub mod git_proxy;
+pub mod lsp;
 mod media;
 pub mod memory;
 pub mod netns;
@@ -102,6 +103,8 @@ pub struct Runner {
     setting_up: OnePer<PathBuf>,
     /// The Nix environments of the folders ([`nixenv`]).
     nix: nixenv::NixEnvs,
+    /// The language servers of the folders ([`lsp`]).
+    lsp: lsp::Lsps,
     /// Turnout's own tools, for the agents.
     tools: tools::ToolServer,
     /// One change of branch at a time ([`switch`]).
@@ -204,6 +207,7 @@ impl Runner {
                 .unwrap_or_default(),
         });
         ports.isolate(cfg.isolate_network);
+        let nix = nixenv::NixEnvs::new(cfg.state_dir().join("nixenv"));
         let runner = Arc::new(Self {
             tier: cfg.isolation_tier,
             credentials: credentials::Credentials::new(
@@ -229,7 +233,8 @@ impl Runner {
             setups: Default::default(),
             preparing: Default::default(),
             setting_up: Default::default(),
-            nix: nixenv::NixEnvs::new(cfg.state_dir().join("nixenv")),
+            lsp: lsp::Lsps::new(nix.clone()),
+            nix,
             tools,
             switching: Default::default(),
             opened: Default::default(),
@@ -1539,6 +1544,14 @@ impl Runner {
                 }
                 StreamHeader::Browser { block_id } => {
                     self.browsers.view(block_id, send, recv).await
+                }
+                StreamHeader::Lsp {
+                    project_id,
+                    branch,
+                    server,
+                } => {
+                    let folder = self.worktree_path(project_id, &branch).await?;
+                    self.lsp.serve(folder, server, send, recv).await
                 }
                 other => {
                     let _ = tokio::io::AsyncWriteExt::shutdown(&mut send).await;

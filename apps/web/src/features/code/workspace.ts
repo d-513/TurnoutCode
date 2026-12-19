@@ -30,6 +30,7 @@ import {
 import type { Cursor } from "./editor/setup";
 import type { Indent } from "./editor/indent";
 import { ancestors, isUnder, moved } from "./tree";
+import { LspSessions } from "./lsp/sessions";
 
 export const SAVE_AFTER = 1000;
 export const ALIVE_EVERY = 20_000;
@@ -125,6 +126,8 @@ export class Workspace {
   tooBig = false;
   /** Editing sessions of this page, also those that ended. */
   readonly own = new Set<string>();
+  /** The language servers of this branch, once the page can tell how to show a file (`workspaceFor`). */
+  lsp: LspSessions | null = null;
   /** Files changed on the Hub through this page. */
   onSaved: (edits: FileEdit[]) => void = () => {};
 
@@ -492,6 +495,7 @@ export class Workspace {
 
   enter() {
     this.visitors++;
+    this.lsp?.resume();
     window.addEventListener("pagehide", this.persist);
     document.addEventListener("visibilitychange", this.hidden);
     if (writes(this.state.buffers).length) this.saveSoon(0);
@@ -504,7 +508,10 @@ export class Workspace {
     this.persist();
     // Back at once (React mounts twice in development): the branch is still held.
     setTimeout(() => {
-      if (!this.visitors) void this.flush().then(() => (this.visitors ? undefined : this.release()));
+      if (!this.visitors) {
+        this.lsp?.suspend();
+        void this.flush().then(() => (this.visitors ? undefined : this.release()));
+      }
     }, 0);
   }
 
@@ -568,7 +575,11 @@ const all = new Map<string, Workspace>();
 export function workspaceFor(projectId: string, branch: string): Workspace {
   const key = `${KEY}${projectId}:${branch}`;
   let w = all.get(key);
-  if (!w) all.set(key, (w = new Workspace(key, hubApi(projectId, branch))));
+  if (!w) {
+    const ws = (w = new Workspace(key, hubApi(projectId, branch)));
+    all.set(key, w);
+    ws.lsp = new LspSessions(projectId, branch, (path, at) => ws.open({ kind: "file", ref: "local", path }, { focus: true, at }));
+  }
   return w;
 }
 

@@ -6,6 +6,8 @@ import { closeSearchPanel, openSearchPanel } from "@codemirror/search";
 import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, scrollPastEnd } from "@codemirror/view";
 import { conflictView, nextConflict } from "./conflictView";
+import { follow, lspLook, lspSlot, withoutServer } from "../lsp/extension";
+import type { LspSessions } from "../lsp/sessions";
 import { changeMarks, setCommitted } from "./marks";
 import { baseSetup, cursorOf, External, fitTo, setAccess, textChange, type Cursor, type Fit } from "./setup";
 
@@ -26,6 +28,8 @@ export type EditorProps = {
   reveal: { line: number; from?: number; to?: number; n: number } | null;
   /** Goes up when the editor should get the keyboard. */
   focus: number;
+  /** The branch's language servers, for a file of the branch; `null`: none (a file on origin). */
+  lsp?: LspSessions | null;
   onChange: (text: string) => void;
   onCursor: (c: Cursor) => void;
   onFit: (f: Fit) => void;
@@ -66,6 +70,8 @@ export default function Editor(p: EditorProps) {
     changeMarks(() => handlers.current.onShowDiff()),
     conflictView,
     found,
+    lspSlot.of([]),
+    lspLook,
     EditorView.updateListener.of((u) => {
       if (u.docChanged && !u.transactions.some((t) => t.annotation(External))) handlers.current.onChange(u.state.doc.toString());
       if (u.docChanged || u.selectionSet) handlers.current.onCursor(cursorOf(u.state));
@@ -76,7 +82,7 @@ export default function Editor(p: EditorProps) {
     const v = view.current;
     if (!v || !shown.current) return;
     closeSearchPanel(v);
-    views.set(shown.current.id, { state: v.state, scroll: v.scrollSnapshot(), fit: shown.current.fit } satisfies Kept);
+    views.set(shown.current.id, { state: withoutServer(v.state), scroll: v.scrollSnapshot(), fit: shown.current.fit } satisfies Kept);
   };
 
   useLayoutEffect(() => {
@@ -121,6 +127,9 @@ export default function Editor(p: EditorProps) {
     // Taking somebody's version can be undone like any other edit.
     if (changes) v.dispatch({ changes, annotations: External.of(true) });
   }, [id, text]);
+
+  // Language features: the server's while one answers, else the built-in checks of small languages.
+  useEffect(() => follow(view.current!, p.lsp ?? null, path, touch), [id, path, p.lsp]);
 
   useEffect(() => {
     view.current!.dispatch({ effects: setCommitted.of(p.committed) });

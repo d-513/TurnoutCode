@@ -1443,6 +1443,32 @@ export type LoginResponse = {
 	expires_at: number,
 };
 
+/**  What the node says between the server's own messages: how far the server is, and why not. */
+export type LspNote = 
+/**  Being found or made ready (the folder's Nix environment can take a while); `detail` is the latest line. */
+{ turnout: "starting"; server: LspServer; detail?: string | null } | 
+/**
+ *  The server runs; the client may send `initialize`. `root` is the folder on the node, `command` what runs,
+ *  `environment` where its tools came from (`None`: the node's own `PATH`).
+ */
+{ turnout: "ready"; server: LspServer; command: string; root: string; environment?: string | null } | 
+/**  None of the commands that serve this language is installed (in the folder's environment, nor on `PATH`). */
+{ turnout: "missing"; server: LspServer; tried: string[] } | 
+/**  The server could not start, or stopped. The stream ends after this. */
+{ turnout: "failed"; server: LspServer; detail: string } | 
+/**
+ *  Another window had this file open and closed it; the server forgot it. If this client still has
+ *  it open, it sends `textDocument/didOpen` again (with its own text).
+ */
+{ turnout: "reopen"; uri: string };
+
+/**
+ *  Which language server. One runs per (folder, kind); the browser picks the kind from the file's name
+ *  (`apps/web/src/features/code/lsp/servers.ts`), the node from the table of commands it may start
+ *  (`crates/daemon/src/runner/lsp/table.rs`), never from anything the browser sends.
+ */
+export type LspServer = "rust" | "typescript" | "go" | "python" | "clang" | "nix" | "zig" | "lua" | "bash" | "json" | "css" | "html" | "yaml" | "toml" | "markdown";
+
 /**  Where what the agent showed comes from. */
 export type MediaSource = 
 /**  The agent sent the bytes itself, in its message or with a tool's result. */

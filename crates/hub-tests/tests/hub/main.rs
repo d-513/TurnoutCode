@@ -14,6 +14,7 @@ mod editing_tests;
 mod env_tests;
 mod history_tests;
 mod integration_tests;
+mod lsp_tests;
 mod netns_tests;
 mod observe_tests;
 mod sandbox_tests;

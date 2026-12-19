@@ -1,7 +1,9 @@
 // The line at the bottom: the version on the left, the file on the right, and in between whether
 // you hold the branch. It says so in words; nothing here blinks.
 import { useState } from "react";
-import type { CodeTree, Project } from "../../bindings";
+import { createStore } from "../../store/store";
+import type { LspSession } from "./lsp/session";
+import type { CodeTree, LspServer, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { relativeTime } from "../../lib/format";
 import { notify } from "../../store/app";
@@ -12,6 +14,10 @@ import { Picker } from "../../components/Popover";
 import { IconArrowDown, IconArrowUp } from "../../components/icons";
 import { activeTab, dirtyPaths, isDirty } from "./buffers";
 import { keys } from "./keys";
+import { hasBundledChecks } from "./lsp/bundled";
+import { lspFile } from "./lsp/servers";
+import type { SessionState } from "./lsp/session";
+import { describeServer } from "./lsp/status";
 import { plural, sentence } from "./parts";
 import type { Workspace } from "./workspace";
 
@@ -102,6 +108,19 @@ export function useEditingState(ws: Workspace): EditingState | null {
   return dirty ? { text: `${plural(dirty, "file")} not saved`, tone: "warn", holding, dirty: true } : null;
 }
 
+const NO_SESSION = createStore<SessionState>({ phase: "off", epoch: 0 });
+const NO_SESSIONS = createStore<ReadonlyMap<LspServer, LspSession>>(new Map());
+
+/** Which language server serves the shown file, and how far it is. `null`: none is known for it. */
+function useLanguageServer(ws: Workspace, path: string | null) {
+  const file = path ? lspFile(path) : null;
+  const all = useStore(ws.lsp?.sessions ?? NO_SESSIONS, (s) => s);
+  const session = file ? all.get(file.server) : undefined;
+  const state = useStore(session?.state ?? NO_SESSION, (s) => s);
+  if (!file || !path || !session) return null;
+  return { ...describeServer(file.server, state, hasBundledChecks(path)), retry: describeServer(file.server, state, false).retry ? () => session.retry() : undefined };
+}
+
 export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Workspace; onDone: () => void; onLine: () => void }) {
   const { tip } = place;
   const tab = useStore(ws.store, activeTab);
@@ -112,6 +131,7 @@ export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Worksp
   const doc = tab?.doc;
   const path = doc && (doc.kind === "file" || doc.kind === "diff") ? doc.path : null;
   const unsaved = useStore(ws.store, (s) => !!path && isDirty(s.buffers[path]));
+  const server = useLanguageServer(ws, doc?.kind === "file" && doc.ref === "local" ? doc.path : null);
 
   return (
     <footer aria-label="Status" className="flex h-6 shrink-0 items-stretch border-t border-line bg-surface text-xs text-muted max-md:hidden">
@@ -164,6 +184,17 @@ export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Worksp
           </button>
           {indent ? <span className={cx(ITEM, "max-lg:hidden")}>{indent.tabs ? `Tabs: ${indent.size}` : `Spaces: ${indent.size}`}</span> : null}
           <span className={ITEM}>{language}</span>
+          {server ? (
+            server.retry ? (
+              <button type="button" className={cx(BUTTON, server.tone === "err" && "text-err", "max-lg:hidden")} title={server.title} onClick={server.retry} data-testid="lsp-status">
+                {server.text}
+              </button>
+            ) : (
+              <span className={cx(ITEM, "max-lg:hidden")} title={server.title} data-testid="lsp-status">
+                {server.text}
+              </span>
+            )
+          ) : null}
         </>
       ) : null}
     </footer>

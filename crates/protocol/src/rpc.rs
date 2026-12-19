@@ -99,6 +99,14 @@ pub enum StreamHeader {
     Forward { target: String },
     /// The user watches a chat's browser (hub -> daemon): [`crate::browser`] frames both ways.
     Browser { block_id: BlockId },
+    /// A language server for files of a branch's folder on this node (hub -> daemon): messages in
+    /// both directions as [`crate::lsp`] says. The node starts the server (or reuses the running one)
+    /// from its own table of commands; nothing the Hub sends names a program.
+    Lsp {
+        project_id: ProjectId,
+        branch: String,
+        server: crate::lsp::LspServer,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

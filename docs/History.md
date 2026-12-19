@@ -2,6 +2,21 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Language servers in the Code tab**: files of a branch get diagnostics (underline + gutter mark), hover, go to definition (F12, Ctrl/Cmd-click, opens the
+  workbench tab), completion and signature help from the real language server, found in the folder's Nix environment, else on the node's `PATH`, and
+  never installed (rust-analyzer, typescript-language-server/vtsls, gopls, pyright/basedpyright/pylsp, clangd, nixd/nil, zls, lua-language-server,
+  bash-language-server, vscode-json/css/html servers, yaml-language-server, taplo, marksman). New `StreamHeader::Lsp`, WebSocket route
+  `/projects/{id}/lsp`, daemon `runner/lsp/` (shared server per folder and kind, request multiplexing, idle stop), web `features/code/lsp/` with
+  `@codemirror/lsp-client` + `@codemirror/lint` (lazy with the editor: Editor chunk 72 KB min). JSON/CSS/HTML/YAML get grammar syntax errors while no
+  server answers. Status bar says which server runs or why none does. Deps change `pnpm-lock.yaml`; `pnpmDeps` hash updated (`nix build .#turnout-web`).
+  Verified live (Hub + turnoutd + headless Chromium over CDP): rust-analyzer on a cargo project (2 diagnostics, hover with docs, Ctrl-click into another
+  file), "Built-in checks" for JSON/CSS with no server installed. Daemon, mux, session and client unit tests; Hub integration test with a `sh` fake server.
+  **Not tested:** servers other than rust-analyzer (their commands and arguments come from documentation, not a run), a flake's dev shell supplying the
+  server (the Nix path is the shared `nixenv` code, no test with a real flake), a sandbox node, two windows on one branch in a real browser (only the
+  mux in unit tests), the desktop app, phones. Not built: rename and find references (they need other files open in the workspace), jumping to files
+  outside the branch (toolchain sources: says "Not in this branch"), `didChangeWatchedFiles`. Side effect: a server may write into the folder
+  (rust-analyzer made `target/` and `Cargo.lock`, which show as uncommitted).
+
 * **Terminal feels native** (Ghostty/Konsole): the pane's xterm moved to `features/blocks/terminal/open.ts` + pure `lib/terminal.ts`. WebGL renderer
   (lazy `@xterm/addon-webgl`, DOM fallback on failure or context loss) with `customGlyphs`, so powerline segments and rounded caps join with no seams;
   Unicode 15 graphemes (`@xterm/addon-unicode-graphemes`), web links (Ctrl/Cmd+click, tap on touch), `lineHeight` 1, block cursor that blinks and goes

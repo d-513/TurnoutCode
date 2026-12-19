@@ -45,6 +45,7 @@ use turnout_protocol::{
     browser::{BrowserIn, BrowserOut, BrowserState, BrowserViewMsg},
     framing,
     ids::{BlockId, NodeId, ProjectId},
+    lsp::{self, LspServer},
     rpc::{HubRequest, Json, StreamHeader},
 };
 
@@ -58,6 +59,7 @@ pub fn api_routes() -> Router<AppState> {
         .route(routes::BLOCK_VNC, get(vnc_ws))
         .route(routes::BLOCK_TCP, get(tcp_ws))
         .route(routes::BLOCK_BROWSER, get(browser_ws))
+        .route(routes::PROJECT_LSP, get(lsp_ws))
 }
 
 pub fn preview_routes() -> Router<AppState> {
@@ -87,7 +89,7 @@ async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRo
     .ok_or_else(|| ApiErr::NotFound(format!("block {block_id}")))?;
     let project_id: String = row.try_get("project_id").map_err(anyhow::Error::from)?;
     let branch: String = row.try_get("branch").map_err(anyhow::Error::from)?;
-    let mut candidates: Vec<String> = [
+    let first: Vec<String> = [
         row.try_get::<Option<String>, _>("holder_node_id")
             .ok()
             .flatten(),
@@ -98,9 +100,35 @@ async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRo
     .into_iter()
     .flatten()
     .collect();
+    route_branch(state, &project_id, branch, first)
+        .await
+        .map_err(|e| match e {
+            ApiErr::NodeOffline(_) => {
+                ApiErr::NodeOffline(format!("no online node for block {block_id}"))
+            }
+            e => e,
+        })
+}
+
+/// The online node for a branch: the nodes in `first`, then the lease holder, then any with a workspace
+/// for it.
+async fn route_branch(
+    state: &AppState,
+    project_id: &str,
+    branch: String,
+    mut candidates: Vec<String>,
+) -> ApiResult<BlockRoute> {
+    let holder: Option<(String,)> = sqlx::query_as(
+        "SELECT holder_node_id FROM branch_leases WHERE project_id = ? AND branch = ?",
+    )
+    .bind(project_id)
+    .bind(&branch)
+    .fetch_optional(&state.db)
+    .await?;
+    candidates.extend(holder.map(|h| h.0));
     let ws_nodes =
         sqlx::query("SELECT node_id FROM workspaces WHERE project_id = ? AND branch = ?")
-            .bind(&project_id)
+            .bind(project_id)
             .bind(&branch)
             .fetch_all(&state.db)
             .await?;
@@ -118,7 +146,7 @@ async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRo
         }
     }
     Err(ApiErr::NodeOffline(format!(
-        "no online node for block {block_id}"
+        "no online node holds {branch}"
     )))
 }
 
@@ -282,6 +310,76 @@ async fn tcp_ws(
     };
     let (send, recv) = open(&state, node_id, header).await?;
     Ok(ws.on_upgrade(move |socket| bridge(socket, send, recv, None)))
+}
+
+#[derive(Deserialize)]
+pub struct LspQuery {
+    branch: String,
+    server: String,
+}
+
+async fn lsp_ws(
+    State(state): State<AppState>,
+    Path(project_id): Path<ProjectId>,
+    Query(q): Query<LspQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let server: LspServer = q.server.parse().map_err(ApiErr::BadRequest)?;
+    let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM projects WHERE id = ?")
+        .bind(project_id.to_string())
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiErr::NotFound(format!("project {project_id}")));
+    }
+    let route = route_branch(&state, &project_id.to_string(), q.branch, Vec::new()).await?;
+    let header = StreamHeader::Lsp {
+        project_id,
+        branch: route.branch,
+        server,
+    };
+    let (send, recv) = open(&state, route.node_id, header).await?;
+    Ok(ws
+        .max_message_size(lsp::MAX_MESSAGE)
+        .on_upgrade(move |socket| lsp_bridge(socket, send, recv)))
+}
+
+/// One WebSocket text message is one length-prefixed JSON message on the stream, both ways.
+async fn lsp_bridge(
+    socket: WebSocket,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let up = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            let bytes: Bytes = match msg {
+                Message::Text(t) => Bytes::copy_from_slice(t.as_str().as_bytes()),
+                Message::Binary(b) => b,
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) => continue,
+            };
+            if lsp::write_message(&mut send, &bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = send.finish();
+    };
+    let down = async {
+        while let Ok(Some(bytes)) = lsp::read_message(&mut recv).await {
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
 }
 
 async fn open(

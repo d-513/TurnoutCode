@@ -228,6 +228,7 @@ function LocalFile(p: PaneProps & { doc: FileDoc }) {
             committed={compared ? committed : null}
             reveal={reveal?.path === path ? reveal : null}
             focus={focus}
+            lsp={ws.lsp}
             onChange={(t) => ws.edit(path, t)}
             onCursor={(cursor) => ws.status.set((s) => ({ ...s, cursor }))}
             onFit={(fit) => ws.status.set((s) => ({ ...s, ...fit }))}
