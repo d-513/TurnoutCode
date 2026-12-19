@@ -8,6 +8,7 @@ import { Button, cx, EmptyState, IconButton, toneText } from "../../components/u
 import { IconCheck, IconCopy } from "../../components/icons";
 import { Popover } from "../../components/Popover";
 import { CHANGE } from "./tree";
+import { useMedia } from "../../lib/media";
 
 /** What the Hub says, as a sentence to go on from. */
 export const sentence = (s: string) => s.replace(/\.?$/, ".");
@@ -176,17 +177,6 @@ export function useSlow(busy: boolean, after = 180): boolean {
 }
 
 /** Follows a media query. */
-export function useMedia(query: string): boolean {
-  const [on, setOn] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const m = window.matchMedia(query);
-    const set = () => setOn(m.matches);
-    set();
-    m.addEventListener("change", set);
-    return () => m.removeEventListener("change", set);
-  }, [query]);
-  return on;
-}
 export const useTouch = () => useMedia("(pointer: coarse)");
 export const usePhone = () => useMedia("(width < 48rem)");
 

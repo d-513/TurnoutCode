@@ -16,7 +16,7 @@ import { Confirm, SendToChat, buildHref } from "./dialogs";
 import { baseName, resolveLink, uniqueName, whiteboardFor } from "./files";
 import { useEnv } from "./Frame";
 import { parsePlan, toggleTask, withoutFrontMatter } from "./plan";
-import { useMedia } from "./useMedia";
+import { useMedia } from "../../lib/media";
 import { keys } from "../code/keys";
 import "./artifacts.css";
 

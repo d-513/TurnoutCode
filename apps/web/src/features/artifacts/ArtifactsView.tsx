@@ -17,7 +17,7 @@ import { baseName, buildTree, dirName, findFolder, formatSize, isUnder, joinPath
 import { FolderTree, readDrop, takeDrop, type Drop } from "./FolderTree";
 import { Byline, EnvProvider, titleOf, useEnv, type Env, type FrameProps } from "./Frame";
 import { IconNewFile, IconNewFolder, IconUpload } from "./glyphs";
-import { useMedia } from "./useMedia";
+import { useMedia } from "../../lib/media";
 import { ArtifactBody } from "./Viewer";
 
 type Dialog =
