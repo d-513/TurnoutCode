@@ -360,6 +360,70 @@ impl Scheduler {
         self.build_spec(block, node, lease, now).await
     }
 
+    /// The branch's folder on `node`, until the node says where it is (`WorkspaceReady`).
+    pub(crate) async fn reserve_workspace(
+        &self,
+        node: NodeId,
+        p: ProjectId,
+        branch: &str,
+        now: i64,
+    ) -> ApiResult<()> {
+        let db = &self.state.db;
+        if db::workspaces::get(db, node, p, branch).await?.is_none() {
+            let tier = db::nodes::get(db, node).await?.map(|n| n.isolation_tier);
+            db::workspaces::upsert(
+                db,
+                &Workspace {
+                    node_id: node,
+                    project_id: p,
+                    branch: branch.to_owned(),
+                    path: String::new(),
+                    kind: if tier == Some(IsolationTier::Sandboxed) {
+                        WorkspaceKind::Clone
+                    } else {
+                        WorkspaceKind::Worktree
+                    },
+                    updated_at: now,
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// What `node` hydrates before it works on `branch`, when it takes the branch over from
+    /// `lease`'s holder: the latest snapshot, unless it describes this node's own folder, or
+    /// another chat (`shared`) works there so its files are newer. Also if nothing is uncommitted
+    /// any more, since an old folder there may still have something.
+    pub(crate) async fn restore_for(
+        &self,
+        p: ProjectId,
+        branch: &str,
+        node: NodeId,
+        lease: &BranchLease,
+        shared: bool,
+    ) -> ApiResult<Option<CasManifest>> {
+        let snapshot = db::leases::latest_snapshot(&self.state.db, p, branch).await?;
+        Ok(snapshot
+            .filter(|(meta, _)| {
+                let its_own =
+                    meta.created_by_node == Some(node) && lease.holder_node_id == Some(node);
+                !shared && !its_own
+            })
+            .and_then(|(meta, m)| match &m.unfinished {
+                // Force-unlocked in the middle of a rebase. Half of it helps nobody, and the branch
+                // is as it was before.
+                Some(u) if u.kept.is_none() => {
+                    (meta.created_by_node != Some(node)).then(|| CasManifest {
+                        seq: m.seq,
+                        branch: m.branch,
+                        ..Default::default()
+                    })
+                }
+                _ => Some(m),
+            }))
+    }
+
     /// Without any messages, see [`Self::start`]. `lease`: as it was before `node` got it.
     pub(crate) async fn build_spec(
         &self,
@@ -393,56 +457,15 @@ impl Scheduler {
             }
         }
 
-        // The branch's folder on that node, until the node says where it is (`WorkspaceReady`).
-        if db::workspaces::get(db, node, block.project_id, &block.branch)
-            .await?
-            .is_none()
-        {
-            let tier = db::nodes::get(db, node).await?.map(|n| n.isolation_tier);
-            db::workspaces::upsert(
-                db,
-                &Workspace {
-                    node_id: node,
-                    project_id: block.project_id,
-                    branch: block.branch.clone(),
-                    path: String::new(),
-                    kind: if tier == Some(IsolationTier::Sandboxed) {
-                        WorkspaceKind::Clone
-                    } else {
-                        WorkspaceKind::Worktree
-                    },
-                    updated_at: now,
-                },
-            )
+        self.reserve_workspace(node, block.project_id, &block.branch, now)
             .await?;
-        }
-
-        // Moving compute: hydrate the latest snapshot unless it describes this node's own folder, or
-        // another chat works there: its files are newer. Also if nothing is uncommitted any more,
-        // since an old folder there may still have something.
         let shared = db::leases::users_of_branch(db, block.project_id, &block.branch)
             .await?
             .iter()
             .any(|h| h.block_id != block.id);
-        let restore_snapshot = db::leases::latest_snapshot(db, block.project_id, &block.branch)
-            .await?
-            .filter(|(meta, _)| {
-                let its_own =
-                    meta.created_by_node == Some(node) && lease.holder_node_id == Some(node);
-                !shared && !its_own
-            })
-            .and_then(|(meta, m)| match &m.unfinished {
-                // Force-unlocked in the middle of a rebase. Half of it helps nobody, and the branch
-                // is as it was before.
-                Some(u) if u.kept.is_none() => {
-                    (meta.created_by_node != Some(node)).then(|| CasManifest {
-                        seq: m.seq,
-                        branch: m.branch,
-                        ..Default::default()
-                    })
-                }
-                _ => Some(m),
-            });
+        let restore_snapshot = self
+            .restore_for(block.project_id, &block.branch, node, lease, shared)
+            .await?;
 
         let open_branches = db::leases::locks_of(db, block.id)
             .await?

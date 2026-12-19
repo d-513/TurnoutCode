@@ -2,7 +2,7 @@
 //! Reads `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (from `.env` in dev; flags override).
 //!
 //! Commands: `status`, `projects list|create|get|delete|sync`, `branches usage|delete`,
-//! `nodes list|get|drain|delete`,
+//! `nodes list|get|drain|delete`, `apps list|run|stop|restart|forget|logs`,
 //! `block list|create|get|approve|cancel|merge|logs`, `join-token create`. Every command
 //! accepts `--json` to print the raw API response.
 
@@ -13,7 +13,7 @@ mod output;
 
 use anyhow::bail;
 use args::{
-    ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CreateBlockArgs, DeleteBranchesArgs,
+    AppsCmd, ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CreateBlockArgs, DeleteBranchesArgs,
     JoinTokenCmd, NodesCmd, ProjectsCmd,
 };
 use clap::Parser;
@@ -116,6 +116,108 @@ async fn artifacts(c: &HubClient, json: bool, cmd: ArtifactsCmd, now: i64) -> an
 }
 
 /// Print `v` as pretty JSON (`--json`) or via the human renderer.
+async fn apps(c: &HubClient, json: bool, cmd: AppsCmd) -> anyhow::Result<()> {
+    use turnout_protocol::apps::{AppOutput, AppRun, ProjectApps, StartAppRequest};
+    let run_path =
+        |t: &str, id: turnout_protocol::ids::RunId| fill(t, &[("run_id", &id.to_string())]);
+    match cmd {
+        AppsCmd::List { project, branches } => {
+            let q: Vec<(&str, String)> = branches.map(|b| ("branches", b)).into_iter().collect();
+            let v: ProjectApps = c
+                .get(
+                    &fill(
+                        routes::PROJECT_APPS,
+                        &[("project_id", &project.to_string())],
+                    ),
+                    &q,
+                )
+                .await?;
+            emit(json, &v, |v| {
+                let mut s = String::new();
+                for b in &v.branches {
+                    let node = b.node_id.map_or("no node".to_owned(), |n| n.to_string());
+                    s.push_str(&format!("{}  ({node})\n", b.branch));
+                    if let Some(e) = &b.config_error {
+                        s.push_str(&format!("  .turnout.toml: {e}\n"));
+                    }
+                    for cmd in &b.commands {
+                        let run = b.runs.iter().find(|r| r.command == cmd.name);
+                        let what = run.map_or("-".to_owned(), |r| {
+                            format!("{:?} {}", r.state, r.id).to_lowercase()
+                        });
+                        s.push_str(&format!("  {:<16} {what}\n", cmd.name));
+                        let open = run.and_then(|r| r.ports.as_ref()).map(|p| &p.open);
+                        for o in open.into_iter().flatten() {
+                            s.push_str(&format!("      :{} {}\n", o.port, o.process));
+                        }
+                    }
+                    for chat in &b.chats {
+                        for o in &chat.ports.open {
+                            s.push_str(&format!(
+                                "  chat \"{}\": :{} {}\n",
+                                chat.title, o.port, o.process
+                            ));
+                        }
+                    }
+                }
+                s
+            })
+        }
+        AppsCmd::Run {
+            project,
+            branch,
+            command,
+            node,
+            move_branch,
+        } => {
+            let req = StartAppRequest {
+                branch,
+                command,
+                node_id: node,
+                move_branch,
+            };
+            let r: AppRun = c
+                .post(
+                    &fill(
+                        routes::PROJECT_APP_RUNS,
+                        &[("project_id", &project.to_string())],
+                    ),
+                    &req,
+                )
+                .await?;
+            emit(json, &r, |r| {
+                format!("{} {}: {:?}\n", r.command, r.id, r.state)
+            })
+        }
+        AppsCmd::Stop { run } => {
+            let r: AppRun = c
+                .post(&run_path(routes::APP_RUN_STOP, run), &serde_json::json!({}))
+                .await?;
+            emit(json, &r, |r| format!("{} {:?}\n", r.command, r.state))
+        }
+        AppsCmd::Restart { run } => {
+            let r: AppRun = c
+                .post(
+                    &run_path(routes::APP_RUN_RESTART, run),
+                    &serde_json::json!({}),
+                )
+                .await?;
+            emit(json, &r, |r| {
+                format!("{} {}: {:?}\n", r.command, r.id, r.state)
+            })
+        }
+        AppsCmd::Forget { run } => {
+            c.call_value(Method::DELETE, &run_path(routes::APP_RUN, run), None)
+                .await?;
+            Ok(())
+        }
+        AppsCmd::Logs { run } => {
+            let o: AppOutput = c.get(&run_path(routes::APP_RUN_OUTPUT, run), &[]).await?;
+            emit(json, &o, |o| o.text.clone())
+        }
+    }
+}
+
 fn emit<T: Serialize>(json: bool, v: &T, human: impl FnOnce(&T) -> String) -> anyhow::Result<()> {
     let s = if json {
         serde_json::to_string_pretty(v)? + "\n"
@@ -361,6 +463,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let d: BlockDetail = c.get(&block_path(routes::BLOCK, chat), &[]).await?;
             emit(json, &d.ports, |p| forward::describe(chat, p.as_ref()))?;
         }
+
+        Cmd::Apps(cmd) => apps(&c, json, cmd).await?,
 
         Cmd::Block(cmd) => match cmd {
             BlockCmd::List {

@@ -640,7 +640,13 @@ async fn resolve_preview(
     for (port, label) in tries {
         let on: Vec<&(BlockId, String)> =
             blocks.iter().filter(|(_, b)| slugify(b) == label).collect();
-        if on.is_empty() {
+        let pid: ProjectId = project_id.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let runs = state.apps.of_project(pid);
+        let runs: Vec<_> = runs
+            .iter()
+            .filter(|r| slugify(&r.branch) == label)
+            .collect();
+        if on.is_empty() && runs.is_empty() {
             continue;
         }
         found = true;
@@ -649,6 +655,18 @@ async fn resolve_preview(
             Some(p) => state.ports.among(&ids, p).map(|(b, n)| (b, n, p)),
             None => state.ports.default_port(&ids),
         };
+        // What a command of the branch runs (Applications) is as good as a chat's port.
+        if hit.is_none()
+            && let Some((branch, node_id, port)) =
+                state.apps.preview(pid, &label_branches(&runs), port)
+        {
+            return Ok(PreviewTarget {
+                node_id,
+                project_id: pid,
+                branch,
+                port,
+            });
+        }
         if let Some((block, node_id, port)) = hit {
             let branch = on
                 .iter()
@@ -665,11 +683,18 @@ async fn resolve_preview(
     }
     Err(if found {
         ApiErr::NodeOffline(format!(
-            "no chat on {branch_label} reports that port, or its node is offline"
+            "nothing on {branch_label} reports that port, or its node is offline"
         ))
     } else {
-        ApiErr::NotFound(format!("no chat on branch {branch_label}"))
+        ApiErr::NotFound(format!("no chat or command on branch {branch_label}"))
     })
+}
+
+fn label_branches(runs: &[&turnout_protocol::apps::AppRun]) -> Vec<String> {
+    let mut v: Vec<String> = runs.iter().map(|r| r.branch.clone()).collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 const HOP_BY_HOP: &[&str] = &[

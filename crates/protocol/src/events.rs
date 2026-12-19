@@ -72,6 +72,23 @@ pub enum ServerEvent {
         block_id: BlockId,
         ports: Option<crate::ports::ChatPorts>,
     },
+    /// A run of a command changed (started, ended, ports found): the whole run ([`crate::apps`]).
+    AppChanged {
+        run: crate::apps::AppRun,
+    },
+    /// A run is gone: forgotten by the user, or its node disconnected.
+    AppRemoved {
+        project_id: ProjectId,
+        run_id: crate::ids::RunId,
+    },
+    /// What a run wrote, from `offset` (UTF-16 units of all it wrote). A client that has less
+    /// than `offset` reloads `GET /apps/runs/{id}/output`.
+    AppOutput {
+        run_id: crate::ids::RunId,
+        #[specta(type = specta_typescript::Number)]
+        offset: u64,
+        text: String,
+    },
     /// A chat's browser opened, changed page, was taken over or closed (`None`).
     BrowserChanged {
         block_id: BlockId,

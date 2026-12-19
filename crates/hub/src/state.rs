@@ -39,6 +39,8 @@ pub struct AppState {
     pub browsers: crate::browser::Browsers,
     /// What listens on each chat's ports; also the ports tunnels may reach.
     pub ports: crate::ports::Ports,
+    /// The commands running on nodes, with their output (`docs/Applications.md`).
+    pub apps: crate::apps::Apps,
 }
 
 impl AppState {

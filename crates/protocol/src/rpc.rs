@@ -24,7 +24,7 @@ use crate::{
     config::RepoConfig,
     credentials::{ChatSetup, Delivered, LoginRead, Offer, RequestOutcome},
     events::LiveChunk,
-    ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, SessionEventId},
+    ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, RunId, SessionEventId},
     model::{
         Block, BlockStatus, Effort, HarnessKind, IsolationTier, NodeCapabilities, NodeStatus,
         PermissionMode, Project, SessionEvent, StepKind, Workspace,
@@ -274,6 +274,21 @@ pub enum DaemonEvent {
     Models {
         harness: HarnessKind,
         models: Vec<crate::models::AgentModel>,
+    },
+    /// A run of a command changed ([`crate::apps`]): started, running, ended. The node resends all
+    /// its runs when it connects, so the Hub never has to ask. `ports` and `output_len` are left
+    /// out: the ports come as [`DaemonEvent::Ports`] of the run's owner id ([`RunId::owner`]),
+    /// the output as [`DaemonEvent::AppOutput`]. Never queued.
+    App(crate::apps::AppRun),
+    /// What a run wrote, from `offset` (UTF-16 units of all it wrote). Never queued.
+    AppOutput {
+        run_id: RunId,
+        offset: u64,
+        text: String,
+    },
+    /// The node forgot a finished run (the user cleared it, or it was one of too many).
+    AppGone {
+        run_id: RunId,
     },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
@@ -535,7 +550,19 @@ pub enum InstanceOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HubRequest {
     StartBlock(StartBlockSpec),
+    /// Run a command of the branch's `.turnout.toml` in the background ([`crate::apps`]): make the
+    /// folder ready, then start it. Answered with `App` (state `starting`); the rest comes as
+    /// [`DaemonEvent::App`]. `NOT_FOUND`: no such command; `BUSY`: it is running already;
+    /// `UNFINISHED`: git is in the middle of something in the folder.
+    StartApp(Box<crate::apps::StartAppSpec>),
+    /// Stop a run (its process group, `SIGTERM`, `SIGKILL` after 3 s) and answer when it is over.
+    /// `forget`: also remove it from the node's list. `NOT_FOUND`: the node has no such run.
+    StopApp {
+        run_id: RunId,
+        forget: bool,
+    },
     /// Stop whatever of this chat listens on `port` (its process group). `NOT_FOUND`: nothing does.
+    /// Also for the port of a run: `block_id` is its [`RunId::owner`].
     StopPort {
         block_id: BlockId,
         port: u16,
@@ -754,6 +781,8 @@ pub struct DeleteFolder {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonResponse {
     Ack,
+    /// A run, as the node has it now.
+    App(crate::apps::AppRun),
     Snapshotted {
         seq: i64,
     },

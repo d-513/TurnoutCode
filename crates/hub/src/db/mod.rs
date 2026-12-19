@@ -10,6 +10,7 @@
 //! timestamps as Unix ms.
 
 pub mod agents;
+pub mod apps;
 pub mod archive;
 pub mod artifacts;
 pub mod blocks;

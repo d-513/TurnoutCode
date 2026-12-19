@@ -2,6 +2,21 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Application tab**: `[[commands]]` in `.turnout.toml` (name, run, kind service/task, cwd, env, port, node, description) run in the background from `#/projects/:id/app`,
+  from `turnout apps run|list|stop|restart|forget|logs` and from agents' tools (`apps`, `app_start`, `app_stop`, `app_logs`). A run is owned like a chat
+  (`RunId::owner()` as a `BlockId`), so it gets a port block (`$PORT`, `$API_PORT`, ...), the folder's Nix environment, `setup_cmd` once, its own process group, and its
+  ports are found by the same scan; output is one merged stream with escapes stripped, a 128 KiB ring on node and Hub, live over `ServerEvent::AppOutput`. Memory only,
+  fenced to the node that holds the branch, forgotten on disconnect. Node choice: the branch's node, else the request's, the remembered one (`app_nodes`, migration 0042),
+  the command's `node`, any computer; another node than the branch's = a move (409 `branch_elsewhere`, then `move_branch`), only when nothing uses the branch,
+  which stops what ran there. Previews (`<port>-<branch>.<project>.<domain>`) reach a run's ports. Agent starts are policy-checked (refused for review/plan steps and
+  `Ask` chats; in `Auto` only committed commands). Gates: `make lint test`. Verified live (Hub + two `turnoutd` + headless Chromium over puppeteer-core, light, dark and
+  phone width): start, output, port link, move between two nodes. Tests: protocol (config, ring, escapes), daemon (`runner/apps/tests.rs` with real processes),
+  Hub (`apps.rs`, `scheduler/apps.rs::place`, `db/apps.rs`), integration `hub-tests/.../apps_tests.rs` (two real nodes: run, restart, move, preview through the Hub,
+  stop a port, forget on node loss), vitest (`lib/apps.test.ts`, reducer).
+  **Not tested:** a daemon that restarts while a run lives (its processes are orphans; the new daemon doesn't know them), `isolate_network` runs, a flake's real Nix
+  environment for a run (shared `nixenv` code, no test), macOS, sandboxes as targets (placement rules are unit-tested only), the move's confirm dialog by click
+  (only the API answer), an agent actually calling the tools (policy and tool code unit-tested only), the desktop app, offline snapshot display.
+
 * **Language servers in the Code tab**: files of a branch get diagnostics (underline + gutter mark), hover, go to definition (F12, Ctrl/Cmd-click, opens the
   workbench tab), completion and signature help from the real language server, found in the folder's Nix environment, else on the node's `PATH`, and
   never installed (rust-analyzer, typescript-language-server/vtsls, gopls, pyright/basedpyright/pylsp, clangd, nixd/nil, zls, lua-language-server,

@@ -10,6 +10,8 @@ export type Route =
   | ({ name: "code"; projectId: string } & CodeLocation)
   /** `path`: a file or folder of the project's artifacts. */
   | { name: "artifacts"; projectId: string; path?: string }
+  /** The project's applications: commands of `.turnout.toml` running on its branches. */
+  | { name: "app"; projectId: string }
   /** The attempts of a Try, compared. */
   | { name: "trial"; projectId: string; trialId: string }
   /** `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
@@ -68,6 +70,7 @@ export function parseRoute(full: string): Route {
       commit: q.get("commit") ?? undefined,
     };
   }
+  if (parts[0] === "projects" && parts[1] && parts[2] === "app") return { name: "app", projectId: parts[1] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
     const path = new URLSearchParams(search).get("path");
@@ -104,6 +107,8 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
     case "artifacts":
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
+    case "app":
+      return `#/projects/${e(r.projectId)}/app`;
     case "trial":
       return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":

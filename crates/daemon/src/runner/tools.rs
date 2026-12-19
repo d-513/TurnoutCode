@@ -154,8 +154,9 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
             "instructions": format!(
-                "{INSTRUCTIONS} {} {}",
+                "{INSTRUCTIONS} {} {} {}",
                 super::agents::INSTRUCTIONS,
+                super::apps::INSTRUCTIONS,
                 super::credentials::INSTRUCTIONS
             ),
         })),
@@ -226,6 +227,7 @@ fn tools(ask: bool, browser: bool) -> Value {
     if let Some(list) = all.as_array_mut() {
         list.extend(super::credentials::definitions());
         list.extend(super::agents::definitions());
+        list.extend(super::apps::definitions());
     }
     for t in all.as_array_mut().into_iter().flatten() {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
@@ -431,6 +433,7 @@ async fn call_text(
         "show" => r.show(chat, args).await,
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
+        n if super::apps::is_tool(n) => r.app_tool(chat, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
     }
 }
@@ -484,12 +487,13 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         // No runner here, so no browser tools.
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 23);
         assert!(!names.iter().any(|n| n.starts_with("browser_")));
         assert!(names.contains(&"spawn"));
         assert!(names.contains(&"verdict"));
         assert!(names.contains(&"archive_branch") && names.contains(&"unarchive_branch"));
         assert!(names.contains(&"ask"));
+        assert!(names.contains(&"app_start") && names.contains(&"app_logs"));
         let other = s.grant(BlockId::new(), false);
         let v: Value = ask(&other.token, "tools/list")
             .send()
@@ -500,7 +504,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            18,
+            22,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

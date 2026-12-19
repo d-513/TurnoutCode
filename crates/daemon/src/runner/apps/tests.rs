@@ -1,0 +1,265 @@
+use super::*;
+use crate::runner::workspace::WorkspaceInfo;
+
+struct Fixture {
+    apps: Arc<Apps>,
+    ws: WorkspaceInfo,
+    _tmp: tempfile::TempDir,
+}
+
+async fn fixture(toml: &str) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("branch");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join(".turnout.toml"), toml).unwrap();
+    let cache = LocalCache::in_memory().await.unwrap();
+    let link = HubLink::new(cache.clone());
+    let ports = Arc::new(Ports::new(cache.clone(), link.clone()).await.unwrap());
+    let apps = Apps::new(
+        link,
+        cache,
+        ports,
+        nixenv::NixEnvs::new(tmp.path().join("nix")),
+        OnePer::default(),
+    );
+    let ws = WorkspaceInfo {
+        project_id: ProjectId::new(),
+        branch: "main".into(),
+        path: folder,
+        kind: turnout_protocol::model::WorkspaceKind::Worktree,
+        created: false,
+        artifacts: tmp.path().join("artifacts"),
+    };
+    Fixture {
+        apps,
+        ws,
+        _tmp: tmp,
+    }
+}
+
+/// Until the run has ended (or the test is stuck).
+async fn ended(apps: &Apps, id: RunId) -> AppRun {
+    for _ in 0..200 {
+        let r = apps.get(id).unwrap();
+        if r.state.over() {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run did not end: {:?}", apps.get(id));
+}
+
+async fn running(apps: &Apps, id: RunId) {
+    for _ in 0..200 {
+        if apps.get(id).unwrap().state == RunState::Running {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the run did not start: {:?}", apps.get(id));
+}
+
+fn text(apps: &Apps, id: RunId) -> String {
+    apps.output(id).unwrap().text
+}
+
+const TOML: &str = r#"
+[[commands]]
+name = "hello"
+run = "echo \"port=$PORT api=$API_PORT app=$TURNOUT_APP\"; echo to-stderr >&2; printf '\\033[31mred\\033[0m\\n'; echo $FROM_CONFIG; pwd"
+kind = "task"
+env = { FROM_CONFIG = "yes" }
+
+[[commands]]
+name = "fail"
+run = "echo boom; exit 3"
+
+[[commands]]
+name = "serve"
+run = "sleep 60"
+
+[[commands]]
+name = "sub"
+run = "pwd"
+cwd = "sub"
+
+[[commands]]
+name = "nowhere"
+run = "true"
+cwd = "missing"
+"#;
+
+#[tokio::test]
+async fn a_command_runs_in_its_folder_with_its_own_ports_and_both_streams_in_the_output() {
+    let f = fixture(TOML).await;
+    let run = f.apps.start(&f.ws, "hello", None).await.unwrap();
+    assert_eq!(run.state, RunState::Starting);
+    let run = ended(&f.apps, run.id).await;
+    assert_eq!((run.state, run.exit_code), (RunState::Exited, Some(0)));
+    let out = text(&f.apps, run.id);
+    // A block of its own: `PORT` is the first, `API_PORT` the next.
+    let port: u16 = out
+        .split("port=")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no port in {out:?}"));
+    assert!((20000..=32759).contains(&port), "{out}");
+    assert!(out.contains(&format!("api={}", port + 1)), "{out}");
+    assert!(out.contains("app=hello"), "{out}");
+    assert!(out.contains("to-stderr"), "stderr is in it: {out}");
+    assert!(
+        out.contains("red\n") && !out.contains('\u{1b}'),
+        "no escapes: {out:?}"
+    );
+    assert!(out.contains("yes\n"), "its env: {out}");
+    assert!(
+        out.contains(f.ws.path.to_str().unwrap()),
+        "in the folder: {out}"
+    );
+    assert_eq!(f.apps.output(run.id).unwrap().start, 0);
+}
+
+#[tokio::test]
+async fn cwd_and_exit_codes() {
+    let f = fixture(TOML).await;
+    let run = f.apps.start(&f.ws, "sub", None).await.unwrap();
+    let run = ended(&f.apps, run.id).await;
+    assert!(text(&f.apps, run.id).trim_end().ends_with("/branch/sub"));
+    let run = f.apps.start(&f.ws, "fail", None).await.unwrap();
+    let run = ended(&f.apps, run.id).await;
+    assert_eq!((run.state, run.exit_code), (RunState::Exited, Some(3)));
+    assert!(text(&f.apps, run.id).contains("boom"));
+    assert!(matches!(
+        f.apps.start(&f.ws, "nowhere", None).await,
+        Err(AppError::Invalid(m)) if m.contains("missing")
+    ));
+}
+
+#[tokio::test]
+async fn a_name_that_is_not_there_says_what_is() {
+    let f = fixture(TOML).await;
+    let Err(AppError::NotFound(m)) = f.apps.start(&f.ws, "nope", None).await else {
+        panic!("not found");
+    };
+    assert!(m.contains("hello") && m.contains("serve"), "{m}");
+    let f = fixture("setup_cmd = \"true\"\n").await;
+    let Err(AppError::NotFound(m)) = f.apps.start(&f.ws, "x", None).await else {
+        panic!("not found");
+    };
+    assert!(m.contains("no commands"), "{m}");
+    let f = fixture("[[commands]]\nname = \"a b\"\nrun = \"x\"\n").await;
+    assert!(matches!(
+        f.apps.start(&f.ws, "a b", None).await,
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_service_runs_until_it_is_stopped_and_one_per_command() {
+    let f = fixture(TOML).await;
+    let run = f.apps.start(&f.ws, "serve", None).await.unwrap();
+    running(&f.apps, run.id).await;
+    assert!(matches!(
+        f.apps.start(&f.ws, "serve", None).await,
+        Err(AppError::Busy(_))
+    ));
+    let t = std::time::Instant::now();
+    let stopped = f.apps.stop(run.id, false).await.unwrap();
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "its group is killed, not waited for"
+    );
+    assert_eq!(stopped.state, RunState::Stopped);
+    assert_eq!(stopped.reason, None, "the user's own stop needs no reason");
+    // A new start replaces the finished run.
+    let again = f.apps.start(&f.ws, "serve", None).await.unwrap();
+    assert_ne!(again.id, run.id);
+    assert!(f.apps.get(run.id).is_none());
+    assert_eq!(f.apps.on_branch(f.ws.project_id, "main").len(), 1);
+    f.apps.stop(again.id, true).await.unwrap();
+    assert!(f.apps.get(again.id).is_none());
+}
+
+#[tokio::test]
+async fn a_branch_that_leaves_stops_what_runs_on_it_and_says_why() {
+    let f = fixture(TOML).await;
+    let a = f.apps.start(&f.ws, "serve", None).await.unwrap();
+    running(&f.apps, a.id).await;
+    f.apps
+        .stop_branch_now(f.ws.project_id, "main", LEFT_THE_NODE)
+        .await;
+    let a = f.apps.get(a.id).unwrap();
+    assert_eq!(a.state, RunState::Stopped);
+    assert_eq!(a.reason.as_deref(), Some(LEFT_THE_NODE));
+}
+
+#[tokio::test]
+async fn a_stop_before_it_started_ends_it_too() {
+    let f = fixture(TOML).await;
+    let run = f.apps.start(&f.ws, "serve", None).await.unwrap();
+    let stopped = f.apps.stop(run.id, false).await.unwrap();
+    assert_eq!(stopped.state, RunState::Stopped);
+    // Nothing is left of it that listens or runs.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(f.apps.get(run.id).unwrap().state, RunState::Stopped);
+}
+
+#[tokio::test]
+async fn a_listening_command_reports_its_port_under_the_owner_id() {
+    let f = fixture(
+        "[[commands]]\nname = \"web\"\nrun = \"python3 -m http.server $PORT --bind 127.0.0.1\"\n",
+    )
+    .await;
+    if std::process::Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        // Nothing to listen with here.
+        return;
+    }
+    let run = f.apps.start(&f.ws, "web", None).await.unwrap();
+    running(&f.apps, run.id).await;
+    let mut seen = None;
+    for _ in 0..100 {
+        f.apps.ports.scan().await;
+        if let Some(p) = f
+            .apps
+            .ports
+            .of(run.id.owner())
+            .filter(|p| !p.open.is_empty())
+        {
+            seen = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let p = seen.expect("the scan finds what the run listens on");
+    assert_eq!(p.open[0].port, p.start);
+    f.apps.stop(run.id, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn at_most_so_many_finished_runs_are_kept() {
+    let f = fixture("[[commands]]\nname = \"t\"\nrun = \"true\"\n").await;
+    for i in 0..(FINISHED_KEPT + 3) {
+        let mut ws = f.ws.clone();
+        ws.branch = format!("b{i}");
+        let run = f.apps.start(&ws, "t", None).await.unwrap();
+        ended(&f.apps, run.id).await;
+    }
+    let kept: usize = (0..FINISHED_KEPT + 3)
+        .map(|i| f.apps.on_branch(f.ws.project_id, &format!("b{i}")).len())
+        .sum();
+    assert!(kept <= FINISHED_KEPT, "{kept}");
+}
+
+#[test]
+fn whole_chars_keeps_a_cut_character() {
+    let mut b = "ab\u{e9}".as_bytes().to_vec();
+    let last = b.pop().unwrap();
+    assert_eq!(whole_chars(&mut b), "ab");
+    b.push(last);
+    assert_eq!(whole_chars(&mut b), "\u{e9}");
+}

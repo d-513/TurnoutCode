@@ -8,6 +8,7 @@
 //!   `config.web_dist` as the router fallback (SPA: unknown paths serve `index.html`).
 
 mod access;
+mod apps;
 mod artifacts;
 mod blocks;
 mod code;
@@ -137,6 +138,13 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
         .route(routes::BLOCK_PORT_STOP, post(blocks::stop_port))
+        .route(routes::PROJECT_APPS, get(apps::project))
+        .route(routes::PROJECT_APP_RUNS, post(apps::start))
+        .route(routes::APP_RUN, delete(apps::forget))
+        .route(routes::APP_RUN_STOP, post(apps::stop))
+        .route(routes::APP_RUN_RESTART, post(apps::restart))
+        .route(routes::APP_RUN_OUTPUT, get(apps::output))
+        .route(routes::APP_RUN_PORT_STOP, post(apps::stop_port))
         .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
         .route(cmd_routes::AGENT_COMMANDS, get(commands::list))
         .route(

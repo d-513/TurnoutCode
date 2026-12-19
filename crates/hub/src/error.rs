@@ -22,6 +22,10 @@ pub enum ApiErr {
     Stale(String),
     #[error("node offline: {0}")]
     NodeOffline(String),
+    /// A command was asked to run on another node than the one that has its branch, without
+    /// leave to move the branch.
+    #[error("branch elsewhere: {0}")]
+    Elsewhere(String),
     /// Preview only: the workspace is there but nothing listens on its port.
     #[error("nothing is listening on port {port} in {branch}")]
     PortClosed { branch: String, port: u16 },
@@ -46,6 +50,7 @@ impl IntoResponse for ApiErr {
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
             ApiErr::Stale(_) => (StatusCode::CONFLICT, error_codes::STALE),
+            ApiErr::Elsewhere(_) => (StatusCode::CONFLICT, error_codes::BRANCH_ELSEWHERE),
             ApiErr::NodeOffline(_) => (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE),
             ApiErr::PortClosed { .. } => {
                 (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE)
@@ -60,6 +65,7 @@ impl IntoResponse for ApiErr {
             ApiErr::Conflict(m)
             | ApiErr::Stale(m)
             | ApiErr::BadRequest(m)
+            | ApiErr::Elsewhere(m)
             | ApiErr::NodeOffline(m) => m,
             e => e.to_string(),
         };

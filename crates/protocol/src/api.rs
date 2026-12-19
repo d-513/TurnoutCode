@@ -64,6 +64,13 @@
 //! | POST   | `/projects/{project_id}/artifacts/move` | `MoveArtifactRequest` | `ArtifactList`        |
 //! | POST   | `/projects/{project_id}/artifacts/view` | –                   | `ArtifactViewUrl`       |
 //! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
+//! | GET    | `/projects/{project_id}/apps`          | `?branches=a,b` (more than the usual) | `ProjectApps` (default branch + where something runs or listens: commands, runs, ports) |
+//! | POST   | `/projects/{project_id}/apps/runs`     | `StartAppRequest`    | `AppRun` (409 `branch_elsewhere`: it is on another node and `move_branch` is not set) |
+//! | POST   | `/apps/runs/{run_id}/stop`             | –                    | `AppRun`                |
+//! | POST   | `/apps/runs/{run_id}/restart`          | –                    | `AppRun` (where it runs, as it was started) |
+//! | DELETE | `/apps/runs/{run_id}`                  | –                    | – (204; stops it first, then forgets it) |
+//! | GET    | `/apps/runs/{run_id}/output`           | –                    | `AppOutput` (the end of what it wrote) |
+//! | POST   | `/apps/runs/{run_id}/ports/{port}/stop` | –                   | `AppRun` (what listens there) |
 //! | GET    | `/nodes`                               | –                    | `Vec<Node>`             |
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
 //! | GET    | `/nodes/links`                         | –                    | `Vec<NodeLink>` (connected nodes: direct or relayed, rtt) |
@@ -160,6 +167,17 @@ pub mod routes {
     pub const BLOCK_BROWSER: &str = "/blocks/{block_id}/browser";
     /// POST: stop what listens on a port of the chat (`HubRequest::StopPort`).
     pub const BLOCK_PORT_STOP: &str = "/blocks/{block_id}/ports/{port}/stop";
+    /// `GET`: the Application page of a project ([`crate::apps::ProjectApps`]).
+    pub const PROJECT_APPS: &str = "/projects/{project_id}/apps";
+    /// `POST`: start a command ([`crate::apps::StartAppRequest`]).
+    pub const PROJECT_APP_RUNS: &str = "/projects/{project_id}/apps/runs";
+    /// `DELETE`: stop and forget a run.
+    pub const APP_RUN: &str = "/apps/runs/{run_id}";
+    pub const APP_RUN_STOP: &str = "/apps/runs/{run_id}/stop";
+    pub const APP_RUN_RESTART: &str = "/apps/runs/{run_id}/restart";
+    /// `GET`: the end of the run's output ([`crate::apps::AppOutput`]).
+    pub const APP_RUN_OUTPUT: &str = "/apps/runs/{run_id}/output";
+    pub const APP_RUN_PORT_STOP: &str = "/apps/runs/{run_id}/ports/{port}/stop";
     /// `POST`: sync pull requests + `git fetch origin` for one project now.
     pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
     /// `GET`: what of the branches' folders the Hub does not have yet ([`crate::sync::BranchSyncView`]).
@@ -272,6 +290,9 @@ pub mod error_codes {
     /// Written from an older version than the current one.
     pub const STALE: &str = "stale";
     pub const NODE_OFFLINE: &str = "node_offline";
+    /// A command was asked to run on another node than the one that has the branch, without
+    /// leave to move the branch.
+    pub const BRANCH_ELSEWHERE: &str = "branch_elsewhere";
     pub const INTERNAL: &str = "internal";
 }
 

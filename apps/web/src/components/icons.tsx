@@ -286,6 +286,13 @@ export const IconCode = (p: P) => (
     <path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14" />
   </Svg>
 );
+/** The Application page: a window with something running in it. */
+export const IconApp = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M10 9.5v5l4.5-2.5z" />
+  </Svg>
+);
 export const IconFolder = IconProjects;
 export const IconServer = (p: P) => (
   <Svg {...p}>

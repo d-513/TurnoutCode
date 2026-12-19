@@ -201,6 +201,7 @@ async fn harness() -> H {
         live: Default::default(),
         browsers: Default::default(),
         ports: Default::default(),
+        apps: Default::default(),
     };
     let mock = Arc::new(MockDispatch::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));

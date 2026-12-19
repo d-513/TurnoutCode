@@ -972,7 +972,7 @@ async fn checkout_branch(
 /// The branch's `.turnout.toml`; defaults when there is none. `Err` says what is wrong with it.
 pub async fn load_repo_config(worktree: &Path) -> Result<RepoConfig, String> {
     match tokio::fs::read_to_string(worktree.join(REPO_CONFIG_FILE)).await {
-        Ok(s) => RepoConfig::from_toml_str(&s).map_err(|e| e.to_string()),
+        Ok(s) => RepoConfig::from_toml_str(&s),
         Err(_) => Ok(RepoConfig::default()),
     }
 }

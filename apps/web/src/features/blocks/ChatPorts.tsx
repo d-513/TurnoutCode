@@ -1,10 +1,11 @@
 // "Ports :20012 vite · :20013 node" in the chat header: what listens for this chat, found by its node. Shown whenever
 // the chat has a port block (then "Ports :20010–20019" with nothing open); the label opens what the block is and
 // which variables carry it. A web port opens in a new tab; any other copies the `turnout forward` command that reaches it.
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { Block, ChatPorts as Ports, NodeId, OpenPort, Project } from "../../bindings";
 import { api } from "../../api/client";
-import { hubLink, NEEDS_HUB, useHubLink } from "../../api/hub";
+import { NEEDS_HUB, useHubLink } from "../../api/hub";
+import { hubParts, usePreviewDomain } from "../../api/preview";
 import { useHint } from "../../components/ui";
 import { Popover } from "../../components/Popover";
 import { copyText } from "../../lib/clipboard";
@@ -12,34 +13,6 @@ import { isTauri } from "../../lib/tauri";
 import { useLocalNodeId } from "../../lib/localNode";
 import { blockEnv, chatIsHere, forwardCommand, portLabel, portUrl, shownPorts, type PortContext } from "../../lib/ports";
 import { useApp } from "../../store/app";
-
-let domain: Promise<string | null> | null = null;
-/** The Hub's preview domain, asked once. */
-function usePreviewDomain(wanted: boolean): string | null {
-  const [value, setValue] = useState<string | null>(null);
-  useEffect(() => {
-    if (!wanted) return;
-    domain ??= api.getHubSettings().then(
-      (s) => s.preview_domain,
-      () => {
-        domain = null;
-        return null;
-      },
-    );
-    let live = true;
-    void domain.then((d) => live && setValue(d));
-    return () => {
-      live = false;
-    };
-  }, [wanted]);
-  return value;
-}
-
-function hubParts(): PortContext["hub"] {
-  const base = hubLink.get().base;
-  const u = new URL(base || location.origin);
-  return { protocol: u.protocol, hostname: u.hostname, port: u.port };
-}
 
 export function ChatPorts({ block, ports, project, node }: { block: Block; ports: Ports | null | undefined; project: Project | undefined; node: NodeId | null | undefined }) {
   const hint = useHint();

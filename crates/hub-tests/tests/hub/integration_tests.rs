@@ -124,6 +124,7 @@ async fn start_hub() -> Hub {
         live: Default::default(),
         browsers: Default::default(),
         ports: Default::default(),
+        apps: Default::default(),
     };
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),

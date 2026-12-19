@@ -37,6 +37,7 @@ import {
   IconCheck,
   IconChevron,
   IconChevronUpDown,
+  IconApp,
   IconCode,
   IconEyeOff,
   IconGraph,
@@ -77,7 +78,7 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "trial" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "app" || route.name === "trial" ? route.projectId : fromBlock;
 }
 
 const COLLAPSE_KEY = "turnout.sidebar.collapsed";
@@ -576,6 +577,9 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
         </NavItem>
         <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<IconArtifacts size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
+        </NavItem>
+        <NavItem to={href({ name: "app", projectId })} active={here === "app"} collapsed={collapsed} icon={<IconApp size={16} />} title={page("Application")} onClick={onClose}>
+          Application
         </NavItem>
         <NavItem
           to={href({ name: "new-chat", projectId })}

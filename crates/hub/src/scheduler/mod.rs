@@ -25,6 +25,7 @@
 //! tests can inject a recorder instead of the iroh `NodeRegistry`.
 
 mod agents;
+mod apps;
 mod archive;
 mod cleanup;
 mod collab;
@@ -345,9 +346,11 @@ pub(crate) fn rpc_err(code: &str, message: impl Into<String>) -> RpcError {
 pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
     let code = match &e {
         ApiErr::NotFound(_) => rpc_error_codes::NOT_FOUND,
-        ApiErr::Unauthorized | ApiErr::BadRequest(_) | ApiErr::Conflict(_) | ApiErr::Stale(_) => {
-            rpc_error_codes::UNSUPPORTED
-        }
+        ApiErr::Unauthorized
+        | ApiErr::BadRequest(_)
+        | ApiErr::Conflict(_)
+        | ApiErr::Elsewhere(_)
+        | ApiErr::Stale(_) => rpc_error_codes::UNSUPPORTED,
         ApiErr::NodeOffline(_) | ApiErr::PortClosed { .. } | ApiErr::Internal(_) => {
             rpc_error_codes::INTERNAL
         }

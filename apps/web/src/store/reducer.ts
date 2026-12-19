@@ -1,5 +1,6 @@
 // Pure state shape + ServerEvent reducer (unit-tested). OWNER: W5.
 import type {
+  AppOutput,
   Block,
   BlockDetail,
   BlockId,
@@ -13,6 +14,7 @@ import type {
   NoticeLevel,
   Project,
   ProjectId,
+  RunId,
   ServerEvent,
   SessionEvent,
   SyncMode,
@@ -20,6 +22,7 @@ import type {
 import type { ConnectionStatus } from "../api/ws";
 import { applyChunk, settle } from "../lib/live";
 import { spent } from "../lib/family";
+import { mergeOutput } from "../lib/apps";
 
 export interface Notice {
   id: number;
@@ -51,6 +54,12 @@ export interface AppState {
   backendsRev: number;
   /** Goes up when an agent's `/commands` changed: reload `GET /agent-commands`. */
   commandsRev: number;
+  /** Per project, goes up when what runs on its branches changed: reload `GET /projects/{id}/apps`. */
+  appRevs: Record<ProjectId, number>;
+  /** Goes up when any chat's ports changed (the Application page lists them too). */
+  portsRev: number;
+  /** The end of the output of runs whose output a page shows (`lib/apps.ts::mergeOutput`). */
+  appOutputs: Record<RunId, AppOutput>;
   prs: Record<ProjectId, PullRequest[]>;
   /** When each project was last compared with its origin, as far as this window knows. */
   synced: Record<ProjectId, number>;
@@ -63,6 +72,9 @@ export const initialState = (token: string | null = null): AppState => ({
   hubVersion: null,
   backendsRev: 0,
   commandsRev: 0,
+  appRevs: {},
+  portsRev: 0,
+  appOutputs: {},
   projects: null,
   graphs: {},
   branchRevs: {},
@@ -86,6 +98,8 @@ export function mergeEvents(existing: SessionEvent[] | undefined, incoming: Sess
   for (const e of incoming) bySeq.set(e.seq, e);
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
+
+const bump = (revs: Record<ProjectId, number>, id: ProjectId) => ({ ...revs, [id]: (revs[id] ?? 0) + 1 });
 
 function upsertBy<T>(list: T[], item: T, same: (a: T) => boolean): T[] {
   const i = list.findIndex(same);
@@ -221,7 +235,28 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "ports_changed": {
       const d = s.details[ev.block_id];
-      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, ports: ev.ports } } } : s;
+      const next = { ...s, portsRev: s.portsRev + 1 };
+      return d ? { ...next, details: { ...s.details, [ev.block_id]: { ...d, ports: ev.ports } } } : next;
+    }
+
+    case "app_changed":
+      return { ...s, appRevs: bump(s.appRevs, ev.run.project_id) };
+
+    case "app_removed": {
+      const { [ev.run_id]: _, ...outputs } = s.appOutputs;
+      return { ...s, appRevs: bump(s.appRevs, ev.project_id), appOutputs: outputs };
+    }
+
+    case "app_output": {
+      const cur = s.appOutputs[ev.run_id];
+      if (!cur) return s;
+      const next = mergeOutput(cur, ev.offset, ev.text);
+      // A gap: drop what is kept, the page that shows it asks again.
+      if (!next) {
+        const { [ev.run_id]: _, ...rest } = s.appOutputs;
+        return { ...s, appOutputs: rest };
+      }
+      return next === cur ? s : { ...s, appOutputs: { ...s.appOutputs, [ev.run_id]: next } };
     }
 
     case "pins_changed": {
@@ -238,12 +273,14 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
     case "lease_changed": {
       const lease = ev.lease;
       const graph = s.graphs[lease.project_id];
+      const appRevs = bump(s.appRevs, lease.project_id);
       const details: AppState["details"] = {};
       for (const [id, d] of Object.entries(s.details)) {
         details[id] = d.block.project_id === lease.project_id && d.block.branch === lease.branch ? { ...d, lease } : d;
       }
       return {
         ...s,
+        appRevs,
         details,
         graphs: graph
           ? { ...s.graphs, [lease.project_id]: mapLanes(graph, (l) => (l.branch === lease.branch ? { ...l, lease } : l)) }

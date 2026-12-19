@@ -147,4 +147,24 @@ describe("sync_changed", () => {
     s = reduceServerEvent(s, { type: "sync_changed", project_id: "p1", view: view(0) });
     expect(s.sync.p1.main.sync.files_total).toBe(0);
   });
+
+  it("what runs on a branch: runs and who has the branch make the Application page ask again; output is kept only where shown", () => {
+    const run = { id: "r1", project_id: "p1", branch: "main", node_id: "n", command: "dev", kind: "service", line: "x", state: "running", started_at: 1, output_len: 0 } as const;
+    let s = reduceServerEvent(initialState(), { type: "app_changed", run });
+    expect(s.appRevs.p1).toBe(1);
+    s = reduceServerEvent(s, { type: "lease_changed", lease: { project_id: "p1", branch: "main", holder_node_id: "n", lease_epoch: 1, active_count: 0 } as never });
+    expect(s.appRevs.p1).toBe(2);
+    s = reduceServerEvent(s, { type: "ports_changed", block_id: "b", ports: null });
+    expect(s.portsRev).toBe(1);
+    // Output nobody shows is not kept.
+    expect(reduceServerEvent(s, { type: "app_output", run_id: "r1", offset: 0, text: "hi" }).appOutputs).toEqual({});
+    s = { ...s, appOutputs: { r1: { start: 0, text: "hi" } } };
+    s = reduceServerEvent(s, { type: "app_output", run_id: "r1", offset: 2, text: "!" });
+    expect(s.appOutputs.r1).toEqual({ start: 0, text: "hi!" });
+    // A gap drops it, so the page asks for the end again.
+    expect(reduceServerEvent(s, { type: "app_output", run_id: "r1", offset: 9, text: "x" }).appOutputs).toEqual({});
+    s = reduceServerEvent(s, { type: "app_removed", project_id: "p1", run_id: "r1" });
+    expect(s.appOutputs).toEqual({});
+    expect(s.appRevs.p1).toBe(3);
+  });
 });

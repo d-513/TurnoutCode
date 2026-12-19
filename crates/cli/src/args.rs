@@ -2,7 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use std::collections::BTreeMap;
-use turnout_protocol::ids::{BlockId, NodeId, ProjectId};
+use turnout_protocol::ids::{BlockId, NodeId, ProjectId, RunId};
 use turnout_protocol::model::{HarnessKind, PermissionMode, StepKind};
 use turnout_protocol::questions::{AnswerValue, FieldInput, QuestionField};
 
@@ -61,9 +61,45 @@ pub enum Cmd {
     },
     /// List the ports of a chat: its block and what listens.
     Ports { chat: BlockId },
+    /// The commands of `.turnout.toml` running on branches: list, start, stop, read their output.
+    #[command(subcommand, visible_alias = "app")]
+    Apps(AppsCmd),
     /// Mint node join tokens.
     #[command(subcommand)]
     JoinToken(JoinTokenCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsCmd {
+    /// Branches with their commands, runs and ports.
+    #[command(visible_alias = "ls")]
+    List {
+        project: ProjectId,
+        /// Show these branches too (comma separated).
+        #[arg(long)]
+        branches: Option<String>,
+    },
+    /// Start a command on a branch, on the node that has it.
+    Run {
+        project: ProjectId,
+        branch: String,
+        command: String,
+        /// Run on this node (needed when the branch has none).
+        #[arg(long)]
+        node: Option<NodeId>,
+        /// Move the branch to `--node` when it is on another one.
+        #[arg(long = "move")]
+        move_branch: bool,
+    },
+    /// Stop a run.
+    Stop { run: RunId },
+    /// Stop a run and start it again where it is.
+    Restart { run: RunId },
+    /// Stop a run and remove it from the list.
+    #[command(visible_alias = "rm")]
+    Forget { run: RunId },
+    /// The end of what a run wrote.
+    Logs { run: RunId },
 }
 
 #[derive(Debug, Subcommand)]

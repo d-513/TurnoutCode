@@ -177,6 +177,98 @@ export type ApiError = {
 	message: string,
 };
 
+/**  A chat that has ports on a branch. */
+export type AppChat = {
+	block_id: BlockId,
+	title: string,
+	status: BlockStatus,
+	ports: ChatPorts,
+};
+
+/**
+ *  One `[[commands]]` entry: a named command that runs in a branch's folder, in the folder's Nix
+ *  environment, with a port block of its own (`$PORT`, `$API_PORT`, …). Only `name` and `run` are
+ *  needed.
+ * 
+ *  ```toml
+ *  [[commands]]
+ *  name = "dev"
+ *  run = "pnpm dev --port $PORT"
+ *  cwd = "apps/web"
+ *  env = { VITE_API = "http://localhost:$API_PORT" }
+ *  description = "The web app"
+ *  ```
+ */
+export type AppCommand = {
+	/**  What it is called here, in the CLI and for agents: letters, digits, `.`, `_`, `-`. Unique. */
+	name: string,
+	/**
+	 *  The command line, run by `sh -c`. It may use `$PORT` and the other variables of the run's
+	 *  port block (`protocol::ports::block_env`) and the `env` below.
+	 */
+	run: string,
+	/**
+	 *  A long-running application that is stopped by hand (default), or a task that is over when
+	 *  the command ends.
+	 */
+	kind?: CommandKind,
+	/**  Where it runs, relative to the branch's folder. Default: the folder itself. */
+	cwd?: string | null,
+	/**  More variables of its process. Not Turnout's own (`TURNOUT_*`). */
+	env?: { [key in string]: string },
+	/**
+	 *  The port its page is served on, when it is not `$PORT` (a tool that insists on 5173):
+	 *  the one the Application page opens first.
+	 */
+	port?: number | null,
+	/**
+	 *  The node it runs on when its branch has no node yet: a node's name. A branch that is
+	 *  somewhere already stays there unless the user moves it.
+	 */
+	node?: string | null,
+	/**  One line for the page. */
+	description?: string | null,
+};
+
+/**
+ *  A run's output: the end of what it wrote, stdout and stderr together without terminal escapes.
+ *  Positions count UTF-16 units, as live text does (`events::utf16_len`).
+ */
+export type AppOutput = {
+	/**  Where `text` starts in everything the run wrote. */
+	start: number,
+	text: string,
+};
+
+export type AppRun = {
+	id: RunId,
+	project_id: ProjectId,
+	branch: string,
+	/**  The node it runs on (the Hub says it, from the connection). */
+	node_id: NodeId,
+	/**  The command's name in `.turnout.toml`. */
+	command: string,
+	kind: CommandKind,
+	/**  What was run (`sh -c`), as it was in the folder's `.turnout.toml` then. */
+	line: string,
+	cwd?: string | null,
+	state: RunState,
+	exit_code?: number | null,
+	/**  Why it failed, or why it was stopped when somebody didn't ask for it. */
+	reason?: string | null,
+	started_at: number,
+	ended_at?: number | null,
+	/**  The chat whose agent started it; `None`: the user, from the page or the CLI. */
+	started_by?: BlockId | null,
+	/**
+	 *  The run's port block and what listens for it (the node finds that, see
+	 *  [`crate::ports`]). Filled in by the Hub; a node leaves it out.
+	 */
+	ports?: ChatPorts | null,
+	/**  UTF-16 units of output so far (`GET /apps/runs/{id}/output` has the end of it). The Hub's. */
+	output_len: number,
+};
+
 /**  What an answer to an agent's request means, whatever the agent calls it (ACP `PermissionOptionKind`). */
 export type ApprovalKind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
 
@@ -372,6 +464,25 @@ export type BlockId = string;
 
 /**  `blocks.status`. `stopped` = by the user. */
 export type BlockStatus = "planned" | "blocked" | "queued_for_lease" | "running" | "needs_approval" | "completed" | "failed" | "stopped";
+
+/**  What the Application page shows of one branch. */
+export type BranchApps = {
+	branch: string,
+	default: boolean,
+	/**  The node that has the branch's folder, if one does. */
+	node_id?: NodeId | null,
+	/**  The node chosen for this branch last time, kept for when it has none. */
+	preferred_node_id?: NodeId | null,
+	/**  Why the branch can't go to another node right now (a chat works on it, somebody edits it). */
+	busy?: string | null,
+	/**  The commands of the branch's `.turnout.toml`, with what is uncommitted in it. */
+	commands: AppCommand[],
+	/**  What is wrong with that file, if anything: then there are no commands. */
+	config_error?: string | null,
+	runs: AppRun[],
+	/**  Chats on the branch that have ports (the block Turnout gave them, and what listens). */
+	chats: AppChat[],
+};
 
 /**  The repo's check on a branch (`branch_checks`). */
 export type BranchCheck = {
@@ -743,6 +854,12 @@ export type CodeVersion =
 "local" | 
 /**  What `origin` (e.g. GitHub) had at the last fetch or push. */
 "origin";
+
+export type CommandKind = 
+/**  Keeps running: a server, a watcher, a database. */
+"service" | 
+/**  Runs and ends: a build, a seed, a migration. */
+"task";
 
 /**  One of several commits the uncommitted work should be. */
 export type CommitGroup = {
@@ -1720,6 +1837,11 @@ export type Project = {
 	created_at: number,
 };
 
+export type ProjectApps = {
+	/**  The default branch first, then the others where something runs or listens. */
+	branches: BranchApps[],
+};
+
 /**  `projects.id` */
 export type ProjectId = string;
 
@@ -1862,6 +1984,11 @@ export type RepoConfig = {
 	include_ignored?: string[],
 	/**  The tools a chat runs with (`[env]`); see [`EnvConfig`]. */
 	env?: EnvConfig,
+	/**
+	 *  `[[commands]]`: what can be started in the background from the Application page or by an
+	 *  agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
+	 */
+	commands?: AppCommand[],
 };
 
 /**  `POST /projects/{project_id}/branches/rewritten`. */
@@ -1972,6 +2099,24 @@ export type Round = {
 	problems: string[],
 };
 
+/**
+ *  One run of a command of `.turnout.toml` on a branch ([`crate::apps::AppRun`]). On its node it is
+ *  also the owner of the run's port block and process groups, in the place a chat's `BlockId` has
+ *  ([`RunId::owner`]).
+ */
+export type RunId = string;
+
+/**  Where a run is. */
+export type RunState = 
+/**  The folder, its Nix environment and `setup_cmd` are made ready; the command has not run yet. */
+"starting" | "running" | 
+/**  The command ended by itself (`exit_code` says how). */
+"exited" | 
+/**  Stopped by the user or an agent, or because its branch left the node (`reason`). */
+"stopped" | 
+/**  It could not be started (`reason`). */
+"failed";
+
 export type RunnerCapabilities = {
 	os: string,
 	arch: string,
@@ -2070,6 +2215,15 @@ export type ServerEvent =
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | 
 /**  A chat's ports changed ([`crate::ports::ChatPorts`]); `None` = none. */
 { type: "ports_changed"; block_id: BlockId; ports?: ChatPorts | null } | 
+/**  A run of a command changed (started, ended, ports found): the whole run ([`crate::apps`]). */
+{ type: "app_changed"; run: AppRun } | 
+/**  A run is gone: forgotten by the user, or its node disconnected. */
+{ type: "app_removed"; project_id: ProjectId; run_id: RunId } | 
+/**
+ *  What a run wrote, from `offset` (UTF-16 units of all it wrote). A client that has less
+ *  than `offset` reloads `GET /apps/runs/{id}/output`.
+ */
+{ type: "app_output"; run_id: RunId; offset: number; text: string } | 
 /**  A chat's browser opened, changed page, was taken over or closed (`None`). */
 { type: "browser_changed"; block_id: BlockId; state?: BrowserState | null } | { type: "session_event_appended"; event: SessionEvent } | 
 /**  The user went back: these are no longer part of the chat. */
@@ -2268,6 +2422,23 @@ brief: string };
  */
 export type SetGitSshKeyRequest = {
 	private_key?: string | null,
+};
+
+/**  `POST /projects/{id}/apps/runs`. */
+export type StartAppRequest = {
+	branch: string,
+	/**  A command's name in the branch's `.turnout.toml`. */
+	command: string,
+	/**
+	 *  The node to run on. `None`: where the branch is, else the choice remembered for it, else
+	 *  the command's `node`, else any computer that is up.
+	 */
+	node_id?: NodeId | null,
+	/**
+	 *  The branch is on another node and may move: what runs there is stopped, the branch is
+	 *  handed over. Without it that is a `branch_elsewhere` conflict.
+	 */
+	move_branch: boolean,
 };
 
 /**  Who started a chat, if it wasn't the user ([`crate::agents`]). */

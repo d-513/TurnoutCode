@@ -159,6 +159,9 @@ impl HubLink {
                 | DaemonEvent::Browser { .. }
                 | DaemonEvent::Ports { .. }
                 | DaemonEvent::Models { .. }
+                | DaemonEvent::App(_)
+                | DaemonEvent::AppOutput { .. }
+                | DaemonEvent::AppGone { .. }
         ) {
             if let Some(s) = self.inner.session.read().await.clone() {
                 let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;

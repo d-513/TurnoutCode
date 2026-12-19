@@ -11,6 +11,7 @@
 //! | [`cas`]     | BLAKE3 CAS manifest (`CasManifest`) + `BlobHash`                          |
 //! | [`config`]  | `.turnout.toml` repo config (`RepoConfig`)                                |
 //! | [`ports`]   | Per-chat port blocks from each node's pool, ports found open              |
+//! | [`apps`]    | Commands of `.turnout.toml` run in the background: runs, output, page DTOs |
 //! | [`api`]     | Hub HTTP/JSON API DTOs + route path constants (`/api/v1/...`)             |
 //! | [`events`]  | Hub -> UI WebSocket `ServerEvent`                                         |
 //! | [`rpc`]     | Daemon <-> Hub iroh frames (ALPN, stream headers, control messages)       |
@@ -21,6 +22,7 @@
 pub mod agent_setup;
 pub mod agents;
 pub mod api;
+pub mod apps;
 pub mod artifacts;
 pub mod browser;
 pub mod cas;
@@ -70,13 +72,24 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::HarnessProfileId>()
         .register_mut::<ids::CredentialId>()
         .register_mut::<ids::GrantId>()
-        .register_mut::<ids::TrialId>();
+        .register_mut::<ids::TrialId>()
+        .register_mut::<ids::RunId>();
     // language servers
     t.register_mut::<lsp::LspServer>()
         .register_mut::<lsp::LspNote>();
     // ports
     t.register_mut::<ports::OpenPort>()
         .register_mut::<ports::ChatPorts>();
+    // apps
+    t.register_mut::<config::AppCommand>()
+        .register_mut::<config::CommandKind>()
+        .register_mut::<apps::RunState>()
+        .register_mut::<apps::AppRun>()
+        .register_mut::<apps::AppOutput>()
+        .register_mut::<apps::StartAppRequest>()
+        .register_mut::<apps::AppChat>()
+        .register_mut::<apps::BranchApps>()
+        .register_mut::<apps::ProjectApps>();
     // browser
     t.register_mut::<browser::BrowserState>()
         .register_mut::<browser::BrowserViewMsg>()

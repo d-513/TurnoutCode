@@ -1,5 +1,6 @@
 // App store singleton + async actions (API calls that update the store). OWNER: W5.
 import type {
+  RunId,
   RewriteChoice,
   BlockAction,
   TaskAction,
@@ -132,6 +133,7 @@ function reloadAll() {
   Object.keys(s.graphs).forEach((pid) => void loadGraph(pid).catch(() => {}));
   Object.keys(s.events).forEach((bid) => void loadEvents(bid, true).catch(() => {}));
   Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
+  Object.keys(s.appOutputs).forEach((id) => void loadAppOutput(id).catch(() => {}));
 }
 
 // Without the Hub, what the store last heard of this computer's node (often "offline", said by a
@@ -498,4 +500,20 @@ export async function loadNodes() {
 /** Test helper: reset to a fresh state (keeps the current token). */
 export function resetAppStore() {
   set(initialState(getToken()));
+}
+
+// --- applications -----------------------------------------------------------------------
+
+/** The end of a run's output, asked for and kept up to date by `app_output` events (`store/reducer.ts`). */
+export async function loadAppOutput(run: RunId) {
+  const out = await api.appOutput(run);
+  set((s) => ({ ...s, appOutputs: { ...s.appOutputs, [run]: out } }));
+}
+
+/** The page stopped showing a run's output: nothing keeps it up to date any more. */
+export function dropAppOutput(run: RunId) {
+  set((s) => {
+    const { [run]: _, ...rest } = s.appOutputs;
+    return { ...s, appOutputs: rest };
+  });
 }

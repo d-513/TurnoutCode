@@ -1,6 +1,7 @@
 //! `.turnout.toml` repo config (blueprint §7). Lives at the repo root of each project.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const REPO_CONFIG_FILE: &str = ".turnout.toml";
 
@@ -15,6 +16,106 @@ pub struct RepoConfig {
     pub include_ignored: Vec<String>,
     /// The tools a chat runs with (`[env]`); see [`EnvConfig`].
     pub env: EnvConfig,
+    /// `[[commands]]`: what can be started in the background from the Application page or by an
+    /// agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
+    pub commands: Vec<AppCommand>,
+}
+
+/// One `[[commands]]` entry: a named command that runs in a branch's folder, in the folder's Nix
+/// environment, with a port block of its own (`$PORT`, `$API_PORT`, …). Only `name` and `run` are
+/// needed.
+///
+/// ```toml
+/// [[commands]]
+/// name = "dev"
+/// run = "pnpm dev --port $PORT"
+/// cwd = "apps/web"
+/// env = { VITE_API = "http://localhost:$API_PORT" }
+/// description = "The web app"
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(deny_unknown_fields)]
+pub struct AppCommand {
+    /// What it is called here, in the CLI and for agents: letters, digits, `.`, `_`, `-`. Unique.
+    pub name: String,
+    /// The command line, run by `sh -c`. It may use `$PORT` and the other variables of the run's
+    /// port block (`protocol::ports::block_env`) and the `env` below.
+    pub run: String,
+    /// A long-running application that is stopped by hand (default), or a task that is over when
+    /// the command ends.
+    #[serde(default)]
+    pub kind: CommandKind,
+    /// Where it runs, relative to the branch's folder. Default: the folder itself.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// More variables of its process. Not Turnout's own (`TURNOUT_*`).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The port its page is served on, when it is not `$PORT` (a tool that insists on 5173):
+    /// the one the Application page opens first.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The node it runs on when its branch has no node yet: a node's name. A branch that is
+    /// somewhere already stays there unless the user moves it.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// One line for the page.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandKind {
+    /// Keeps running: a server, a watcher, a database.
+    #[default]
+    Service,
+    /// Runs and ends: a build, a seed, a migration.
+    Task,
+}
+
+impl AppCommand {
+    /// Longest name.
+    pub const NAME_MAX: usize = 40;
+
+    /// What is wrong with this entry, if anything.
+    pub fn problem(&self) -> Option<String> {
+        let n = &self.name;
+        let name_ok = !n.is_empty()
+            && n.len() <= Self::NAME_MAX
+            && n.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !name_ok {
+            return Some(format!(
+                "the command name \"{n}\" has to be 1-{} letters, digits, `.`, `_` or `-`, starting with a letter or digit",
+                Self::NAME_MAX
+            ));
+        }
+        if self.run.trim().is_empty() {
+            return Some(format!("command \"{n}\" has an empty `run`"));
+        }
+        if let Some(cwd) = &self.cwd {
+            let bad = cwd.starts_with('/')
+                || cwd.contains('\0')
+                || cwd.split('/').any(|part| part == "..");
+            if bad {
+                return Some(format!(
+                    "command \"{n}\": `cwd` is inside the branch's folder (no leading `/`, no `..`)"
+                ));
+            }
+        }
+        for k in self.env.keys() {
+            let key_ok = k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !key_ok || k.starts_with("TURNOUT_") {
+                return Some(format!(
+                    "command \"{n}\": `{k}` can't be set (names are letters, digits and `_`, and `TURNOUT_*` is Turnout's)"
+                ));
+            }
+        }
+        (self.port == Some(0)).then(|| format!("command \"{n}\": `port` is 1-65535"))
+    }
 }
 
 /// `[env]`: where a chat's tools (compilers, Node, …) come from. Everything is optional: a repo
@@ -37,8 +138,23 @@ pub struct EnvConfig {
 }
 
 impl RepoConfig {
-    pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(s)
+    /// Parse and check. `Err` says what is wrong, in words for the user.
+    pub fn from_toml_str(s: &str) -> Result<Self, String> {
+        let c: Self = toml::from_str(s).map_err(|e| e.to_string())?;
+        let mut seen = std::collections::HashSet::new();
+        for cmd in &c.commands {
+            if let Some(p) = cmd.problem() {
+                return Err(p);
+            }
+            if !seen.insert(cmd.name.as_str()) {
+                return Err(format!("two commands are called \"{}\"", cmd.name));
+            }
+        }
+        Ok(c)
+    }
+
+    pub fn command(&self, name: &str) -> Option<&AppCommand> {
+        self.commands.iter().find(|c| c.name == name)
     }
 }
 
@@ -74,5 +190,53 @@ include_ignored = [".env.local", ".env.test"]
         assert_eq!(c.env.packages, ["nodejs_22"]);
         assert_eq!(c.env.nix, Some(false));
         assert!(RepoConfig::from_toml_str("[env]\nflak = \".\"").is_err());
+    }
+
+    #[test]
+    fn parses_commands() {
+        let c = RepoConfig::from_toml_str(
+            r#"
+[[commands]]
+name = "dev"
+run = "pnpm dev --port $PORT"
+cwd = "apps/web"
+env = { VITE_API = "http://localhost:$API_PORT" }
+port = 5173
+node = "laptop"
+
+[[commands]]
+name = "seed"
+run = "make seed"
+kind = "task"
+"#,
+        )
+        .unwrap();
+        let dev = c.command("dev").unwrap();
+        assert_eq!(dev.kind, CommandKind::Service);
+        assert_eq!(dev.cwd.as_deref(), Some("apps/web"));
+        assert_eq!(dev.env["VITE_API"], "http://localhost:$API_PORT");
+        assert_eq!(
+            (dev.port, dev.node.as_deref()),
+            (Some(5173), Some("laptop"))
+        );
+        assert_eq!(c.command("seed").unwrap().kind, CommandKind::Task);
+        assert!(c.command("nope").is_none());
+    }
+
+    #[test]
+    fn refuses_bad_commands() {
+        let bad = |t: &str| RepoConfig::from_toml_str(t).unwrap_err();
+        let one = |extra: &str| format!("[[commands]]\nname = \"a\"\nrun = \"x\"\n{extra}");
+        assert!(bad(&one("kind = \"daemon\"")).contains("kind"));
+        assert!(bad(&one("cwd = \"../x\"")).contains("cwd"));
+        assert!(bad(&one("cwd = \"/etc\"")).contains("cwd"));
+        assert!(bad(&one("env = { TURNOUT_X = \"1\" }")).contains("TURNOUT_X"));
+        assert!(bad(&one("env = { \"A-B\" = \"1\" }")).contains("A-B"));
+        assert!(bad(&one("port = 0")).contains("port"));
+        assert!(bad(&one("color = 1")).contains("color"));
+        assert!(bad("[[commands]]\nname = \"a b\"\nrun = \"x\"").contains("a b"));
+        assert!(bad("[[commands]]\nname = \"a\"\nrun = \" \"").contains("empty"));
+        let twice = format!("{0}\n{0}", one(""));
+        assert!(bad(&twice).contains("two commands"));
     }
 }

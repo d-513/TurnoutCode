@@ -66,8 +66,27 @@ id_type!(/// `credential_grants.id`: a credential handed to (or asked for by) on
     GrantId);
 id_type!(/// `trials.id`: one *Try N×* ([`crate::tasks::Trial`]).
     TrialId);
+id_type!(/// One run of a command of `.turnout.toml` on a branch ([`crate::apps::AppRun`]). On its node it is
+    /// also the owner of the run's port block and process groups, in the place a chat's `BlockId` has
+    /// ([`RunId::owner`]).
+    RunId);
 id_type!(/// Idempotency key for daemon outbox operations (offline mode).
     OpId);
+
+impl RunId {
+    /// What the node's ports and processes know the run as: the id a chat has there. It is never
+    /// a chat of the Hub.
+    pub fn owner(self) -> BlockId {
+        BlockId(self.0)
+    }
+}
+
+impl From<BlockId> for RunId {
+    /// The run an owner id on a node stands for (see [`RunId::owner`]).
+    fn from(owner: BlockId) -> Self {
+        Self(owner.0)
+    }
+}
 
 #[cfg(test)]
 mod tests {

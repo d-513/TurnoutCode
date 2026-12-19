@@ -12,6 +12,11 @@ import type {
   RewindPreview,
   UndoPoint,
   AgentAccess,
+  AppOutput,
+  AppRun,
+  ProjectApps,
+  RunId,
+  StartAppRequest,
   AgentCommands,
   AgentModels,
   Artifact,
@@ -359,6 +364,15 @@ export const api = {
     request<AgentModels>("GET", `/agent-models${query({ harness, node_id: nodeId ?? undefined })}`),
   /** `/clear`: the agent starts over with the next message. */
   clearBlock: (id: BlockId) => request<SessionEvent>("POST", `/blocks/${enc(id)}/clear`),
+  /** The Application page: the default branch and every branch where something runs, with commands, runs and ports. */
+  projectApps: (id: ProjectId, branches: string[] = []) => request<ProjectApps>("GET", `/projects/${enc(id)}/apps${query({ branches: branches.join(",") })}`),
+  startApp: (id: ProjectId, req: StartAppRequest) => request<AppRun>("POST", `/projects/${enc(id)}/apps/runs`, req),
+  stopApp: (run: RunId) => request<AppRun>("POST", `/apps/runs/${enc(run)}/stop`, {}),
+  restartApp: (run: RunId) => request<AppRun>("POST", `/apps/runs/${enc(run)}/restart`, {}),
+  /** Stops it, then removes it from the list. */
+  forgetApp: (run: RunId) => request<void>("DELETE", `/apps/runs/${enc(run)}`),
+  appOutput: (run: RunId) => request<AppOutput>("GET", `/apps/runs/${enc(run)}/output`),
+  stopAppPort: (run: RunId, port: number) => request<AppRun>("POST", `/apps/runs/${enc(run)}/ports/${port}/stop`, {}),
   /** Stop what of this chat listens on a port. */
   stopPort: (id: BlockId, port: number) => request<Block>("POST", `/blocks/${enc(id)}/ports/${port}/stop`, {}),
   continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),

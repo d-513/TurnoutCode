@@ -28,6 +28,7 @@
 //! | `sandboxes`   | W2    | sandbox backends: Incus/Proxmox driven here, routes, guest boot |
 
 pub mod api;
+pub mod apps;
 pub mod artifacts;
 pub mod auth;
 pub mod branches;
@@ -95,6 +96,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         live: Default::default(),
         browsers: Default::default(),
         ports: Default::default(),
+        apps: Default::default(),
     };
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {

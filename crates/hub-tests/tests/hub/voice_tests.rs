@@ -102,6 +102,7 @@ async fn hub(base: String) -> (SocketAddr, tempfile::TempDir) {
         live: Default::default(),
         browsers: Default::default(),
         ports: Default::default(),
+        apps: Default::default(),
     };
     let app = api::router(state).layer(Extension(VoiceBaseUrl(base)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

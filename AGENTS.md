@@ -67,7 +67,7 @@ Makefile, flake.nix          all commands; Linux dev shell for the desktop app
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
-docs/                        V1_Blueprint (spec), History, plans: Browser, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
+docs/                        V1_Blueprint (spec), History, plans: Applications, Browser, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
 migrations/daemon/NNNN_*.sql the node's <state_dir>/local_cache.db
 crates/
@@ -83,7 +83,7 @@ crates/
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
   components/ Layout (shell, sidebar), ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, artifacts, commit, commands, tasks, nodes, settings, voice
+  features/   auth, projects, graph (timeline), blocks (chat), code, artifacts, apps (Application tab), commit, commands, tasks, nodes, settings, voice
   lib/        pure, tested logic: graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
   store/      app.ts, reducer.ts, chats.ts, settled.ts
 ```
@@ -148,9 +148,9 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `lsp`, `commit_message`, `models`: each topic's shared types, described below |
+| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `lsp`, `commit_message`, `models`, `apps`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -569,6 +569,26 @@ files only to sandboxes. Instructions go with the session on computers, into the
   sandbox node it runs in the sandbox. Nodes never open `Lsp` streams (the Hub refuses any node-opened one).
 * **Offline**: needs the Hub and a node; without them the status bar says so and the built-in checks still run.
 
+
+### 5.18 Applications (Application tab)
+
+`docs/Applications.md` has the whole story. `protocol/src/apps.rs`, `ids::RunId`, `config.rs::AppCommand`; Hub `apps.rs` (registry, `project_apps`), `scheduler/apps.rs`
+(`place`, start/stop/restart, move), `api/apps.rs`, `db/apps.rs` (`app_nodes`, migration 0042); daemon `runner/apps.rs`; web `features/apps/`, `lib/apps.ts`.
+* **Commands** are `[[commands]]` of `.turnout.toml`. **A run is owned like a chat**: `RunId::owner()` is a `BlockId`, so port blocks, scan, process groups and
+  `StopPort` work unchanged; the Hub's handler for `DaemonEvent::Ports` checks `apps.is_run(owner)` first. Never give a run's owner id to anything chat-keyed
+  in the Hub (it has no block row).
+* **Memory only** on node and Hub (`AppState.apps`): reports accepted from the node that has the run and holds the branch, forgotten on disconnect
+  (`AppRemoved`), resent on connect. Output = `Ring` (128 KiB, UTF-16), live as `DaemonEvent::AppOutput` -> `ServerEvent::AppOutput`.
+* **Where**: the node that has the branch (`branch_leases.holder_node_id`); another node asked for = move (`branch_elsewhere` 409 unless `move_branch`, only
+  when idle, `FlushAndRelease` stops the old node's runs); no holder = request, else `app_nodes`, else the command's `node`, else any computer. Runs are not
+  `active_count`. **A new way to occupy a branch goes through `Scheduler::in_the_way`; code that takes a branch from a node must stop its runs
+  (`Apps::stop_branch`).**
+* Routes: `GET /projects/{id}/apps`, `POST …/apps/runs`, `DELETE|…/stop|restart|output|ports/{port}/stop` on `/apps/runs/{id}`. RPC: `HubRequest::{StartApp, StopApp}`,
+  `DaemonEvent::{App, AppOutput, AppGone}`. Preview: `resolve_preview` includes runs.
+* **Agents**: tools `apps`, `app_start`, `app_stop`, `app_logs` (own branch only); `Runner::may_start` refuses reviewers/Plan/Review, `Ask` chats, and in `Auto` any
+  command that isn't what HEAD's `.turnout.toml` says.
+* **Offline**: page shows the last answer with controls disabled (`NEEDS_HUB`); nodes keep running theirs and agents' tools work.
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -626,7 +646,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 * Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` runs in teardown.
 
 ### Shell (`components/Layout.tsx`)
-Sidebar is the same everywhere: mark and Projects, one project (switcher, Timeline, Code, New chat, chats, collapsed `Settled (N)` and
+Sidebar is the same everywhere: mark and Projects, one project (switcher, Timeline, Code, Artifacts, Application, New chat, chats, collapsed `Settled (N)` and
 `Archived (N)`), Nodes and Settings. Outside a project it keeps the last one. Other projects show only as one amber line when a chat
 there needs you. Subagents fold under their parent. Settled is client-only (`store/settled.ts`). The phone has four fixed tabs.
 

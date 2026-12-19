@@ -4,6 +4,7 @@
 mod real;
 
 mod agents_tests;
+mod apps_tests;
 mod artifacts_tests;
 mod browser_tests;
 mod check_tests;

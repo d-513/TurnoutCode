@@ -281,7 +281,18 @@ pub async fn delete(
             )));
         }
     }
+    if state.apps.live_in(p.id) > 0 {
+        return Err(ApiErr::Conflict(
+            "A command of this project still runs. Stop it first.".into(),
+        ));
+    }
     db::projects::delete(db, p.id).await?;
+    for r in state.apps.drop_of(p.id, None) {
+        state.emit(ServerEvent::AppRemoved {
+            project_id: r.project_id,
+            run_id: r.id,
+        });
+    }
     gc::soon(&state);
     let bare = state.repos.bare_path(p.id);
     if let Err(e) = tokio::fs::remove_dir_all(&bare).await

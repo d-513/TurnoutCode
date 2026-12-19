@@ -3,10 +3,11 @@
 //! [`Runner`] ties the subsystems together and implements the runner half of
 //! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
 //! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`, `ResetBranch`,
-//! `PtyResize`, `StopPort`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
+//! `PtyResize`, `StopPort`, `StartApp`, `StopApp`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
 pub mod agents;
+pub mod apps;
 pub mod artifacts;
 pub mod browser;
 pub mod cas_sync;
@@ -123,6 +124,8 @@ pub struct Runner {
     pub browsers: Arc<browser::Browsers>,
     /// The chats' ports and processes ([`ports`]).
     pub ports: Arc<ports::Ports>,
+    /// Commands of `.turnout.toml` that run in the background ([`apps`]).
+    pub apps: Arc<apps::Apps>,
 }
 
 /// What a chat's folder needs before its agent starts ([`Runner::prepare_env`]).
@@ -149,6 +152,13 @@ impl<K: Eq + std::hash::Hash> OnePer<K> {
         let one = self.0.lock().unwrap().entry(key).or_default().clone();
         one.lock_owned().await
     }
+}
+
+/// What a folder's `setup_cmd` is remembered under. The inode tells a checkout from a later one at
+/// the same path.
+fn setup_key(cwd: &Path) -> String {
+    let inode = std::fs::metadata(cwd).map_or(0, |m| std::os::unix::fs::MetadataExt::ino(&m));
+    format!("setup:{}:{inode}", cwd.display())
 }
 
 /// Run a `setup_cmd`, unless another chat was faster. `None`: there was nothing left to do.
@@ -197,6 +207,8 @@ impl Runner {
             shutdown.clone(),
         );
         let ports = Arc::new(ports::Ports::new(cache.clone(), link.clone()).await?);
+        let nix = nixenv::NixEnvs::new(cfg.state_dir().join("nixenv"));
+        let setting_up = OnePer::default();
         // Chats' own networks (`isolate_network`): this program is their helper, and their
         // agents reach the tool server and the Git proxy.
         ports.set_net_setup(netns::NetSetup {
@@ -207,7 +219,6 @@ impl Runner {
                 .unwrap_or_default(),
         });
         ports.isolate(cfg.isolate_network);
-        let nix = nixenv::NixEnvs::new(cfg.state_dir().join("nixenv"));
         let runner = Arc::new(Self {
             tier: cfg.isolation_tier,
             credentials: credentials::Credentials::new(
@@ -226,15 +237,15 @@ impl Runner {
             acp: Arc::new(
                 AcpManager::new(link.clone(), cache.clone(), turn_tx).with_store(store.clone()),
             ),
-            cas: Arc::new(CasSync::new(store, link.clone(), cache, debounce)),
+            cas: Arc::new(CasSync::new(store, link.clone(), cache.clone(), debounce)),
             artifacts,
             git_proxy,
             blocks: Default::default(),
             setups: Default::default(),
             preparing: Default::default(),
-            setting_up: Default::default(),
+            setting_up: setting_up.clone(),
             lsp: lsp::Lsps::new(nix.clone()),
-            nix,
+            nix: nix.clone(),
             tools,
             switching: Default::default(),
             opened: Default::default(),
@@ -249,6 +260,7 @@ impl Runner {
                 link.clone(),
                 shutdown.clone(),
             ),
+            apps: apps::Apps::new(link.clone(), cache, ports.clone(), nix, setting_up),
             ports: ports.clone(),
         });
         // A chat whose agent failed is done with its browser.
@@ -802,29 +814,43 @@ impl Runner {
 
     /// The folder of the branch in `spec`, created or brought up to date.
     async fn prepare(&self, spec: &StartBlockSpec) -> anyhow::Result<WorkspaceInfo> {
-        let (project, branch) = (&spec.project, spec.block.branch.as_str());
+        self.prepare_folder(
+            &spec.project,
+            &spec.block.branch,
+            spec.block.parent_branch.as_deref(),
+            spec.restore_snapshot.as_ref(),
+            spec.lease_epoch,
+        )
+        .await
+    }
+
+    /// The folder of `branch`, created or brought up to date, with `restore` laid over it, and
+    /// held for the Hub's lease: what a chat or a command needs before it starts there.
+    async fn prepare_folder(
+        &self,
+        project: &Project,
+        branch: &str,
+        parent: Option<&str>,
+        restore: Option<&turnout_protocol::cas::CasManifest>,
+        lease_epoch: i64,
+    ) -> anyhow::Result<WorkspaceInfo> {
         let _one = self.preparing.lock((project.id, branch.to_owned())).await;
         let remote = self.git_proxy.url(project.id);
         let ws = self
             .workspaces
-            .ensure(
-                project,
-                branch,
-                spec.block.parent_branch.as_deref(),
-                Some(&remote),
-            )
+            .ensure(project, branch, parent, Some(&remote))
             .await?;
-        if let Some(m) = &spec.restore_snapshot {
+        if let Some(m) = restore {
             self.cas
-                .restore(project.id, spec.lease_epoch, &ws.path, m, ws.created)
+                .restore(project.id, lease_epoch, &ws.path, m, ws.created)
                 .await?;
         }
-        let latest = spec.restore_snapshot.as_ref().map(|m| m.seq).unwrap_or(0);
+        let latest = restore.map(|m| m.seq).unwrap_or(0);
         self.cas
-            .hold_lease(project.id, branch, spec.lease_epoch, latest)
+            .hold_lease(project.id, branch, lease_epoch, latest)
             .await?;
         // The branch may have moved on the Hub (merged into) while this worktree was idle.
-        let may_be_behind = !ws.created || spec.restore_snapshot.is_some();
+        let may_be_behind = !ws.created || restore.is_some();
         if may_be_behind && !self.is_branch_busy(project.id, branch) {
             self.cas.catch_up(project.id, &ws.path, branch).await;
         }
@@ -904,16 +930,7 @@ impl Runner {
         let Some(cmd) = cfg.setup_cmd.filter(|c| !c.trim().is_empty()) else {
             return Ok(prep);
         };
-        // The inode tells a checkout from a later one at the same path.
-        let inode = {
-            #[cfg(unix)]
-            {
-                std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(cwd)?)
-            }
-            #[cfg(not(unix))]
-            0
-        };
-        let key = format!("setup:{}:{inode}", cwd.display());
+        let key = setup_key(cwd);
         let done = self.cache.meta_get(&key).await?;
         prep.setup = (done.as_deref() != Some(cmd.as_str())).then_some((cmd, key));
         Ok(prep)
@@ -1064,6 +1081,8 @@ impl Runner {
     }
 
     fn stop_branch(&self, project_id: ProjectId, branch: &str) {
+        self.apps
+            .stop_branch(project_id, branch, apps::LEFT_THE_NODE);
         self.stop_check(project_id, branch, false);
         for b in self.blocks_on(project_id, branch) {
             self.stop_block(b);
@@ -1077,6 +1096,23 @@ impl Runner {
             HubRequest::StartBlock(spec) => {
                 self.start_block(spec).await.map_err(internal)?;
                 Ok(DaemonResponse::Ack)
+            }
+            HubRequest::StartApp(spec) => {
+                use apps::AppError;
+                let run = self.start_app(*spec).await.map_err(|e| match e {
+                    AppError::NotFound(m) => rpc_err(codes::NOT_FOUND, anyhow::anyhow!(m)),
+                    AppError::Busy(m) => rpc_err(codes::BUSY, anyhow::anyhow!(m)),
+                    AppError::Invalid(m) => rpc_err(codes::UNSUPPORTED, anyhow::anyhow!(m)),
+                    AppError::Internal(e) => internal(e),
+                })?;
+                Ok(DaemonResponse::App(run))
+            }
+            HubRequest::StopApp { run_id, forget } => {
+                let run = self.apps.stop(run_id, forget).await.map_err(|e| match e {
+                    apps::AppError::NotFound(m) => rpc_err(codes::NOT_FOUND, anyhow::anyhow!(m)),
+                    e => internal(e.into()),
+                })?;
+                Ok(DaemonResponse::App(run))
             }
             HubRequest::StopPort { block_id, port } => {
                 if !self.ports.stop(block_id, port).await {
@@ -1175,6 +1211,10 @@ impl Runner {
                 if let Some(why) = switch::cant_leave(&wt, &branch).await {
                     return Err(rpc_err(codes::UNFINISHED, why));
                 }
+                // Their files are about to move: nothing may still run in them.
+                self.apps
+                    .stop_branch_now(project_id, &branch, apps::LEFT_THE_NODE)
+                    .await;
                 self.stop_branch(project_id, &branch);
                 workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
                     .await
@@ -1592,6 +1632,7 @@ impl Runner {
         self.cas.report_all().await;
         // Nor of which chats have a browser open, or which ports.
         self.browsers.report_all().await;
+        self.apps.report_all().await;
         self.ports.report_all().await;
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
             Ok(ws) => ws

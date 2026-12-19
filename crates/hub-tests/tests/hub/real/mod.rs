@@ -74,6 +74,7 @@ pub async fn hub() -> Hub {
         live: Default::default(),
         browsers: Default::default(),
         ports: Default::default(),
+        apps: Default::default(),
     };
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(
@@ -152,7 +153,7 @@ pub async fn node(hub: &Hub, name: &str) -> Node {
 /// Port blocks of nodes whose chats listen on this computer: tests run at once, in processes of
 /// their own, and each fresh node gives its first chat the pool's first block. So such a test
 /// starts its node's chats at a block nobody else takes first (block n = port 20000 + 10n):
-/// daemon `ports` tests 10 and 60, daemon `netns` test 30, [`NETNS_BLOCK`], [`BROWSER_BLOCK`].
+/// daemon `ports` tests 10 and 60, daemon `netns` test 30, [`NETNS_BLOCK`], [`BROWSER_BLOCK`], `apps_tests` 70 and 80.
 pub const NETNS_BLOCK: usize = 40;
 pub const BROWSER_BLOCK: usize = 50;
 

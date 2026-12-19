@@ -15,6 +15,7 @@ import { ProjectView } from "./features/graph/ProjectView";
 import { BlockView } from "./features/blocks/BlockView";
 import { CodeView } from "./features/code/CodeView";
 import { ArtifactsView } from "./features/artifacts/ArtifactsView";
+import { AppsView } from "./features/apps/AppsView";
 import { TrialView } from "./features/tasks/TrialView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
@@ -62,7 +63,7 @@ function Authed() {
   } else {
     if (projectId) crumbs.push({ label: projectName ?? "Project", href: href({ name: "project", projectId }), icon: projectName ? <ProjectLogo name={projectName} size={18} /> : undefined });
     crumbs.push({
-      label: route.name === "block" ? block?.title || "Chat" : route.name === "new-chat" ? "New chat" : route.name === "code" ? "Code" : route.name === "artifacts" ? "Artifacts" : route.name === "trial" ? "Tries" : route.name === "project" ? "Timeline" : "Projects",
+      label: route.name === "block" ? block?.title || "Chat" : route.name === "new-chat" ? "New chat" : route.name === "code" ? "Code" : route.name === "artifacts" ? "Artifacts" : route.name === "app" ? "Application" : route.name === "trial" ? "Tries" : route.name === "project" ? "Timeline" : "Projects",
     });
   }
 
@@ -78,6 +79,8 @@ function Authed() {
         <CodeView key={route.projectId} projectId={route.projectId} loc={route} />
       ) : route.name === "artifacts" ? (
         <ArtifactsView key={route.projectId} projectId={route.projectId} path={route.path} />
+      ) : route.name === "app" ? (
+        <AppsView key={route.projectId} projectId={route.projectId} />
       ) : route.name === "trial" ? (
         <TrialView key={route.trialId} projectId={route.projectId} trialId={route.trialId} />
       ) : route.name === "block" ? (

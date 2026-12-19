@@ -45,7 +45,7 @@ const PARALLEL: usize = 4;
 pub(super) type Key = (ProjectId, String);
 
 /// Keeps chats, merges and other deletions off a branch while it exists.
-struct Busy(Vec<(Arc<Mutex<HashSet<Key>>>, Key)>);
+pub(super) struct Busy(pub(super) Vec<(Arc<Mutex<HashSet<Key>>>, Key)>);
 
 impl Drop for Busy {
     fn drop(&mut self) {
@@ -559,6 +559,13 @@ impl Scheduler {
         branches::forget(&self.state, p.id, branch);
         repos.forget_branch(p.id, branch).await?;
         branches::drop_finished(&self.state, p.id).await?;
+        // What ran there was stopped by the nodes as they let go of the folders.
+        for r in self.state.apps.drop_of(p.id, Some(branch)) {
+            self.state.emit(ServerEvent::AppRemoved {
+                project_id: r.project_id,
+                run_id: r.id,
+            });
+        }
 
         let mut notes = Vec::new();
         let theirs = format!("refs/remotes/origin/{branch}");
