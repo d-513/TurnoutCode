@@ -11,8 +11,8 @@ import { Badge, cx, Spinner, toneText, useHint } from "./ui";
 import { IconAlert, IconArrowDown, IconArrowUp, IconQuarantine, IconReview, IconUncommitted } from "./icons";
 
 /**
- * The two marks of a chat that has ended, a check (the agent has answered) and a cross (it failed), as lines on
- * whole screen pixels like the squares beside them. 12px box, 8 and 7px wide.
+ * A check (CI passed) or a cross (failed: a chat, CI), as lines on whole screen pixels like the squares beside them.
+ * 12px box, 8 and 7px wide. A chat never gets the check: answered is not "passed".
  */
 export function EndMark({ kind, className }: { kind: "check" | "cross"; className?: string }) {
   const r = usePixelRatio();
@@ -29,10 +29,14 @@ export function EndMark({ kind, className }: { kind: "check" | "cross"; classNam
   );
 }
 
+/** Whether a chat's state has a mark at all: only what works, waits for you or failed. */
+export const marked = (s: BlockStatus) => s === "running" || s === "needs_approval" || s === "failed";
+
 /**
- * What a chat is doing, as a shape. Things that go on are a bar that moves (working) or a square (amber and filled =
- * waits for you, open = not going on: hasn't started, or was stopped); what has ended is a line drawing: a check
- * (the agent has answered, in grey) or a cross (failed, red).
+ * What a chat is doing, as a shape, only where it is worth a look: the moving bar (working), the amber square (waits
+ * for you), the red cross (failed). Every other state (answered, stopped, queued, not started) is the empty slot, so
+ * the calm majority of a list is just titles and the three marks are found at once; where there is room a word says
+ * which quiet state it is. Never a check, dash or open square: they read as passed, minus or a checkbox.
  */
 export function StatusMark({ status, label = true, className }: { status: BlockStatus; label?: boolean; className?: string }) {
   const hint = useHint();
@@ -43,11 +47,7 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
       <span className="size-2 bg-warn" />
     ) : status === "failed" ? (
       <EndMark kind="cross" className="text-err" />
-    ) : status === "completed" ? (
-      <EndMark kind="check" className="text-muted" />
-    ) : (
-      <span className="size-2 border border-faint" />
-    );
+    ) : null;
   return (
     <span
       role={label ? "img" : undefined}
@@ -65,7 +65,7 @@ export function StatusDot({ status, showLabel }: { status: BlockStatus; showLabe
   const loud = status === "needs_approval" || status === "failed";
   return (
     <span className={cx("inline-flex items-center gap-1.5 text-xs", loud ? toneText(STATUS_TONE[status]) : "text-muted")}>
-      <StatusMark status={status} label={!showLabel} />
+      {showLabel && !marked(status) ? null : <StatusMark status={status} label={!showLabel} />}
       {showLabel ? STATUS_LABEL[status] : null}
     </span>
   );

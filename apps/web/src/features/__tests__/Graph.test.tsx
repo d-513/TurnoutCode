@@ -58,14 +58,14 @@ describe("BranchGraph", () => {
   it("settles a chat into a quiet mark on the timeline and unsettles it", async () => {
     const { g, chat } = sample();
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
-    const card = screen.getByRole("link", { name: "Quick question, Completed" });
+    const card = screen.getByRole("link", { name: "Quick question, Answered" });
     await userEvent.click(within(card.parentElement!).getByRole("button", { name: "Settle chat" }));
     expect(isSettled(chat.id)).toBe(true);
     const dot = screen.getByRole("link", { name: "Quick question, Settled" });
     expect(dot.hasAttribute("data-settled")).toBe(true);
     await userEvent.click(within(dot.parentElement!).getByRole("button", { name: "Unsettle" }));
     expect(isSettled(chat.id)).toBe(false);
-    expect(screen.getByRole("link", { name: "Quick question, Completed" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Quick question, Answered" })).toBeTruthy();
   });
 
   it("settles and unsettles the chat the arrow keys are at with S", async () => {
@@ -85,7 +85,7 @@ describe("BranchGraph", () => {
   it("offers Settle chat and Bring back in a menu on the chat, without hovering", async () => {
     const { g, chat } = sample();
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
-    const card = screen.getByRole("link", { name: "Quick question, Completed" });
+    const card = screen.getByRole("link", { name: "Quick question, Answered" });
     fireEvent.contextMenu(card);
     await userEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /Settle chat/ }));
     expect(isSettled(chat.id)).toBe(true);
@@ -339,7 +339,7 @@ describe("BranchGraph", () => {
     const g = graph([lane({ branch: "main", on_hub: true }), lane({ branch: "feat/gone", parent_branch: "main", on_hub: false, on_origin: false, blocks: [recent({ branch: "feat/gone", title: "Old try" })] })]);
     render(<BranchGraph project={project()} graph={g} nodes={[]} panel />);
     expect(screen.getByRole("button", { name: "Branch feat/gone, deleted" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Old try, Completed" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Old try, Answered" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Go on with feat/gone" })).toBeNull();
     expect(screen.getByText("Deleted")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Actions for feat/gone" })).toHaveLength(1); // "Show on the timeline", in the list

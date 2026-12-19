@@ -25,7 +25,7 @@ import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagent
 import { isArchived } from "../lib/graph";
 import { Popover } from "./Popover";
 import { AgentLogo } from "./AgentLogo";
-import { StatusMark, Uncommitted } from "./status";
+import { marked, StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
 import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
@@ -687,7 +687,14 @@ function ChatRow({
   const title = b.title || "Untitled chat";
   const needs = b.status === "needs_approval" || !!lifted || (b.family_paused && !depth);
   // Collapsed, the link says everything: a tooltip on the mark would hide which chat it is.
-  const mark = <StatusMark status={needs ? "needs_approval" : b.status} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
+  const shown = needs ? "needs_approval" : b.status;
+  // Collapsed, a quiet chat (no mark) still needs something to point at: its agent, in the faintest ink.
+  const mark =
+    collapsed && !marked(shown) ? (
+      <AgentLogo agent={b.harness} size={12} mono className={cx("text-ghost", active && "text-faint")} />
+    ) : (
+      <StatusMark status={shown} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />
+    );
 
   if (collapsed) {
     return (
@@ -761,6 +768,9 @@ function ChatRow({
                 <span className="text-err">Failed</span>
               ) : b.status === "running" ? (
                 b.plan ? <span className="text-faint tabular-nums" title={b.plan.current ?? "Plan"}>{fraction(b.plan)}</span> : <span className="inline-block w-4" />
+              ) : b.status === "planned" || b.status === "blocked" || b.status === "queued_for_lease" ? (
+                // Without a mark, the word says it hasn't begun.
+                <span className="text-faint">{STATUS_LABEL[b.status]}</span>
               ) : (
                 <span className="text-faint tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
               )}

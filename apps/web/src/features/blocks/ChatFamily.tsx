@@ -76,9 +76,9 @@ export function StartedChats({ block, family }: { block: Block; family: Family<B
 
 function Row({ b, depth, above }: { b: Block; depth: number; above: Block }) {
   const needs = b.status === "needs_approval";
-  const working = b.status === "running" || b.status === "queued_for_lease";
+  const working = b.status === "running";
   const finished = spent(b);
-  const word = needs ? "Needs you" : b.status === "failed" ? "Failed" : working ? null : b.status === "completed" || b.status === "stopped" ? relativeTime(b.updated_at) : STATUS_LABEL[b.status];
+  const word = needs ? "Needs you" : b.status === "failed" ? "Failed" : working ? null : b.status === "completed" ? relativeTime(b.updated_at) : STATUS_LABEL[b.status];
   return (
     <li>
       <a

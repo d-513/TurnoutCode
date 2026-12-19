@@ -45,14 +45,14 @@ export const STATUS_LABEL: Record<BlockStatus, string> = {
   queued_for_lease: "Queued",
   running: "Running",
   needs_approval: "Needs you",
-  completed: "Completed",
+  completed: "Answered",
   failed: "Failed",
   stopped: "Stopped",
 };
 
 /**
- * A chat in ink or in grey. What goes on or wants something (working, queued, needs you, failed) is ink; what is over or
- * has not begun is grey, so that on a list or the timeline the chats to look at stand out without any colour.
+ * A chat in ink or in grey. What goes on or wants something (working, queued, needs you, failed) is ink; what is answered,
+ * stopped or not begun is grey, so that on a list or the timeline the chats to look at stand out without any colour.
  */
 export const inInk = (s: BlockStatus) => s === "running" || s === "queued_for_lease" || s === "needs_approval" || s === "failed";
 

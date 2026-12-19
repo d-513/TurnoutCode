@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat marks, second try: only what deserves a look has one.** The check of the last try (below) was a mistake: a check says approved, passed,
+  verified or a ticked box, and an answered chat is none of those, it is simply the agent's turn being over and the user's coming; it also collided with CI's
+  green check and with check runs. Six systems were compared in the real sidebar, family list, chat header and timeline (mocked data, light and dark, 1x and
+  2x): no mark when idle, the agent's logo as the idle mark (busy, a column of avatars, and the logo already sits on the second line), a small grey square
+  (the needs-you shape again, only by colour: fails colour blindness, reads as a bullet), the age in the slot (repeats the time on the right and misaligns
+  titles), a vertical "buffer stop" (a pipe, a cursor, a stripe). Chosen: `StatusMark` draws only the moving bar (working), the amber square (needs you) and
+  the red cross (failed) (`status.tsx::marked`); answered, stopped, queued and not started are the empty slot, with a word where there is room ("Queued",
+  "Planned", "Blocked" instead of the time in the sidebar; "Answered", "Stopped" in the header via `StatusDot`, which drops the slot before a word; the family
+  list says "Stopped"; sheets already did). The open square is gone too (a checkbox). `STATUS_LABEL.completed` is "Answered". The collapsed sidebar shows a
+  quiet chat's agent logo in `ghost`, its only handle. The native subagent line on the chat track uses the track's own tool-call tick again; `CiMark` keeps the
+  check and cross; title ink by status and the settle eye-off stay. **Not tested:** fractional scales by eye, a real Hub, Safari and WebKitGTK.
+
 * **Application tab follow-up**: agents in `Auto` may start any command (the "only as committed" check was theatre: they run commands with their shell
   anyway); `Ask`, reviewers and Plan/Review still can't. A node never restarts a command: running ones are noted in `<state_dir>/apps/<run>` (process
   group) and a daemon's start stops what a dead one left, if the group still carries that `TURNOUT_RUN_ID`. **Not tested:** a real crash of `turnoutd`, macOS.
