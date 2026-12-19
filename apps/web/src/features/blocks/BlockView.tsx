@@ -1,9 +1,11 @@
-// Session workspace: Chat / Terminal switcher and the context bar (`ContextBar.tsx`), in-flow approval + plan
-// gates, and the docked message bar, which also starts, stops and retries.
+// Session workspace. The top bar carries the branch (whose list also goes to the chat's terminal and the branch's
+// code) and the chat's facts (status, browser, ports, uncommitted work, Commit, changes); the node is in the message
+// bar. Then the conversation with its in-flow approval + plan gates, and the docked message bar, which also starts,
+// stops and retries.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Block, BlockAction, BlockDetail, Project } from "../../bindings";
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Block, BlockAction, BlockDetail, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
@@ -12,9 +14,12 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
-import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
-import { PageHeader } from "../../components/Layout";
-import { StatusMark } from "../../components/status";
+import { Button, cx, EmptyState, ErrorLine, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { HeaderSlot, PageHeader } from "../../components/Layout";
+import { BranchSlot } from "../../components/PageBranch";
+import { createPortal } from "react-dom";
+import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
+import { SyncNote } from "../../components/SyncNote";
 import {
   IconCamera,
   IconCheck,
@@ -24,6 +29,7 @@ import {
 } from "../../components/icons";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
+import { BranchSwitcher } from "./MoveControls";
 import { StartedBy, StartedChats } from "./ChatFamily";
 import { PlanPanel } from "./Plan";
 import type { Revising } from "./MessageActions";
@@ -31,11 +37,14 @@ import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { attach as attachTo, quote } from "./drafts";
-import { useLane } from "../commit/Commit";
+import { CommitButton, useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
 import { BrowserPanel } from "./BrowserPanel";
-import { ContextBar } from "./ContextBar";
+import { browserLine } from "./browserView";
+import { ChatPorts } from "./ChatPorts";
+import { Rounds } from "../tasks/Rounds";
+import { taskState } from "../../lib/tasks";
 
 // xterm.js is heavy; load it only when the Terminal tab opens.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
@@ -48,12 +57,12 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
   const family = useFamily(detail?.block.project_id);
   const chats = useProjectChats(detail?.block.project_id);
+  const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
   const [revising, setRevising] = useState<Revising | null>(null);
   const [showBrowser, setShowBrowser] = useState(false);
-  const hubOffline = useHubLink().state === "offline";
 
   // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
   const attaching = attach?.join("\n");
@@ -95,30 +104,10 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const outcomes = b.task || b.reviewer ? undefined : stepOutcomes(stored, working || b.status === "queued_for_lease");
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
+      {/* Before the page's actions: both go to the end of the top bar, in this order. */}
+      <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} browserOpen={showBrowser} onBrowser={() => setShowBrowser((v) => !v)} />
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 desk:min-h-11 desk:px-2 in-data-[cramped]:hidden">
-        <TabBar
-          className="-mb-px shrink-0 self-end border-transparent! [&>a]:h-10 desk:[&>a]:h-11"
-          tabs={[
-            {
-              label: "Chat",
-              active: tab === "session",
-              href: href({ name: "block", blockId, tab: "session" }),
-              badge: pending.length && tab !== "session" ? <StatusMark status="needs_approval" /> : null,
-            },
-            { label: "Terminal", active: tab === "terminal", href: href({ name: "block", blockId, tab: "terminal" }) },
-          ]}
-        />
-        <ContextBar
-          detail={detail}
-          project={project}
-          lane={lane}
-          node={node}
-          browserOpen={showBrowser}
-          onBrowser={() => setShowBrowser((v) => !v)}
-          hubOffline={hubOffline}
-        />
-      </header>
+      <BranchSwitcher block={b} node={node} view={tab} />
 
       {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}
       {b.status === "needs_approval" && tab !== "session" ? <ApprovalBanner blockId={blockId} /> : null}
@@ -186,6 +175,80 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
       </div>
     </div>
   );
+}
+
+/** What there is to know about the chat at a glance: in the top bar on a desk, after the branch in the phone's row
+ * under it. Most important first: on a phone the end of this line is what you scroll to. */
+function ChatFacts({
+  detail,
+  project,
+  lane,
+  dirty,
+  browserOpen,
+  onBrowser,
+}: {
+  detail: BlockDetail;
+  project: Project | undefined;
+  lane: ReturnType<typeof useLane>;
+  dirty: UncommittedInfo | null | undefined;
+  browserOpen: boolean;
+  onBrowser: () => void;
+}) {
+  const { el, phone } = useContext(BranchSlot);
+  const header = useContext(HeaderSlot);
+  const hubOffline = useHubLink().state === "offline";
+  const b = detail.block;
+  const facts = (
+    <div
+      data-testid="chat-facts"
+      className={cx(
+        "scrollbar-none flex min-w-0 items-center gap-4 overflow-x-auto overscroll-x-contain text-xs text-muted",
+        // On a phone it shares the row under the bar with the branch, which comes first.
+        phone ? "order-1 flex-1 pl-3" : "shrink",
+      )}
+    >
+      <span className="shrink-0">
+        <StatusDot status={b.status} showLabel />
+      </span>
+      {b.task ? (
+        <span className="inline-flex shrink-0 items-center gap-2 text-fg">
+          <Rounds task={b.task} />
+          {b.task.state !== "needs_you" ? taskState(b.task) : null}
+        </span>
+      ) : null}
+      {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
+      {detail.browser ? (
+        <button
+          type="button"
+          disabled={hubOffline}
+          title={hubOffline ? NEEDS_HUB : "Watch the agent's browser"}
+          aria-expanded={browserOpen}
+          onClick={onBrowser}
+          className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
+        >
+          Browser: {browserLine(detail.browser)}
+        </button>
+      ) : null}
+      <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
+      <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
+      <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
+      <CommitButton project={project} lane={lane} />
+      {detail.pr ? <PrBadge pr={detail.pr} /> : null}
+      {b.files_changed > 0 ? (
+        <a
+          href={href({ name: "code", projectId: b.project_id, branch: b.branch, view: "changes" })}
+          className="shrink-0 tabular-nums underline-offset-2 transition-colors hover:text-fg hover:underline"
+          title={`See the changes on ${b.branch}`}
+        >
+          {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}
+          <span className="text-err">−{b.lines_deleted}</span>
+        </a>
+      ) : null}
+    </div>
+  );
+  if (phone && el) return createPortal(facts, el);
+  if (header) return createPortal(facts, header);
+  return <div className="flex justify-end px-4 pt-2">{facts}</div>;
 }
 
 function Loading({ error }: { error: string | null }) {

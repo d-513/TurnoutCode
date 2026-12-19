@@ -15,6 +15,7 @@ import { changeDraft, chooseStep, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
 import { NextStep, StepLine } from "./StepLine";
 import { ACCESS, RunSettings } from "./RunSettings";
+import { NodePicker } from "./MoveControls";
 import { latestPlan, newestPlan, stepRequest, stepSends, type Chosen } from "../../lib/steps";
 import { useKnownArtifacts } from "../artifacts/data";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
@@ -53,6 +54,8 @@ export function Composer({
   // What Build and Review work from unless another plan is picked: the newest this chat wrote, else its branch's.
   const plan = (events ? latestPlan(events) : null) ?? newestPlan(files ?? [], b.branch);
   const lanes = useApp((s) => s.graphs[b.project_id]?.lanes);
+  // The same node the chat's page names: where its folder is, else where it was sent.
+  const node = useApp((s) => s.nodes?.find((n) => n.id === (detail.workspace?.node_id ?? b.target_node_id)));
   const project = useApp((s) => s.projects?.find((p) => p.id === b.project_id));
   const from = b.parent_branch ?? project?.default_branch ?? "main";
   const [busy, setBusy] = useState<"send" | "stop" | "run" | null>(null);
@@ -230,7 +233,11 @@ export function Composer({
           <div className="flex items-center gap-1 px-2 pb-2">
             {attach.menu}
             <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
-            <HowItWorks block={b} />
+            {/* Where it runs and how it works, together on the right; narrow, the node keeps only its icon. */}
+            <div className="@container/run flex min-w-0 flex-1 items-center justify-end">
+              <NodePicker block={b} node={node} />
+              <HowItWorks block={b} />
+            </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />
               {canStop ? (

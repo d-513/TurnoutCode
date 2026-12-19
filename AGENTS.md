@@ -487,7 +487,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
   gate for tunnels**: `/blocks/{id}/tcp/{port}` and previews reach only a reported open port or one inside the chat's block.
 * **Previews** (`proxy.rs::resolve_preview`): `<port>-<branch>.<project>.<domain>` → that port; `<branch>.<project>.<domain>` → lowest open
   web port of the branch's chats. Always also `.localhost:<hub port>`. WebSockets pass through; nothing listening → a retrying page.
-* Chat header (`blocks/ContextBar.tsx` + `ChatPorts.tsx`): a plug whenever the chat has a block, then what listens (two at most, "+N"); the plug's panel lists the block, `PORT`/`API_PORT`/… and every port.
+* Chat facts in the top bar (`blocks/ChatPorts.tsx`): "Ports" is shown whenever the chat has a block (`:20010–20019` when nothing listens); its panel lists the block, `PORT`/`API_PORT`/… and what listens.
 * CLI `turnout ports <chat>`, `turnout forward <chat> <port>`. Web `lib/ports.ts::portUrl` decides how a port opens (localhost when this
   app's daemon runs the chat, else the preview URL).
 * **A network per chat** (opt-in `isolate_network`, Linux; `runner/netns.rs`): bubblewrap user + network namespace held by a helper (this
@@ -674,12 +674,16 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 * **The branch a page is about has one place and one control** (`components/PageBranch.tsx`): right after the project in the top bar
   ("api › feat/x › Code"), in the phone shell (not `desk:`) a row under the bar. A page that works on ONE branch renders
   `<PageBranch branch options onChange [create] [busy] [disabled] [why] />` next to its `PageHeader`. With `options` + `onChange` it is the
-  switcher (Code; a chat via `MoveControls`; New chat via `ChatComposer variant="page"`); without them, or with `why` (the reason), it is
+  switcher (Code; a chat via `MoveControls.tsx::BranchSwitcher`, whose list starts with the chat's places Chat, Terminal and Code as
+  `view:*` values, safe because git refuses `:` in a branch name; New chat via `ChatComposer variant="page"`); without them, or with `why` (the reason), it is
   plain text for a branch the page can't change (a chat that reconciles). Pages with no single branch (Timeline, Artifacts, Tries, Nodes,
   Settings) render nothing and the slot stays empty. Never put a branch picker in a status bar, a context row or the page body; the other
   places a branch name shows are the timeline's inline composer (anchored to a lane) and an artifact's byline (who wrote it, not where you
   are). `Layout` owns the two slots (`BranchSlot`, `barSlotClass`, `rowSlotClass`); without a `Layout` (tests) it renders in flow. A new
   project page (e.g. Application) just renders `PageBranch`; its title is the breadcrumb's last crumb (`App.tsx`).
+* **A chat has no bar under the top bar.** `BlockView.tsx::ChatFacts` portals the chat's facts into the top bar (`Layout.tsx::HeaderSlot`,
+  rendered before `PageHeader` so they come before its actions) and, on a phone, into the branch row after the branch (`order-1`). The
+  chat's node is `MoveControls.tsx::NodePicker` in the message bar (`Composer`), name hidden below `@container/run` 20rem.
 * Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` runs in teardown.
 
 ### Shell (`components/Layout.tsx`)

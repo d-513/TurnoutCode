@@ -1,4 +1,4 @@
-// Where the chat works: its branch and node, switchable in place. The Hub does the moving
+// Where the chat works: its branch (top bar, with the chat's other pages) and node (message bar), switchable in place. The Hub does the moving
 // (`scheduler/moves.rs`); this asks first only if something is at stake.
 import { useState, type ReactNode } from "react";
 import type { Block, MoveChat, Node, UncommittedInfo } from "../../bindings";
@@ -7,7 +7,8 @@ import { Button, Modal } from "../../components/ui";
 import { Checkbox } from "../../components/form";
 import { PageBranch } from "../../components/PageBranch";
 import { Picker } from "../../components/Popover";
-import { IconCpu, IconServer } from "../../components/icons";
+import { IconChat, IconCode, IconCpu, IconServer, IconTerminal } from "../../components/icons";
+import { navigate, type BlockTab } from "../../lib/router";
 import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
 import { branchNames } from "../graph/NewChatView";
 import { BranchName } from "../../components/BranchName";
@@ -31,23 +32,14 @@ export function moveWarnings(o: { block: Block; move: MoveChat; from?: Node; to?
   return out;
 }
 
-export function MoveControls({ block: b, node }: { block: Block; node: Node | undefined }) {
+/** Moving this chat: the request (asking first when something is at stake), what is under way, and the dialog that asks. */
+function useMove(b: Block, node: Node | undefined) {
   const graph = useApp((s) => s.graphs[b.project_id]);
   const nodes = useApp((s) => s.nodes) ?? [];
   const [asking, setAsking] = useState<MoveChat | null>(null);
   const [busy, setBusy] = useState<"branch" | "node" | null>(null);
-
   const lanes = graph?.lanes;
   const dirty = lanes?.find((l) => l.branch === b.branch)?.dirty;
-  const names = graph ? [...new Set([b.branch, ...branchNames(graph)])] : [b.branch];
-  const nodeOptions = runnerOptions(nodes).map((o) => {
-    const has = nodes.find((n) => n.id === o.value)?.capabilities.runner?.harnesses;
-    return has?.length && !has.includes(b.harness) ? { ...o, disabled: true, hint: "This chat's agent is not installed there" } : o;
-  });
-  // A node that is gone, or no longer runs chats, is still where the chat was.
-  if (node && !nodeOptions.some((o) => o.value === node.id)) {
-    nodeOptions.unshift({ value: node.id, label: node.name, icon: <IconServer size={13} />, hint: node.status, disabled: true });
-  }
 
   const warnings = (move: MoveChat) => moveWarnings({ block: b, move, dirty, from: node, to: nodes.find((n) => n.id === (move.node_id ?? node?.id)) });
   const run = async (move: MoveChat) => {
@@ -63,14 +55,45 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
     }
   };
   const request = (move: MoveChat) => (warnings(move).length || move.with_changes ? setAsking(move) : void run(move));
+  const dialog = asking ? (
+    <MoveDialog
+      block={b}
+      move={asking}
+      nodeName={nodes.find((n) => n.id === asking.node_id)?.name}
+      dirty={dirty}
+      warnings={warnings(asking)}
+      onChange={setAsking}
+      onMove={() => void run(asking)}
+      onClose={() => setAsking(null)}
+    />
+  ) : null;
+  return { graph, nodes, lanes, dirty, busy, request, dialog };
+}
 
+/** Entries of the branch list that go to a page instead of another branch. Git refuses `:` in a branch name. */
+const VIEW = "view:";
+
+/** The chat's branch in the top bar: switch the chat to another branch, or go to its terminal or the branch's code. */
+export function BranchSwitcher({ block: b, node, view }: { block: Block; node: Node | undefined; view: BlockTab }) {
+  const { graph, lanes, dirty, busy, request, dialog } = useMove(b, node);
+  const names = graph ? [...new Set([b.branch, ...branchNames(graph)])] : [b.branch];
+  const views = [
+    { value: `${VIEW}session`, label: "Chat", icon: <IconChat size={13} />, hint: view === "session" ? "Here now" : "The conversation" },
+    { value: `${VIEW}terminal`, label: "Terminal", icon: <IconTerminal size={13} />, hint: view === "terminal" ? "Here now" : "A shell in this chat's folder" },
+    { value: `${VIEW}code`, label: "Code", icon: <IconCode size={13} />, hint: `Files and changes on ${b.branch}` },
+  ];
+  const go = (v: string) => {
+    const to = v.slice(VIEW.length);
+    if (to === "code") navigate({ name: "code", projectId: b.project_id, branch: b.branch });
+    else navigate({ name: "block", blockId: b.id, tab: to as BlockTab });
+  };
   return (
     <>
       {/* The branch is the page's, in the top bar; a chat that reconciles one has no business on another. */}
       <PageBranch
         branch={b.branch}
-        options={b.reconciling ? undefined : branchOptions(names, lanes)}
-        onChange={(branch) => request({ branch, new_from: null, with_changes: false, node_id: null })}
+        options={b.reconciling ? undefined : [...views, ...branchOptions(names, lanes)]}
+        onChange={(v) => (v.startsWith(VIEW) ? go(v) : request({ branch: v, new_from: null, with_changes: false, node_id: null }))}
         placeholder="Find or name a new branch"
         create={{
           normalize: normalizeBranchName,
@@ -85,29 +108,36 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
         disabled={busy === "node"}
         busy={busy === "branch"}
       />
+      {dialog}
+    </>
+  );
+}
+
+/** The node the chat works on, in the message bar: move it to another one. */
+export function NodePicker({ block: b, node }: { block: Block; node: Node | undefined }) {
+  const { nodes, busy, request, dialog } = useMove(b, node);
+  const nodeOptions = runnerOptions(nodes).map((o) => {
+    const has = nodes.find((n) => n.id === o.value)?.capabilities.runner?.harnesses;
+    return has?.length && !has.includes(b.harness) ? { ...o, disabled: true, hint: "This chat's agent is not installed there" } : o;
+  });
+  // A node that is gone, or no longer runs chats, is still where the chat was.
+  if (node && !nodeOptions.some((o) => o.value === node.id)) {
+    nodeOptions.unshift({ value: node.id, label: node.name, icon: <IconServer size={13} />, hint: node.status, disabled: true });
+  }
+  return (
+    <>
       <Picker
         label="Node"
-        className="-mx-1"
         icon={node?.isolation_tier === "sandboxed" ? <IconCpu size={12} /> : <IconServer size={12} />}
         value={node?.id ?? ""}
-        display={node?.name ?? "Any node"}
+        // In the message bar: where it has little room (`@container/run`), the icon alone says it.
+        display={<span className="@max-[20rem]/run:hidden">{node?.name ?? "Any node"}</span>}
         options={nodeOptions}
         onChange={(node_id) => request({ branch: null, new_from: null, with_changes: false, node_id })}
         disabled={busy === "branch"}
         busy={busy === "node"}
       />
-      {asking ? (
-        <MoveDialog
-          block={b}
-          move={asking}
-          nodeName={nodes.find((n) => n.id === asking.node_id)?.name}
-          dirty={dirty}
-          warnings={warnings(asking)}
-          onChange={setAsking}
-          onMove={() => void run(asking)}
-          onClose={() => setAsking(null)}
-        />
-      ) : null}
+      {dialog}
     </>
   );
 }

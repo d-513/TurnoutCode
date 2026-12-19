@@ -2,6 +2,14 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat page without its second bar.** The user's call: the Chat/Terminal tab bar and the context row under the top bar are gone.
+  Chat, Terminal and Code are the first entries of the branch dropdown (`BranchSwitcher`); the chat's facts (status, browser, ports,
+  uncommitted, Commit, PR, "6 files +411 −0", all in words as before) moved into the top bar before Settle/⋯ (phone: the row under the bar,
+  after the branch); the node picker moved into the message bar (`NodePicker`). An earlier redesign that cut the bar's words ("+411", "◌ 1",
+  icon-only ports and browser) was reverted: it dropped information the user wants. Checked in light and dark on desktop (1440) and phone
+  (390). **Not tested:** the approval badge the Terminal tab used to carry (the approval banner still shows on the terminal), a very long chat
+  title with every fact present on a narrow desktop window.
+
 * **Effort for git work.** Settings → Hub → Agent for git work has an Effort picker next to Agent and Model (`GitAgent.effort`, sent as
   `HubRequest::SuggestCommitMessage.effort`). Empty = the agent's least effort, as before; a step goes with any agent, automatic included, and
   the node takes the agent's nearest step (`oneshot.rs::effort_choice`, the same rule as chats). With a chosen agent the picker lists that

@@ -1,12 +1,12 @@
-// "⌁ :20012 vite" in the chat's context bar: a plug whenever the chat has a port block, then what listens for it (found
-// by its node), at most two and "+N". The plug opens what the block is, which variables carry it and every port. A web port opens in a new tab; any other copies the `turnout forward` command that reaches it.
+// "Ports :20012 vite · :20013 node" in the chat header: what listens for this chat, found by its node. Shown whenever
+// the chat has a port block (then "Ports :20010–20019" with nothing open); the label opens what the block is and
+// which variables carry it. A web port opens in a new tab; any other copies the `turnout forward` command that reaches it.
 import { useRef, useState } from "react";
 import type { Block, ChatPorts as Ports, NodeId, OpenPort, Project } from "../../bindings";
 import { api } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { hubParts, usePreviewDomain } from "../../api/preview";
-import { cx, IconButton, useHint } from "../../components/ui";
-import { IconPlug } from "../../components/icons";
+import { useHint } from "../../components/ui";
 import { Popover } from "../../components/Popover";
 import { copyText } from "../../lib/clipboard";
 import { isTauri } from "../../lib/tauri";
@@ -21,13 +21,13 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
   const offline = useHubLink().state === "offline";
   const [copied, setCopied] = useState<number | null>(null);
   const [panel, setPanel] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
   const onNode = chatIsHere(node, local, isTauri());
   const previewDomain = usePreviewDomain(!onNode && !offline);
   if (!ports) return null;
   const open = shownPorts(ports);
   const ctx: PortContext = { onNode, projectName: project?.name ?? "", previewDomain, hub: hubParts() };
-  const quiet = "inline-flex shrink-0 items-center pointer-coarse:min-h-11 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50 disabled:no-underline";
+  const quiet = "shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50 disabled:no-underline";
 
   const one = (p: OpenPort) => {
     const needsHub = !(p.web && onNode) && offline;
@@ -55,7 +55,7 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
         </button>
       );
     return (
-      <span key={p.port} className="inline-flex shrink-0 items-center gap-1.5">
+      <span key={p.port} className="inline-flex shrink-0 items-baseline gap-1.5">
         {main}
         {p.left_running ? (
           <>
@@ -75,36 +75,35 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
     );
   };
 
-  // The bar keeps it short: what was left running, then pages, at most two; the panel has every port.
-  const ranked = [...open.filter((p) => p.left_running), ...open.filter((p) => !p.left_running && p.web), ...open.filter((p) => !p.left_running && !p.web)];
-  const inBar = ranked.slice(0, 2);
-  const more = ranked.length - inBar.length;
-  const range = `:${ports.start}–${ports.end}`;
-  const listening = open.length ? `${open.length} listening` : "nothing listens yet";
+  const list = (
+    <>
+      {open.map((p, i) => (
+        <span key={p.port} className="inline-flex items-baseline gap-1.5">
+          {i > 0 ? <span className="text-faint">·</span> : null}
+          {one(p)}
+        </span>
+      ))}
+    </>
+  );
 
   return (
-    <span className="inline-flex shrink-0 items-center gap-x-2.5">
-      <span ref={anchor} className={cx("inline-flex", inBar.length > 0 && "-mr-2")}>
-        <IconButton
-          label={`Ports ${range}, ${listening}`}
-          aria-expanded={panel}
-          onClick={() => setPanel((v) => !v)}
-          className={cx("text-faint", panel && "bg-fg/[0.06] text-fg")}
-        >
-          <IconPlug size={14} />
-        </IconButton>
-      </span>
-      {inBar.map(one)}
-      {more > 0 ? (
-        <button type="button" aria-label={`${more} more port${more === 1 ? "" : "s"}`} onClick={() => setPanel(true)} className={cx(quiet, "tabular-nums")}>
-          +{more}
-        </button>
-      ) : null}
+    <span className="inline-flex shrink-0 items-baseline gap-1.5">
+      <button
+        ref={anchor}
+        type="button"
+        aria-expanded={panel}
+        {...hint("This chat's ports: the block Turnout gave it and what listens")}
+        onClick={() => setPanel((v) => !v)}
+        className={quiet}
+      >
+        Ports
+      </button>
+      {open.length ? list : <span className="text-faint tabular-nums">:{ports.start}–{ports.end}</span>}
       {panel ? (
         <Popover anchor={anchor} align="end" onClose={() => setPanel(false)} className="w-[min(24rem,calc(100vw-1rem))]">
           <div className="flex flex-col gap-3 px-3 py-2.5 text-sm text-muted">
             <p>
-              <span className="text-fg tabular-nums">{range}</span> is this chat's. Its agent, terminals and checks
+              <span className="text-fg">:{ports.start}–{ports.end}</span> is this chat's. Its agent, terminals and checks
               get these variables, so a dev server started on <code className="font-mono text-fg">$PORT</code> stays out of the way of
               other chats.
             </p>
@@ -116,18 +115,16 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
                 </div>
               ))}
             </dl>
-            {open.length ? (
-              <div className="flex flex-col gap-1">
-                <span>Listening</span>
-                {open.map((p) => (
-                  <span key={p.port} className="flex">
-                    {one(p)}
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <span>Nothing listens yet.</span>
-            )}
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
+              {open.length ? (
+                <>
+                  <span>Listening:</span>
+                  {list}
+                </>
+              ) : (
+                <span>Nothing listens yet.</span>
+              )}
+            </div>
           </div>
         </Popover>
       ) : null}

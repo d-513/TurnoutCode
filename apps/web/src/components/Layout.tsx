@@ -141,7 +141,8 @@ function useShownProject(current: string | undefined): Project | undefined {
 }
 
 /** Where `PageHeader` puts the page's actions: the right side of the top bar. */
-const HeaderSlot = createContext<HTMLElement | null>(null);
+/** Where `PageHeader` puts a page's actions: the right end of the top bar. */
+export const HeaderSlot = createContext<HTMLElement | null>(null);
 
 export function Layout({
   route,

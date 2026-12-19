@@ -127,8 +127,8 @@ describe("BrowserPanel", () => {
   });
 });
 
-describe("BlockView browser button", () => {
-  it("is a globe while a browser is open, names the page and opens the panel", async () => {
+describe("BlockView browser line", () => {
+  it("appears while a browser is open and opens the panel", async () => {
     const b = block({ id: "b1", status: "running" });
     mockFetch({
       "GET /blocks/b1": () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [], browser: state() }),
@@ -137,13 +137,10 @@ describe("BlockView browser button", () => {
       "GET /nodes": () => [],
     });
     render(<BlockView blockId="b1" tab="session" />);
-    const line = await screen.findByRole("button", { name: "Browser: localhost:3000, Login" });
-    expect(line.textContent).toBe("");
-    expect(line.getAttribute("aria-expanded")).toBe("false");
+    const line = await screen.findByRole("button", { name: /Browser: localhost:3000, Login/ });
     expect(FakeSocket.all.length).toBe(0);
     await userEvent.click(line);
     expect(screen.getByRole("region", { name: "Browser" })).toBeTruthy();
-    expect(line.getAttribute("aria-expanded")).toBe("true");
     expect(FakeSocket.all.length).toBe(1);
     act(() => handleServerEvent({ type: "browser_changed", block_id: "b1", state: null }));
     expect(screen.queryByRole("region", { name: "Browser" })).toBeNull();

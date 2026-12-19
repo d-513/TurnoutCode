@@ -9,7 +9,7 @@ import { elapsed } from "../../lib/format";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, callBody, event, graph, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
+import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -272,6 +272,36 @@ describe("BlockView", () => {
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
   });
 
+  it("has no bar of its own: the branch list goes to the terminal and the code, the node is in the message bar", async () => {
+    const graph = { project_id: "p1", lanes: [lane({ dirty: { files: 1, synced_at: 1, node_name: "laptop", node_online: true, unfinished: null } })], dependencies: [], branches: ["main"] };
+    setup({ status: "completed", files_changed: 6, lines_added: 411, lines_deleted: 0 });
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph } })));
+    // No Chat / Terminal tabs.
+    expect(screen.queryByRole("link", { name: "Terminal" })).toBeNull();
+    // What changed, in full.
+    const facts = screen.getByTestId("chat-facts");
+    expect(facts.textContent).toContain("6 files +411 −0");
+    expect(await within(facts).findByText(/1 uncommitted/)).toBeTruthy();
+    // The node is in the message bar.
+    const bar = document.querySelector("[data-message-bar]")!;
+    expect(within(bar as HTMLElement).getByRole("button", { name: /^Node: / })).toBeTruthy();
+    // The branch list: the chat's pages, then branches.
+    await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
+    const list = within(screen.getByRole("listbox", { name: "Branch" }));
+    expect(list.getAllByRole("option").slice(0, 3).map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/^Chat/),
+      expect.stringMatching(/^Terminal/),
+      expect.stringMatching(/^Code/),
+    ]);
+    await userEvent.click(list.getByRole("option", { name: /^Terminal/ }));
+    expect(window.location.hash).toBe("#/blocks/b1/terminal");
+    await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Branch" })).getByRole("option", { name: /^Code/ }));
+    expect(window.location.hash).toMatch(/^#\/projects\/p1\/code\?branch=main/);
+  });
+
   it("says what a move costs", () => {
     const b = block({ status: "completed", permission_mode: "bypass" });
     const to = node({ name: "laptop" });
@@ -359,52 +389,6 @@ describe("BlockView", () => {
     expect(await screen.findByRole("group", { name: "Needs you" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve and merge/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Reject/ })).toBeTruthy();
-  });
-});
-
-describe("context bar", () => {
-  const open = async (overrides = {}, dirty: number | null = null) => {
-    setup(overrides);
-    render(<BlockView blockId="b1" tab="session" />);
-    await screen.findByText("Add login");
-    if (dirty) act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph([lane({ dirty: { files: dirty, node_name: "laptop", node_online: true, synced_at: 5, unfinished: null } })]) } })));
-    return within(screen.getByTestId("context-bar"));
-  };
-
-  it("says nothing about an answered chat, and the state of any other", async () => {
-    let bar = await open({ status: "completed", work: null });
-    expect(bar.queryByText("Answered")).toBeNull();
-    cleanup();
-    resetAppStore();
-    bar = await open({ status: "stopped", work: null });
-    expect(bar.getByText("Stopped")).toBeTruthy();
-    cleanup();
-    resetAppStore();
-    bar = await open();
-    expect(bar.getByText("Running")).toBeTruthy();
-  });
-
-  it("shows what the chat changed as numbers, the files in the hint", async () => {
-    let bar = await open({ files_changed: 6, lines_added: 411, lines_deleted: 0 });
-    const stat = bar.getByRole("link", { name: /^6 files changed, 411 lines added, 0 removed/ });
-    expect(stat.textContent).toBe("+411");
-    expect(stat.getAttribute("href")).toContain("changes");
-    cleanup();
-    resetAppStore();
-    bar = await open({ files_changed: 0, lines_added: 0, lines_deleted: 0 });
-    expect(bar.getByRole("link", { name: "Code" })).toBeTruthy();
-  });
-
-  it("puts the uncommitted count beside Commit, first on a phone", async () => {
-    const bar = await open({ status: "completed", work: null }, 3);
-    expect(bar.getByTestId("uncommitted").textContent).toBe("3");
-    expect(bar.getByTestId("uncommitted").getAttribute("aria-label")).toMatch(/^3 uncommitted files on laptop/);
-    expect(bar.getByRole("button", { name: "Commit" })).toBeTruthy();
-    expect(bar.queryByText(/uncommitted/)).toBeNull();
-    // Where it runs comes before what changed on a desk; on a phone, what changed comes first.
-    const groups = [...screen.getByTestId("context-bar").querySelectorAll("[data-group]")];
-    expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["runs-on", "changes"]);
-    expect(groups[1].className).toMatch(/\border-1\b.*desk:order-3/);
   });
 });
 

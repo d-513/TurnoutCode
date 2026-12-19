@@ -63,18 +63,14 @@ describe("ChatPorts", () => {
   it("says nothing before the chat has a port block", () => {
     mockFetch({});
     mount(null);
-    expect(screen.queryByRole("button", { name: /^Ports/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ports" })).toBeNull();
   });
 
-  it("is only a plug with nothing open, and has the block and its variables in its panel", async () => {
+  it("shows the block with nothing open, and the variables in its panel", async () => {
     mockFetch({});
     mount(ports());
-    // No words in the bar: the block is in the plug's name (and its tooltip).
-    const plug = screen.getByRole("button", { name: "Ports :20010–20019, nothing listens yet" });
-    expect(plug.textContent).toBe("");
-    expect(screen.queryByText(":20010–20019")).toBeNull();
-    await userEvent.click(plug);
     expect(screen.getByText(":20010–20019")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Ports" }));
     expect(screen.getByText("Nothing listens yet.")).toBeTruthy();
     expect(screen.getByText("API_PORT").nextSibling?.textContent).toBe("20011");
     expect(screen.getByText("TURNOUT_PORT_RANGE_END").nextSibling?.textContent).toBe("20019");
@@ -100,16 +96,6 @@ describe("ChatPorts", () => {
     mount(ports(open(), open({ port: 20013, process: "postgres", web: false })));
     await waitFor(() => expect(screen.getByRole("link", { name: ":20012 vite" }).getAttribute("href")).toBe("http://localhost:20012"));
     expect((screen.getByRole("button", { name: ":20013 postgres" }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("shows two ports in the bar, pages first, and the rest in the panel", async () => {
-    mockFetch({ "GET /settings": () => ({ preview_domain: "x.test" }) });
-    mount(ports(open({ port: 20011, process: "postgres", web: false }), open({ port: 20012, process: "redis", web: false }), open({ port: 20013 })));
-    const bar = screen.getAllByRole("link").concat(screen.getAllByRole("button")).map((e) => e.textContent);
-    expect(bar).toEqual([":20013 vite", "", ":20011 postgres", "+1"]);
-    await userEvent.click(screen.getByRole("button", { name: "1 more port" }));
-    expect(screen.getByText("Listening")).toBeTruthy();
-    expect(screen.getByRole("button", { name: ":20012 redis" })).toBeTruthy();
   });
 
   it("says what was left running and stops it", async () => {
