@@ -2,6 +2,13 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Computer use planned (`docs/Computer_Use.md`), nothing built.** Research of 2026-12-19: computer-use tools across vendors and open agents,
+  benchmarks, accessibility APIs; headless Wayland compositors run on this machine (sway, labwc, cage, Weston, KWin, Mutter: start time, memory,
+  protocols), wayvnc, AT-SPI in a private session, bubblewrap isolation; a survey of Turnout's browser, VNC and per-chat pieces. Decision: a sway
+  (pixman) screen per chat, on by default, with private D-Bus/accessibility buses; `desktop_*` tools with the AT-SPI tree and refs first and pixels
+  second; wayvnc relayed by the daemon (input only while the user has taken over) to noVNC. Not tested: our own Wayland client, noVNC through the Hub,
+  Tauri/WebKitGTK trees, GPU in sandboxes, macOS.
+
 * **Chat marks, second try: only what deserves a look has one.** The check of the last try (below) was a mistake: a check says approved, passed,
   verified or a ticked box, and an answered chat is none of those, it is simply the agent's turn being over and the user's coming; it also collided with CI's
   green check and with check runs. Six systems were compared in the real sidebar, family list, chat header and timeline (mocked data, light and dark, 1x and
