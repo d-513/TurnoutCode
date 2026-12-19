@@ -2,7 +2,8 @@
 //!
 //! A Hub-opened [`StreamHeader::Lsp`](turnout_protocol::rpc::StreamHeader::Lsp) is one viewer of the
 //! language server of a (folder, language). The server is a process of this node, found in the folder's
-//! Nix environment ([`super::nixenv`]) and then on `PATH` ([`table`]); it is never installed. It is shared
+//! Nix environment ([`super::nixenv`]), then on `PATH`, then among the servers Turnout's package ships
+//! (`TURNOUT_LSP_PATH`, [`search_path`]); it is never installed. It is shared
 //! by the viewers ([`mux`]) and stopped when nobody has been connected for a while (`TURNOUT_LSP_IDLE_SECS`).
 //!
 //! The messages of the server pass through as they are; the node adds [`LspNote`]s between them.
@@ -32,6 +33,18 @@ pub struct Options {
     pub idle: Duration,
     /// Command lines of the user's own, instead of the table's.
     pub commands: HashMap<LspServer, String>,
+    /// `TURNOUT_LSP_PATH`: the folders of the servers Turnout's package ships (Nix: a default set).
+    pub shipped: Option<String>,
+}
+
+/// Where a server is looked for and what its `PATH` is: the folder's environment (else this process's)
+/// first, so a repo's or the user's own server wins, then the ones Turnout ships.
+fn search_path(path: &str, shipped: Option<&str>) -> String {
+    [path, shipped.unwrap_or_default()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 impl Options {
@@ -45,6 +58,7 @@ impl Options {
                 .into_iter()
                 .filter_map(|k| Some((k, std::env::var(table::override_var(k)).ok()?)))
                 .collect(),
+            shipped: std::env::var("TURNOUT_LSP_PATH").ok(),
         }
     }
 }
@@ -312,12 +326,15 @@ impl Lsps {
             return None;
         }
         let (vars, environment) = self.environment(folder, server, out).await;
-        let path = vars
-            .iter()
-            .find(|(k, _)| k == "PATH")
-            .map(|(_, v)| v.clone())
-            .or_else(|| std::env::var("PATH").ok())
-            .unwrap_or_default();
+        let path = search_path(
+            &vars
+                .iter()
+                .find(|(k, _)| k == "PATH")
+                .map(|(_, v)| v.clone())
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default(),
+            self.options.shipped.as_deref(),
+        );
         let list = table::commands(
             server,
             self.options.commands.get(&server).map(String::as_str),
@@ -336,6 +353,8 @@ impl Lsps {
         }
         child
             .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            // The shipped servers' helpers (typescript-language-server's tsserver) are found there too.
+            .env("PATH", &path)
             .current_dir(folder)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -575,6 +594,7 @@ done
                         )
                     })
                     .collect(),
+                shipped: None,
             },
         )
     }
@@ -587,6 +607,7 @@ done
             Options {
                 idle: IDLE_AFTER,
                 commands: HashMap::from([(LspServer::Zig, "no-such-zls-anywhere".into())]),
+                shipped: None,
             },
         );
         let (mut p, task) = viewer(&l, dir.path(), LspServer::Zig);
@@ -602,6 +623,46 @@ done
         let (mut p, task) = viewer(&l, &dir.path().join("nope"), LspServer::Zig);
         let _ = next(&mut p).await;
         assert_eq!(next(&mut p).await["turnout"], "failed");
+        task.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn the_folder_and_the_user_win_over_what_turnout_ships() {
+        assert_eq!(
+            search_path("/repo/bin:/usr/bin", Some("/nix/store/x-servers/bin")),
+            "/repo/bin:/usr/bin:/nix/store/x-servers/bin"
+        );
+        assert_eq!(search_path("/usr/bin", None), "/usr/bin");
+        assert_eq!(search_path("/usr/bin", Some("")), "/usr/bin");
+        assert_eq!(search_path("", Some("/s/bin")), "/s/bin");
+    }
+
+    #[tokio::test]
+    async fn a_server_turnout_ships_is_found_and_started_with_that_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (script, _) = install(&dir.path().join("shipped"), "turnout-fake-ls");
+        let shipped = script.parent().unwrap().to_owned();
+        let l = Lsps::with(
+            NixEnvs::new(dir.path().join("nix")),
+            Options {
+                idle: IDLE_AFTER,
+                commands: HashMap::from([(LspServer::Zig, "turnout-fake-ls".into())]),
+                shipped: Some(shipped.display().to_string()),
+            },
+        );
+        let folder = dir.path().join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (mut p, task) = viewer(&l, &folder, LspServer::Zig);
+        let ready = loop {
+            let m = next(&mut p).await;
+            if m["turnout"] != "starting" {
+                break m;
+            }
+        };
+        assert_eq!(ready["turnout"], "ready", "{ready}");
+        // Nowhere but in the shipped folder, so starting it means that folder was searched.
+        assert_eq!(ready["command"], "turnout-fake-ls");
+        drop(p);
         task.await.unwrap().unwrap();
     }
 

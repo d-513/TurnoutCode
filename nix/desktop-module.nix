@@ -54,7 +54,8 @@ in
     ]
     ++ lib.optional cfg.cli self.packages.${pkgs.stdenv.hostPlatform.system}.turnout;
 
-    environment.sessionVariables = nodeMode;
+    # The app's own node (in-process) finds the language servers the daemon option chose.
+    environment.sessionVariables = nodeMode // { TURNOUT_LSP_PATH = shared.languageServerPath cfg.daemon; };
     environment.etc."xdg/autostart/dev.turnout.code.desktop" = lib.mkIf cfg.autostart { source = autostartEntry; };
 
     # The tray icon and GTK dialogs need these on the session bus / in dconf.

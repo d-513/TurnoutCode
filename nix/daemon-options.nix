@@ -3,8 +3,18 @@
 { lib, pkgs, self }:
 let
   inherit (lib) mkOption mkEnableOption types;
+
+  # TURNOUT_LSP_PATH for the chosen servers; the same store path as the packages' when unchanged.
+  languageServerPath =
+    cfg:
+    if cfg.languageServers == [ ] then
+      ""
+    else
+      "${self.packages.${pkgs.stdenv.hostPlatform.system}.turnout-language-servers.env cfg.languageServers}/bin";
 in
 {
+  inherit languageServerPath;
+
   options =
     { prefix }:
     {
@@ -150,6 +160,17 @@ in
         description = "Programs on the daemon's PATH: the agent CLIs and tools their chats run.";
       };
 
+      languageServers = mkOption {
+        type = types.listOf types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.turnout-language-servers.servers;
+        defaultText = lib.literalExpression "turnout.packages.\${system}.turnout-language-servers.servers";
+        example = lib.literalExpression "with pkgs; [ rust-analyzer nil clang-tools ]";
+        description = ''
+          Language servers for the Code page (TURNOUT_LSP_PATH), for this daemon and the desktop app's own. A
+          server in a repo's Nix environment or on PATH wins over these. `[ ]` ships none.
+        '';
+      };
+
       extraPath = mkOption {
         type = types.listOf types.str;
         default = [
@@ -207,6 +228,9 @@ in
       // lib.optionalAttrs (cfg.oci.memMib != null) { TURNOUT_OCI_MEM_MIB = toString cfg.oci.memMib; }
       // lib.optionalAttrs (cfg.oci.network != null) { TURNOUT_OCI_NETWORK = cfg.oci.network; }
       // lib.optionalAttrs (cfg.browser != null) { TURNOUT_BROWSER = lib.getExe cfg.browser; }
+      // {
+        TURNOUT_LSP_PATH = languageServerPath cfg;
+      }
       // cfg.extraEnvironment;
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;

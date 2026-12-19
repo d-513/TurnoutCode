@@ -86,6 +86,10 @@ programs.turnout-desktop = {
     executor = false;                # no built-in sandboxes (Firecracker, containers) here
     isolateNetwork = false;          # a network per chat (bubblewrap + passt)
     extraPackages = [ pkgs.claude-code pkgs.nodejs ];   # agent CLIs and tools the chats use
+    # Language servers for the Code page (this daemon and the app's own). Default: the packages' set
+    # (rust-analyzer, TypeScript, pyright, gopls, nil, JSON/CSS/HTML, YAML, TOML, bash, lua, zls). A server in a
+    # repo's Nix environment or on PATH wins. [ ] = none.
+    languageServers = turnout.packages.${pkgs.system}.turnout-language-servers.servers ++ [ pkgs.clang-tools ];
     environmentFile = "%h/.config/turnout/daemon.env";  # TURNOUT_API_TOKEN=... (auto-enrol)
   };
 };

@@ -148,6 +148,40 @@ let
     pkgs.hostname
   ];
 
+  # Language servers for the Code page, shipped with the node (daemon and desktop app) as `TURNOUT_LSP_PATH`. A node looks
+  # in the folder's Nix environment and its PATH first, so a repo's or the user's own server wins (AGENTS.md §5.17).
+  # Left out for their size: clangd (clang-tools, ~2 GB), marksman (.NET); basedpyright is ~600 MB more than pyright.
+  # The modules' `languageServers` option changes the set without rebuilding.
+  defaultLanguageServers = with pkgs; [
+    rust-analyzer
+    typescript-language-server
+    typescript # tsserver, for typescript-language-server
+    pyright
+    gopls
+    nil
+    vscode-langservers-extracted # json, css, html
+    yaml-language-server
+    taplo # TOML
+    bash-language-server
+    lua-language-server
+    zls
+  ];
+
+  languageServersEnv =
+    servers:
+    pkgs.buildEnv {
+      name = "turnout-language-servers";
+      paths = servers;
+      pathsToLink = [ "/bin" ];
+    };
+
+  turnout-language-servers = (languageServersEnv defaultLanguageServers).overrideAttrs (old: {
+    passthru = (old.passthru or { }) // {
+      servers = defaultLanguageServers;
+      env = languageServersEnv;
+    };
+  });
+
   turnout-hub =
     (wrap {
       pname = "turnout-hub";
@@ -166,6 +200,7 @@ let
     pname = "turnoutd";
     bin = "turnoutd";
     path = runtimePath;
+    env.TURNOUT_LSP_PATH = "${turnout-language-servers}/bin";
     description = "Turnout Code node daemon (runs chats, syncs folders)";
   };
 
@@ -243,6 +278,7 @@ let
       preFixup = ''
         gappsWrapperArgs+=(
           --suffix PATH : ${lib.makeBinPath runtimePath}
+          --set-default TURNOUT_LSP_PATH ${turnout-language-servers}/bin
           # The tray library is dlopen'ed, so the binary's RUNPATH doesn't cover it.
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.libayatana-appindicator ]}
           # Microphone (dictation): WebKit reads it through GStreamer.
@@ -273,6 +309,7 @@ in
     turnoutd
     turnout
     turnout-desktop
+    turnout-language-servers
     ;
   turnout-web = web;
   turnout-unwrapped = workspace;

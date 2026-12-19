@@ -65,16 +65,9 @@
               pkgs.pkg-config
               wrappedLld
             ]
-            # Language servers for this repo's own files, so the Code page has them on a branch of Turnout itself: a node
-            # finds them in this shell (the folder's Nix environment) before its PATH (AGENTS.md §5.17).
-            ++ (with pkgs; [
-              rust-analyzer
-              typescript-language-server
-              typescript
-              nil
-              vscode-langservers-extracted # json, css, html
-              taplo # TOML
-            ]);
+            # The language servers the packages ship (`nix/packages.nix`), on PATH: a node run from this shell (`make dev`,
+            # `make dev-desktop`) finds them for every project, and so does one on a branch of Turnout itself.
+            ++ self.packages.${system}.turnout-language-servers.servers;
 
             buildInputs = with pkgs; [
               dbus

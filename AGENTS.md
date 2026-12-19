@@ -111,8 +111,9 @@ Always through `make` (`make help`).
 | `make nix-build` / `container` | Nix packages + `nix flake check` / the Hub image `localhost/turnout-hub` (podman or docker) |
 
 * **Packaging** ([`docs/Install.md`](docs/Install.md)): no releases, everything builds from the checkout. `flake.nix` exports packages
-  `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout`, `turnout-desktop`
-  (`nix/packages.nix`), `nixosModules.{hub,desktop}` and `homeManagerModules.desktop` (`nix/*-module.nix`; the daemon's user service and
+  `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout`, `turnout-desktop`,
+  `turnout-language-servers` (`nix/packages.nix`; the default set, which `turnoutd` and the app ship as `TURNOUT_LSP_PATH`; `.servers` is the list,
+  `.env` makes one from another; the dev shell has the same list), `nixosModules.{hub,desktop}` and `homeManagerModules.desktop` (`nix/*-module.nix`; the daemon's user service and
   its options are shared in `nix/daemon-options.nix`), and `checks.<system>.hub-service` (VM test, needs KVM). **A new `TURNOUT_*` variable
   or daemon/hub setting worth setting at install goes into those option sets too.** Nix and the Containerfile build sqlx's macros against a
   database made from `migrations/hub/*.sql`, so `.sqlx/` is not needed. A changed `apps/web/pnpm-lock.yaml` needs the `pnpmDeps` hash in
@@ -584,7 +585,9 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Which program**: only the node's table (`table.rs`, 15 kinds: rust, typescript, go, python, clang, nix, zig, lua, bash, json, css, html, yaml,
   toml, markdown), first one found wins; `TURNOUT_LSP_CMD_<KIND>` replaces the list. The browser sends a kind, never a command. Found in the folder's Nix
   environment first (`nixenv::{choose,key,resolve}`; made if no chat did yet, with progress as `starting` notes; failure = plain `PATH`), then the
-  node's `PATH`. Never installed; nothing from `node_modules`/`.venv` is run (a repo's own binaries would start on opening a file).
+  node's `PATH`, then `TURNOUT_LSP_PATH` (the servers Turnout's Nix packages ship: `turnout-language-servers`, option `daemon.languageServers`;
+  `mod.rs::search_path`, which is also the server's own `PATH`), so the repo's and the user's own win. `turnoutd join` passes `TURNOUT_LSP_PATH`
+  on to its service (which runs the program behind the Nix wrapper). Never downloaded; nothing from `node_modules`/`.venv` is run (a repo's own binaries would start on opening a file).
   Child processes follow `child_env` rules; own process group, killed with the daemon.
 * **One server per (folder, kind)**, shared (`mux.rs`, pure, tested): `initialize` answered once and cached, request ids rewritten per viewer,
   notifications to all, server requests to the first viewer (housekeeping ones answered by the node), the first viewer to open a file owns it
@@ -602,9 +605,10 @@ files only to sandboxes. Instructions go with the session on computers, into the
   item's detail + docs beside the list via `completionItem/resolve` (advertised: `documentation`, `additionalTextEdits`), and an item resolved
   on accept gets its extra edits (auto-imports) once they arrive, only those before the completion. Problems: `Cursor.errors/warnings`
   (`setup.ts::cursorOf`) → status bar count; F8 / Shift-F8 / Mod-Shift-M (lint panel).
-* **Language servers for this repo**: `flake.nix`'s dev shell has rust-analyzer (its wrapper sets `RUST_SRC_PATH`), typescript-language-server
-  + typescript (5.x: the repo's TypeScript 7 has no tsserver), nil, vscode-langservers-extracted (json/css/html), taplo; a node finds them
-  through the folder's Nix environment. Without a node that holds the branch the status bar says "Language server unavailable", not "No
+* **Shipped set** (`nix/packages.nix::defaultLanguageServers`): rust-analyzer (its wrapper sets `RUST_SRC_PATH`), typescript-language-server
+  + typescript (5.x: the repo's TypeScript 7 has no tsserver), pyright, gopls, nil, vscode-langservers-extracted (json/css/html), yaml, taplo,
+  bash, lua, zls; not clangd (~2 GB) or marksman (.NET). `flake.nix`'s dev shell has the same list on PATH, so `make dev`/`dev-desktop` nodes
+  find them for every project. No download yet for non-Nix installs (macOS later). Without a node that holds the branch the status bar says "Language server unavailable", not "No
   language server" (the Hub routes only to a node with the branch's folder, `proxy.rs::route_branch`).
 * **Trust**: opening a file can run what the server runs (rust-analyzer's build scripts and proc macros), like a terminal in that folder; on a
   sandbox node it runs in the sandbox. Nodes never open `Lsp` streams (the Hub refuses any node-opened one).
@@ -795,7 +799,7 @@ and docs: `.env.example`. Regenerate with `rm .env && make env`.
 | `TURNOUT_ISOLATE_NETWORK` | daemon, Linux: a network per chat (needs `bwrap`, `pasta`, `nsenter`) |
 | `TURNOUT_BROWSER` | daemon: Chromium for `browser_*` tools |
 | `TURNOUT_HARNESS_CMD_<KIND>` | override an agent's ACP command |
-| `TURNOUT_LSP_CMD_<KIND>`, `TURNOUT_LSP_IDLE_SECS` | daemon: a language server's own command line (e.g. `rust`); idle stop (600) |
+| `TURNOUT_LSP_CMD_<KIND>`, `TURNOUT_LSP_IDLE_SECS`, `TURNOUT_LSP_PATH` | daemon: a language server's own command line (e.g. `rust`); idle stop (600); folders of shipped servers, searched after `PATH` (the Nix packages set it) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (64 KiB / 2000 / 15 / 60) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | built-in Firecracker sandboxes (KERNEL + ROOTFS required) |
 | `TURNOUT_OCI_{RUNTIME,IMAGE,CPUS,MEM_MIB,NETWORK}` | built-in container sandboxes: `podman`\|`docker`\|path\|`off` (default Podman, else Docker), image (Debian 13), limits (2 / 4096), network (not `host`) |

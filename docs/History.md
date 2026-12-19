@@ -2,6 +2,15 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Language servers ship with the node.** `nix/packages.nix` builds `turnout-language-servers` (rust-analyzer, typescript-language-server +
+  typescript, pyright, gopls, nil, vscode-langservers-extracted, yaml, taplo, bash, lua, zls; ~760 MB closure, mostly shared Node.js; not clangd
+  or marksman for size) and the `turnoutd` and desktop wrappers set `TURNOUT_LSP_PATH` to it (`--set-default`). The daemon searches the folder's
+  Nix environment, then `PATH`, then `TURNOUT_LSP_PATH` (`lsp/mod.rs::search_path`, also the server's own `PATH` so typescript-language-server
+  finds tsserver), so a repo's or the user's server wins. Module option `daemon.languageServers` (shared by NixOS and home-manager) sets it for
+  the service and, as a session variable, for the app's in-process node; the default gives the same store path as the package. `turnoutd join`
+  passes the variable on to its service. The dev shell has the same list. **Not tested:** the desktop package built and run (only `turnoutd`'s
+  wrapper and the modules' evaluation), a NixOS or home-manager switch with the option, macOS (no Nix download plan yet), aarch64.
+
 * **Code page: language servers that answer, and VS Code's completion.** Audit of the whole path (editor → `/projects/{id}/lsp` → Hub →
   `StreamHeader::Lsp` → node → server) on a real branch: it worked wherever a server was found. Why there was no autocomplete: the node had no
   server for the files looked at (TEstRepo is JavaScript and Python; only rust-analyzer and nil were on PATH, and no repo declared any), so the

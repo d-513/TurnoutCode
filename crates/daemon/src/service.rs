@@ -20,8 +20,9 @@ pub const LABEL: &str = "dev.turnout.node";
 /// Marks the files this module wrote: those are ours to change and remove.
 const MARK: &str = "Written by `turnoutd join`; `turnoutd leave` removes it.";
 
-/// Environment of the joining shell that the service gets too.
-const PASSED: &[&str] = &["XDG_CONFIG_HOME", "XDG_STATE_HOME"];
+/// Environment of the joining shell that the service gets too. `TURNOUT_LSP_PATH` is set by the Nix
+/// package's wrapper, which the service doesn't run (it runs the program behind it, [`stable_path`]).
+const PASSED: &[&str] = &["XDG_CONFIG_HOME", "XDG_STATE_HOME", "TURNOUT_LSP_PATH"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

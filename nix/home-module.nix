@@ -53,7 +53,8 @@ in
     ]
     ++ lib.optional cfg.cli self.packages.${pkgs.stdenv.hostPlatform.system}.turnout;
 
-    home.sessionVariables = nodeMode;
+    # The app's own node (in-process) finds the language servers the daemon option chose.
+    home.sessionVariables = nodeMode // { TURNOUT_LSP_PATH = shared.languageServerPath cfg.daemon; };
     xdg.configFile."autostart/dev.turnout.code.desktop" = lib.mkIf cfg.autostart { source = autostartEntry; };
 
     systemd.user.services.turnoutd = lib.mkIf cfg.daemon.enable (
