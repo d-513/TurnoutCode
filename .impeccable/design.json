@@ -679,13 +679,18 @@
         "name": "The Run Panel Exception",
         "body": "The Application page is a run panel like a dev tool's, read by glancing down a list of commands, so it may use icons from components/icons.tsx: Start, Stop and Run again carry an icon and a word, Restart and Remove are icon-only, each command shows its kind (service or task), ports a globe or a plug, the node picker a server, the output pane a terminal. Never in tiles, never coloured except a state's own. Elsewhere text buttons carry no icon.",
         "section": "components"
+      },
+      {
+        "name": "The Code Page Exception",
+        "body": "The Code page is a lighter VS Code (the user's call, 2026-12-19): files and folders carry coloured file-type icons (Material Icon Theme, bundled), completions carry VS Code's codicons coloured by group (functions purple, values blue, types orange: --symbol-* tokens, the rest grey), problems are wavy lines (red errors, amber warnings) counted in words in the status bar. These colours are the code's, like syntax colours, never a state.",
+        "section": "components"
       }
     ],
     "dos": [
       "Do use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.",
       "Do put \"Needs you\" first, in those words, wherever a chat waits.",
       "Do divide lists with 1px lines (`line`) and group with space.",
-      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), and before the names of things.",
+      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), the Code page (The Code Page Exception), and before the names of things.",
       "Do put the branch glyph before every branch name that names a branch as a thing (components/BranchName.tsx, the one way): grey, the lane's colour on the timeline; the glyph never shrinks, the name truncates. Other named things (commands, nodes, ports on the Application page) get their own glyph too.",
       "Do give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.",
       "Do show an action where it applies, and the rest in its menu."

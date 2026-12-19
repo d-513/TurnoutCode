@@ -419,7 +419,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
           {content}
         </section>
       </div>
-      <StatusBar {...place} ws={ws} onDone={done} onLine={() => setQuick(":")} />
+      <StatusBar {...place} ws={ws} onDone={done} onLine={() => setQuick(":")} onProblems={() => commands.current?.("problems")} />
 
       {quick !== null ? (
         <QuickOpen

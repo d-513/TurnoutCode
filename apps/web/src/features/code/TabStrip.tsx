@@ -64,7 +64,7 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
             <div
               key={t.id}
               data-tab={t.id}
-              className={cx("code-tab group/tab relative flex shrink-0 items-center", on ? "is-on bg-bg text-fg" : "text-muted hover:text-fg", drag && drag.over === i && drag.id !== t.id && "bg-fg/[0.08]")}
+              className={cx("code-tab group/tab relative flex shrink-0 items-center", on ? "is-on bg-bg text-fg" : "text-muted hover:bg-fg/[0.04] hover:text-fg", drag && drag.over === i && drag.id !== t.id && "bg-fg/[0.08]")}
               onMouseDown={(e) => {
                 // Middle click closes; without this it would start scrolling.
                 if (e.button === 1) e.preventDefault();

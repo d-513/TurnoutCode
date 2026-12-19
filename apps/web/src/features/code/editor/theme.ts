@@ -2,6 +2,8 @@
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
+import { CODICONS } from "../lsp/codicons";
+import { ICON_GROUP, ICONS, type SymbolIcon } from "../lsp/kinds";
 
 const ink = (pct: number) => `color-mix(in oklab, var(--color-fg) ${pct}%, transparent)`;
 const tint = (name: string, pct: number) => `color-mix(in oklab, var(--color-${name}) ${pct}%, transparent)`;
@@ -32,6 +34,28 @@ const syntax = HighlightStyle.define([
   { tag: t.contentSeparator, color: "var(--syntax-keyword)" },
   { tag: t.invalid, color: "var(--color-err)" },
 ]);
+
+/** A codicon as a mask, so it takes the colour of the text. */
+function icon(name: SymbolIcon): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="black">${CODICONS[name]}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+const GROUP_COLOR = { function: "var(--symbol-function)", value: "var(--symbol-value)", type: "var(--symbol-type)" };
+/** CodeMirror's own types that have another name here. */
+const ALIASES: Record<string, SymbolIcon> = { function: "method", type: "type-parameter" };
+
+function completionIcons() {
+  const rules: Record<string, Record<string, string>> = {};
+  const add = (cls: string, name: SymbolIcon) => {
+    rules[`.cm-completionIcon-${cls}::after`] = { maskImage: icon(name) };
+    const group = ICON_GROUP[name];
+    if (group) rules[`.cm-completionIcon-${cls}`] = { color: GROUP_COLOR[group] };
+  };
+  for (const name of ICONS) add(name, name);
+  for (const [cls, name] of Object.entries(ALIASES)) add(cls, name);
+  return rules;
+}
 
 const theme = EditorView.theme({
   "&": { height: "100%", color: "var(--color-fg)", backgroundColor: "var(--color-bg)", fontSize: "var(--code-size)" },
@@ -83,11 +107,26 @@ const theme = EditorView.theme({
   ".cm-panels.cm-panels-top": { position: "absolute", top: 0, right: "14px", left: "auto", border: "none" },
 
   ".cm-tooltip": { border: "none", borderRadius: "var(--radius-lg)", backgroundColor: "var(--color-overlay)", color: "var(--color-fg)", boxShadow: "var(--shadow-pop)" },
-  ".cm-tooltip.cm-tooltip-autocomplete > ul": { padding: "4px", maxHeight: "228px", fontFamily: "var(--font-code)", fontSize: "12px", letterSpacing: "0", scrollbarWidth: "thin" },
-  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { height: "22px", padding: "0 8px", lineHeight: "22px", borderRadius: "var(--radius-sm)" },
-  ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: ink(9), color: "var(--color-fg)" },
-  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700" },
-  ".cm-completionDetail": { color: "var(--color-faint)", fontStyle: "normal" },
+  // Completion, as VS Code's suggest widget: an icon per kind, the label in the code font, what it is on the right.
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { padding: "4px", minWidth: "280px", maxWidth: "min(560px, 70vw)", maxHeight: "264px", fontFamily: "var(--font-code)", fontSize: "12px", letterSpacing: "0", scrollbarWidth: "thin" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { display: "flex", alignItems: "center", height: "22px", padding: "0 8px 0 4px", lineHeight: "22px", borderRadius: "var(--radius-sm)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li:hover": { backgroundColor: ink(5) },
+  ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: ink(11), color: "var(--color-fg)" },
+  ".cm-completionLabel": { flex: "none", whiteSpace: "pre" },
+  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700", color: "var(--symbol-value)" },
+  ".cm-completionDetail": { minWidth: "0", marginLeft: "auto", paddingLeft: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "pre", color: "var(--color-faint)", fontStyle: "normal" },
+  ".cm-completionIcon": { flex: "none", width: "16px", height: "16px", padding: "0", marginRight: "6px", opacity: "1", fontSize: "0", color: "var(--color-muted)", boxSizing: "border-box" },
+  ".cm-completionIcon::after": { content: "''", display: "block", width: "16px", height: "16px", backgroundColor: "currentColor", maskRepeat: "no-repeat", maskSize: "16px 16px", maskImage: icon("text") },
+  ...completionIcons(),
+  ".cm-tooltip.cm-completionInfo": { padding: "0", width: "max-content", maxWidth: "min(440px, 50vw)", maxHeight: "264px", overflow: "auto", scrollbarWidth: "thin" },
+  ".cm-completionInfo.cm-completionInfo-right": { marginLeft: "4px" },
+  ".cm-completionInfo.cm-completionInfo-left": { marginRight: "4px" },
+  // The library's pane keeps line breaks (`pre-line`); markdown's HTML must not.
+  ".cm-lsp-completion-info": { whiteSpace: "normal" },
+  ".cm-lsp-completion-info > div": { padding: "6px 10px" },
+  ".cm-lsp-completion-info > .cm-lsp-completion-detail": { fontFamily: "var(--font-code)", fontSize: "12px" },
+  ".cm-lsp-completion-info > .cm-lsp-completion-detail + div": { borderTop: "1px solid var(--color-line)" },
+  ".cm-lsp-completion-detail pre": { margin: "0" },
 
   // Conflict markers.
   ".cm-conflict-head": { display: "flex", alignItems: "center", gap: "4px", height: "24px", padding: "0 8px 0 6px", fontFamily: "var(--font-sans)", fontSize: "12px", letterSpacing: "0", color: "var(--color-warn)" },

@@ -2,6 +2,7 @@
 // position stay with the file. Loaded only when the first file is opened.
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { indentLess, indentMore, redo, undo } from "@codemirror/commands";
+import { openLintPanel, setDiagnosticsEffect } from "@codemirror/lint";
 import { closeSearchPanel, openSearchPanel } from "@codemirror/search";
 import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, scrollPastEnd } from "@codemirror/view";
@@ -11,7 +12,7 @@ import type { LspSessions } from "../lsp/sessions";
 import { changeMarks, setCommitted } from "./marks";
 import { baseSetup, cursorOf, External, fitTo, setAccess, textChange, type Cursor, type Fit } from "./setup";
 
-export type EditorCommand = "undo" | "redo" | "indent" | "outdent" | "find" | "nextConflict";
+export type EditorCommand = "undo" | "redo" | "indent" | "outdent" | "find" | "nextConflict" | "problems";
 
 export type EditorProps = {
   /** Where states of tabs that aren't shown are kept; outlives this component. */
@@ -52,7 +53,7 @@ const found = StateField.define({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-const COMMANDS: Record<EditorCommand, (v: EditorView) => unknown> = { undo, redo, indent: indentMore, outdent: indentLess, find: openSearchPanel, nextConflict };
+const COMMANDS: Record<EditorCommand, (v: EditorView) => unknown> = { undo, redo, indent: indentMore, outdent: indentLess, find: openSearchPanel, nextConflict, problems: openLintPanel };
 
 export default function Editor(p: EditorProps) {
   const { views, id, path, text, touch } = p;
@@ -74,7 +75,7 @@ export default function Editor(p: EditorProps) {
     lspLook,
     EditorView.updateListener.of((u) => {
       if (u.docChanged && !u.transactions.some((t) => t.annotation(External))) handlers.current.onChange(u.state.doc.toString());
-      if (u.docChanged || u.selectionSet) handlers.current.onCursor(cursorOf(u.state));
+      if (u.docChanged || u.selectionSet || u.transactions.some((t) => t.effects.some((e) => e.is(setDiagnosticsEffect)))) handlers.current.onCursor(cursorOf(u.state));
     }),
   ];
 

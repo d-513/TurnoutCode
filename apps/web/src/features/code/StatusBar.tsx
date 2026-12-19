@@ -17,6 +17,7 @@ import { keys } from "./keys";
 import { hasBundledChecks } from "./lsp/bundled";
 import { lspFile } from "./lsp/servers";
 import type { SessionState } from "./lsp/session";
+import { problemsText } from "./lsp/kinds";
 import { describeServer } from "./lsp/status";
 import { plural, sentence } from "./parts";
 import type { Workspace } from "./workspace";
@@ -121,7 +122,7 @@ function useLanguageServer(ws: Workspace, path: string | null) {
   return { ...describeServer(file.server, state, hasBundledChecks(path)), retry: describeServer(file.server, state, false).retry ? () => session.retry() : undefined };
 }
 
-export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Workspace; onDone: () => void; onLine: () => void }) {
+export function StatusBar({ ws, onDone, onLine, onProblems, ...place }: Place & { ws: Workspace; onDone: () => void; onLine: () => void; onProblems: () => void }) {
   const { tip } = place;
   const tab = useStore(ws.store, activeTab);
   const { cursor, indent, language } = useStore(ws.status, (s) => s);
@@ -178,6 +179,17 @@ export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Worksp
 
       {path && cursor ? (
         <>
+          {problemsText(cursor.errors, cursor.warnings) ? (
+            <button
+              type="button"
+              className={cx(BUTTON, "tabular-nums", cursor.errors ? "text-err" : "text-warn")}
+              title={`Problems in this file (${keys("Mod+Shift+M")}); ${keys("F8")} goes to the next`}
+              onClick={onProblems}
+              data-testid="problems"
+            >
+              {problemsText(cursor.errors, cursor.warnings)}
+            </button>
+          ) : null}
           <button type="button" className={cx(BUTTON, "tabular-nums")} title={`Go to line (${keys("Ctrl+G")})`} onClick={onLine}>
             Ln {cursor.line}, Col {cursor.col}
             {cursor.cursors > 1 ? `, ${cursor.cursors} cursors` : cursor.selected ? `, ${cursor.selected} selected` : ""}

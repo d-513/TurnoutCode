@@ -1,9 +1,11 @@
+import { CompletionContext, type Completion } from "@codemirror/autocomplete";
 import { diagnosticCount } from "@codemirror/lint";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHubLink } from "../../../api/hub";
 import { goToDefinition } from "./client";
+import { richCompletionSource, type Completions } from "./completion";
 import { follow, lspSlot } from "./extension";
 import { LspSession } from "./session";
 import { LspSessions } from "./sessions";
@@ -17,7 +19,19 @@ function serve(sock: FakeSocket, root: string) {
     const reply = (result: unknown) => queueMicrotask(() => sock.say({ jsonrpc: "2.0", id: m.id, result }));
     switch (m.method) {
       case "initialize":
-        return reply({ capabilities: { textDocumentSync: 1, hoverProvider: true, definitionProvider: true } });
+        return reply({ capabilities: { textDocumentSync: 1, hoverProvider: true, definitionProvider: true, completionProvider: { resolveProvider: true } } });
+      case "textDocument/completion":
+        return reply({
+          isIncomplete: false,
+          items: [
+            { label: "push_str", kind: 2, detail: "fn(&mut self, &str)", data: 1 },
+            { label: "Rc", kind: 22, documentation: "Shared.", data: 2 },
+          ],
+        });
+      case "completionItem/resolve": {
+        const item = (m as unknown as { params: { data: number } }).params;
+        return reply({ ...item, documentation: { kind: "markdown", value: "Appends **a string**. <img src=x onerror=alert(1)>" }, additionalTextEdits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "use std::x;\n" }] });
+      }
       case "textDocument/didOpen":
         return queueMicrotask(() =>
           sock.say({
@@ -74,6 +88,44 @@ describe("the editor with a language server", () => {
     sock.say({ turnout: "failed", server: "rust", detail: "it died" });
     await until(() => diagnosticCount(view.state) === 0 || sessions.peek("rust")!.state.get().phase === "failed");
     expect(() => view.destroy()).not.toThrow();
+    stop();
+  });
+
+  it("completes with icons, documentation asked for when an item is chosen, and the edits that come with it", async () => {
+    const root = "/work/app";
+    const sessions = new LspSessions("p", "main", () => {}, (s) => new LspSession("p", "main", s, (u) => new FakeSocket(u) as unknown as WebSocket));
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const doc = "fn main() {\n  s.pu\n}\n";
+    const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: [lspSlot.of([])] }) });
+    const stop = follow(view, sessions, "src/main.rs", false);
+    const sock = FakeSocket.all[0];
+    serve(sock, root);
+    sock.say({ turnout: "ready", server: "rust", command: "rust-analyzer", root });
+    await until(() => sock.sent.some((m) => m.includes("didOpen")));
+
+    const built = sessions.peek("rust")!.built as { client: { completion: Completions } };
+    const pos = doc.indexOf("pu") + 2;
+    const got = await richCompletionSource(built.client.completion)(new CompletionContext(view.state, pos, true, view));
+    expect(got).not.toBeNull();
+    const [push, rc] = got!.options as Completion[];
+    expect(push).toMatchObject({ label: "push_str", type: "method", detail: "fn(&mut self, &str)" });
+    expect(rc.type).toBe("struct");
+
+    // Documentation it came with is shown at once; the rest is asked for, and is sanitized.
+    const now = (rc.info as (c: Completion) => HTMLElement)(rc);
+    expect(now.textContent).toContain("Shared.");
+    const later = await (push.info as (c: Completion) => Promise<HTMLElement>)(push);
+    expect(later.querySelector(".cm-lsp-completion-detail")!.textContent).toContain("fn(&mut self, &str)");
+    expect(later.innerHTML).toContain("<strong>a string</strong>");
+    expect(later.innerHTML).not.toContain("onerror");
+
+    // Accepting inserts at once; the import the server adds on resolve follows.
+    (push.apply as (v: EditorView, c: Completion, from: number, to: number) => void)(view, push, got!.from, pos);
+    expect(view.state.doc.line(2).text).toBe("  s.push_str");
+    await until(() => view.state.doc.line(1).text === "use std::x;");
+    expect(view.state.doc.line(3).text).toBe("  s.push_str");
+    view.destroy();
     stop();
   });
 });

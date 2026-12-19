@@ -1,6 +1,7 @@
 // The language-server client of the editor: `@codemirror/lsp-client` on a session's transport, with a
 // workspace that is the Code page's (jumps open tabs, one editor shows one file at a time). Loaded with
 // the editor, never before.
+import { autocompletion } from "@codemirror/autocomplete";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { lintGutter } from "@codemirror/lint";
@@ -10,7 +11,6 @@ import {
   Workspace,
   formatDocument,
   hoverTooltips,
-  serverCompletion,
   serverDiagnostics,
   signatureHelp,
   type WorkspaceFile,
@@ -18,6 +18,7 @@ import {
 import { ChangeSet, type Extension, type Text } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { isMac } from "../../../lib/tauri";
+import { completionCapabilities, listOf, richCompletionSource, type Completions, type Item, type List } from "./completion";
 import { lspFile } from "./servers";
 import { sanitizeHTML } from "./sanitize";
 import type { LspSession } from "./session";
@@ -93,7 +94,31 @@ class BranchWorkspace extends Workspace {
   }
 }
 
-type Built = { epoch: number; client: LSPClient; workspace: BranchWorkspace };
+/** A client that keeps the last completion list for `completion.ts`, which needs the items as the server sent them. */
+class TurnoutClient extends LSPClient {
+  private completions: List | null = null;
+  readonly completion: Completions = {
+    take: () => {
+      const l = this.completions;
+      this.completions = null;
+      return l;
+    },
+    canResolve: () => !!(this.serverCapabilities?.completionProvider as { resolveProvider?: boolean } | undefined)?.resolveProvider,
+    resolve: (item) => this.request<Item, Item>("completionItem/resolve", item),
+  };
+
+  request<Params, Result>(method: string, params: Params): Promise<Result> {
+    const answer = super.request<Params, Result>(method, params);
+    // Runs before the library's own `then`, so the source finds the list right after.
+    if (method === "textDocument/completion") void answer.then((r) => (this.completions = listOf(r)), () => {});
+    return answer;
+  }
+}
+
+/** Names servers give code blocks that CodeMirror calls something else. */
+const FENCE: Record<string, string> = { typescriptreact: "tsx", javascriptreact: "jsx", shellscript: "shell", jsonc: "json" };
+
+type Built = { epoch: number; client: TurnoutClient; workspace: BranchWorkspace };
 
 /** What the server the session reaches is asked for the editors of this device. */
 export function clientFor(session: LspSession, sessions: LspSessions, touch: boolean): Built | null {
@@ -103,21 +128,31 @@ export function clientFor(session: LspSession, sessions: LspSessions, touch: boo
   if (old?.epoch === st.epoch) return old;
   old?.client.disconnect();
   const root = st.root;
-  const client = new LSPClient({
+  const client = new TurnoutClient({
     rootUri: rootUri(root),
     // The first answer of a server that is still reading the project can take a while.
     timeout: 15_000,
     sanitizeHTML,
-    highlightLanguage: (name) => LanguageDescription.matchLanguageName(languages, name)?.support?.language ?? null,
+    highlightLanguage: (name) => LanguageDescription.matchLanguageName(languages, FENCE[name] ?? name, true)?.support?.language ?? null,
     workspace: (c) => new BranchWorkspace(c, root, sessions),
     // Completion and signatures are a keyboard's; hover and diagnostics are for everybody.
-    extensions: [touch ? [] : [serverCompletion({ override: true }), signatureHelp()], hoverTooltips(), serverDiagnostics()],
+    extensions: [
+      completionCapabilities,
+      touch ? [] : signatureHelp(),
+      hoverTooltips({ hoverTime: 350 }),
+      serverDiagnostics(),
+    ],
   });
   const built: Built = { epoch: st.epoch, client, workspace: client.workspace as BranchWorkspace };
   session.built = built;
   session.reopen = (uri) => built.workspace.reopen(uri);
   client.connect(session.transport);
   return built;
+}
+
+/** Completion from the server, in place of the file's words. */
+function completion(built: Built, touch: boolean): Extension {
+  return touch ? [] : autocompletion({ override: [richCompletionSource(built.client.completion)] });
 }
 
 /** F12: go to where the symbol is defined, in this file or another tab of the workbench. */
@@ -176,5 +211,5 @@ export function serverFeatures(session: LspSession, sessions: LspSessions, path:
   const file = lspFile(path);
   const built = file && clientFor(session, sessions, touch);
   if (!file || !built) return null;
-  return [built.client.plugin(fileUri(built.workspace.root, path), file.languageId), lintGutter(), places(touch)];
+  return [built.client.plugin(fileUri(built.workspace.root, path), file.languageId), completion(built, touch), lintGutter(), places(touch)];
 }

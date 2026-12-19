@@ -63,7 +63,7 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 ## 3. Layout
 
 ```text
-Makefile, flake.nix          all commands; Linux dev shell for the desktop app
+Makefile, flake.nix          all commands; Linux dev shell for the desktop app and language servers for the Code page
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
@@ -597,6 +597,15 @@ files only to sandboxes. Instructions go with the session on computers, into the
   also for read-only views; only local-version files of the branch (not origin, diffs or commits). `status.ts` → `StatusBar.tsx` says in words
   what serves the file (program / starting / no language server / stopped / built-in checks). Server text is untrusted (a sandbox may write it):
   `sanitize.ts` is the HTML allow-list for hover docs; never render server output otherwise.
+* **Completion** (`completion.ts`, with the editor; pure maps in `kinds.ts`): `TurnoutClient` (client.ts) keeps the last `textDocument/completion`
+  list, `richCompletionSource` wraps the library's source: icon per LSP kind (codicons, `codicons.ts`, CC BY 4.0, licence beside it), the chosen
+  item's detail + docs beside the list via `completionItem/resolve` (advertised: `documentation`, `additionalTextEdits`), and an item resolved
+  on accept gets its extra edits (auto-imports) once they arrive, only those before the completion. Problems: `Cursor.errors/warnings`
+  (`setup.ts::cursorOf`) → status bar count; F8 / Shift-F8 / Mod-Shift-M (lint panel).
+* **Language servers for this repo**: `flake.nix`'s dev shell has rust-analyzer (its wrapper sets `RUST_SRC_PATH`), typescript-language-server
+  + typescript (5.x: the repo's TypeScript 7 has no tsserver), nil, vscode-langservers-extracted (json/css/html), taplo; a node finds them
+  through the folder's Nix environment. Without a node that holds the branch the status bar says "Language server unavailable", not "No
+  language server" (the Hub routes only to a node with the branch's folder, `proxy.rs::route_branch`).
 * **Trust**: opening a file can run what the server runs (rust-analyzer's build scripts and proc macros), like a terminal in that folder; on a
   sandbox node it runs in the sandbox. Nodes never open `Lsp` streams (the Hub refuses any node-opened one).
 * **Offline**: needs the Hub and a node; without them the status bar says so and the built-in checks still run.
@@ -726,6 +735,8 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 * **Code** (`features/code/`, `#/projects/:id/code?branch=&commit=&path=`): `Workbench.tsx`; `workspace.ts` owns tabs, drafts and the edit
   session (all writes via `Workspace.edit`/`run`). `editor/` is CodeMirror and **must only be imported lazily**. Every diff goes through
   `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language). Language servers: §5.17.
+  File icons: `FileIcon.tsx` + `iconTheme.ts` (Material Icon Theme, `fileIcons.ts` Vite plugin); completion icons: `lsp/codicons.ts`; colours
+  `--symbol-*` in `index.css` (DESIGN.md, The Code Page Exception).
 * **Terminal** (`features/blocks/TerminalPane.tsx` = PTY socket + reconnect; `blocks/terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
   font stack, options, keys): feels like Ghostty/Konsole. WebGL renderer (lazy `@xterm/addon-webgl`, DOM on failure or context loss) with
   `customGlyphs` so powerline and box drawing are exact; Unicode 15 graphemes; block cursor (outline when unfocused); padding on `.xterm`

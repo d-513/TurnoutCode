@@ -158,7 +158,13 @@ describe("what the status bar says", () => {
     expect(m.title).toContain("never installs");
     expect(describeServer("json", st("missing", { tried: ["vscode-json-language-server"] }), true).text).toBe("Built-in checks");
     expect(describeServer("rust", st("failed", { detail: "it died" }), false)).toMatchObject({ text: "Language server stopped", tone: "err", retry: true });
-    expect(describeServer("rust", st("unavailable", { detail: "The Hub can't be reached" }), false).title).toContain("The Hub can't be reached");
+    const offline = describeServer("rust", st("unavailable", { detail: "The Hub can't be reached" }), false);
+    expect(offline.title).toContain("The Hub can't be reached");
+    expect(offline.title).not.toContain("start a chat");
+    // Nobody holds the branch: a server may exist, just not where this branch is.
+    const nowhere = describeServer("rust", st("unavailable", { detail: "No computer holds this branch right now" }), false);
+    expect(nowhere).toMatchObject({ text: "Language server unavailable", retry: true });
+    expect(nowhere.title).toContain("start a chat or a command");
     expect(describeServer("rust", st("starting", { detail: "Preparing the flake's dev shell" }), false)).toMatchObject({ text: "Language server starting" });
     expect(describeServer("rust", undefined, false).text).toBe("Language server starting");
   });

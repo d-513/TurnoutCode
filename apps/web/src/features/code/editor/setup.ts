@@ -2,6 +2,7 @@
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completeAnyWord, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, insertTab } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
+import { forEachDiagnostic, lintKeymap, previousDiagnostic } from "@codemirror/lint";
 import { gotoLine, highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Annotation, Compartment, EditorSelection, EditorState, Facet, RangeSetBuilder, type Extension, type StateEffect } from "@codemirror/state";
 import {
@@ -47,12 +48,19 @@ const toggleWrap = (v: EditorView) => {
   return true;
 };
 
-export type Cursor = { line: number; col: number; selected: number; cursors: number };
+/** Where the cursor is, and the file's problems (a language server's diagnostics). */
+export type Cursor = { line: number; col: number; selected: number; cursors: number; errors: number; warnings: number };
 
 export function cursorOf(state: EditorState): Cursor {
   const { main, ranges } = state.selection;
   const line = state.doc.lineAt(main.head);
-  return { line: line.number, col: main.head - line.from + 1, selected: ranges.reduce((n, r) => n + r.to - r.from, 0), cursors: ranges.length };
+  let errors = 0;
+  let warnings = 0;
+  forEachDiagnostic(state, (d) => {
+    if (d.severity === "error") errors++;
+    else if (d.severity === "warning") warnings++;
+  });
+  return { line: line.number, col: main.head - line.from + 1, selected: ranges.reduce((n, r) => n + r.to - r.from, 0), cursors: ranges.length, errors, warnings };
 }
 
 const guideCache = new Map<number, Decoration>();
@@ -162,7 +170,7 @@ export function baseSetup(touch: boolean, folding = true): Extension {
     indentOnInput(),
     bracketMatching(),
     closeBrackets(),
-    touch ? [] : autocompletion({ icons: false, maxRenderedOptions: 40 }),
+    touch ? [] : autocompletion({ maxRenderedOptions: 60 }),
     EditorState.languageData.of(() => [{ autocomplete: completeAnyWord }]),
     highlightActiveLine(),
     highlightSelectionMatches({ minSelectionLength: 2 }),
@@ -175,6 +183,9 @@ export function baseSetup(touch: boolean, folding = true): Extension {
       ...searchKeymap.filter((k) => k.run !== gotoLine && (isMac() || k.key !== "Mod-g")),
       ...completionKeymap,
       ...foldKeymap,
+      // F8 / Shift-F8: the next and previous problem; Ctrl-Shift-M: all of them.
+      ...lintKeymap,
+      { key: "Shift-F8", run: previousDiagnostic },
       ...historyKeymap,
       ...defaultKeymap,
       tab,

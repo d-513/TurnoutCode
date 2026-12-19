@@ -189,6 +189,10 @@
   --syntax-constant: #0070c1;
   --syntax-tag: #800000;
   --syntax-attribute: #e50000;
+  /* VS Code's symbol icons (completion list): functions, values, types. */
+  --symbol-function: #652d90;
+  --symbol-value: #007acc;
+  --symbol-type: #d67e00;
 
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 56px;
@@ -250,6 +254,9 @@
     --syntax-constant: #4fc1ff;
     --syntax-tag: #569cd6;
     --syntax-attribute: #9cdcfe;
+    --symbol-function: #b180d7;
+    --symbol-value: #75beff;
+    --symbol-type: #ee9d28;
   }
 }
 

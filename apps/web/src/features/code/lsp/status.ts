@@ -24,8 +24,11 @@ export function describeServer(server: LspServer, s: SessionState | undefined, b
       };
     case "failed":
       return { text: "Language server stopped", title: `${name}: ${s.detail ?? "it stopped."} Press here to start it again.${meanwhile}`, tone: "err", retry: true };
-    case "unavailable":
-      return { text: bundled ? "Built-in checks" : "No language server", title: `${name}: ${s.detail ?? "no computer holds this branch right now"}. Press here to try again.${meanwhile}`, retry: true };
+    case "unavailable": {
+      // Not "no language server": there may well be one, on a computer that doesn't have this branch.
+      const where = /computer/i.test(s.detail ?? "computer") ? " A language server runs where the branch's folder is: start a chat or a command on it." : "";
+      return { text: bundled ? "Built-in checks" : "Language server unavailable", title: `${name}: ${s.detail ?? "no computer holds this branch right now"}.${where} Press here to try again.${meanwhile}`, retry: true };
+    }
     default:
       return { text: "Language server starting", title: `${name}: ${s?.detail ?? "looking for a language server on the computer that has this branch."}` };
   }

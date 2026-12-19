@@ -3,8 +3,8 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  # Packages build from this flake's own source (rolling, no releases). The dev shell is only the desktop's native
-  # libraries: Rust, Node, pnpm and sqlx still come from the host (`make doctor`).
+  # Packages build from this flake's own source (rolling, no releases). The dev shell is the desktop's native libraries
+  # and language servers for the Code page: Rust, Node, pnpm and sqlx still come from the host (`make doctor`).
   outputs =
     { self, nixpkgs, ... }:
     let
@@ -64,7 +64,18 @@
             nativeBuildInputs = [
               pkgs.pkg-config
               wrappedLld
-            ];
+            ]
+            # Language servers for this repo's own files, so the Code page has them on a branch of Turnout itself: a node
+            # finds them in this shell (the folder's Nix environment) before its PATH (AGENTS.md §5.17).
+            ++ (with pkgs; [
+              rust-analyzer
+              typescript-language-server
+              typescript
+              nil
+              vscode-langservers-extracted # json, css, html
+              taplo # TOML
+            ]);
+
             buildInputs = with pkgs; [
               dbus
               glib

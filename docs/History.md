@@ -2,6 +2,20 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Code page: language servers that answer, and VS Code's completion.** Audit of the whole path (editor → `/projects/{id}/lsp` → Hub →
+  `StreamHeader::Lsp` → node → server) on a real branch: it worked wherever a server was found. Why there was no autocomplete: the node had no
+  server for the files looked at (TEstRepo is JavaScript and Python; only rust-analyzer and nil were on PATH, and no repo declared any), so the
+  status bar said "No language server" and completion fell back to the file's words; a branch no node holds can't reach one at all (and said
+  "No language server" too, now "Language server unavailable"); completion had no icons and no documentation (the library only shows docs a
+  list carries; rust-analyzer and TypeScript send them on `completionItem/resolve`), and TypeScript's auto-imports never came (also only on
+  resolve). Now: the dev shell carries rust-analyzer, typescript-language-server + typescript, nil, vscode-langservers-extracted and taplo;
+  completion has codicons per kind, the chosen item's signature and docs beside it (resolved when chosen, sanitized), extra edits on accept;
+  hover cards, signature help and problems restyled (wavy lines, a count in the status bar, F8, Mod-Shift-M panel); tabs get a hover fill.
+  Checked in the browser (dev Hub + node, a clone of this repo as a project) for Rust (completion with std docs, hover, signature, diagnostics,
+  definition) and TypeScript (completion, hover, signature help, diagnostics, Shift-Alt-F formatting, an auto-import added on accept) in light
+  and dark. **Not tested:** nil/JSON/CSS/HTML/TOML servers in the page (only that the dev shell has them), the desktop app (only the browser),
+  phones (completion stays off on touch as before), this repo's own checkout with its TypeScript 7 `node_modules` (a clone without them was used).
+
 * **Timeline forks like a transit map.** Branches made from one commit didn't leave from it: a fork was placed by the branch's own start
   (creation, first chat), which the walk pushed right by each earlier sibling's chat room, and its S-curve began a fixed 40 px before that, so
   five branches from one commit left main at five places around the commit; their curves, all one width whatever the drop, crossed each other
