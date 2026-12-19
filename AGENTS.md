@@ -585,8 +585,10 @@ files only to sandboxes. Instructions go with the session on computers, into the
   (`Apps::stop_branch`).**
 * Routes: `GET /projects/{id}/apps`, `POST …/apps/runs`, `DELETE|…/stop|restart|output|ports/{port}/stop` on `/apps/runs/{id}`. RPC: `HubRequest::{StartApp, StopApp}`,
   `DaemonEvent::{App, AppOutput, AppGone}`. Preview: `resolve_preview` includes runs.
-* **Agents**: tools `apps`, `app_start`, `app_stop`, `app_logs` (own branch only); `Runner::may_start` refuses reviewers/Plan/Review, `Ask` chats, and in `Auto` any
-  command that isn't what HEAD's `.turnout.toml` says.
+* **Agents**: tools `apps`, `app_start`, `app_stop`, `app_logs` (own branch only); `Runner::may_start` refuses reviewers/Plan/Review and `Ask` chats; `Auto` and
+  `Bypass` may start any command (they run commands with their shell anyway).
+* **Daemon restart**: a node never restarts a command. Each running one has a file `<state_dir>/apps/<run>` with its process group; at start
+  `Apps::leftovers` + `stop_leftovers` stop what a dead daemon left (only groups whose `TURNOUT_RUN_ID` still matches).
 * **Offline**: page shows the last answer with controls disabled (`NEEDS_HUB`); nodes keep running theirs and agents' tools work.
 
 ### Offline

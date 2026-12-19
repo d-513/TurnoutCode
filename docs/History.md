@@ -2,6 +2,10 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Application tab follow-up**: agents in `Auto` may start any command (the "only as committed" check was theatre: they run commands with their shell
+  anyway); `Ask`, reviewers and Plan/Review still can't. A node never restarts a command: running ones are noted in `<state_dir>/apps/<run>` (process
+  group) and a daemon's start stops what a dead one left, if the group still carries that `TURNOUT_RUN_ID`. **Not tested:** a real crash of `turnoutd`, macOS.
+
 * **Application tab**: `[[commands]]` in `.turnout.toml` (name, run, kind service/task, cwd, env, port, node, description) run in the background from `#/projects/:id/app`,
   from `turnout apps run|list|stop|restart|forget|logs` and from agents' tools (`apps`, `app_start`, `app_stop`, `app_logs`). A run is owned like a chat
   (`RunId::owner()` as a `BlockId`), so it gets a port block (`$PORT`, `$API_PORT`, ...), the folder's Nix environment, `setup_cmd` once, its own process group, and its

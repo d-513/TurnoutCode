@@ -260,7 +260,14 @@ impl Runner {
                 link.clone(),
                 shutdown.clone(),
             ),
-            apps: apps::Apps::new(link.clone(), cache, ports.clone(), nix, setting_up),
+            apps: apps::Apps::new(
+                link.clone(),
+                cache,
+                ports.clone(),
+                nix,
+                setting_up,
+                cfg.state_dir().join("apps"),
+            ),
             ports: ports.clone(),
         });
         // A chat whose agent failed is done with its browser.
@@ -278,6 +285,7 @@ impl Runner {
             }
         });
         tokio::spawn(Self::ports_loop(ports, shutdown.clone()));
+        tokio::spawn(apps::stop_leftovers(runner.apps.leftovers()));
         let _ = handle.send(Arc::downgrade(&runner));
         // Blobs of Media events made while the Hub was away go up when it is back.
         {

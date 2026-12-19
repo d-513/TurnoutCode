@@ -1,5 +1,6 @@
 use super::*;
 use crate::runner::workspace::WorkspaceInfo;
+use std::os::unix::process::CommandExt;
 
 struct Fixture {
     apps: Arc<Apps>,
@@ -21,6 +22,7 @@ async fn fixture(toml: &str) -> Fixture {
         ports,
         nixenv::NixEnvs::new(tmp.path().join("nix")),
         OnePer::default(),
+        tmp.path().join("apps"),
     );
     let ws = WorkspaceInfo {
         project_id: ProjectId::new(),
@@ -153,6 +155,35 @@ async fn a_name_that_is_not_there_says_what_is() {
         f.apps.start(&f.ws, "a b", None).await,
         Err(AppError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn what_a_dead_daemon_left_running_is_stopped_at_the_next_start_never_restarted() {
+    let f = fixture(TOML).await;
+    let run = f.apps.start(&f.ws, "serve", None).await.unwrap();
+    running(&f.apps, run.id).await;
+    let group = f.apps.runs.lock().unwrap()[&run.id].group.unwrap();
+    // Not the run's: a group id now used by something else.
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let dir = f._tmp.path().join("apps");
+    std::fs::write(dir.join(RunId::new().to_string()), other.id().to_string()).unwrap();
+    // The next daemon finds both.
+    let left = f.apps.leftovers();
+    assert_eq!(left.len(), 2);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    stop_leftovers(left).await;
+    assert!(!procs::group_alive(group), "the run's group is stopped");
+    assert!(
+        other.try_wait().unwrap().is_none(),
+        "another group is left alone"
+    );
+    other.kill().unwrap();
+    let _ = other.wait();
+    assert_ne!(ended(&f.apps, run.id).await.state, RunState::Running);
 }
 
 #[tokio::test]

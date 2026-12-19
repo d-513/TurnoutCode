@@ -30,6 +30,18 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as os;
 
+/// The value of `name` in a process's environment as it was started; `None` where that can't be
+/// read.
+pub fn env_var(pid: u32, name: &str) -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return os::env_var(pid, name);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, name);
+        None
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod os {
     //! Nowhere else to look: nothing is found.

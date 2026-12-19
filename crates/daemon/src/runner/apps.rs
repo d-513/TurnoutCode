@@ -92,6 +92,9 @@ pub struct Apps {
     /// A folder's `setup_cmd` runs once at a time, shared with the chats ([`Runner`]).
     folders: OnePer<PathBuf>,
     runs: Mutex<HashMap<RunId, Run>>,
+    /// `<state_dir>/apps`: a file per running command, named by its run, holding its process
+    /// group. What a daemon that died left there is stopped at the next start, never restarted.
+    groups_dir: PathBuf,
 }
 
 impl Apps {
@@ -101,6 +104,7 @@ impl Apps {
         ports: Arc<Ports>,
         nix: nixenv::NixEnvs,
         folders: OnePer<PathBuf>,
+        groups_dir: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
             link,
@@ -109,7 +113,41 @@ impl Apps {
             nix,
             folders,
             runs: Default::default(),
+            groups_dir,
         })
+    }
+
+    /// The commands an earlier daemon of this state dir left running (it was killed or crashed),
+    /// taken from `groups_dir` before any new run is written there. Nobody follows them any more
+    /// and a node never restarts a command by itself: [`stop_leftovers`] stops them.
+    pub fn leftovers(&self) -> Vec<(String, u32)> {
+        let Ok(entries) = std::fs::read_dir(&self.groups_dir) else {
+            return Vec::new();
+        };
+        let mut left = Vec::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            if let Some(g) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+            {
+                left.push((e.file_name().to_string_lossy().into_owned(), g));
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        left
+    }
+
+    fn remember_group(&self, id: RunId, group: i32) {
+        let write = std::fs::create_dir_all(&self.groups_dir)
+            .and_then(|()| std::fs::write(self.groups_dir.join(id.to_string()), group.to_string()));
+        if let Err(e) = write {
+            tracing::warn!(%id, error = %e, "can't note a command's process group");
+        }
+    }
+
+    fn forget_group(&self, id: RunId) {
+        let _ = std::fs::remove_file(self.groups_dir.join(id.to_string()));
     }
 
     pub fn get(&self, id: RunId) -> Option<AppRun> {
@@ -396,6 +434,7 @@ impl Apps {
     /// Everything of a run, from `starting` to its end.
     async fn drive(self: Arc<Self>, id: RunId, launch: Launch) {
         let ended = Self::bring_up(&self, id, &launch).await;
+        self.forget_group(id);
         let owner = id.owner();
         // Whatever of its groups is left goes; what got out of them and still listens stays
         // reported (left running) until the user stops it.
@@ -571,6 +610,7 @@ impl Apps {
         let pid = child.id().map(|p| p as i32);
         if let Some(pgid) = pid {
             me.ports.groups.add(owner, pgid);
+            me.remember_group(id, pgid);
         }
         me.publish(id, |r| {
             r.group = pid;
@@ -930,9 +970,8 @@ impl Runner {
         }
     }
 
-    /// Whether an agent may start `cmd` in this chat. A command that nobody has looked at is
-    /// code the agent could have written a moment ago: where its shell asks the user first, so
-    /// does this.
+    /// Whether an agent may start `cmd` in this chat: as far as it may run commands at all (a
+    /// chat that asks before each one doesn't get to start them unasked).
     async fn may_start(
         &self,
         chat: BlockId,
@@ -950,21 +989,22 @@ impl Runner {
                 "this chat asks the user before it runs anything, so Turnout starts nothing for it. Run \"{}\" with your own shell (the user is asked), or tell the user to start it on the Application page.",
                 cmd.name
             ),
+            // It runs commands with its shell anyway: the same goes for these.
             PermissionMode::Auto => {
-                // What the last commit says about it.
-                let committed = super::git::git(&b.workspace.path, &["show", "HEAD:.turnout.toml"])
-                    .await
-                    .ok()
-                    .and_then(|t| RepoConfig::from_toml_str(&t).ok())
-                    .and_then(|c| c.command(&cmd.name).cloned());
-                anyhow::ensure!(
-                    committed.as_ref() == Some(cmd),
-                    "\"{}\" is new or changed since the last commit, and this chat doesn't have full access, so the user has not seen what it runs. Commit it for them to look at, or tell them to start it on the Application page.",
-                    cmd.name
-                );
-                tracing::debug!(%chat, command = %cmd.name, "an agent starts a committed command");
+                tracing::debug!(%chat, command = %cmd.name, "an agent starts a command");
                 Ok(())
             }
+        }
+    }
+}
+
+/// Stops what [`Apps::leftovers`] found, if each group still is that run's (`TURNOUT_RUN_ID` in
+/// its environment): a reused group id is left alone.
+pub async fn stop_leftovers(left: Vec<(String, u32)>) {
+    for (run, g) in left {
+        if super::ports::env_var(g, "TURNOUT_RUN_ID").as_deref() == Some(run.as_str()) {
+            tracing::info!(%run, group = g, "stopping a command an earlier daemon left running");
+            procs::stop_group(g as i32).await;
         }
     }
 }
