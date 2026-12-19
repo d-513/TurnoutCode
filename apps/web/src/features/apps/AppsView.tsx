@@ -6,6 +6,7 @@
 // Laid out like a dev tool's run panel: per branch a header (name, what runs, the node), then one line per command
 // (kind icon, name, state with how long it has been up, its page, icon actions) that opens into a terminal-like pane.
 // This page may put icons on buttons (DESIGN.md, "Icons"): Start, Stop and Restart are read at a glance.
+import { BranchName, branchGlyph } from "../../components/BranchName";
 import { useEffect, useState } from "react";
 import type { AppCommand, AppRun, BranchApps, CommandKind, Node, NodeId, OpenPort, Project, ProjectId } from "../../bindings";
 import { api, errorMessage, HubError } from "../../api/client";
@@ -103,7 +104,7 @@ export function AppsView({ projectId }: { projectId: ProjectId }) {
               value={null}
               placeholder="Branch…"
               icon={<IconBranch size={14} className="text-faint" />}
-              options={more.map((b) => ({ value: b, label: b }))}
+              options={more.map((b) => ({ value: b, label: b, icon: branchGlyph() }))}
               onChange={add}
               mono
               className="max-w-40 desk:max-w-56"
@@ -206,8 +207,9 @@ function BranchSection({
     <section aria-label={b.branch}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
         <div className="flex min-w-0 items-center gap-2">
-          <IconBranch size={16} className="shrink-0 text-faint" />
-          <h2 className="min-w-0 font-mono text-base font-semibold break-all text-fg">{b.branch}</h2>
+          <h2 className="min-w-0 text-base font-semibold text-fg">
+            <BranchName name={b.branch} size={16} />
+          </h2>
           {b.default ? <span className="text-xs text-faint">default</span> : null}
           {onForget ? (
             <IconButton label="Hide this branch" size="xs" onClick={onForget}>
