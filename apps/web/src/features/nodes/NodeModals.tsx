@@ -1,4 +1,4 @@
-// Add-node (join token) and New-sandbox modals.
+// Add-a-computer (join token) and New-sandbox modals. The join command itself is written only in `lib/join.ts`.
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { JoinTokenResponse, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -75,7 +75,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
           Works once, until {new Date(result.expires_at).toLocaleString()}. It won't be shown again.
         </p>
         <dl className="mt-4 grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1.5 border-t border-line pt-3.5 text-xs">
-          <Detail label="Role">{[roles.chats && "Runs chats", roles.executors && "Runs Firecracker sandboxes"].filter(Boolean).join(", ")}</Detail>
+          <Detail label="Role">{[roles.chats && "Runs chats", roles.executors && "Runs built-in sandboxes"].filter(Boolean).join(", ")}</Detail>
           <Detail label="Node ID" mono>
             {result.node_id}
           </Detail>
@@ -89,8 +89,8 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
 
   return (
     <Modal
-      title="Add node"
-      description="Connect another computer. You get a command to run on it."
+      title="Add a computer"
+      description="Any computer that can reach the Hub: a laptop, a server, a VM. You get a command to run on it."
       onClose={onClose}
       footer={
         <>
@@ -114,14 +114,14 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
               onValue={(chats) => setRoles((r) => ({ ...r, chats }))}
             />
             <CheckboxCard
-              title="Run Firecracker sandboxes on it"
-              description="Agents work in microVMs Turnout starts on this computer. Needs Firecracker and KVM. For Incus or Proxmox, add a sandbox backend instead."
+              title="Run built-in sandboxes on it"
+              description="Sandboxes Turnout runs itself on this computer, with what it finds there: Firecracker microVMs (needs KVM), containers. For Incus or Proxmox, connect them under Connected instead."
               checked={roles.executors}
               onValue={(executors) => setRoles((r) => ({ ...r, executors }))}
             />
           </div>
         </Field>
-        <Field label="Node name" hint="Shown on the Nodes page. Passed to the command as --name.">
+        <Field label="Name" hint="Shown on the Nodes page. Passed to the command as --name.">
           <TextField autoFocus placeholder="workstation" autoComplete="off" spellCheck={false} value={name} onValue={setName} />
         </Field>
       </form>
@@ -136,7 +136,7 @@ export function ProvisionModal({ backend, onClose }: { backend: SandboxBackend; 
   const [vm, setVm] = useState(!caps.containers);
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("");
-  const kind = KIND_TEXT[backend.kind];
+  const kind = KIND_TEXT[backend.kind] ?? GENERIC;
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -192,9 +192,11 @@ export function ProvisionModal({ backend, onClose }: { backend: SandboxBackend; 
   );
 }
 
-const KIND_TEXT: Record<SandboxBackend["kind"], { label: string; placeholder: string; vmPlaceholder: string }> = {
+const GENERIC = { label: "Image", placeholder: "", vmPlaceholder: "" };
+const KIND_TEXT: Partial<Record<string, { label: string; placeholder: string; vmPlaceholder: string }>> = {
   incus: { label: "Image", placeholder: "images:debian/12", vmPlaceholder: "images:debian/12/cloud" },
   proxmox: { label: "Template VM ID", placeholder: "9000", vmPlaceholder: "9000" },
   firecracker: { label: "Root disk image", placeholder: "/var/lib/turnout/rootfs.ext4", vmPlaceholder: "/var/lib/turnout/rootfs.ext4" },
   docker: { label: "Image", placeholder: "debian:12", vmPlaceholder: "debian:12" },
+  oci: { label: "Image", placeholder: "docker.io/library/debian:12", vmPlaceholder: "docker.io/library/debian:12" },
 };

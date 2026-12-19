@@ -203,6 +203,7 @@ async fn node_with(
         .await
         .unwrap();
     let capabilities = NodeCapabilities {
+        build: None,
         runner: Some(RunnerCapabilities {
             os: "linux".into(),
             arch: "x86_64".into(),

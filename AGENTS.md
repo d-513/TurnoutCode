@@ -707,7 +707,10 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   measure). Ctrl+Shift+C/V, Ctrl/Shift+Insert, right click = copy else paste, links open on Ctrl/Cmd+click (tap on touch). Never `lineHeight` ≠ 1
   or `allowTransparency` (blur, powerline gaps). The palette is tested for contrast on the page (`terminal.test.ts`).
 * **Artifacts** (`features/artifacts/`): one viewer per `ArtifactKind`; whiteboard is Excalidraw, loaded lazily, fonts self-hosted.
-* **Nodes** (`features/nodes/`, `nodeTree.ts::groupNodes`): runners, sandbox backends with their sandboxes, executor hosts, routes.
+* **Nodes** (`features/nodes/`, pure `nodeTree.ts::mapNodes`): **Computers** (every non-sandbox node once, with its built-in sandbox types =
+  executors, any kind, and the sandboxes they made; routes it carries) and **Connected** (Incus/Proxmox with their sandboxes). Copy says
+  "built-in" / "connected", never executor/backend. Drain/remove/destroy sit in each row's ⋯ menu behind a confirmation. `NodeCapabilities.build`
+  (the daemon's `BUILD`) is shown; `oddBuilds` flags a node on another build than most. Join command only in `lib/join.ts::joinCommand`.
   `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).
 * **Settings** (`#/settings/<agents|credentials|voice|local|hub>`, `features/settings/`): `SettingsView.tsx` = a sticky bar (section tabs with a 2px
   underline, and the search over all sections) over the section; a result opens its section and scrolls to `data-setting="<id>"`, tinted (`.found`).

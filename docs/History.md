@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Nodes page redesigned.** Before: a computer showed up once per job (runner, executor host, route), so `sz-pc` was listed twice and a
+  route-only computer sat among "sandbox backends"; a kind the page didn't know (`oci`) rendered as "can't be used:" with no name and would crash
+  New sandbox; agent logos in brand colours; "Online" and Drain/Destroy text buttons on every row; a sandbox that never connected looked like one
+  starting; the phone's top bar squeezed "Add backend" and "Add node" until the title read "Nod…"; no build per node. Now two lists, **Computers**
+  (each once: icon, name, state word, ⋯ menu; one line of facts with OS, screen, "Direct, 2 ms", build; ink agent logos; running chats; "Route for
+  homelab"; its **built-in** sandbox types, Firecracker microVMs and containers or any kind a daemon reports, with their sandboxes) and **Connected**
+  (Incus/Proxmox, Test/Change/New sandbox, sandboxes under them). Drain now asks first and says it lasts until turnoutd restarts; remove/destroy
+  are in the menu. "Add computer" / "Connect" sit at each list's head (not the top bar); empty lists explain themselves; with the Hub gone every
+  change is disabled with `NEEDS_HUB`. New icons `IconSandbox`, `IconContainer`, `IconRoute`; DESIGN.md allows kind icons in mixed lists.
+  `NodeCapabilities.build` (daemon `BUILD`) is new; `oddBuilds` flags another build than most in amber. Checked in light/dark, desktop/phone
+  with mocked data. **Not tested:** a real Hub and nodes, the real OCI executor's kind/detail strings, "This computer" in the desktop app.
+
 * **`turnoutd join`: adding a computer registers a background service instead of "keep this running".** `turnoutd` got verbs (`cli.rs`): `join <hub-url>
   --token T` (or `--api-token`), `status`, `leave [--forget]`, `run` (no verb = run). `join` connects once until the Hub welcomes the node, saves `hub_url`
   (name, roles) in `settings.json`, never a token, and registers `turnoutd run` as a systemd user unit / LaunchAgent with the joining shell's `PATH`
@@ -10,6 +22,7 @@ What each larger piece of work did, newest first, including what was not tested.
   shares `stable_path`. Tested: command-line parsing, unit and plist text, install/remove/module detection with a recording `systemctl`, and `join`/`leave`/
   `status` against a real Hub (`join_tests`, temp folders, no real service). Not tested: real `systemctl --user` / `launchctl` runs, macOS, a join from
   another machine over a relay, lingering after logout, the Nodes page by eye.
+
 * **A branch glyph before every branch name.** Timeline lane labels and the read-out, the sidebar's second line, the branch pickers' options,
   the subagent list, Projects, Branches/clean-up/merge rows, the commit dialog, Tries and artifact bylines showed bare mono names; only a few places had
   the glyph, at different sizes (10 to 13px). The glyph was redrawn (two tips and a curve that meets the lower one; same 24px grid and stroke) and one
@@ -17,6 +30,7 @@ What each larger piece of work did, newest first, including what was not tested.
   `Ref` in the graph dialogs, `PageBranch`, `branchOptions` and `StepLine` use it. A branch option with uncommitted files now shows the branch glyph and says
   so in its hint, instead of the uncommitted mark as its icon. Not done: the Application and Nodes pages (redesigned in parallel; they should use
   `BranchName` too). **Not tested:** WebKitGTK and Safari by eye, fractional scales, a real Hub (mocked API screenshots only).
+
 * **Application tab redesigned as a run panel, with icons.** Before: a loose list where every command looked alike, the state sat far right as "Running 1h
   ago", ports read ":20010 node" (the process, easily taken for a Turnout node), the output was a grey box under a faint `$` line, all actions were
   text, the empty state was a bare snippet, on a phone the actions fell to a line of their own. Now (`features/apps/`, user's call to allow icons on

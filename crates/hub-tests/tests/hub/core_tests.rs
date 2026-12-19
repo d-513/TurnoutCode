@@ -402,6 +402,7 @@ fn approval(id: &str, kind: ApprovalKind) -> ApprovalOption {
 
 fn runner_caps() -> NodeCapabilities {
     NodeCapabilities {
+        build: None,
         runner: Some(RunnerCapabilities {
             os: "linux".into(),
             arch: "x86_64".into(),
@@ -416,6 +417,7 @@ fn runner_caps() -> NodeCapabilities {
 /// A computer that only runs sandboxes (Firecracker).
 fn provider_caps() -> NodeCapabilities {
     NodeCapabilities {
+        build: None,
         runner: None,
         executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
             kind: SandboxBackendKind::Firecracker,

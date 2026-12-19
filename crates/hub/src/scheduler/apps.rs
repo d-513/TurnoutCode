@@ -504,6 +504,7 @@ mod tests {
             endpoint_id: None,
             isolation_tier: tier,
             capabilities: NodeCapabilities {
+                build: None,
                 runner: runner.then(RunnerCapabilities::default),
                 executors: vec![],
             },

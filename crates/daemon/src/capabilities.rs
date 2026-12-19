@@ -163,6 +163,7 @@ pub async fn detect(cfg: &DaemonConfig, executors: Vec<ExecutorCapability>) -> N
             Some(runner_capabilities().await)
         },
         executors,
+        build: Some(crate::BUILD.to_owned()),
     }
 }
 

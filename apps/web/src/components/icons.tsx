@@ -308,6 +308,29 @@ export const IconCpu = (p: P) => (
     <path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" />
   </Svg>
 );
+/** A sandbox: a closed box agents work inside, apart from your files. */
+export const IconSandbox = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z" />
+    <path d="M4 7.5 12 12l8-4.5M12 12v9" />
+  </Svg>
+);
+/** Containers (Podman, Docker): a shipping container, ribbed. */
+export const IconContainer = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="6" width="18" height="12" rx="1.5" />
+    <path d="M7.5 9.5v5M12 9.5v5M16.5 9.5v5" />
+  </Svg>
+);
+/** A route: the Hub's bytes pass through this computer to a server behind it. */
+export const IconRoute = (p: P) => (
+  <Svg {...p}>
+    <circle cx="4.5" cy="12" r="1.5" />
+    <circle cx="19.5" cy="12" r="1.5" />
+    <rect x="9" y="8.5" width="6" height="7" rx="1" />
+    <path d="M6 12h3M15 12h3" />
+  </Svg>
+);
 export const IconSettings = (p: P) => (
   <Svg {...p}>
     <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />

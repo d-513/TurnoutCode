@@ -1693,6 +1693,8 @@ export type NodeCapabilities = {
 	 *  `--no-executor` and on sandboxes.
 	 */
 	executors: ExecutorCapability[],
+	/**  The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page. */
+	build?: string | null,
 };
 
 /**  `nodes.id` */

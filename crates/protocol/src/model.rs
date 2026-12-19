@@ -278,6 +278,9 @@ pub struct NodeCapabilities {
     /// Sandbox executors this computer knows, available or not. Empty when started with
     /// `--no-executor` and on sandboxes.
     pub executors: Vec<crate::sandboxes::ExecutorCapability>,
+    /// The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page.
+    #[serde(default)]
+    pub build: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]

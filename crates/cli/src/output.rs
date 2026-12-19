@@ -712,6 +712,7 @@ mod tests {
                 IsolationTier::Host
             },
             capabilities: NodeCapabilities {
+                build: None,
                 runner: Some(RunnerCapabilities::default()),
                 executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
                     kind: turnout_protocol::sandboxes::SandboxBackendKind::Firecracker,

@@ -22,8 +22,8 @@ import { commandList, ownCommand, runCommand } from "../../lib/commands";
 import { useAgentCommands } from "../commands/useAgentCommands";
 import { useCommandMenu } from "../commands/CommandMenu";
 import { Uncommitted, uncommittedText } from "../../components/status";
-import { IconBranch, IconCpu, IconMonitor, IconServer, IconX } from "../../components/icons";
-import { groupNodes } from "../nodes/nodeTree";
+import { IconBranch, IconSandbox, IconMonitor, IconServer, IconX } from "../../components/icons";
+import { chatPlaces } from "../nodes/nodeTree";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
 import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
@@ -132,7 +132,7 @@ const isUp = (n: Node) => n.status === "online";
 
 /** Where a chat can run: computers themselves first, then sandboxes. */
 export function runnerOptions(nodes: Node[]): PickerOption<string>[] {
-  const { runners, orphans: sandboxes } = groupNodes(nodes);
+  const { computers: runners, sandboxes } = chatPlaces(nodes);
   const option = (n: Node, where: string, icon: ReactNode) => ({
     value: n.id,
     label: n.name,
@@ -140,7 +140,7 @@ export function runnerOptions(nodes: Node[]): PickerOption<string>[] {
     hint: isUp(n) ? where : `${where}, ${n.status}`,
     disabled: !isUp(n),
   });
-  const sandbox = (n: Node, where: string) => (n.capabilities.runner ? [option(n, where, <IconCpu size={13} />)] : []);
+  const sandbox = (n: Node, where: string) => (n.capabilities.runner ? [option(n, where, <IconSandbox size={13} />)] : []);
   return [
     ...runners.map((n) => option(n, `Directly on ${n.name}, no isolation`, <IconMonitor size={13} />)),
     ...sandboxes.flatMap((n) => sandbox(n, "Sandbox, apart from your files")),

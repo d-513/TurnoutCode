@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SandboxBackend } from "../../bindings";
 import { NodesView } from "../nodes/NodesView";
-import { activeSessionsByNode, groupNodes, linkWords, routeNodes } from "../nodes/nodeTree";
+import { activeSessionsByNode, builtinLabel, chatPlaces, linkWords, mapNodes, nodeState, oddBuilds, routeNodes, summary } from "../nodes/nodeTree";
 import { hubAddressForCommand, joinCommand } from "../../lib/join";
 import { createBody, draftErrors, draftOf, emptyDraft, updateBody } from "../nodes/backendForm";
 import { setToken } from "../../api/client";
+import { hubLink, NEEDS_HUB } from "../../api/hub";
 import { appStore, resetAppStore } from "../../store/app";
 import { block, callBody, graph, lane, mockFetch, node, project } from "../../test/fixtures";
 
@@ -73,31 +74,66 @@ describe("links", () => {
       ],
     });
     render(<NodesView />);
-    const card = within(await screen.findByRole("article", { name: "Runner gateway" }));
+    const card = within(await screen.findByRole("article", { name: "Computer gateway" }));
     expect((await card.findByText("Through a relay, 48 ms")).getAttribute("title")).toMatch(/euc1-1/);
-    expect(within(screen.getByRole("article", { name: "Runner old-box" })).queryByText(/Direct/)).toBeNull();
+    expect(within(screen.getByRole("article", { name: "Computer old-box" })).queryByText(/Direct/)).toBeNull();
   });
 });
 
-describe("node roles", () => {
-  it("puts runners, API backends, executor hosts and sandboxes each in their place, and loses no node", () => {
-    const g = groupNodes([off, lost, box, vm, pve, gw, bare], [micro, prox, lab]);
-    expect(g.runners.map((n) => n.name)).toEqual(["gateway", "old-box"]);
-    expect(g.apis.map((a) => [a.backend.name, a.sandboxes.map((n) => n.name)])).toEqual([
+describe("node map", () => {
+  it("lists every computer once with its built-in types, connected backends with their sandboxes, and loses no node", () => {
+    const g = mapNodes([off, lost, box, vm, pve, gw, bare], [micro, prox, lab]);
+    expect(g.computers.map((c) => c.node.name)).toEqual(["bare", "gateway", "pve", "old-box"]);
+    const host = g.computers.find((c) => c.node.id === "h1")!;
+    expect(host.builtins.map((b) => [b.kind, b.backend?.id, b.sandboxes.map((n) => n.name)])).toEqual([["firecracker", "h1/firecracker", ["vm-1"]]]);
+    expect(g.computers.find((c) => c.node.id === "gw")!.routes.map((b) => b.id)).toEqual(["px"]);
+    expect(g.connected.map((a) => [a.backend.name, a.sandboxes.map((n) => n.name)])).toEqual([
       ["lab", ["sandbox-1"]],
       ["proxmox", []],
     ]);
-    expect(g.hosts.map((h) => [h.node.name, h.executors.map((e) => [e.backend.id, e.sandboxes.map((n) => n.name)])])).toEqual([
-      ["bare", []],
-      ["pve", [["h1/firecracker", ["vm-1"]]]],
-    ]);
     expect(g.orphans.map((n) => n.name)).toEqual(["lost"]);
   });
-  it("without backends every sandbox is one without a backend", () => {
-    expect(groupNodes([gw, box]).orphans).toEqual([box]);
+  it("shows a built-in type the computer can't use, and kinds it doesn't know, usable ones first", () => {
+    const oci = { kind: "oci", available: false, capabilities: { containers: true, vms: false }, detail: "No podman", hint: null } as unknown as typeof fc;
+    const pc = node({ id: "h1", name: "pc", capabilities: { runner: null, executors: [oci, fc] } });
+    const [c] = mapNodes([pc], [micro]).computers;
+    expect(c.builtins.map((b) => [b.kind, !!b.backend, b.capability?.detail])).toEqual([
+      ["firecracker", true, "/usr/bin/firecracker"],
+      ["oci", false, "No podman"],
+    ]);
+    expect(["firecracker", "oci", "wasm"].map(builtinLabel)).toEqual(["Firecracker microVMs", "Containers", "Wasm"]);
+  });
+  it("without backends every sandbox is one without a source", () => {
+    expect(mapNodes([gw, box]).orphans).toEqual([box]);
+  });
+  it("offers computers that run chats, then sandboxes, as places for a chat", () => {
+    const p = chatPlaces([box, pve, off, gw]);
+    expect(p.computers.map((n) => n.name)).toEqual(["gateway", "old-box"]);
+    expect(p.sandboxes).toEqual([box]);
   });
   it("only online computers can be routes, never sandboxes", () => {
     expect(routeNodes([off, box, gw, pve]).map((n) => n.name)).toEqual(["gateway", "pve"]);
+  });
+  it("counts computers and sandboxes apart", () => {
+    expect(summary([])).toBeUndefined();
+    expect(summary([gw, off, box, vm])).toBe("1 of 2 computers online, 2 sandboxes");
+    expect(summary([gw])).toBe("1 of 1 computer online");
+    expect(summary([box])).toBe("No computers, 1 sandbox");
+  });
+  it("says a node's state in words, and a sandbox that never connected wants a look", () => {
+    const now = 10 * 3600_000;
+    expect(nodeState(gw, now)).toEqual({ text: "Online", warn: false, busy: false });
+    expect(nodeState({ ...off, last_seen_at: now - 3 * 3600_000 }, now).text).toBe("Offline for 3 h");
+    expect(nodeState({ ...box, status: "provisioning", last_seen_at: now - 60_000 }, now)).toEqual({ text: "Starting", warn: false, busy: true });
+    expect(nodeState({ ...box, status: "provisioning", last_seen_at: now - 25 * 60_000 }, now)).toEqual({ text: "Not connected after 25 min", warn: true, busy: false });
+    expect(nodeState({ ...gw, status: "draining" }, now).warn).toBe(true);
+  });
+  it("flags nodes on another build than most, never on a tie or offline", () => {
+    const b = (id: string, build: string | null, status: "online" | "offline" = "online") =>
+      node({ id, status, capabilities: { runner: null, executors: [], build } });
+    expect([...oddBuilds([b("a", "1+x"), b("b", "1+x"), b("c", "1+y"), b("d", null)])]).toEqual(["c"]);
+    expect([...oddBuilds([b("a", "1+x"), b("c", "1+y")])]).toEqual([]);
+    expect([...oddBuilds([b("a", "1+x"), b("b", "1+x"), b("c", "1+y", "offline")])]).toEqual([]);
   });
   it("maps running sessions to lease holders", () => {
     const run = block({ status: "running" });
@@ -164,11 +200,17 @@ describe("backend form", () => {
 
 const lease = { project_id: "p1", branch: "main", holder_node_id: "c1", lease_epoch: 1, active_count: 1, latest_seq: 0, updated_at: 0 };
 
+/** Opens a node's ⋯ menu and picks an item. */
+async function pickAction(row: HTMLElement, item: RegExp) {
+  await userEvent.click(within(row).getAllByRole("button", { name: /^Actions for / })[0]);
+  await userEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
 describe("NodesView", () => {
   const section = (name: string) => within(screen.getByRole("region", { name }));
   const card = (name: string) => screen.getByRole("article", { name });
 
-  it("shows sandboxes inside their backend, how it is reached, and executors under their computer", async () => {
+  it("lists computers with their built-in sandboxes, connected backends with theirs, cross-linked", async () => {
     const run = block({ title: "Implement auth", status: "running" });
     const fetch = mockFetch({
       "GET /nodes": () => [pve, gw, box, vm, off],
@@ -178,30 +220,34 @@ describe("NodesView", () => {
       "POST /nodes/c1/destroy": () => ({ ...box, status: "destroying" }),
     });
     render(<NodesView />);
-    expect(await screen.findByText("4 of 5 online")).toBeTruthy();
-    expect(section("Runners").getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Runner gateway", "Runner old-box"]);
+    expect(await screen.findByText("2 of 3 computers online, 2 sandboxes")).toBeTruthy();
+    expect(section("Computers").getAllByTestId("computer-row").map((a) => a.getAttribute("aria-label"))).toEqual([
+      "Computer gateway",
+      "Computer pve",
+      "Computer old-box",
+    ]);
 
     const incus = within(await screen.findByRole("article", { name: "Backend lab" }));
     expect(incus.getByText("Incus")).toBeTruthy();
-    expect(incus.getByText("Reached directly")).toBeTruthy();
-    expect(incus.getAllByText(/^Ready/)).toHaveLength(1);
-    const sandbox = incus.getByRole("article", { name: "Runner sandbox-1" });
+    expect(incus.getByText("Direct from the Hub")).toBeTruthy();
+    expect(incus.getByText("Ready")).toBeTruthy();
+    const sandbox = incus.getByRole("article", { name: "Sandbox sandbox-1" });
     expect(await within(sandbox).findByText("Implement auth")).toBeTruthy();
-    expect(incus.getAllByRole("button", { name: "Drain" })).toHaveLength(1); // the runner inside, not the backend
 
-    const px = within(card("Backend proxmox"));
-    await userEvent.click(px.getByRole("button", { name: "Reached via gateway" }));
-    expect(document.activeElement).toBe(card("Runner gateway"));
-    await userEvent.click(within(card("Runner gateway")).getByRole("button", { name: "Forwards for proxmox" }));
-    expect(document.activeElement).toBe(card("Backend proxmox"));
-
+    // Firecracker is built in: under its computer, made there, never changed on the Hub.
     const host = within(card("Computer pve"));
     expect(host.getByText("Runs no chats itself")).toBeTruthy();
-    const executor = within(host.getByRole("article", { name: "Backend Firecracker" }));
-    expect(executor.getByRole("article", { name: "Runner vm-1" })).toBeTruthy();
-    expect(executor.queryByRole("button", { name: "Change" })).toBeNull(); // executors come from their computer
+    const fcGroup = within(host.getByRole("group", { name: "Built-in Firecracker microVMs on pve" }));
+    expect(fcGroup.getByRole("article", { name: "Sandbox vm-1" })).toBeTruthy();
+    expect(fcGroup.getByRole("button", { name: "New sandbox" })).toBeTruthy();
+    expect(host.queryByRole("button", { name: "Change" })).toBeNull();
 
-    await userEvent.click(within(sandbox).getByRole("button", { name: "Destroy" }));
+    await userEvent.click(within(card("Backend proxmox")).getByRole("button", { name: "gateway" }));
+    expect(document.activeElement).toBe(card("Computer gateway"));
+    await userEvent.click(within(card("Computer gateway")).getByRole("button", { name: "proxmox" }));
+    expect(document.activeElement).toBe(card("Backend proxmox"));
+
+    await pickAction(sandbox, /Destroy sandbox/);
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Destroy sandbox/ }));
     expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/nodes/c1/destroy") && init?.method === "POST")).toBe(true);
   });
@@ -231,12 +277,13 @@ describe("NodesView", () => {
     await waitFor(() => expect(callBody(fetch, "POST /sandbox-backends/lab/provision")).toEqual({ name: "box-2", template: null, vm: true }));
   });
 
-  it("explains both sections when there is nothing yet", async () => {
+  it("explains both lists when there is nothing yet", async () => {
     mockFetch({ "GET /nodes": () => [], "GET /sandbox-backends": () => [], "GET /projects": () => [] });
     render(<NodesView />);
-    expect(await screen.findByText("No runners")).toBeTruthy();
-    expect(await screen.findByText("No sandbox backends")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Add runner" }));
+    expect(await screen.findByText("No computers yet")).toBeTruthy();
+    expect(await screen.findByText("Nothing connected")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add computer" })).toBeNull(); // only the empty state's
+    await userEvent.click(screen.getByRole("button", { name: "Add a computer" }));
     expect((screen.getByRole("checkbox", { name: "Run chats on it" }) as HTMLInputElement).checked).toBe(true);
   });
 
@@ -252,7 +299,7 @@ describe("NodesView", () => {
     expect(await screen.findByText("Doesn't work: certificate not trusted")).toBeTruthy();
   });
 
-  it("adds a backend through a computer, says what forwarding the socket means, and sends the settings", async () => {
+  it("connects a backend through a computer, says what forwarding the socket means, and sends the settings", async () => {
     const fetch = mockFetch({
       "GET /nodes": () => [gw, off, box, pve],
       "GET /sandbox-backends": () => [],
@@ -260,8 +307,8 @@ describe("NodesView", () => {
       "POST /sandbox-backends": (body) => backend({ name: (body as { name: string }).name }),
     });
     render(<NodesView />);
-    expect(await screen.findByText("No Incus or Proxmox yet")).toBeTruthy();
-    await userEvent.click(within(screen.getByRole("region", { name: "Sandbox backends" })).getByRole("button", { name: "Add backend" }));
+    expect(await screen.findByText("Nothing connected")).toBeTruthy();
+    await userEvent.click(section("Connected").getByRole("button", { name: "Connect Incus or Proxmox" }));
     const dialog = within(screen.getByRole("dialog"));
     await userEvent.type(dialog.getByLabelText("Name"), "home");
     await userEvent.click(dialog.getByRole("radio", { name: /Through a computer/ }));
@@ -272,7 +319,7 @@ describe("NodesView", () => {
     await userEvent.click(options[0]);
     await userEvent.type(dialog.getByLabelText("Forwards to"), "/var/lib/incus/unix.socket");
     expect(dialog.getByRole("note").textContent).toMatch(/gives the Hub root on gateway/);
-    await userEvent.click(dialog.getByRole("button", { name: "Add backend" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Connect" }));
     await waitFor(() =>
       expect(callBody(fetch, "POST /sandbox-backends")).toEqual({
         name: "home",
@@ -285,7 +332,7 @@ describe("NodesView", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("changes a Proxmox backend without echoing its secret, and can't delete one with sandboxes", async () => {
+  it("changes a Proxmox backend without echoing its secret, and can't disconnect one with sandboxes", async () => {
     const used = { ...prox, sandbox_count: 2 };
     const fetch = mockFetch({
       "GET /nodes": () => [gw],
@@ -299,7 +346,7 @@ describe("NodesView", () => {
     const secret = dialog.getByLabelText("Token secret") as HTMLInputElement;
     expect(secret.value).toBe("");
     expect(dialog.getByText(/^Set\. Leave empty to keep it/)).toBeTruthy();
-    expect((dialog.getByRole("button", { name: "Delete" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((dialog.getByRole("button", { name: "Disconnect" }) as HTMLButtonElement).disabled).toBe(true);
     expect(dialog.getByText(/It still has 2 sandboxes/)).toBeTruthy();
 
     await userEvent.clear(dialog.getByLabelText("Template VM ID"));
@@ -320,34 +367,33 @@ describe("NodesView", () => {
       [`POST /nodes/${off.id}/destroy`]: () => ({ ...off, status: "destroying" }),
     });
     render(<NodesView />);
-    await screen.findByText("1 of 2 online");
-    expect(within(card("Runner gateway")).queryByRole("button", { name: "Remove" })).toBeNull();
-    await userEvent.click(within(card("Runner old-box")).getByRole("button", { name: "Remove" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove node" }));
+    await screen.findByText("1 of 2 computers online");
+    await userEvent.click(within(card("Computer gateway")).getByRole("button", { name: "Actions for gateway" }));
+    expect(screen.queryByRole("menuitem", { name: /Remove/ })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await pickAction(card("Computer old-box"), /Remove/);
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove computer" }));
     expect(fetch.mock.calls.some(([u]) => String(u).endsWith(`/nodes/${off.id}/destroy`))).toBe(true);
   });
 
-  it("lists a computer that runs chats and sandboxes twice, cross-linked, and sandboxes whose backend is gone", async () => {
+  it("lists a computer that runs chats and sandboxes once, and sandboxes whose source is gone", async () => {
     const both = node({ id: "h1", name: "pc", capabilities: { runner: gw.capabilities.runner, executors: [fc] } });
     mockFetch({ "GET /nodes": () => [both, lost], "GET /sandbox-backends": () => [micro], "GET /projects": () => [] });
     render(<NodesView />);
-    await screen.findByText("2 of 2 online");
-    const runner = within(card("Runner pc"));
-    expect(runner.queryByRole("button", { name: "New sandbox" })).toBeNull();
-    await userEvent.click(runner.getByRole("button", { name: "Also runs sandboxes" }));
-    expect(document.activeElement).toBe(await screen.findByRole("article", { name: "Computer pc" }));
-    expect(within(card("Computer pc")).queryByRole("button", { name: "Drain" })).toBeNull();
-    expect(section("Sandboxes without a backend").getByRole("article", { name: "Runner lost" })).toBeTruthy();
+    await screen.findByText("1 of 1 computer online, 1 sandbox");
+    expect(screen.getAllByRole("article", { name: "Computer pc" })).toHaveLength(1);
+    expect(within(card("Computer pc")).getByRole("group", { name: /Built-in Firecracker/ })).toBeTruthy();
+    expect(section("Sandboxes without a source").getByRole("article", { name: "Sandbox lost" })).toBeTruthy();
   });
 
-  it("says why a computer can't run its executor", async () => {
+  it("says why a computer can't run a built-in type", async () => {
     const broken = { ...fc, available: false, detail: "No /dev/kvm", hint: "Turn on virtualization" };
     mockFetch({ "GET /nodes": () => [node({ id: "h9", name: "nuc", capabilities: { runner: null, executors: [broken] } })], "GET /sandbox-backends": () => [], "GET /projects": () => [] });
     render(<NodesView />);
-    expect(await screen.findByText(/No \/dev\/kvm\. Turn on virtualization/)).toBeTruthy();
+    expect(await screen.findByText(/Can't be used: No \/dev\/kvm\. Turn on virtualization/)).toBeTruthy();
   });
 
-  it("drains an online runner", async () => {
+  it("drains an online computer after saying what it does", async () => {
     const laptop = node({ id: "r1", name: "laptop" });
     const fetch = mockFetch({
       "GET /nodes": () => [laptop, off],
@@ -356,15 +402,20 @@ describe("NodesView", () => {
       "POST /nodes/r1/drain": () => ({ ...laptop, status: "draining" }),
     });
     render(<NodesView />);
-    await screen.findByText("1 of 2 online");
-    expect(within(card("Runner old-box")).queryByRole("button", { name: "Drain" })).toBeNull(); // offline: no drain
-    await userEvent.click(within(card("Runner laptop")).getByRole("button", { name: "Drain" }));
+    await screen.findByText("1 of 2 computers online");
+    await userEvent.click(within(card("Computer old-box")).getByRole("button", { name: "Actions for old-box" }));
+    expect(screen.queryByRole("menuitem", { name: /Drain/ })).toBeNull(); // offline: no drain
+    await userEvent.keyboard("{Escape}");
+    await pickAction(card("Computer laptop"), /Drain/);
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/until turnoutd on it starts again/)).toBeTruthy();
+    await userEvent.click(dialog.getByRole("button", { name: "Drain" }));
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toMatch(/laptop is draining/));
     expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/nodes/r1/drain") && init?.method === "POST")).toBe(true);
-    await waitFor(() => expect(within(card("Runner laptop")).queryByRole("button", { name: "Drain" })).toBeNull());
+    await waitFor(() => expect(within(card("Computer laptop")).getByText("Draining")).toBeTruthy());
   });
 
-  it("asks what a node is for and puts it in the command", async () => {
+  it("asks what a computer is for and puts it in the command", async () => {
     const fetch = mockFetch({
       "GET /nodes": () => [pve],
       "GET /sandbox-backends": () => [],
@@ -373,17 +424,30 @@ describe("NodesView", () => {
     });
     render(<NodesView />);
     await screen.findByText("pve");
-    await userEvent.click(screen.getByRole("button", { name: "Add node" }));
-    await userEvent.type(screen.getByLabelText("Node name"), "vm-1");
+    await userEvent.click(screen.getByRole("button", { name: "Add computer" }));
+    await userEvent.type(screen.getByLabelText("Name"), "vm-1");
     const get = screen.getByRole("button", { name: "Get command" }) as HTMLButtonElement;
     await userEvent.click(screen.getByRole("checkbox", { name: "Run chats on it" }));
     expect(get.disabled).toBe(true); // no role left
-    await userEvent.click(screen.getByRole("checkbox", { name: "Run Firecracker sandboxes on it" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Run built-in sandboxes on it" }));
     await userEvent.click(get);
     expect(await screen.findByText("Connect vm-1")).toBeTruthy();
     expect((await screen.findByTestId("join-command")).textContent?.replace(/^\$ /, "")).toBe(
       "turnoutd join '<hub-url>' --token jt-secret --name vm-1 --no-runner",
     );
     expect(callBody(fetch, "POST /nodes/join-tokens")).toEqual({ name: "vm-1", parent_node_id: null });
+  });
+
+  it("keeps showing what it knows without the Hub, with every change switched off", async () => {
+    mockFetch({ "GET /nodes": () => [gw], "GET /sandbox-backends": () => [lab], "GET /projects": () => [] });
+    render(<NodesView />);
+    await screen.findByRole("article", { name: "Backend lab" });
+    act(() => hubLink.set((l) => ({ ...l, state: "offline" })));
+    for (const name of ["Add computer", "Connect", "New sandbox", "Test", "Change"]) {
+      const b = screen.getByRole("button", { name }) as HTMLButtonElement;
+      expect([name, b.disabled, b.title]).toEqual([name, true, NEEDS_HUB]);
+    }
+    await userEvent.click(within(card("Computer gateway")).getByRole("button", { name: "Actions for gateway" }));
+    expect((screen.getByRole("menuitem", { name: /Drain/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

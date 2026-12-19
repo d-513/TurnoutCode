@@ -395,9 +395,27 @@ impl Ports {
             }
         }
         let rows = self.cache.port_blocks().await?;
-        let busy = self.state.lock().unwrap().busy.clone();
-        let start = choose(&rows, chat, &busy)
-            .ok_or_else(|| anyhow::anyhow!("every port block of this node is in use"))?;
+        let mut busy = self.state.lock().unwrap().busy.clone();
+        // The last look may be seconds old (or not yet made): a block another program took since is
+        // skipped by trying its ports now. The chat's own block is its own, whatever listens there.
+        let own = rows.iter().find(|r| r.block_id == chat).map(|r| r.start);
+        let start = loop {
+            let start = choose(&rows, chat, &busy)
+                .ok_or_else(|| anyhow::anyhow!("every port block of this node is in use"))?;
+            let taken: Vec<u16> = if Some(start) == own {
+                vec![]
+            } else {
+                block(start)
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_err())
+                    .collect()
+            };
+            if taken.is_empty() {
+                break start;
+            }
+            busy.extend(taken);
+        };
         self.cache.hold_port_block(chat, start).await?;
         let held = Held {
             start,

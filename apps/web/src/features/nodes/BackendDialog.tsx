@@ -126,36 +126,36 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
 
   return (
     <Modal
-      title={saved ? `Change ${saved.name}` : "Add sandbox backend"}
-      description={saved ? undefined : "An Incus or Proxmox server the Hub makes sandboxes on."}
+      title={saved ? `Change ${saved.name}` : "Connect Incus or Proxmox"}
+      description={saved ? undefined : "A server the Hub makes sandboxes on through its API, directly or through one of your computers."}
       onClose={onClose}
       size="lg"
       footer={
         confirmDelete && saved ? (
           <>
-            <span className="mr-auto text-sm text-fg">Delete {saved.name}? Nothing on the server is deleted.</span>
+            <span className="mr-auto text-sm text-fg">Disconnect {saved.name}? Nothing on the server is deleted.</span>
             <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
               Keep it
             </Button>
             <Button variant="danger" busy={busy === "delete"} onClick={() => void remove()}>
-              Delete backend
+              Disconnect
             </Button>
           </>
         ) : (
           <>
             {saved ? (
               <Button variant="ghost" className="mr-auto" disabled={!!deleteBlocked || !!busy} title={deleteBlocked ?? undefined} onClick={() => setConfirmDelete(true)}>
-                Delete
+                Disconnect
               </Button>
             ) : null}
             <Button variant="ghost" onClick={onClose}>
               Cancel
             </Button>
             <Button busy={busy === "test"} disabled={!!busy} onClick={() => void runTest()}>
-              {saved ? "Test connection" : "Add and test"}
+              {saved ? "Test connection" : "Connect and test"}
             </Button>
             <Button variant="primary" type="submit" form="sandbox-backend" busy={busy === "save"} disabled={!!busy}>
-              {saved ? "Save" : "Add backend"}
+              {saved ? "Save" : "Connect"}
             </Button>
           </>
         )

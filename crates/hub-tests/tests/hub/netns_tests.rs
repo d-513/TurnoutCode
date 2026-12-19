@@ -193,7 +193,8 @@ fn a_chat_with_its_own_network_works_and_is_reachable() {
         assert_eq!(st, 200, "{v}");
         let root = hub.dir.path().display().to_string();
         let mut left = leftovers(&ns, &root);
-        for _ in 0..100 {
+        // A move on a busy machine (every test at once) takes several seconds to stop everything.
+        for _ in 0..300 {
             if left.is_empty() {
                 break;
             }

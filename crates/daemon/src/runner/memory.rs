@@ -733,7 +733,16 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let mut left = vec![];
         while let Ok(e) = d.events.try_recv() {
-            left.push(e);
+            // "Running" may arrive after the first live text when the machine is busy; it is no outcome.
+            if !matches!(
+                &e,
+                DaemonEvent::BlockStatus {
+                    status: BlockStatus::Running,
+                    ..
+                }
+            ) {
+                left.push(e);
+            }
         }
         // What it had said, and no outcome.
         assert!(

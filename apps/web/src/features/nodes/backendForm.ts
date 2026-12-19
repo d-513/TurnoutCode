@@ -10,6 +10,7 @@ import type {
   SandboxBackendKind,
   UpdateSandboxBackendRequest,
 } from "../../bindings";
+import { builtinLabel } from "./nodeTree";
 
 /** The backends the Hub drives itself and the user configures. */
 export type ApiKind = Extract<SandboxBackendKind, "incus" | "proxmox">;
@@ -18,8 +19,11 @@ export const BACKEND_LABEL: Record<SandboxBackendKind, string> = {
   incus: "Incus",
   proxmox: "Proxmox VE",
   firecracker: "Firecracker",
-  docker: "Docker / Podman",
+  docker: "Containers",
 };
+
+/** Any kind in words, also one this page doesn't know yet (a newer daemon's built-in type). */
+export const backendLabel = (kind: string): string => (BACKEND_LABEL as Record<string, string | undefined>)[kind] ?? builtinLabel(kind);
 
 /** Secret names (`crates/protocol/src/sandboxes.rs::secrets`). */
 export const SECRET = { incusCert: "client_cert", incusKey: "client_key", proxmoxToken: "token_secret" } as const;
