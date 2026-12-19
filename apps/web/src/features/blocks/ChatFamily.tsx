@@ -11,6 +11,7 @@ import { cx } from "../../components/ui";
 import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
 import { IconChevron } from "../../components/icons";
+import { BranchName } from "../../components/BranchName";
 
 /** The subagents of `block` that are still in view, however deep, in a list that starts closed: its line says in words
  *  what needs you and what runs. Nothing at all once every one of them has finished and reported back. */
@@ -91,7 +92,7 @@ function Row({ b, depth, above }: { b: Block; depth: number; above: Block }) {
         <span className={cx("min-w-0 truncate", working ? "shimmer" : finished ? "text-muted" : "text-fg")}>{b.title || "Untitled chat"}</span>
         {b.harness !== above.harness ? <AgentLogo agent={b.harness} size={12} mono title className="shrink-0 text-faint" /> : null}
         <span className="flex-1" />
-        {b.branch === above.branch ? null : <span className="max-w-[35%] shrink truncate font-mono text-2xs text-faint">{b.branch}</span>}
+        {b.branch === above.branch ? null : <BranchName name={b.branch} iconClassName="text-ghost" className="max-w-[35%]! shrink text-2xs text-faint" />}
         {word ? <span className={cx("shrink-0 text-xs tabular-nums", needs ? "text-warn" : b.status === "failed" ? "text-err" : "text-faint")}>{word}</span> : null}
       </a>
     </li>

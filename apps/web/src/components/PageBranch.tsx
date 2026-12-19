@@ -8,7 +8,8 @@
 // Pages that show no single branch (the timeline, Artifacts) render nothing, and the slot stays empty.
 import { createContext, useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { IconBranch, IconChevron } from "./icons";
+import { IconChevron } from "./icons";
+import { BranchName, branchGlyph } from "./BranchName";
 import { Picker, type PickerOption } from "./Popover";
 
 /** Where `PageBranch` goes (set by `Layout`): the element, and whether it is the row of the phone shell. */
@@ -33,16 +34,15 @@ export type PageBranchProps = {
 
 /** The control itself, without a place: the same in the bar, on the phone row and in the fallback. */
 function Control({ branch, options, onChange, create, placeholder, busy, disabled, why }: PageBranchProps) {
-  const icon = <IconBranch size={13} />;
   if (options && onChange && !why) {
     return (
       <Picker
         label="Branch"
         mono
         searchable={options.length > 8}
-        icon={icon}
+        icon={branchGlyph(13)}
         value={branch}
-        options={options}
+        options={options.map((o) => (o.icon ? o : { ...o, icon: branchGlyph(13) }))}
         onChange={onChange}
         create={create}
         placeholder={placeholder}
@@ -53,10 +53,9 @@ function Control({ branch, options, onChange, create, placeholder, busy, disable
     );
   }
   return (
-    <span title={why} className="flex h-7 min-w-0 shrink items-center gap-1.5 px-2 font-mono text-xs text-muted pointer-coarse:h-10">
-      <span className="shrink-0 text-faint">{icon}</span>
+    <span title={why} className="flex h-7 min-w-0 shrink items-center px-2 text-xs text-muted pointer-coarse:h-10">
       <span className="sr-only">Branch: </span>
-      <span className="truncate">{branch}</span>
+      <BranchName name={branch} size={13} className="gap-1.5" />
     </span>
   );
 }

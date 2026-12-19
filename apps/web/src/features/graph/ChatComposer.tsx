@@ -14,6 +14,7 @@ import { navigate } from "../../lib/router";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { PageBranch } from "../../components/PageBranch";
+import { branchGlyph } from "../../components/BranchName";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
 import { MicButton } from "../voice/MicButton";
@@ -21,7 +22,7 @@ import { commandList, ownCommand, runCommand } from "../../lib/commands";
 import { useAgentCommands } from "../commands/useAgentCommands";
 import { useCommandMenu } from "../commands/CommandMenu";
 import { Uncommitted, uncommittedText } from "../../components/status";
-import { IconBranch, IconCpu, IconMonitor, IconServer, IconUncommitted, IconX } from "../../components/icons";
+import { IconBranch, IconCpu, IconMonitor, IconServer, IconX } from "../../components/icons";
 import { groupNodes } from "../nodes/nodeTree";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
@@ -52,14 +53,14 @@ export function normalizeBranchName(raw: string): string {
     .replace(/\.lock$/, "");
 }
 
-/** Branches for a `Picker`. Each says when it has uncommitted work, or only exists on origin. */
+/** Branches for a `Picker`, each with the branch glyph. Each says when it has uncommitted work, or only exists on origin. */
 export function branchOptions(names: string[], lanes: BranchLane[] | undefined): PickerOption<string>[] {
   const byName = new Map(lanes?.map((l) => [l.branch, l]));
   // Archived branches are put away: not offered (they come back by themselves when work starts there).
   return names.filter((b) => !byName.get(b)?.archived_at).map((b) => {
     const l = byName.get(b);
     const hint = l?.dirty?.files ? uncommittedText(l.dirty) : l?.on_hub === false && l.on_origin ? "Only on origin so far" : undefined;
-    return { value: b, label: b, hint, icon: l?.dirty?.files ? <IconUncommitted size={13} className="text-warn" /> : undefined };
+    return { value: b, label: b, hint, icon: branchGlyph(13) };
   });
 }
 

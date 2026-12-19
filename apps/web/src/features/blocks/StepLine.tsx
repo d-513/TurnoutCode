@@ -1,6 +1,7 @@
 // The line above the text of a message bar while a step is chosen: what the step works from, in a few words and
 // pickers, never a form. The text below stays the user's own words. Without a step, the same place may offer the
 // natural next move of the last step (`NextStep`): one click chooses it, typing leaves it be.
+import { branchGlyph } from "../../components/BranchName";
 import type { ProjectId } from "../../bindings";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { Button, cx, IconButton } from "../../components/ui";
@@ -59,7 +60,8 @@ export function StepLine({
                 mono
                 value={step.base ?? NONE}
                 display={step.base ?? from}
-                options={[{ value: NONE, label: from, hint: "Where this branch started" }, ...branches.filter((b) => b !== from).map((b) => ({ value: b, label: b }))]}
+                icon={branchGlyph(12)}
+                options={[{ value: NONE, label: from, hint: "Where this branch started", icon: branchGlyph(13) }, ...branches.filter((b) => b !== from).map((b) => ({ value: b, label: b, icon: branchGlyph(13) }))]}
                 searchable={branches.length > 8}
                 onChange={(v) => set({ base: v === NONE ? undefined : v })}
               />

@@ -8,6 +8,7 @@ import { baseName, dirName, formatSize, KIND_GROUPS, KIND_LABEL, type Folder } f
 import { titleOf, useAuthor } from "./Frame";
 import { FileIcon } from "../code/FileIcon";
 import { KindGlyph } from "./glyphs";
+import { BranchName } from "../../components/BranchName";
 
 const PAGE = 100;
 
@@ -115,7 +116,7 @@ function FileRow({ projectId, artifact: a, inFolder = false }: { projectId: Proj
                   {branch ? (
                     <>
                       {" "}
-                      on <span className="font-mono">{branch}</span>
+                      on <BranchName inline name={branch} />
                     </>
                   ) : null}
                 </>

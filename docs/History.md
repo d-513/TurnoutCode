@@ -2,6 +2,13 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **A branch glyph before every branch name.** Timeline lane labels and the read-out, the sidebar's second line, the branch pickers' options,
+  the subagent list, Projects, Branches/clean-up/merge rows, the commit dialog, Tries and artifact bylines showed bare mono names; only a few places had
+  the glyph, at different sizes (10 to 13px). The glyph was redrawn (two tips and a curve that meets the lower one; same 24px grid and stroke) and one
+  `components/BranchName.tsx` (glyph + mono name; truncating in a row, `inline` in a sentence, `color` = lane colour on the timeline) is now the way;
+  `Ref` in the graph dialogs, `PageBranch`, `branchOptions` and `StepLine` use it. A branch option with uncommitted files now shows the branch glyph and says
+  so in its hint, instead of the uncommitted mark as its icon. Not done: the Application and Nodes pages (redesigned in parallel; they should use
+  `BranchName` too). **Not tested:** WebKitGTK and Safari by eye, fractional scales, a real Hub (mocked API screenshots only).
 * **Application tab redesigned as a run panel, with icons.** Before: a loose list where every command looked alike, the state sat far right as "Running 1h
   ago", ports read ":20010 node" (the process, easily taken for a Turnout node), the output was a grey box under a faint `$` line, all actions were
   text, the empty state was a bare snippet, on a phone the actions fell to a line of their own. Now (`features/apps/`, user's call to allow icons on

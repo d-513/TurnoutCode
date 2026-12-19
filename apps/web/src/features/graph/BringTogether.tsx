@@ -13,6 +13,7 @@ import { branchOptions } from "./ChatComposer";
 import { AgentStarted, count, Note, ReconcileOptions, Ref, reconcileWith, useReconcileChoice } from "./Reconcile";
 import { IconBranch, IconCheckCircle } from "../../components/icons";
 import { VirtualRows } from "../code/parts";
+import { BranchName } from "../../components/BranchName";
 
 const MAX_ROWS = 8;
 
@@ -98,7 +99,7 @@ export function BringTogetherDialog({
         what={
           <>
             {merged.length ? <>{listText(merged)} went into <Ref>{base}</Ref>. </> : null}
-            <Ref>{done.stopped_at}</Ref> and <Ref>{base}</Ref> changed the same lines. A Reconcile step in &ldquo;{done.chat.title}&rdquo; finishes that merge on <Ref>{base}</Ref>.
+            <Ref>{done.stopped_at ?? "a branch"}</Ref> and <Ref>{base}</Ref> changed the same lines. A Reconcile step in &ldquo;{done.chat.title}&rdquo; finishes that merge on <Ref>{base}</Ref>.
           </>
         }
       />
@@ -326,7 +327,7 @@ function Heads({ heads, preview, stops, onLeave }: { heads: string[]; preview: B
         return (
           <div key={h} role="listitem" style={style} className={cx("flex min-w-0 items-center gap-3", i > 0 && "border-t border-line-soft")}>
             {heads.length > 1 ? <span className="w-6 shrink-0 text-right font-mono text-2xs text-faint tabular-nums">{i + 1}</span> : null}
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{h}</span>
+            <BranchName name={h} size={13} className="flex-1 text-xs text-fg" />
             <span className={h === stops ? "shrink-0 text-xs text-warn" : "shrink-0 text-xs text-faint max-sm:hidden"}>{c ? summary(c) : "…"}</span>
             <Button size="xs" variant="ghost" aria-label={`Leave out ${h}`} onClick={() => onLeave(h)}>
               Leave out
@@ -379,7 +380,7 @@ function BranchChooser({
                   onValue={(on) => onToggle(o.value, on)}
                   label={
                     <span className="flex min-w-0 items-baseline gap-2">
-                      <span className="truncate font-mono text-xs">{o.value}</span>
+                      <BranchName name={o.value} size={13} className="text-xs" />
                       {o.hint ? <span className="truncate text-2xs text-faint">{o.hint}</span> : null}
                     </span>
                   }

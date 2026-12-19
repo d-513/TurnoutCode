@@ -3,9 +3,10 @@ import { errorMessage } from "../../api/client";
 import { createProject } from "../../store/app";
 import { Button, cx, ErrorLine, Modal, Segmented, Spinner } from "../../components/ui";
 import { Field, PathInput, TextField } from "../../components/form";
-import { IconAlert, IconBranch, IconCheckCircle } from "../../components/icons";
+import { IconAlert, IconCheckCircle } from "../../components/icons";
 import { navigate } from "../../lib/router";
 import { inspectLocalDir, isTauri, pickFolder, type LocalDirInfo } from "../../lib/tauri";
+import { BranchName } from "../../components/BranchName";
 
 /** Derive a project name from a git URL: `git@github.com:acme/api.git` → `api`. */
 export function nameFromOrigin(url: string): string {
@@ -272,10 +273,7 @@ function LocalStatus({ inspect, info, onUseRoot }: { inspect: Inspect; info: Loc
       <IconCheckCircle size={12} className="shrink-0" />
       <span className="shrink-0">Git repository</span>
       {branch ? (
-        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-muted">
-          <IconBranch size={10} />
-          {branch}
-        </span>
+        <BranchName name={branch} iconClassName="text-muted" className="shrink-0 text-muted" />
       ) : null}
       <span className="min-w-0 truncate font-mono text-faint" title={info.origin_url ?? undefined}>
         {info.origin_url ? githubSlug(info.origin_url) ?? info.origin_url : "no origin"}

@@ -10,6 +10,7 @@ import { Field, FileInput, SearchInput, TextField } from "../../components/form"
 import { StatusMark } from "../../components/status";
 import { baseName, cleanPath, formatSize, MAX_FILE_BYTES, nameProblem, UPLOADS_DIR } from "./files";
 import { uploadFiles } from "./data";
+import { BranchName } from "../../components/BranchName";
 
 /** Asks once before something can't be undone. */
 export function Confirm({
@@ -192,7 +193,7 @@ export function SendToChat({ projectId, path, onClose }: { projectId: ProjectId;
               >
                 <StatusMark status={b.status} />
                 <span className="min-w-0 flex-1 truncate font-medium text-fg">{b.title || "Untitled chat"}</span>
-                <span className="hidden max-w-48 truncate font-mono text-xs text-faint sm:inline">{b.branch}</span>
+                <BranchName name={b.branch} size={13} iconClassName="text-ghost" className="max-w-48! text-xs text-faint max-sm:hidden!" />
                 <span className="w-16 shrink-0 text-right text-xs text-faint tabular-nums">{relativeTime(b.updated_at)}</span>
               </a>
             </li>

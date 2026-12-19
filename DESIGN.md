@@ -185,7 +185,7 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 - **Chat** (400, 15px/24px): the conversation, at most 47rem wide.
 - **Body** (400, 13px/20px): everything else. Names in a list are weight 500.
 - **Label** (500, 12px/16px): secondary lines and times.
-- **Mono** (400, 12 to 13px): branches, paths, commands, hashes. Never product or agent names.
+- **Mono** (400, 12 to 13px): branches, paths, commands, hashes. Never product or agent names. A branch name always has the branch glyph before it (`BranchName`).
 
 **The Twelve Pixel Rule.** No text is smaller than 12px.
 
@@ -274,7 +274,8 @@ What you write while the agent works stands below the open end of the track, wit
 - **Do** use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.
 - **Do** put "Needs you" first, in those words, wherever a chat waits.
 - **Do** divide lists with 1px lines (`line`) and group with space.
-- **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, and the Application page (The Run Panel Exception).
+- **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), and before the names of things (below).
+- **Do** put the branch glyph before every branch name that names a branch as a thing: timeline labels and read-outs, the sidebar, pickers and their options, the page's branch, rows in dialogs, names in a dialog's sentences (`components/BranchName.tsx`, the one way). It is grey; on the timeline it takes the lane's colour. The glyph never shrinks, the name truncates. Pages that name other things (commands, nodes, ports on the Application page) do the same with their own glyph.
 - **Do** give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.
 - **Do** show an action where it applies, and the rest in its menu.
 

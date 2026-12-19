@@ -9,6 +9,7 @@ import { cx } from "../../components/ui";
 import { StatusMark } from "../../components/status";
 import { DiffCount, duration, tookMs } from "./ChatSheet";
 import type { TimelineView } from "./useTimeline";
+import { BranchName } from "../../components/BranchName";
 
 export type PeekWhat =
   | { kind: "chat"; chat: number }
@@ -89,10 +90,10 @@ function chatPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
       </Facts>
       <Facts>
         <span>
-          on <span className="font-mono">{b.branch}</span>
+          on <BranchName inline name={b.branch} />
           {c.came ? (
             <>
-              , moved here from <span className="font-mono">{c.came.branch}</span> {relativeTime(c.came.at, now)}
+              , moved here from <BranchName inline name={c.came.branch} /> {relativeTime(c.came.at, now)}
             </>
           ) : null}
         </span>
@@ -130,7 +131,7 @@ function commitPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
   return (
     <>
       <p className="font-medium">
-        {n} commits on <span className="font-mono">{branch}</span>
+        {n} commits on <BranchName inline name={branch} size={13} />
       </p>
       <Facts>
         <span>{dayLabel(m.commits[0].at, m.commits[n - 1].at, now)}</span>

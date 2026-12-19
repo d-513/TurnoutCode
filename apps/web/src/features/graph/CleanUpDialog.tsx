@@ -10,6 +10,7 @@ import { Checkbox, SearchInput } from "../../components/form";
 import { VirtualRows } from "../code/parts";
 import { formatBytes, losses, measuring, offered, sizeText, suggested } from "./cleanup";
 import { count, Ref } from "./Reconcile";
+import { BranchName } from "../../components/BranchName";
 
 const ROW = 52;
 
@@ -180,7 +181,7 @@ export function CleanUpDialog({ project, lanes, branch, what: initial, onClose }
         <ul className="mb-4 max-h-[45vh] overflow-y-auto border-t border-line">
           {lost.map((x) => (
             <li key={x.u.branch} className="flex flex-wrap items-baseline gap-x-3 border-b border-line py-2">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{x.u.branch}</span>
+              <BranchName name={x.u.branch} size={13} className="flex-1 text-xs text-fg" />
               <span className="text-xs text-err max-sm:order-last max-sm:w-full sm:max-w-[60%] sm:text-right">{x.what.join(", ")}</span>
               <button type="button" className="shrink-0 rounded text-xs text-muted underline underline-offset-2 hover:text-fg" onClick={() => setPicked((p) => without(p, x.u.branch))}>
                 Keep it
@@ -325,7 +326,7 @@ function UsageRow({ usage: u, lost, checked, style, onCheck }: { usage: BranchUs
     <label role="listitem" style={style} className={cx("flex items-center gap-3 border-b border-line-soft pr-2", u.blocked ? "cursor-not-allowed" : "cursor-pointer hover:bg-fg/[0.03]")}>
       <Checkbox aria-label={u.branch} checked={checked} disabled={!!u.blocked} onValue={onCheck} />
       <span className="min-w-0 flex-1">
-        <span className={cx("block truncate font-mono text-xs leading-5", u.blocked ? "text-faint" : "text-fg")}>{u.branch}</span>
+        <BranchName name={u.branch} size={13} className={cx("flex text-xs leading-5", u.blocked ? "text-faint" : "text-fg")} />
         <span className="block truncate text-2xs text-faint">
           {u.blocked ?? (
             <>

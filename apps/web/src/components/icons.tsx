@@ -236,12 +236,12 @@ export const IconSearch = (p: P) => (
     <path d="m20 20-4.2-4.2" />
   </Svg>
 );
+/** A branch: a trunk and the line that forks off it, ending in its tip. Before every branch name (`BranchName`). */
 export const IconBranch = (p: P) => (
   <Svg {...p}>
-    <circle cx="6" cy="5.5" r="2" />
-    <circle cx="6" cy="18.5" r="2" />
-    <circle cx="18" cy="7.5" r="2" />
-    <path d="M6 7.5v9M18 9.5c0 4-4 5-10.2 7.6" />
+    <circle cx="6" cy="18" r="2.5" />
+    <circle cx="18" cy="6" r="2.5" />
+    <path d="M6 3v12.5M18 8.5a9.5 9.5 0 0 1-9.5 9.5" />
   </Svg>
 );
 export const IconCommit = (p: P) => (

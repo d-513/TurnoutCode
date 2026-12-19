@@ -629,6 +629,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 * **Forms**: every input comes from `components/form` (in a `Field` or `FieldRow`). No raw `<input>/<select>/<textarea>/<details>` or
   `window.confirm/prompt/alert` (`src/test/rawControls.test.ts`).
 * **Never name two modules alike except for case or extension** (`Diff.tsx` + `diff.ts`): macOS loads the wrong one (`src/test/fileNames.test.ts`).
+* **A branch's name is always `components/BranchName.tsx`** (branch glyph + mono name; `inline` inside a sentence, `color` = the lane's on the timeline); a `Picker` of branches gets `branchGlyph()` as its icon and each option's (`branchOptions` and `PageBranch` do).
 * Copy only with `lib/clipboard.ts::copyText`. Desktop IPC only through `lib/tauri.ts` (tests mock `window.__TAURI_INTERNALS__.invoke`).
 * `Popover` layers stack: a picker inside a panel is part of it, Escape closes the top one. On phones it is a bottom sheet
   (`sheetsHere()`), unless `anchored` (the slash menu).

@@ -11,6 +11,7 @@ import { PageHeader } from "../../components/Layout";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, ErrorLine, Skeleton } from "../../components/ui";
 import { Markdown } from "../blocks/Markdown";
+import { BranchName } from "../../components/BranchName";
 
 export function TrialView({
   projectId,
@@ -71,7 +72,7 @@ export function TrialView({
       <h2 className="text-lg font-medium text-fg">{t.title}</h2>
       <p className="mt-1 text-sm text-muted">
         Try {tries.length}× from{" "}
-        <span className="font-mono text-xs">{t.base}</span>: the same task on{" "}
+        <BranchName inline name={t.base} size={13} className="text-xs" />: the same task on{" "}
         {tries.length} branches.
       </p>
       <Verdict view={view} pick={pick} />
@@ -128,7 +129,7 @@ function Verdict({ view, pick }: { view: View; pick: Block | undefined }) {
             {pick ? (
               <>
                 The reviewer recommends{" "}
-                <span className="font-mono text-xs">{pick.branch}</span>
+                <BranchName inline name={pick.branch} size={13} className="text-xs" />
               </>
             ) : (
               "The reviewer picked none of them"
@@ -183,7 +184,7 @@ function Attempt({
         <p className="flex flex-wrap items-center gap-x-2 text-sm text-fg">
           <AgentLogo agent={block.harness} size={14} />
           <span>{harnessLabel(block.harness)}</span>
-          <span className="font-mono text-xs text-muted">{block.branch}</span>
+          <BranchName name={block.branch} size={13} className="text-xs text-muted" />
           {recommended ? (
             <span className="text-xs font-medium text-fg">Recommended</span>
           ) : null}

@@ -685,7 +685,8 @@
       "Do use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.",
       "Do put \"Needs you\" first, in those words, wherever a chat waits.",
       "Do divide lists with 1px lines (`line`) and group with space.",
-      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, and the Application page (The Run Panel Exception).",
+      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), and before the names of things.",
+      "Do put the branch glyph before every branch name that names a branch as a thing (components/BranchName.tsx, the one way): grey, the lane's colour on the timeline; the glyph never shrinks, the name truncates. Other named things (commands, nodes, ports on the Application page) get their own glyph too.",
       "Do give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.",
       "Do show an action where it applies, and the rest in its menu."
     ],

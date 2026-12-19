@@ -14,6 +14,7 @@ import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../compone
 import { IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
+import { BranchName } from "../../components/BranchName";
 
 const MAX_BRANCHES = 5;
 
@@ -345,7 +346,7 @@ function BranchRow({ projectId, forge, lane }: { projectId: string; forge: Forge
     <li className="flex min-h-10 flex-wrap items-center gap-x-4 px-1 max-sm:pb-1 transition-colors hover:bg-fg/[0.04]">
       <a href={href({ name: "project", projectId, branch: lane.branch })} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 text-sm text-fg max-sm:min-w-[60%]">
         {last ? <StatusMark status={last.status} /> : <span className="size-3 shrink-0" />}
-        <span className="truncate font-mono text-xs">{lane.branch}</span>
+        <BranchName name={lane.branch} size={13} className="text-xs" />
         {last ? <span className="hidden min-w-0 truncate text-muted sm:inline">{last.title}</span> : null}
       </a>
       {isQuarantineBranch(lane.branch) ? <QuarantineBadge /> : null}

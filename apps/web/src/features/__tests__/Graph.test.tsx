@@ -21,9 +21,9 @@ const recent = (o: Parameters<typeof block>[0]) => block({ created_at: Date.now(
 
 function sample() {
   const chat = recent({ branch: "main", files_changed: 0, title: "Quick question" });
-  const plan = recent({ branch: "feat/a", files_changed: 0, title: "Plan auth", status: "completed", created_at: Date.now() - 3 * 3_600_000 });
+  const plan = recent({ branch: "feat/a", files_changed: 0, title: "Plan auth", status: "completed", created_at: Date.now() - 6 * 3_600_000 });
   const big = recent({ branch: "feat/a", files_changed: 9, lines_added: 400, title: "Implement auth", status: "running" });
-  const merge = recent({ branch: "feat/a-offline-laptop", reconciling: true, files_changed: 1, title: "offline work" });
+  const merge = recent({ branch: "feat/a-offline-laptop", reconciling: true, files_changed: 1, title: "offline work", created_at: Date.now() - 6 * 3_600_000 });
   const g = graph(
     [
       lane({ branch: "main", blocks: [chat] }),
@@ -309,7 +309,7 @@ describe("BranchGraph", () => {
 
   it("signals uncommitted work at the tip and on the name, and links to the changes", () => {
     const dirty = { files: 3, node_name: "laptop", node_online: false, synced_at: Date.now() - 120_000 };
-    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/d", parent_branch: "main", blocks: [recent({ branch: "feat/d", created_at: Date.now() - 3 * 3_600_000 })], dirty })]);
+    const g = graph([lane({ branch: "main" }), lane({ branch: "feat/d", parent_branch: "main", blocks: [recent({ branch: "feat/d", created_at: Date.now() - 6 * 3_600_000 })], dirty })]);
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     expect(screen.getAllByTestId("uncommitted-tip")).toHaveLength(1);
     const badge = screen.getByTestId("uncommitted");

@@ -4,10 +4,11 @@ import { memo } from "react";
 import type { Node } from "../../bindings";
 import { layout, placeAt, stripLines, xOf, type Hit, type Model, type TimelineLayout } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
-import { Button, cx, IconButton, Tooltip } from "../../components/ui";
+import { Button, IconButton, Tooltip } from "../../components/ui";
 import { IconMinus, IconPlus } from "../../components/icons";
 import { branchFate, chats } from "./BranchLabel";
 import { laneColor } from "./Rails";
+import { BranchName } from "../../components/BranchName";
 import { BranchCheckMark } from "./BranchCheck";
 import type { TimelineView } from "./useTimeline";
 
@@ -67,7 +68,7 @@ export function TimelineBar({
 /** The branch under the pointer; what is on it says the read-out next to it (Peek.tsx). */
 function Readout({ layout: l, hit, nodes }: { layout: TimelineLayout; hit: Hit; nodes: Node[] }) {
   const lane = l.lanes[hit.lane];
-  const name = <span className={cx("min-w-0 truncate font-mono", isQuarantineBranch(lane.lane.branch) ? "text-err" : "text-fg")}>{lane.lane.branch}</span>;
+  const name = <BranchName name={lane.lane.branch} size={12} color={laneColor(lane)} className={isQuarantineBranch(lane.lane.branch) ? "text-err" : "text-fg"} />;
   const node = lane.lane.lease?.holder_node_id;
   const over = lane.state === "idle";
   return (

@@ -13,6 +13,8 @@ import type { BranchActions } from "./branchActions";
 import { UnfinishedNote } from "./UnfinishedNote";
 import { BranchCheckMark } from "./BranchCheck";
 import { incomingText } from "./BringIn";
+import { laneColor } from "./Rails";
+import { BranchName } from "../../components/BranchName";
 
 export const chats = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
 
@@ -28,6 +30,8 @@ export function branchFate(l: { state: LaneLayout["state"]; lane: BranchLane }):
 
 /** Room for the menu button. */
 const MENU_W = 28;
+/** The branch glyph before the name, with its gap. */
+const GLYPH = 17;
 
 export const BranchLabel = memo(function BranchLabel({
   project,
@@ -69,7 +73,8 @@ export const BranchLabel = memo(function BranchLabel({
   const fate = over ? branchFate(l) : "";
 
   // The name comes first, then what fits after it: worked out, not measured, so it never depends on anything else.
-  let width = room - 14 - (room > 90 ? MENU_W + 6 : 0);
+  // `GLYPH`: the branch glyph and its gap before the name.
+  let width = room - 14 - GLYPH - (room > 90 ? MENU_W + 6 : 0);
   const textW = (s: string) => s.length * 6.9;
   const items = actions.items(lane);
   const short = lane.branch.slice(lane.branch.lastIndexOf("/") + 1);
@@ -212,13 +217,16 @@ export const BranchLabel = memo(function BranchLabel({
             aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
             onClick={() => onSelect(l.index)}
             className={cx(
-              "min-w-0 shrink truncate rounded font-mono text-xs leading-5 font-medium transition-colors duration-100",
+              "flex min-w-0 shrink rounded text-xs leading-5 font-medium transition-colors duration-100",
               isQuarantineBranch(lane.branch) ? "text-err" : lit || selected ? "text-fg" : over ? "text-faint" : "text-fg",
-              selected && "underline decoration-2 underline-offset-4",
+              selected && "[&_.truncate]:underline [&_.truncate]:decoration-2 [&_.truncate]:underline-offset-4",
             )}
             style={{ lineHeight: `${Math.min(20, nameH)}px` }}
           >
-            {name}
+            {/* The glyph takes the lane's colour: colour says which branch. Faded with the branch once it is over. */}
+            <BranchName name={lane.branch} size={13} color={isDeleted(lane) ? "var(--color-ghost)" : laneColor(l)} className={cx("gap-1", over && !lit && !selected && "[&>svg]:opacity-60")}>
+              {name}
+            </BranchName>
           </button>
           {facts.slice(0, fits).map(([, node], i) => (
             <Fragment key={i}>{node}</Fragment>

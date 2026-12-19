@@ -51,6 +51,7 @@ import {
   IconX,
   TurnoutLogo,
 } from "./icons";
+import { BranchName } from "./BranchName";
 
 export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode };
 
@@ -772,7 +773,7 @@ function ChatRow({
           </span>
           {sameBranch ? null : (
             <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
-              <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
+              <BranchName name={b.branch} iconClassName="text-ghost" className="text-2xs leading-4 text-faint" />
               <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
               {/* Which agent: the logos are told apart at a glance, where names would be read. */}
               <AgentLogo agent={b.harness} size={12} mono title className="ml-auto shrink-0 text-ghost group-hover:text-faint" />

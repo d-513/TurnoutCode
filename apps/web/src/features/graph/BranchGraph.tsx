@@ -43,6 +43,7 @@ import { laneColor, Rails, TIP_X } from "./Rails";
 import { Ruler } from "./Ruler";
 import { TimelineBar } from "./TimelineBar";
 import { inView, useTimeline } from "./useTimeline";
+import { BranchName } from "../../components/BranchName";
 
 /** Which branch the composer is open on; bump `nonce` to re-focus it. */
 export type ComposerState = { branch: string; nonce: number };
@@ -808,7 +809,7 @@ function Carried({ layout, carry }: { layout: { lanes: LaneLayout[] }; carry: Ca
       >
         {over ? (
           <>
-            Bring <span className="font-mono">{from.lane.branch}</span> into <span className="font-mono">{over.lane.branch}</span>
+            Bring <BranchName inline name={from.lane.branch} color={laneColor(from)} /> into <BranchName inline name={over.lane.branch} color={laneColor(over)} />
           </>
         ) : (
           <span className="text-muted">Drop on a branch</span>

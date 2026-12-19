@@ -13,12 +13,14 @@ import { Picker } from "../../components/Popover";
 import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
 import { IconAlert } from "../../components/icons";
+import { BranchName } from "../../components/BranchName";
 import { lastAgent } from "./ChatComposer";
 
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function Ref({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-[0.92em] text-fg">{children}</span>;
+/** A branch named in a sentence of a dialog. */
+export function Ref({ children }: { children: string }) {
+  return <BranchName inline name={children} size={13} className="text-[0.92em] text-fg" />;
 }
 
 export function Note({ tone = "warn", children }: { tone?: "warn" | "muted"; children: ReactNode }) {

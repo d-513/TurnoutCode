@@ -9,6 +9,7 @@ import { Button, ButtonLink } from "../../components/ui";
 import { Gate, Mark, Stop } from "../blocks/EventStream";
 import { openArtifact } from "../blocks/Attachments";
 import { Markdown } from "../blocks/Markdown";
+import { BranchName } from "../../components/BranchName";
 
 /** Above a message that starts a round: "Round 2 of 3 · check failed · committed 1a2b3c4". */
 export function RoundLabel({ round, limit }: { round: Round; limit: number }) {
@@ -59,7 +60,7 @@ export function TaskEnd({ block, task }: { block: Block; task: Task }) {
       <p className="font-medium text-fg">{taskState(task)}</p>
       <p className="text-muted">
         {task.has_check === false ? "There is no check in this repo. " : ""}
-        {block.branch} is ready to merge.
+        <BranchName inline name={block.branch} size={13} className="text-[0.92em]" /> is ready to merge.
         {task.report ? (
           <>
             {" "}

@@ -13,6 +13,7 @@ import { Button, cx, Modal, Spinner, toneText } from "../../components/ui";
 import { TextArea } from "../../components/form";
 import { CHANGE } from "../code/tree";
 import { keys, mod } from "../code/keys";
+import { BranchName } from "../../components/BranchName";
 
 export const UNFINISHED: Record<UnfinishedKind, { what: string; end: string }> = {
   merge: { what: "merge", end: "finish the merge" },
@@ -292,7 +293,7 @@ export function CommitDialog({ project, lane, onClose }: { project: Project; lan
     };
   }, [project.id, branch]);
   return (
-    <Modal title="Commit" description={branch} onClose={onClose}>
+    <Modal title="Commit" description={<BranchName name={branch} />} onClose={onClose}>
       <div style={{ "--control-h": "32px" } as CSSProperties}>
         <CommitForm
           projectId={project.id}

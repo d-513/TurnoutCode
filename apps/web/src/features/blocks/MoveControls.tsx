@@ -10,6 +10,7 @@ import { Picker } from "../../components/Popover";
 import { IconCpu, IconServer } from "../../components/icons";
 import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
 import { branchNames } from "../graph/NewChatView";
+import { BranchName } from "../../components/BranchName";
 
 /** What the user should know before this chat moves. Empty: nothing, so it just does. */
 export function moveWarnings(o: { block: Block; move: MoveChat; from?: Node; to?: Node; dirty?: UncommittedInfo | null }): string[] {
@@ -75,7 +76,7 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
           normalize: normalizeBranchName,
           label: (name) => (
             <>
-              New branch <span className="font-mono text-xs">{name}</span> from {b.branch}
+              New branch <BranchName inline name={name} size={13} className="text-xs" /> from <BranchName inline name={b.branch} size={13} className="text-xs" />
             </>
           ),
           onCreate: (branch) => request({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
@@ -134,7 +135,7 @@ function MoveDialog({
   const title = move.branch ? (isNew ? "Continue on a new branch?" : "Switch branch?") : `Move to ${nodeName ?? "another node"}?`;
   const description: ReactNode = move.branch ? (
     <>
-      From <span className="font-mono">{b.branch}</span> to <span className="font-mono">{move.branch}</span>
+      From <BranchName inline name={b.branch} size={13} /> to <BranchName inline name={move.branch} size={13} />
     </>
   ) : (
     "The conversation, commits and uncommitted changes come along."

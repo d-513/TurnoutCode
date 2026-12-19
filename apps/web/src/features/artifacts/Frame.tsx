@@ -7,6 +7,7 @@ import { relativeTime } from "../../lib/format";
 import { useApp } from "../../store/app";
 import { cx } from "../../components/ui";
 import { baseName, formatSize, KIND_LABEL } from "./files";
+import { BranchName } from "../../components/BranchName";
 
 export type FrameProps = {
   /** Buttons for this kind: Edit, Build this, Open in new tab, … The first primary one is the main action. */
@@ -61,7 +62,7 @@ export function Byline({ projectId, artifact: a, size = true, className }: { pro
           {branch ? (
             <>
               {" "}
-              on <span className="font-mono text-[0.75rem]">{branch}</span>
+              on <BranchName inline name={branch} size={11} className="text-[0.75rem]" />
             </>
           ) : null}
         </>

@@ -8,9 +8,10 @@ import { Button, cx, IconButton, Menu, Segmented } from "../../components/ui";
 import { SearchInput } from "../../components/form";
 import { AheadBehind, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconBranch, IconX } from "../../components/icons";
+import { IconX } from "../../components/icons";
 import { VirtualRows } from "../code/parts";
 import { onlyOnOrigin, type BranchActions } from "./branchActions";
+import { BranchName } from "../../components/BranchName";
 
 const ROW = 58;
 type Filter = "all" | "here" | "origin" | "dirty" | "archived";
@@ -208,8 +209,7 @@ function Row({
         <button type="button" data-row={index} onClick={onShow} aria-label={`Show ${l.branch} on the timeline`} className="absolute inset-0 rounded-md" />
         <div className="pointer-events-none relative px-1 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
-            <IconBranch size={12} className={cx("shrink-0", gone ? "text-ghost" : "text-faint")} />
-            <span className={cx("min-w-0 truncate font-mono text-xs", gone ? "text-muted" : "text-fg")}>{l.branch}</span>
+            <BranchName name={l.branch} size={13} iconClassName={gone ? "text-ghost" : "text-faint"} className={cx("gap-2 text-xs", gone ? "text-muted" : "text-fg")} />
             <Uncommitted dirty={l.dirty} projectId={project.id} branch={l.branch} size="count" className="pointer-events-auto" />
             <SyncNote projectId={project.id} branch={l.branch} size="short" className="shrink-0 text-2xs" />
             <AheadBehind ahead={l.ahead_origin} behind={l.behind_origin} className="shrink-0" />
