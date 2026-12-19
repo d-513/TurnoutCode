@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ACCESS, RunSettings, runSummary } from "./RunSettings";
+import { pick } from "../../test/fixtures";
 
 const ACCESS_NEW = [{ value: "", label: "Default", hint: "Decided by the Hub." }, ...ACCESS];
 
@@ -32,6 +33,25 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
 }
 
 describe("RunSettings", () => {
+  it("has effort a press away beside the agent where the bar has room", async () => {
+    const on = setup({ effort: "high" });
+    // Shown by a container query; jsdom has none, so it is in the document either way.
+    const effort = screen.getByRole("button", { name: "Effort: High" });
+    expect(effort.parentElement!.className).toContain("@min-[22rem]:contents");
+    await pick("Effort", /^Default effort/);
+    expect(on.onEffort).toHaveBeenCalledWith(null);
+    await pick("Effort", "Max");
+    expect(on.onEffort).toHaveBeenCalledWith("max");
+    // While it is in view, the agent's button doesn't say the effort again.
+    const agent = screen.getByRole("button", { name: /^Agent and how it works/ });
+    expect(agent.querySelector('[class*="@min-[22rem]:hidden"]')!.textContent).toBe(", High");
+  });
+
+  it("has no effort picker for an agent without effort steps", () => {
+    setup({ harness: "qwen" });
+    expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
+  });
+
   it("opens one panel with everything, and keeps it open while choices are made", async () => {
     const on = setup();
     await userEvent.click(screen.getByRole("button", { name: "Agent and how it works: Claude Code" }));

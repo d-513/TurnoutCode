@@ -703,7 +703,8 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 ### Message bars and chat
 * Two bars, one family: `blocks/Composer.tsx` (chat: Send, Stop, Retry, why it waits) and `graph/ChatComposer.tsx` (every new chat,
   inline or on `NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`). Row: attach + Step left; `RunSettings.tsx`, mic, Send right.
-  Nothing appears or disappears in the row. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
+  Nothing appears or disappears in the row as you work; only width decides whether effort gets its own picker before the agent button
+  (`RunSettings` container query `@min-[22rem]`). A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
 * `PromptArea` sizes itself (`useAutoGrow`): **never a `flex-1`/`min-h-0` item**.
 * Chat track (`blocks/EventStream.tsx`, `.track`): no bubbles or cards. Agent text via `Markdown.tsx` (GFM, no raw HTML). Tool calls are
   one closed line each (`ToolCall.tsx`, pure `lib/tools.ts`). `lib/timeline.ts::buildTimeline` reuses unchanged items.
