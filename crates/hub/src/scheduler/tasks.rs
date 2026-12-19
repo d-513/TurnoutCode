@@ -675,6 +675,7 @@ impl Scheduler {
             trial: None,
             reviews: Some(Reviews::Task(b.id)),
             depends_on: vec![],
+            title_source: turnout_protocol::model::TitleSource::Turnout,
             submit: true,
         }))
         .await?;
@@ -896,6 +897,7 @@ impl Scheduler {
                     }),
                     reviews: None,
                     depends_on: vec![],
+                    title_source: turnout_protocol::model::TitleSource::Turnout,
                     submit: true,
                 })
                 .await;
@@ -1046,6 +1048,7 @@ impl Scheduler {
             trial: None,
             reviews: Some(Reviews::Trial(task.trial.as_ref().unwrap().id)),
             depends_on: vec![],
+            title_source: turnout_protocol::model::TitleSource::Turnout,
             submit: true,
         }))
         .await?;

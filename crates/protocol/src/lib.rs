@@ -125,7 +125,7 @@ pub fn specta_types() -> specta::Types {
 
     t.register_mut::<models::AgentModel>()
         .register_mut::<models::AgentModels>()
-        .register_mut::<models::GitAgent>();
+        .register_mut::<models::HelperAgent>();
 
     t.register_mut::<collab::BringIn>()
         .register_mut::<collab::Incoming>()

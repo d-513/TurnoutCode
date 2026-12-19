@@ -226,7 +226,7 @@ describe("SettingsView — Hub", () => {
     endpoint_id: "hubep123",
     sync_mode: "automatic",
     agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
-    git_agent: { harness: null, model: null, effort: null },
+    helper_agent: { harness: null, model: null, effort: null },
   };
 
   it("updates global Hub settings with only the changed fields", async () => {
@@ -247,7 +247,7 @@ describe("SettingsView — Hub", () => {
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null, git_agent: null });
+    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null, helper_agent: null });
     expect(save.disabled).toBe(true);
   });
 
@@ -276,11 +276,11 @@ describe("SettingsView — Hub", () => {
       origin_poll_secs: null,
       sync_mode: null,
       agent_limits: { max_depth: 5, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
-      git_agent: null,
+      helper_agent: null,
     });
   });
 
-  it("chooses the agent and model for git work; a model needs an agent and is suggested from what the agent offered", async () => {
+  it("chooses the agent and model for small jobs; a model needs an agent and is suggested from what the agent offered", async () => {
     let now = hub;
     const fetch = mockFetch({
       "GET /settings": () => now,
@@ -295,32 +295,32 @@ describe("SettingsView — Hub", () => {
         ],
         updated_at: 1,
       }),
-      "PATCH /settings": (b) => (now = { ...now, git_agent: (b as { git_agent: HubSettings["git_agent"] }).git_agent }),
+      "PATCH /settings": (b) => (now = { ...now, helper_agent: (b as { helper_agent: HubSettings["helper_agent"] }).helper_agent }),
     });
     render(<SettingsView tab="hub" />);
-    const model = (await screen.findByLabelText("Model for git work")) as HTMLInputElement;
+    const model = (await screen.findByLabelText("Model for small jobs")) as HTMLInputElement;
     expect(model.disabled).toBe(true);
     expect(screen.getByText("Automatic: the agent of the branch's latest chat, else the first one the computer has.")).toBeTruthy();
 
-    await pick("Agent for git work", "Codex");
+    await pick("Agent for small jobs", "Codex");
     await waitFor(() => expect(model.disabled).toBe(false));
     expect(await screen.findByText(/Pick from what it offered/)).toBeTruthy();
     expect(Array.from(document.querySelectorAll("datalist option")).map((o) => o.getAttribute("value"))).toEqual(["gpt-5", "gpt-5-mini"]);
     await userEvent.type(model, " gpt-5-mini ");
-    await pick("Effort for git work", "Medium");
+    await pick("Effort for small jobs", "Medium");
     await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toMatchObject({ git_agent: { harness: "codex", model: "gpt-5-mini", effort: "medium" } });
+    expect(callBody(fetch, "PATCH /settings")).toMatchObject({ helper_agent: { harness: "codex", model: "gpt-5-mini", effort: "medium" } });
 
     // Back to automatic: the model goes with the agent, the effort stays.
-    await pick("Agent for git work", "Automatic");
+    await pick("Agent for small jobs", "Automatic");
     expect(model.disabled).toBe(true);
     expect(model.value).toBe("");
     await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
-    await waitFor(() => expect(now.git_agent).toEqual({ harness: null, model: null, effort: "medium" }));
+    await waitFor(() => expect(now.helper_agent).toEqual({ harness: null, model: null, effort: "medium" }));
 
     // An agent without effort steps: the picker says so.
-    await pick("Agent for git work", "Qwen Code");
+    await pick("Agent for small jobs", "Qwen Code");
     expect(screen.getByText("Qwen Code has no effort setting.")).toBeTruthy();
   });
 
@@ -418,7 +418,7 @@ describe("SettingsView — search", () => {
     endpoint_id: "hubep123",
     sync_mode: "automatic",
     agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
-    git_agent: { harness: null, model: null, effort: null },
+    helper_agent: { harness: null, model: null, effort: null },
   };
   const hubRoutes = () => ({
     "GET /settings": () => hub,
@@ -431,9 +431,10 @@ describe("SettingsView — search", () => {
 
   it("matches every word, label first, across all sections", () => {
     const ids = (q: string) => searchSettings(q).map((e) => e.id);
-    expect(ids("commit message")[0]).toBe("hub.git_agent.harness");
-    expect(ids("commit model")).toContain("hub.git_agent.model");
-    expect(ids("commit effort")).toContain("hub.git_agent.effort");
+    expect(ids("commit message")[0]).toBe("hub.helper_agent.harness");
+    expect(ids("name chats")).toContain("hub.helper_agent.harness");
+    expect(ids("commit model")).toContain("hub.helper_agent.model");
+    expect(ids("commit effort")).toContain("hub.helper_agent.effort");
     expect(ids("whisper")).toEqual(expect.arrayContaining(["voice.local", "voice.model"]));
     expect(ids("poll")[0]).toBe("hub.poll");
     // Every word has to be there.

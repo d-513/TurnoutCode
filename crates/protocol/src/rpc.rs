@@ -250,6 +250,11 @@ pub enum DaemonEvent {
         block_id: BlockId,
         supported: bool,
     },
+    /// The title the chat's agent gave its session (ACP `session_info_update`); queued like a session event.
+    ChatTitle {
+        block_id: BlockId,
+        title: String,
+    },
     /// What the chat's agent offers as slash commands (ACP `available_commands_update`), whole,
     /// whenever it changes ([`crate::commands`]). Never queued: the next session sends it again.
     Commands {
@@ -673,6 +678,21 @@ pub enum HubRequest {
         /// The agent's setup and login, as for a chat in this project here.
         setup: Option<Json<ChatSetup>>,
     },
+    /// A short title for a chat, from a one-shot session of `harness` (no tools) that is given the
+    /// chat's first message. Answered with `ChatTitle(None)` when the agent gave none. ~20 s.
+    SuggestChatTitle {
+        project_id: ProjectId,
+        branch: String,
+        harness: HarnessKind,
+        /// `None`: the quickest the agent offers.
+        model: Option<String>,
+        /// The nearest step the agent has; `None`: its least.
+        effort: Option<Effort>,
+        /// The chat's first message.
+        prompt: String,
+        /// The agent's setup and login, as for a chat in this project here.
+        setup: Json<ChatSetup>,
+    },
     /// Change files in the branch's (idle) worktree by hand, all or nothing, and sync it. Without
     /// `edits`: only bring the worktree up to date and sync it. `NOT_FOUND`: there is none here.
     EditBranch {
@@ -800,6 +820,8 @@ pub enum DaemonResponse {
     },
     /// `agent`: who wrote it; `None` = made from the changed files.
     CommitMessage(crate::api::CommitSuggestion),
+    /// A chat's title ([`HubRequest::SuggestChatTitle`]); `None`: the agent gave none.
+    ChatTitle(Option<String>),
     /// `stale`: files that are not what the edits started from; then nothing was changed.
     Edited {
         stale: Vec<String>,

@@ -6,7 +6,7 @@ use crate::{
     error::{ApiErr, ApiResult},
     scheduler::{Scheduler, ops::validate_branch},
     settings::{
-        self, AGENT_LIMITS, DEFAULT_BRANCH, GIT_AGENT, MIN_POLL_SECS, ORIGIN_POLL_SECS,
+        self, AGENT_LIMITS, DEFAULT_BRANCH, HELPER_AGENT, MIN_POLL_SECS, ORIGIN_POLL_SECS,
         PREVIEW_DOMAIN, SYNC_MODE,
     },
     state::AppState,
@@ -62,10 +62,10 @@ pub async fn update(
         let json = serde_json::to_string(&l).map_err(|e| ApiErr::Internal(e.into()))?;
         writes.push((AGENT_LIMITS, json));
     }
-    if let Some(g) = req.git_agent {
+    if let Some(g) = req.helper_agent {
         let g = g.cleaned().map_err(ApiErr::BadRequest)?;
         let json = serde_json::to_string(&g).map_err(|e| ApiErr::Internal(e.into()))?;
-        writes.push((GIT_AGENT, json));
+        writes.push((HELPER_AGENT, json));
     }
     let new_mode = req.sync_mode;
     if let Some(m) = new_mode {

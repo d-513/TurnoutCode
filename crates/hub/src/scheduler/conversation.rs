@@ -219,12 +219,14 @@ impl Scheduler {
         let db = &self.state.db;
         let _g = self.lock.lock().await;
         let mut b = self.block(id).await?;
+        let mut renamed = false;
         if let Some(t) = &req.title {
             let t = t.trim();
             if t.is_empty() {
                 return Err(ApiErr::BadRequest("title must not be empty".into()));
             }
             b.title = t.to_owned();
+            renamed = true;
         }
         if let Some(h) = req.harness
             && h != b.harness
@@ -252,6 +254,11 @@ impl Scheduler {
         }
         b.updated_at = now_ms();
         db::blocks::save(db, &b).await?;
+        // The user's own name: nothing automatic replaces it.
+        if renamed {
+            db::blocks::set_title_source(db, id, turnout_protocol::model::TitleSource::User)
+                .await?;
+        }
         self.emit_block(id).await;
         Ok(b)
     }

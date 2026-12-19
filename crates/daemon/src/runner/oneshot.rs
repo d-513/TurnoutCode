@@ -1,6 +1,6 @@
 //! One-shot agent sessions: one question, one answer. No tools, no MCP servers, the quickest model
 //! the agent offers (or the one Settings names) and the least effort (or the one Settings names), an empty folder, and nothing remembered afterwards. Apart
-//! from chats ([`super::acp`]) on purpose. Today: commit messages ([`suggest_commit`]).
+//! from chats ([`super::acp`]) on purpose. Today: commit messages ([`suggest_commit`]) and chat titles ([`suggest_title`]).
 
 use super::{
     acp::{self, AcpStart, AgentConfig},
@@ -279,6 +279,71 @@ pub async fn suggest_commit(wt: &Path, agent: Option<Asked>) -> anyhow::Result<C
         }
     }
     Ok(plain(commit_message::fallback(&c.files, &c.subjects)))
+}
+
+/// Most of a chat's first message an agent is shown for its title.
+const MAX_TITLE_SOURCE: usize = 2000;
+/// Longest title kept.
+const TITLE_MAX: usize = 80;
+
+/// What an agent is asked for the title of a chat.
+pub fn title_prompt(message: &str) -> String {
+    let message: String = message.trim().chars().take(MAX_TITLE_SOURCE).collect();
+    format!(
+        "Name a chat with a coding agent after the first message the user wrote, below. Answer \
+         with the title alone: two to six words, sentence case, saying what the task is (for \
+         example \"Fix login redirect loop\"), in the same language as the message. No quotes, no \
+         trailing period, no label, no remarks. Don't use any tools.\n\nMessage:\n{message}\n"
+    )
+}
+
+/// The title in an agent's answer: the first line, without fences, labels, quotes, markdown marks
+/// and a trailing period, cut to [`TITLE_MAX`] characters at a word. `None` if there is none.
+pub fn parse_title(answer: &str) -> Option<String> {
+    let line = answer
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("```"))?;
+    let line = ["title:", "chat title:", "name:"]
+        .iter()
+        .find_map(|p| {
+            line.get(..p.len())
+                .filter(|h| h.eq_ignore_ascii_case(p))
+                .map(|_| line[p.len()..].trim())
+        })
+        .unwrap_or(line);
+    let marks: &[char] = &['"', '\'', '`', '\u{201c}', '\u{201d}', '*', '#', '_'];
+    let line = line.trim_matches(marks).trim();
+    let line = line.trim_end_matches(['.', '\u{3002}']).trim();
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= TITLE_MAX {
+        return Some(line.to_owned());
+    }
+    let cut: String = line.chars().take(TITLE_MAX).collect();
+    let at = cut
+        .rfind(' ')
+        .filter(|i| *i > TITLE_MAX / 2)
+        .unwrap_or(cut.len());
+    Some(cut[..at].trim_end().to_owned())
+}
+
+/// A title for a chat from its first message, written by the agent. `None` when it gave none, failed
+/// or was too slow: the chat keeps the title it has.
+pub async fn suggest_title(agent: &Asked, message: &str) -> Option<String> {
+    let harness = agent.harness.as_str();
+    match tokio::time::timeout(LIMIT, ask(agent, title_prompt(message))).await {
+        Ok(Ok(answer)) => parse_title(&answer),
+        Ok(Err(e)) => {
+            tracing::warn!(%harness, error = %format!("{e:#}"), "asking for a chat title failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(%harness, "no chat title in time");
+            None
+        }
+    }
 }
 
 /// Ask once and return the answer's text. Not limited in time: the caller is.
@@ -586,6 +651,44 @@ fn asking_mode(harness: HarnessKind, modes: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn a_title_is_one_plain_short_line() {
+        assert_eq!(
+            parse_title("Fix login redirect loop").as_deref(),
+            Some("Fix login redirect loop")
+        );
+        assert_eq!(
+            parse_title("\"Fix the login form.\"\n\nIt was about...").as_deref(),
+            Some("Fix the login form")
+        );
+        assert_eq!(
+            parse_title("Title: **Add dark mode**").as_deref(),
+            Some("Add dark mode")
+        );
+        assert_eq!(
+            parse_title("```\nRename chats\n```").as_deref(),
+            Some("Rename chats")
+        );
+        assert_eq!(
+            parse_title("\u{201c}Ein Titel.\u{201d}").as_deref(),
+            Some("Ein Titel")
+        );
+        assert_eq!(parse_title("  \n\"\"\n"), None);
+        let long = format!("{} end", "word ".repeat(30));
+        let t = parse_title(&long).unwrap();
+        assert!(
+            t.chars().count() <= TITLE_MAX && !t.ends_with(' ') && t.ends_with("word"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn the_title_prompt_carries_the_message_cut_down() {
+        let p = title_prompt(&format!("  {}  ", "Q".repeat(MAX_TITLE_SOURCE + 500)));
+        assert!(p.contains("Don't use any tools"));
+        assert!(p.matches('Q').count() == MAX_TITLE_SOURCE);
+    }
 
     fn sh(dir: &Path, cmd: &str) {
         let ok = Command::new("sh")

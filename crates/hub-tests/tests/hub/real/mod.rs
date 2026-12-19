@@ -279,10 +279,39 @@ pub async fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
+/// What answers a session that is not a chat's: the title one-shot.
+const WRAPPER: &str = r#"
+if [ -z "$TURNOUT_CHAT_ID" ]; then
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]*),"method".*/\1/p')
+    case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"oneshot"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"oneshot","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A title"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+    esac
+  done
+  exit 0
+fi
+"#;
+
 /// Run `test` with `agent` as the command of Codex; `None`: an agent that never starts, so a chat only
 /// brings the branch to the node. The caller must be the only test of its process.
 pub fn run(agent: Option<&str>, test: impl Future<Output = ()>) {
-    let agent = agent.unwrap_or("false");
+    // The one-shot that names a chat (no `TURNOUT_CHAT_ID`) gets a stub that answers, so it never
+    // shows up in what a scripted agent logs about its chat.
+    let wrapper;
+    let agent = match agent {
+        Some(a) => {
+            let dir = tempfile::tempdir().unwrap().keep();
+            let path = dir.join("wrapper.sh");
+            std::fs::write(&path, format!("{WRAPPER}\nexec {a}\n")).unwrap();
+            wrapper = format!("sh {}", path.display());
+            wrapper.as_str()
+        }
+        None => "false",
+    };
     // SAFETY: no other thread runs yet.
     unsafe {
         std::env::set_var("TURNOUT_HARNESS_CMD_CODEX", agent);

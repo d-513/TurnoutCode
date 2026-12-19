@@ -102,6 +102,7 @@ pub async fn create(
             trial: None,
             reviews: None,
             depends_on: req.depends_on,
+            title_source: turnout_protocol::model::TitleSource::Prompt,
             submit: true,
         })
         .await?;

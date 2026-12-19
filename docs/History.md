@@ -2,6 +2,14 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
+  `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the
+  placeholder (`blocks.title_source`, migration 0043; AGENTS.md §5.6). `git_agent` / `GitAgent` became `helper_agent` / `HelperAgent` ("Agent for
+  small jobs": commit messages and chat titles). Rename from the chat's menu, a double click on its title and the timeline's chat menu. Others
+  (one line each): Claude Code summarises the first message with a small model into a 3 to 7 word title; OpenCode has a hidden title agent (small model);
+  Zed and ACP have `session_info_update`. **Not tested:** which of our eight agents really send `session_info_update` (none driven for it), a real
+  one-shot title from a live agent, the sidebar (no context menu, so no rename there).
+
 * **Language servers ship with the node.** `nix/packages.nix` builds `turnout-language-servers` (rust-analyzer, typescript-language-server +
   typescript, pyright, gopls, nil, vscode-langservers-extracted, yaml, taplo, bash, lua, zls; ~760 MB closure, mostly shared Node.js; not clangd
   or marksman for size) and the `turnoutd` and desktop wrappers set `TURNOUT_LSP_PATH` to it (`--set-default`). The daemon searches the folder's

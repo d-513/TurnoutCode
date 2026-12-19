@@ -210,7 +210,7 @@ impl Scheduler {
         if let Some(n) = edit::holder(&self.state, p, branch).await?
             && edit::is_up(&n)
         {
-            let chosen = settings::git_agent(&self.state).await;
+            let chosen = settings::helper_agent(&self.state).await;
             let harness = self.writer(p, branch, &n, chosen.harness).await?;
             // A model belongs to the agent it was chosen for.
             let model = chosen.model.filter(|_| harness == chosen.harness);
@@ -243,7 +243,7 @@ impl Scheduler {
 
     /// The agent chosen in Settings, if `n` has it; else the agent of the branch's latest chat, if
     /// `n` has it; else the first one `n` has.
-    async fn writer(
+    pub(super) async fn writer(
         &self,
         p: ProjectId,
         branch: &str,

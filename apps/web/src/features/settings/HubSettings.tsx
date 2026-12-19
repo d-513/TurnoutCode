@@ -1,7 +1,7 @@
 // Settings → Hub (`#/settings/hub`): global settings (`/settings`), then accounts on Git hosts (`GitHosts`) and the SSH key
 // for Git (`GitSshKey`).
 import { useEffect, useState } from "react";
-import type { AgentLimits, AgentModels, Effort, GitAgent, HarnessKind, HubSettings, SyncMode } from "../../bindings";
+import type { AgentLimits, AgentModels, Effort, HelperAgent, HarnessKind, HubSettings, SyncMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { Button, cx, ErrorLine } from "../../components/ui";
 import { FieldRow, FormActions, NumberInput, Select, TextField } from "../../components/form";
@@ -60,12 +60,12 @@ type Draft = {
   origin_poll_secs: number | null;
   sync_mode: SyncMode;
   limits: LimitsDraft;
-  git_harness: HarnessKind | "";
-  git_model: string;
-  git_effort: Effort | "";
+  helper_harness: HarnessKind | "";
+  helper_model: string;
+  helper_effort: Effort | "";
 };
 
-const GIT_AGENTS: { value: HarnessKind | ""; label: string }[] = [
+const HELPER_AGENTS: { value: HarnessKind | ""; label: string }[] = [
   { value: "", label: "Automatic" },
   ...AGENTS.map((h) => ({ value: h, label: harnessLabel(h) })),
 ];
@@ -76,22 +76,22 @@ const draftOf = (h: HubSettings): Draft => ({
   origin_poll_secs: h.origin_poll_secs,
   sync_mode: h.sync_mode,
   limits: limitsDraft(h.agent_limits),
-  git_harness: h.git_agent.harness ?? "",
-  git_model: h.git_agent.model ?? "",
-  git_effort: h.git_agent.effort ?? "",
+  helper_harness: h.helper_agent.harness ?? "",
+  helper_model: h.helper_agent.model ?? "",
+  helper_effort: h.helper_agent.effort ?? "",
 });
 
 /** The agent, model and effort draft as the Hub stores them: a model only goes with an agent, effort with any. */
-const gitAgentOf = (d: Draft): GitAgent => ({
-  harness: d.git_harness || null,
-  model: d.git_harness ? d.git_model.trim() || null : null,
-  effort: d.git_effort || null,
+const helperAgentOf = (d: Draft): HelperAgent => ({
+  harness: d.helper_harness || null,
+  model: d.helper_harness ? d.helper_model.trim() || null : null,
+  effort: d.helper_effort || null,
 });
 
 const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
-/** Effort for git work: the agent's steps (every step while the agent is automatic), and the one chosen even if this agent lacks it. */
-function gitEffortOptions(agent: HarnessKind | null, current: Effort | ""): { value: Effort | ""; label: string; hint?: string }[] {
+/** Effort for small jobs: the agent's steps (every step while the agent is automatic), and the one chosen even if this agent lacks it. */
+function helperEffortOptions(agent: HarnessKind | null, current: Effort | ""): { value: Effort | ""; label: string; hint?: string }[] {
   const steps = agent ? EFFORTS[agent] : ALL_EFFORTS;
   const shown = current && !steps.includes(current) ? [...steps, current] : steps;
   return [{ value: "", label: "Least effort", hint: "The lowest step the agent has" }, ...shown.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))];
@@ -124,13 +124,13 @@ function HubGlobalSettings() {
     origin_poll_secs: null,
     sync_mode: "automatic",
     limits: limitsDraft(null),
-    git_harness: "",
-    git_model: "",
-    git_effort: "",
+    helper_harness: "",
+    helper_model: "",
+    helper_effort: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const models = useModels(draft.git_harness);
+  const models = useModels(draft.helper_harness);
 
   const apply = (h: HubSettings) => {
     setHub(h);
@@ -156,15 +156,15 @@ function HubGlobalSettings() {
   const pollBad = poll === null || !Number.isInteger(poll) || poll < 10;
   const limits = limitsOf(draft.limits);
   const limitsBad = !limits;
-  const git = gitAgentOf(draft);
-  const gitChanged = git.harness !== hub.git_agent.harness || git.model !== hub.git_agent.model || git.effort !== hub.git_agent.effort;
+  const helper = helperAgentOf(draft);
+  const helperChanged = helper.harness !== hub.helper_agent.harness || helper.model !== hub.helper_agent.model || helper.effort !== hub.helper_agent.effort;
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
     origin_poll_secs: !pollBad && poll !== hub.origin_poll_secs ? poll : null,
     sync_mode: draft.sync_mode !== hub.sync_mode ? draft.sync_mode : null,
     agent_limits: limits && LIMITS.some((l) => limits[l.key] !== hub.agent_limits[l.key]) ? limits : null,
-    git_agent: gitChanged ? git : null,
+    helper_agent: helperChanged ? helper : null,
   };
   const dirty = poll !== hub.origin_poll_secs || LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) || Object.values(changed).some((v) => v !== null);
 
@@ -183,7 +183,7 @@ function HubGlobalSettings() {
     }
   };
 
-  const agent = draft.git_harness || null;
+  const agent = draft.helper_harness || null;
   const suggestions = (models?.models ?? []).map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : undefined }));
   const modelHint = !agent
     ? "Models belong to an agent. Choose one first."
@@ -265,11 +265,11 @@ function HubGlobalSettings() {
       </Group>
 
       <Group
-        id="hub.git_agent"
-        title="Agent for git work"
-        description="Commit messages, and how changes are split into commits, are written by a short one-off session of an agent: no tools, nothing remembered afterwards."
+        id="hub.helper_agent"
+        title="Agent for small jobs"
+        description="Writes commit messages and names chats. Each is a short one-off session of an agent: no tools, nothing remembered afterwards."
       >
-        <Setting id="hub.git_agent.harness">
+        <Setting id="hub.helper_agent.harness">
           <FieldRow
             label="Agent"
             hint={
@@ -279,38 +279,38 @@ function HubGlobalSettings() {
             }
           >
             <Select<HarnessKind | "">
-              label="Agent for git work"
+              label="Agent for small jobs"
               className="sm:max-w-60"
-              value={draft.git_harness}
-              onChange={(git_harness) => setDraft((d) => ({ ...d, git_harness, git_model: git_harness === d.git_harness ? d.git_model : "" }))}
-              options={GIT_AGENTS}
+              value={draft.helper_harness}
+              onChange={(helper_harness) => setDraft((d) => ({ ...d, helper_harness, helper_model: helper_harness === d.helper_harness ? d.helper_model : "" }))}
+              options={HELPER_AGENTS}
             />
           </FieldRow>
         </Setting>
-        <Setting id="hub.git_agent.model">
+        <Setting id="hub.helper_agent.model">
           <FieldRow label="Model" hint={modelHint}>
             <TextField
               mono
               className="sm:max-w-80"
-              aria-label="Model for git work"
+              aria-label="Model for small jobs"
               disabled={!agent}
               placeholder={agent ? "Quickest the agent offers" : "Automatic"}
-              value={draft.git_model}
+              value={draft.helper_model}
               suggestions={suggestions}
               maxLength={200}
-              onValue={(git_model) => setDraft((d) => ({ ...d, git_model }))}
+              onValue={(helper_model) => setDraft((d) => ({ ...d, helper_model }))}
             />
           </FieldRow>
         </Setting>
-        <Setting id="hub.git_agent.effort">
+        <Setting id="hub.helper_agent.effort">
           <FieldRow label="Effort" hint={effortHint}>
             <Select<Effort | "">
-              label="Effort for git work"
+              label="Effort for small jobs"
               className="sm:max-w-60"
               disabled={!!agent && !EFFORTS[agent].length}
-              value={draft.git_effort}
-              onChange={(git_effort) => setDraft((d) => ({ ...d, git_effort }))}
-              options={gitEffortOptions(agent, draft.git_effort)}
+              value={draft.helper_effort}
+              onChange={(helper_effort) => setDraft((d) => ({ ...d, helper_effort }))}
+              options={helperEffortOptions(agent, draft.helper_effort)}
             />
           </FieldRow>
         </Setting>

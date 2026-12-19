@@ -53,7 +53,7 @@ import {
 } from "./icons";
 import { BranchName } from "./BranchName";
 
-export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode };
+export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode; /** Double click renames (a chat's title). */ onRename?: () => void };
 
 // --- active project + new chat --------------------------------------------------------------
 
@@ -870,7 +870,9 @@ function Breadcrumbs({ trail, chat, branchRef }: { trail: Crumb[]; chat: boolean
                 </a>
               ) : (
                 <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
-                  <span className="truncate">{c.label}</span>
+                  <span className="truncate" onDoubleClick={c.onRename} title={c.onRename ? "Double click to rename" : undefined}>
+                    {c.label}
+                  </span>
                 </span>
               )}
               {i < last ? <IconChevron size={13} className="shrink-0 text-ghost" /> : null}

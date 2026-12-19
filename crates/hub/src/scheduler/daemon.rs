@@ -399,6 +399,11 @@ impl Scheduler {
                         .emit(ServerEvent::PortsChanged { block_id, ports });
                 }
             }
+            DaemonEvent::ChatTitle { block_id, title } => {
+                if self.owns_block(node_id, block_id).await? {
+                    self.agent_titled(block_id, &title).await?;
+                }
+            }
             DaemonEvent::Commands { harness, commands } => {
                 self.commands_reported(node_id, harness, commands).await?;
             }
@@ -998,6 +1003,7 @@ impl Scheduler {
                 trial: None,
                 reviews: None,
                 depends_on: vec![],
+                title_source: turnout_protocol::model::TitleSource::Turnout,
                 submit: false,
             })
             .await?;

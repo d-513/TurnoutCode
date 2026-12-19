@@ -106,6 +106,14 @@ pub struct StepInput {
     pub problems: Vec<String>,
 }
 string_enum!(
+    /// `blocks.title_source`: where a chat's title came from. What may replace it: the user's own
+    /// name never; the agent's `session_info_update` anything but that and Turnout's; the helper's
+    /// one-shot name only the cut-down message (`prompt`). `turnout` = named by Turnout or by the
+    /// agent that started the chat (subagents, task rounds, reviewers): never replaced by anything
+    /// automatic.
+    TitleSource { Prompt = "prompt", Helper = "helper", Agent = "agent", User = "user", Turnout = "turnout" }
+);
+string_enum!(
     /// `blocks.status`. `stopped` = by the user.
     BlockStatus {
         Planned = "planned",

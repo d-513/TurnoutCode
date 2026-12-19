@@ -465,6 +465,7 @@ impl Scheduler {
                 trial: None,
                 reviews: None,
                 depends_on: Vec::new(),
+                title_source: turnout_protocol::model::TitleSource::Turnout,
                 submit: false,
             })
             .await?;

@@ -207,12 +207,14 @@ impl Scheduler {
         step: Option<StepKind>,
         briefed: Option<Briefed>,
     ) -> ApiResult<SessionEvent> {
+        let named = text.clone();
         let said = SessionPayload::UserPrompt {
             text,
             attachments,
             step,
         };
         let ev = self.append_event(id, said).await?;
+        self.name_after(id, &named).await;
         if let Some(Briefed { input, brief }) = briefed {
             let payload = SessionPayload::StepBrief { input, brief };
             let db = &self.state.db;

@@ -478,6 +478,7 @@ async fn pr_task(
             trial: None,
             reviews: None,
             depends_on: vec![],
+            title_source: turnout_protocol::model::TitleSource::Turnout,
             submit: true,
         })
         .await
@@ -635,6 +636,7 @@ pub async fn pr_action(
                     trial: None,
                     reviews: None,
                     depends_on: vec![],
+                    title_source: turnout_protocol::model::TitleSource::Turnout,
                     submit: true,
                 })
                 .await?

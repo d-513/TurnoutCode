@@ -30,6 +30,8 @@ import { useSettled } from "../../store/settled";
 import { cx, IconButton, PeekHints, type MenuItem } from "../../components/ui";
 import { Popover } from "../../components/Popover";
 import { IconArrowRight, IconMerge, IconPlus } from "../../components/icons";
+import { useHubLink } from "../../api/hub";
+import { requestRename } from "../blocks/RenameChat";
 import { StatusMark } from "../../components/status";
 import { BranchLabel } from "./BranchLabel";
 import { BranchPanel, type PanelScope } from "./BranchPanel";
@@ -93,6 +95,7 @@ export function BranchGraph({
   /** The chat the arrow keys are at, on the selected branch (or the spine). */
   const [cursor, setCursor] = useState<{ branch: string; chat: string | null } | null>(null);
   /** Right-click or long-press on a chat: what can be done with it without hovering. */
+  const hubOffline = useHubLink().state === "offline";
   const [chatMenu, setChatMenu] = useState<{ chat: string; x: number; y: number } | null>(null);
   const menuAnchor = useRef<HTMLSpanElement>(null);
   const [scope, setScope] = useState<PanelScope | null>(null);
@@ -565,7 +568,7 @@ export function BranchGraph({
                 }),
               )}
 
-              {chatMenu ? <ChatMenu at={chatMenu} anchor={menuAnchor} isSettled={settled.has(chatMenu.chat)} chat={layout.chats.find((c) => c.block.id === chatMenu.chat)} onToggle={toggle} onClose={() => setChatMenu(null)} /> : null}
+              {chatMenu ? <ChatMenu offline={hubOffline} at={chatMenu} anchor={menuAnchor} isSettled={settled.has(chatMenu.chat)} chat={layout.chats.find((c) => c.block.id === chatMenu.chat)} onToggle={toggle} onClose={() => setChatMenu(null)} /> : null}
 
               {drawn.map((l) =>
                 l.state === "current" || l.state === "spine" ? (
@@ -885,9 +888,10 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
 }
 
 /** What a chat offers on the timeline without hovering: open it, settle it or bring it back. Not for what still works. */
-function ChatMenu({ at, anchor, chat, isSettled, onToggle, onClose }: { at: { chat: string; x: number; y: number }; anchor: React.RefObject<HTMLSpanElement | null>; chat?: ChatLayout; isSettled: boolean; onToggle: (id: string) => void; onClose: () => void }) {
+function ChatMenu({ offline, at, anchor, chat, isSettled, onToggle, onClose }: { offline: boolean; at: { chat: string; x: number; y: number }; anchor: React.RefObject<HTMLSpanElement | null>; chat?: ChatLayout; isSettled: boolean; onToggle: (id: string) => void; onClose: () => void }) {
   if (!chat) return null;
   const items: MenuItem[] = [{ label: "Open chat", shortcut: "O", onSelect: () => navigate({ name: "block", blockId: at.chat, tab: "session" }) }];
+  if (!chat.sub) items.push({ label: "Rename chat", shortcut: "R", disabled: offline, onSelect: () => requestRename(at.chat) });
   if (!chat.live && !chat.sub) items.push({ label: isSettled ? "Bring back" : "Settle chat", shortcut: "S", onSelect: () => onToggle(at.chat) });
   return (
     <>

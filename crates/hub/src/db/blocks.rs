@@ -6,7 +6,7 @@ use turnout_protocol::{
     ids::{BlockId, NodeId, ProjectId},
     model::{
         Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, SessionPayload,
-        StartedBy, Work,
+        StartedBy, TitleSource, Work,
     },
     plans::PlanSummary,
 };
@@ -93,9 +93,13 @@ fn dep_from_row(r: &SqliteRow) -> Result<BlockDependency, sqlx::Error> {
     })
 }
 
-pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::Error> {
+pub async fn insert(
+    e: impl SqliteExecutor<'_>,
+    b: &Block,
+    source: TitleSource,
+) -> Result<(), sqlx::Error> {
     sqlx::query(&format!(
-        "INSERT INTO blocks ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO blocks ({COLS}, title_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ))
     .bind(b.id.to_string())
     .bind(b.project_id.to_string())
@@ -112,9 +116,66 @@ pub async fn insert(e: impl SqliteExecutor<'_>, b: &Block) -> Result<(), sqlx::E
     .bind(b.created_at)
     .bind(b.updated_at)
     .bind(b.effort.map(|e| e.as_str()))
+    .bind(source.as_str())
     .execute(e)
     .await?;
     Ok(())
+}
+
+/// A chat's title and where it came from (`blocks.title_source`).
+pub async fn title_source(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+) -> Result<Option<TitleSource>, sqlx::Error> {
+    let r: Option<String> = sqlx::query_scalar("SELECT title_source FROM blocks WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_optional(e)
+        .await?;
+    r.map(|s| parse_col("title_source", &s)).transpose()
+}
+
+pub async fn set_title_source(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    source: TitleSource,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE blocks SET title_source = ? WHERE id = ?")
+        .bind(source.as_str())
+        .bind(id.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Give a chat an automatic title, only while its title came from one of `replaces` (checked in
+/// the same statement, so a rename by the user in between is never overwritten). `true`: changed.
+pub async fn set_title_if(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    title: &str,
+    source: TitleSource,
+    replaces: &[TitleSource],
+) -> Result<bool, sqlx::Error> {
+    let list = replaces
+        .iter()
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let q = format!(
+        "UPDATE blocks SET title = ?, title_source = ?, updated_at = ? \
+         WHERE id = ? AND title_source IN ({list}) AND (title <> ? OR title_source <> ?)"
+    );
+    Ok(sqlx::query(&q)
+        .bind(title)
+        .bind(source.as_str())
+        .bind(turnout_protocol::now_ms())
+        .bind(id.to_string())
+        .bind(title)
+        .bind(source.as_str())
+        .execute(e)
+        .await?
+        .rows_affected()
+        > 0)
 }
 
 /// Overwrite every mutable column of an existing block (read-modify-write helper).

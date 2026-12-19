@@ -60,6 +60,8 @@ struct MockDispatch {
     on_delete: Mutex<std::collections::HashMap<NodeId, RpcResult<DaemonResponse>>>,
     /// Answers the next `HubRequest::EditBranch`: stale files, or an error code.
     on_edit: Mutex<Option<Result<Vec<String>, &'static str>>>,
+    /// What nodes say to `HubRequest::SuggestChatTitle`.
+    title: Mutex<Option<String>>,
     /// Nobody on the node waits for answers (`HubRequest::AnswerQuestion` -> `NOT_FOUND`).
     nobody_asks: Mutex<bool>,
 }
@@ -107,6 +109,9 @@ impl Dispatch for MockDispatch {
                     agent: *harness,
                     groups: vec![],
                 })
+            }
+            HubRequest::SuggestChatTitle { .. } => {
+                DaemonResponse::ChatTitle(self.title.lock().unwrap().clone())
             }
             HubRequest::EditBranch { .. } => match self.on_edit.lock().unwrap().take() {
                 Some(Err(code)) => {
@@ -384,6 +389,7 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         trial: None,
         reviews: None,
         depends_on: deps,
+        title_source: turnout_protocol::model::TitleSource::Turnout,
         submit: true,
     }
 }
@@ -874,7 +880,7 @@ async fn settings_get_and_patch() {
             "endpoint_id": "hub-test-endpoint",
             "agent_limits": {"max_depth": 3, "max_running_per_chat": 10, "max_per_family": 40, "max_agent_turns": 200},
             "sync_mode": "automatic",
-            "git_agent": {"harness": null, "model": null, "effort": null},
+            "helper_agent": {"harness": null, "model": null, "effort": null},
         })
     );
     let (st, _) = h
@@ -937,30 +943,30 @@ async fn settings_get_and_patch() {
     let (st, s) = srv
         .patch(
             "/settings",
-            json!({"git_agent": {"harness": "codex", "model": " gpt-5-mini "}}),
+            json!({"helper_agent": {"harness": "codex", "model": " gpt-5-mini "}}),
         )
         .await;
     assert_eq!(st, 200, "{s}");
     assert_eq!(
-        s["git_agent"],
+        s["helper_agent"],
         json!({"harness": "codex", "model": "gpt-5-mini", "effort": null})
     );
     let (st, s) = srv
         .patch(
             "/settings",
-            json!({"git_agent": {"harness": null, "model": "x", "effort": "high"}}),
+            json!({"helper_agent": {"harness": null, "model": "x", "effort": "high"}}),
         )
         .await;
     assert_eq!(st, 200, "{s}");
     // Effort goes with the automatic agent too.
     assert_eq!(
-        s["git_agent"],
+        s["helper_agent"],
         json!({"harness": null, "model": null, "effort": "high"})
     );
     let (st, _) = srv
         .patch(
             "/settings",
-            json!({"git_agent": {"harness": "codex", "model": "a\nb"}}),
+            json!({"helper_agent": {"harness": "codex", "model": "a\nb"}}),
         )
         .await;
     assert_eq!(st, 400);
@@ -6140,7 +6146,7 @@ async fn suggesting_a_commit_message() {
     let (st, _) = s
         .patch(
             "/settings",
-            json!({"git_agent": {"harness": "claude_code", "model": "haiku", "effort": "medium"}}),
+            json!({"helper_agent": {"harness": "claude_code", "model": "haiku", "effort": "medium"}}),
         )
         .await;
     assert_eq!(st, 200);
@@ -6153,7 +6159,7 @@ async fn suggesting_a_commit_message() {
     // One the node doesn't have: as if none were chosen, and the model with it.
     s.patch(
         "/settings",
-        json!({"git_agent": {"harness": "grok", "model": "grok-fast", "effort": "low"}}),
+        json!({"helper_agent": {"harness": "grok", "model": "grok-fast", "effort": "low"}}),
     )
     .await;
     h.mock.take();
@@ -10404,4 +10410,182 @@ async fn a_chats_browser_is_kept_for_its_node_only() {
         closed |= matches!(e, ServerEvent::BrowserChanged { state: None, .. });
     }
     assert!(closed);
+}
+
+// ---------------------------------------------------------------------------
+// Chat titles
+// ---------------------------------------------------------------------------
+
+async fn title_of(h: &H, id: BlockId) -> (String, turnout_protocol::model::TitleSource) {
+    let b = h.block(id).await;
+    let source = db::blocks::title_source(&h.state.db, id).await.unwrap();
+    (b.title, source.unwrap())
+}
+
+async fn titled(h: &H, id: BlockId, want: &str) {
+    for _ in 0..300 {
+        if h.block(id).await.title == want {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the title is still {:?}", h.block(id).await.title);
+}
+
+#[tokio::test]
+async fn a_chat_is_named_by_a_helper_after_its_first_message_until_the_user_renames_it() {
+    use turnout_protocol::model::TitleSource as T;
+    let h = harness().await;
+    let s = h.serve().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+    *h.mock.title.lock().unwrap() = Some("\"Fix login redirect loop.\"".into());
+
+    // The cut-down message is the placeholder; the node's one-shot names it.
+    let chat = h
+        .sched
+        .create_block(NewBlock {
+            title_source: T::Prompt,
+            title: "the login page keeps redirecting me".into(),
+            prompt: Some("the login page keeps redirecting me to itself, please look".into()),
+            ..nb(p, "feat/login", Some(node), vec![])
+        })
+        .await
+        .unwrap();
+    titled(&h, chat.id, "Fix login redirect loop").await;
+    assert_eq!(title_of(&h, chat.id).await.1, T::Helper);
+    let sent = h.mock.take();
+    assert!(
+        sent.iter().any(|(n, r)| matches!(r,
+            HubRequest::SuggestChatTitle { prompt, harness: HarnessKind::ClaudeCode, .. }
+                if *n == node && prompt.contains("keeps redirecting"))),
+        "{sent:?}"
+    );
+
+    // The agent's own title is better than the helper's.
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::ChatTitle {
+                block_id: chat.id,
+                title: "Login redirect bug".into(),
+            },
+        )
+        .await;
+    assert_eq!(
+        title_of(&h, chat.id).await,
+        ("Login redirect bug".to_owned(), T::Agent)
+    );
+
+    // The user's name beats everything automatic, now and later.
+    let (st, b) = s
+        .patch(
+            &format!("/blocks/{}", chat.id),
+            json!({"title": "  My name  "}),
+        )
+        .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(b["title"], "My name");
+    assert_eq!(title_of(&h, chat.id).await, ("My name".to_owned(), T::User));
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::ChatTitle {
+                block_id: chat.id,
+                title: "Agent again".into(),
+            },
+        )
+        .await;
+    *h.mock.title.lock().unwrap() = Some("Helper again".into());
+    h.sched.name_now(chat.id, "anything").await.unwrap();
+    assert_eq!(title_of(&h, chat.id).await, ("My name".to_owned(), T::User));
+    let (st, _) = s
+        .patch(&format!("/blocks/{}", chat.id), json!({"title": "  "}))
+        .await;
+    assert_eq!(st, 400, "empty is refused");
+}
+
+#[tokio::test]
+async fn a_helper_that_fails_leaves_the_placeholder_and_turnout_named_chats_keep_their_names() {
+    use turnout_protocol::model::TitleSource as T;
+    let h = harness().await;
+    let node = h.runner("laptop").await;
+    let (p, _) = repo_project(&h).await;
+
+    // Nothing came back: the placeholder stays, and is not asked for again by the next message.
+    *h.mock.title.lock().unwrap() = None;
+    let chat = h
+        .sched
+        .create_block(NewBlock {
+            title_source: T::Prompt,
+            title: "placeholder".into(),
+            ..nb(p, "feat/x", Some(node), vec![])
+        })
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if h.mock
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, r)| matches!(r, HubRequest::SuggestChatTitle { .. }))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        title_of(&h, chat.id).await,
+        ("placeholder".to_owned(), T::Prompt)
+    );
+    h.mock.take();
+    h.sched
+        .prompt(chat.id, "a second message".into(), vec![], None)
+        .await
+        .ok();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        !h.mock
+            .take()
+            .iter()
+            .any(|(_, r)| matches!(r, HubRequest::SuggestChatTitle { .. })),
+        "only the first message names the chat"
+    );
+
+    // A chat another chat started, with the name it gave: neither the agent's session nor the
+    // helper changes it.
+    *h.mock.title.lock().unwrap() = Some("Helper".into());
+    let parent = running_chat(&h, p, node, "feat/y").await;
+    let child = started(
+        &tool(
+            &h,
+            node,
+            parent.id,
+            "spawn",
+            "a",
+            json!({"task": "Look at the parser", "title": "Parser look"}),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        title_of(&h, child).await,
+        ("Parser look".to_owned(), T::Turnout)
+    );
+    h.sched
+        .on_event(
+            node,
+            DaemonEvent::ChatTitle {
+                block_id: child,
+                title: "Something else".into(),
+            },
+        )
+        .await;
+    h.sched.name_now(child, "Look at the parser").await.unwrap();
+    assert_eq!(
+        title_of(&h, child).await,
+        ("Parser look".to_owned(), T::Turnout)
+    );
 }

@@ -1,5 +1,5 @@
-//! The models an agent offers, and which agent and model do the Hub's own git work (commit
-//! messages and their grouping). Models belong to an agent, so the node reports the ones it saw in
+//! The models an agent offers, and which agent and model do the Hub's small jobs (commit
+//! messages and their grouping, chat titles). Models belong to an agent, so the node reports the ones it saw in
 //! `session/new` ([`DaemonEvent::Models`]), the Hub keeps them per (node, agent) like the slash
 //! commands, and Settings offers them next to a free-text field.
 //!
@@ -42,19 +42,19 @@ pub struct AgentModels {
     pub updated_at: i64,
 }
 
-/// Which agent, model and effort make commit messages and split changes into commits.
+/// Which agent, model and effort do the Hub's small jobs: commit messages (and splitting changes into commits) and naming chats.
 /// `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
 /// node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
 /// agent's quickest model. `effort` goes with any agent (the nearest step it has, as for chats);
 /// `None` is its least effort.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct GitAgent {
+pub struct HelperAgent {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
 }
 
-impl GitAgent {
+impl HelperAgent {
     /// Trimmed, and without a model when no agent is chosen. `Err` says what is wrong.
     pub fn cleaned(self) -> Result<Self, String> {
         let model = self
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_model_needs_an_agent_and_a_sane_name() {
-        let g = |h, m: &str| GitAgent {
+        let g = |h, m: &str| HelperAgent {
             harness: h,
             model: Some(m.into()),
             effort: None,
@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(c.model.as_deref(), Some("gpt-5-mini"));
         assert_eq!(
             g(None, "gpt-5-mini").cleaned().unwrap(),
-            GitAgent::default()
+            HelperAgent::default()
         );
         assert_eq!(
             g(Some(HarnessKind::Codex), "  ").cleaned().unwrap().model,
@@ -185,7 +185,7 @@ mod tests {
         );
         assert!(g(Some(HarnessKind::Codex), "a\nb").cleaned().is_err());
         // Effort goes with any agent, automatic included.
-        let e = GitAgent {
+        let e = HelperAgent {
             effort: Some(Effort::High),
             ..g(None, "x")
         };

@@ -198,6 +198,7 @@ impl World {
                 trial: None,
                 reviews: None,
                 depends_on: vec![],
+                title_source: turnout_protocol::model::TitleSource::Turnout,
                 submit: true,
             })
             .await

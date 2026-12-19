@@ -47,6 +47,7 @@ mod steps;
 mod sync;
 mod tasks;
 mod tidy;
+mod titles;
 mod transcript;
 mod undo;
 

@@ -1097,6 +1097,55 @@ impl Runner {
         }
     }
 
+    /// The agent for a one-shot job (commit message, chat title) with its login; the folder holds
+    /// the login's files and must live until the session is over.
+    async fn helper_asked(
+        &self,
+        project_id: ProjectId,
+        wt: &Path,
+        harness: HarnessKind,
+        model: Option<String>,
+        effort: Option<turnout_protocol::model::Effort>,
+        setup: Option<turnout_protocol::rpc::Json<turnout_protocol::credentials::ChatSetup>>,
+    ) -> RpcResult<(oneshot::Asked, Option<credentials::ChatFolder>)> {
+        let mut login_folder = None;
+        let profile = match setup {
+            Some(setup) => {
+                let artifacts = self
+                    .workspaces
+                    .artifacts_dir(project_id, wt)
+                    .await
+                    .map_err(map_sync_err)?;
+                // A folder of its own for the files of the login, gone afterwards.
+                let folder = credentials::ChatFolder::create(
+                    &self.credentials.base(),
+                    &format!("oneshot-{}", uuid::Uuid::now_v7()),
+                    self.sandboxed(),
+                )
+                .map_err(|e| rpc_err(codes::INTERNAL, e))?;
+                let p = self
+                    .agent_profile(setup.0, harness, folder.home(), &artifacts)
+                    .await
+                    .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "no login for a one-shot agent"))
+                    .ok()
+                    .flatten();
+                if p.is_some() {
+                    login_folder = Some(folder);
+                }
+                p
+            }
+            None => None,
+        };
+        let asked = oneshot::Asked {
+            harness,
+            profile,
+            model,
+            effort,
+            command: None,
+        };
+        Ok((asked, login_folder))
+    }
+
     pub async fn handle(&self, req: HubRequest) -> RpcResult<DaemonResponse> {
         let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL, e);
         let not_found = |e: anyhow::Error| rpc_err(codes::NOT_FOUND, e);
@@ -1347,47 +1396,37 @@ impl Runner {
                 // Lives until the session is over.
                 let mut login_folder = None;
                 if let Some(harness) = harness {
-                    let profile = match setup {
-                        Some(setup) => {
-                            let artifacts = self
-                                .workspaces
-                                .artifacts_dir(project_id, &wt)
-                                .await
-                                .map_err(map_sync_err)?;
-                            // A folder of its own for the files of the login, gone afterwards.
-                            let folder = credentials::ChatFolder::create(
-                                &self.credentials.base(),
-                                &format!("commit-{}", uuid::Uuid::now_v7()),
-                                self.sandboxed(),
-                            )
-                            .map_err(|e| internal(e.into()))?;
-                            let p = self
-                                .agent_profile(setup.0, harness, folder.home(), &artifacts)
-                                .await
-                                .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "no login for a commit message"))
-                                .ok()
-                                .flatten();
-                            p.map(|p| (p, folder))
-                        }
-                        None => None,
-                    };
-                    let profile = profile.map(|(p, f)| {
-                        login_folder = Some(f);
-                        p
-                    });
-                    asked = Some(oneshot::Asked {
-                        harness,
-                        profile,
-                        model,
-                        effort,
-                        command: None,
-                    });
+                    let (a, f) = self
+                        .helper_asked(project_id, &wt, harness, model, effort, setup)
+                        .await?;
+                    asked = Some(a);
+                    login_folder = f;
                 }
                 let s = oneshot::suggest_commit(&wt, asked)
                     .await
                     .map_err(internal)?;
                 drop(login_folder);
                 Ok(DaemonResponse::CommitMessage(s))
+            }
+            HubRequest::SuggestChatTitle {
+                project_id,
+                branch,
+                harness,
+                model,
+                effort,
+                prompt,
+                setup,
+            } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                let (asked, login_folder) = self
+                    .helper_asked(project_id, &wt, harness, model, effort, Some(setup))
+                    .await?;
+                let title = oneshot::suggest_title(&asked, &prompt).await;
+                drop(login_folder);
+                Ok(DaemonResponse::ChatTitle(title))
             }
             HubRequest::EditBranch {
                 project_id,

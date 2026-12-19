@@ -51,6 +51,9 @@ pub struct NewBlock {
     /// A reviewer Turnout starts: hidden from the user's chats.
     pub reviews: Option<db::tasks::Reviews>,
     pub depends_on: Vec<DependsOn>,
+    /// Where `title` comes from: `Prompt` (the user's cut-down message: a helper names the chat
+    /// after its first message) or `Turnout` (named by Turnout or the spawning agent: kept).
+    pub title_source: turnout_protocol::model::TitleSource,
     /// `true`: submit to the scheduler immediately; `false`: leave `planned`
     /// (or `blocked` if it has unsatisfied parents) until `BlockAction::Run`.
     pub submit: bool,
@@ -261,7 +264,7 @@ impl Scheduler {
             plan: None,
         };
         let mut tx = db::begin_write(db).await?;
-        db::blocks::insert(&mut *tx, &block).await?;
+        db::blocks::insert(&mut *tx, &block, nb.title_source).await?;
         if let Some(of) = nb.reviews {
             db::tasks::insert_review(&mut *tx, block.id, of).await?;
         }
@@ -695,6 +698,7 @@ impl Scheduler {
             trial: None,
             reviews: None,
             depends_on: vec![],
+            title_source: turnout_protocol::model::TitleSource::Turnout,
             submit: true,
         })
         .await

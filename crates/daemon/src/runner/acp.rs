@@ -137,6 +137,14 @@ impl SessionEmitter {
         self.link.emit(ev).await;
     }
 
+    /// The title the agent gave its session; the Hub keeps it unless the user named the chat.
+    async fn title(&self, title: String) {
+        let block_id = self.block_id;
+        self.link
+            .emit(DaemonEvent::ChatTitle { block_id, title })
+            .await;
+    }
+
     /// The models the agent offered when its session started (never queued, like the commands).
     async fn models(
         &self,
@@ -1439,6 +1447,13 @@ async fn run_session(
                             if own {
                                 let list = turnout_protocol::commands::parse_available(u);
                                 n_emitter.commands(n_harness, list).await;
+                            }
+                            return Ok(());
+                        }
+                        // The agent named its session (`title: null` = cleared: ignored).
+                        if u["sessionUpdate"] == "session_info_update" {
+                            if own && let Some(t) = u["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                                n_emitter.title(t.to_owned()).await;
                             }
                             return Ok(());
                         }

@@ -1227,19 +1227,6 @@ export type ForceUnlockRequest = {
  */
 export type ForgeKind = "github" | "gitlab" | "gitea";
 
-/**
- *  Which agent, model and effort make commit messages and split changes into commits.
- *  `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
- *  node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
- *  agent's quickest model. `effort` goes with any agent (the nearest step it has, as for chats);
- *  `None` is its least effort.
- */
-export type GitAgent = {
-	harness?: HarnessKind | null,
-	model?: string | null,
-	effort?: Effort | null,
-};
-
 /**  An account on a Git host. The token is never sent back, only whether there is one. */
 export type GitHost = {
 	/**  `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub. */
@@ -1359,6 +1346,19 @@ export type HealthResponse = {
 };
 
 /**
+ *  Which agent, model and effort do the Hub's small jobs: commit messages (and splitting changes into commits) and naming chats.
+ *  `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
+ *  node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
+ *  agent's quickest model. `effort` goes with any agent (the nearest step it has, as for chats);
+ *  `None` is its least effort.
+ */
+export type HelperAgent = {
+	harness?: HarnessKind | null,
+	model?: string | null,
+	effort?: Effort | null,
+};
+
+/**
  *  `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
  *  `origin_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
  *  the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
@@ -1377,8 +1377,8 @@ export type HubSettings = {
 	agent_limits: AgentLimits,
 	/**  When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]). */
 	sync_mode: SyncMode,
-	/**  Which agent, model and effort do the Hub's git work ([`crate::models::GitAgent`]). */
-	git_agent: GitAgent,
+	/**  Which agent, model and effort do the Hub's git work ([`crate::models::HelperAgent`]). */
+	helper_agent: HelperAgent,
 };
 
 export type ImportAgentConfigRequest = {
@@ -2763,7 +2763,7 @@ export type UpdateHubSettingsRequest = {
 	agent_limits?: AgentLimits | null,
 	sync_mode?: SyncMode | null,
 	/**  Whole: `harness: null` makes it automatic again. */
-	git_agent?: GitAgent | null,
+	helper_agent?: HelperAgent | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */

@@ -7,6 +7,7 @@ import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, BlockAction, BlockDetail, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
+import { requestRename } from "./RenameChat";
 import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { useFamily, useProjectChats } from "../../store/chats";
@@ -23,6 +24,7 @@ import { SyncNote } from "../../components/SyncNote";
 import {
   IconCamera,
   IconCheck,
+  IconEdit,
   IconGraph,
   IconRebase,
   IconRefresh,
@@ -377,6 +379,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
     isSettled(b.id)
       ? { label: "Reopen chat", icon: <IconRefresh size={14} />, onSelect: () => unsettle(b.id) }
       : { label: "Settle chat", icon: <IconCheck size={14} />, onSelect: () => settle(b.id) },
+    { label: "Rename chat", icon: <IconEdit size={14} />, disabled: offline, onSelect: () => requestRename(b.id) },
     "separator",
     ...(b.status === "running" || b.status === "needs_approval"
       ? [{ label: "Snapshot workspace", icon: <IconCamera size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]

@@ -13,6 +13,7 @@ import { ProjectsView } from "./features/projects/ProjectsView";
 import { NewChatView } from "./features/graph/NewChatView";
 import { ProjectView } from "./features/graph/ProjectView";
 import { BlockView } from "./features/blocks/BlockView";
+import { RenameHost, requestRename } from "./features/blocks/RenameChat";
 import { CodeView } from "./features/code/CodeView";
 import { ArtifactsView } from "./features/artifacts/ArtifactsView";
 import { AppsView } from "./features/apps/AppsView";
@@ -55,6 +56,7 @@ function Authed() {
   const projectId = useActiveProjectId(route);
   const projectName = useApp((s) => (projectId ? s.projects?.find((p) => p.id === projectId)?.name : undefined));
 
+  const offline = useHubLink().state === "offline";
   const crumbs: Crumb[] = [];
   if (route.name === "nodes") {
     crumbs.push({ label: "Nodes" });
@@ -63,12 +65,14 @@ function Authed() {
   } else {
     if (projectId) crumbs.push({ label: projectName ?? "Project", href: href({ name: "project", projectId }), icon: projectName ? <ProjectLogo name={projectName} size={18} /> : undefined });
     crumbs.push({
+      onRename: route.name === "block" && block && !offline ? () => requestRename(block.id) : undefined,
       label: route.name === "block" ? block?.title || "Chat" : route.name === "new-chat" ? "New chat" : route.name === "code" ? "Code" : route.name === "artifacts" ? "Artifacts" : route.name === "app" ? "Application" : route.name === "trial" ? "Tries" : route.name === "project" ? "Timeline" : "Projects",
     });
   }
 
   return (
     <Layout route={route} crumbs={crumbs}>
+      <RenameHost />
       {route.name === "projects" ? (
         <ProjectsView />
       ) : route.name === "project" ? (
