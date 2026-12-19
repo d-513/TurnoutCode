@@ -2,12 +2,12 @@
 import { memo } from "react";
 import type { Block } from "../../bindings";
 import { isLive, SETTLED_W, type ChatLayout } from "../../lib/graph";
-import { harnessLabel, STATUS_LABEL } from "../../lib/format";
+import { harnessLabel, inInk, STATUS_LABEL } from "../../lib/format";
 import { href } from "../../lib/router";
 import { cx } from "../../components/ui";
 import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
-import { IconCheck, IconRebase } from "../../components/icons";
+import { IconEyeOff, IconRebase } from "../../components/icons";
 import { Rounds, roundWords } from "../tasks/Rounds";
 import { subagentWords, summarise } from "../../lib/family";
 import { fraction } from "../../lib/plans";
@@ -56,7 +56,7 @@ export const ChatSheet = memo(function ChatSheet({
   const subs = summarise(c.subs);
   const waiting = b.status === "needs_approval" || subs.needsYou > 0;
   const failed = b.status === "failed";
-  const word = waiting ? "Needs you" : failed ? "Failed" : b.status === "planned" || b.status === "blocked" || b.status === "queued_for_lease" ? STATUS_LABEL[b.status] : null;
+  const word = waiting ? "Needs you" : failed ? "Failed" : b.status === "planned" || b.status === "blocked" || b.status === "queued_for_lease" || b.status === "stopped" ? STATUS_LABEL[b.status] : null;
   const canSettle = !c.live && w >= 150;
   const task = b.task;
   return (
@@ -83,7 +83,7 @@ export const ChatSheet = memo(function ChatSheet({
         {/* Stays at the edge of the view while a long chat is scrolled through. */}
         <span className={cx("sticky left-2 flex min-w-0 items-center gap-2 pl-2 text-sm leading-5", w < 100 ? "pr-1" : "pr-2.5")} style={{ maxWidth: Math.max(60, Math.min(w, viewWidth || w) - (canSettle ? 28 : 0)) }}>
           <StatusMark status={b.status} label={false} />
-          {w >= 64 ? <span className="min-w-0 truncate font-medium text-fg">{b.title}</span> : null}
+          {w >= 64 ? <span className={cx("min-w-0 truncate font-medium", waiting || inInk(b.status) ? "text-fg" : "text-muted")}>{b.title}</span> : null}
           {word && w >= 150 ? <span className={cx("shrink-0 text-2xs font-medium", waiting ? "text-warn" : failed ? "text-err" : "text-muted")}>{word}</span> : null}
           {c.subs.length && w >= 190 ? (
             // The title comes first: on a narrow sheet only how many, the words are in the bar below and the label.
@@ -96,9 +96,9 @@ export const ChatSheet = memo(function ChatSheet({
           {task && !word && w >= 230 ? <span className="shrink-0 text-2xs text-muted tabular-nums">{roundWords(task)}</span> : null}
           {!task && !word && w >= 190 ? <span className="shrink-0 text-2xs text-faint tabular-nums">{b.plan && b.status === "running" ? fraction(b.plan) : duration(tookMs(b, now))}</span> : null}
           {w >= 300 ? <DiffCount block={b} /> : null}
-          {w >= 360 ? (
+          {w >= 260 ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-faint">
-              <AgentLogo agent={b.harness} size={12} />
+              <AgentLogo agent={b.harness} size={12} mono />
               {w >= 440 ? harnessLabel(b.harness) : null}
             </span>
           ) : null}
@@ -113,7 +113,7 @@ export const ChatSheet = memo(function ChatSheet({
           onClick={() => onSettle(b.id)}
           className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
         >
-          <IconCheck size={13} />
+          <IconEyeOff size={13} />
         </button>
       ) : null}
     </div>

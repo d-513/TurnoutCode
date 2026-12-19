@@ -2,6 +2,16 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat marks, and chats told apart**: the dash for done/stopped read as a minus or a button (and the working mark's track looked like one too). Now a chat that
+  has ended is a line drawing, `status.tsx::EndMark`: a grey **check** (completed: the agent has answered) or a red **cross** (failed), both on whole screen pixels via
+  `lib/pixels.ts`; what is not going on is the **open square** (planned, blocked, queued, **stopped**, which no longer claims to be done); needs-you stays the amber filled
+  square and working the shunting bar. The native subagent's tick and `CiMark` use the same check/cross. The Settle button was a check too and is now the eye-off of the
+  toolbar's "hide settled". Tool-call ticks on the chat track keep their short rule: it is part of the track, not the state of a chat. Chats differ by ink
+  (`format.ts::inInk`: working, queued, needs you and failed are ink, finished or not begun are grey, in the sidebar and on timeline sheets; the family list already did
+  this) and by agent (a quiet logo under the time in the sidebar; on sheets from 260px, in ink, no brand colour; a stopped sheet says "Stopped"). Not done: the step is not on a
+  chat (`Block` has none), so it could not tell chats apart. **Not tested:** fractional scales (1.25, 1.5) by eye (the pixel maths is the same as the rails'), a real Hub (checked
+  with mocked API data in Chromium, light and dark, desktop and 390px phone), the check on Safari and WebKitGTK.
+
 * **Cursor agent removed**: `HarnessKind::Cursor` (`cursor-agent acp`) is deprecated, so its variant, command, `cursor_login`, `CURSOR_*` variables, config paths, credentials preset, logo and
   catalog entry are gone, and with it the "no instruction file" special case in `profile.rs`. Existing rows with harness `cursor` are not migrated (their chats fail to read as an unknown harness).
   **Not tested:** an old `.dev` database that still holds a `cursor` chat.

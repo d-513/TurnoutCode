@@ -14,7 +14,7 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
-import { relativeTime, STATUS_LABEL } from "../lib/format";
+import { inInk, relativeTime, STATUS_LABEL } from "../lib/format";
 import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
@@ -22,6 +22,7 @@ import { useProjectChats } from "../store/chats";
 import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
 import { isArchived } from "../lib/graph";
 import { Popover } from "./Popover";
+import { AgentLogo } from "./AgentLogo";
 import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
 import { fraction } from "../lib/plans";
@@ -33,6 +34,7 @@ import {
   IconChevron,
   IconChevronUpDown,
   IconCode,
+  IconEyeOff,
   IconGraph,
   IconMenu,
   IconNodes,
@@ -707,7 +709,7 @@ function ChatRow({
       onClick={onSettle}
       className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-fg/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
     >
-      <IconCheck size={13} />
+      <IconEyeOff size={13} />
     </button>
   );
 
@@ -731,7 +733,7 @@ function ChatRow({
         <span className="flex h-[18px] shrink-0 items-center">{mark}</span>
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className={cx("min-w-0 flex-1 truncate text-sm leading-[18px]", active ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+            <span className={cx("min-w-0 flex-1 truncate text-sm leading-[18px]", active || (!settled && (needs || inInk(b.status))) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
               {title}
             </span>
             {/* Makes room for the button that appears here. */}
@@ -751,6 +753,8 @@ function ChatRow({
             <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
               <span className={"truncate font-mono text-2xs leading-4 text-faint"}>{b.branch}</span>
               <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
+              {/* Which agent: the logos are told apart at a glance, where names would be read. */}
+              <AgentLogo agent={b.harness} size={12} mono title className="ml-auto shrink-0 text-ghost group-hover:text-faint" />
             </span>
           )}
         </span>

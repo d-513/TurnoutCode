@@ -50,6 +50,12 @@ export const STATUS_LABEL: Record<BlockStatus, string> = {
   stopped: "Stopped",
 };
 
+/**
+ * A chat in ink or in grey. What goes on or wants something (working, queued, needs you, failed) is ink; what is over or
+ * has not begun is grey, so that on a list or the timeline the chats to look at stand out without any colour.
+ */
+export const inInk = (s: BlockStatus) => s === "running" || s === "queued_for_lease" || s === "needs_approval" || s === "failed";
+
 /** Tailwind text/bg tone per status (see `@theme` tokens in index.css). */
 export const STATUS_TONE: Record<BlockStatus, Tone> = {
   planned: "muted",

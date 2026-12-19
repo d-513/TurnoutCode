@@ -172,7 +172,7 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 
 **The Sync Rule.** Synced is plain text, no decoration ("Synced 12s ago"). What the Hub does not have yet is words ("3 files not synced yet"), amber only when the user has to act: manual sync mode, an offline node, a failed sync (red, with the reason). An automatic sync that is about to happen is quiet text, so nothing flashes amber for two seconds after every keystroke. A running sync says its phase and, while sending, "2 of 5 (1.1 MB of 3.8 MB)", with the shunting bar.
 
-**The Word or Shape Rule.** Every state can be read without colour: moving bar = working, filled square = needs you, open square = not started, cross = failed, dash = done or stopped.
+**The Word or Shape Rule.** Every state can be read without colour: moving bar = working, amber filled square = needs you, open square = not going on (not started, or stopped), check = answered, red cross = failed. Never a dash: a lone short line reads as a minus or a button.
 
 ## Typography
 
@@ -240,7 +240,9 @@ An icon and a word per page in the sidebar; the current page has a grey fill and
 The same in a new chat (`ChatComposer`) and in an open one (`Composer`): the text, then one row. Attach and Step on the left; on the right one quiet button that names the agent and only what differs from the usual ("Claude Code, High, Full access"), then the mic and Send. The button opens one panel (`RunSettings`) with everything that can change how the agent works: agent, effort, access and, for a new chat, node. Choices apply at once and the panel stays open. Choices there are a grey track with the chosen one lifted onto a field-coloured segment with an ink outline: ink, not colour. A new chat's branch is a line above the text, where an address belongs. A chosen step is a line above the text too, in words with pickers for what it works from ("Build login 3/7 done", "Review against login since main"), never a form and never text pasted into the box: what the user types stays their own. With an empty bar the same place may offer the last step's next move as one quiet button. Rarely used settings are never "More options": they have a place that is always there. The text area grows to a maximum and only then scrolls; a scrollbar on text that fits is a bug. On a phone the row has no room for both the agent's name and its facts, so the name gives way to the logo.
 
 ### Status mark
-One 12px shape per state (see the Word or Shape Rule), in `components/status.tsx`. The busy mark is a small bar shunting back and forth.
+One 12px shape per state (see the Word or Shape Rule), in `components/status.tsx`. Things that go on are squares or the busy mark, a small bar shunting back and forth; things that have ended are drawn lines (`EndMark`: check in grey, cross in red, whole screen pixels). A settled chat is the same mark, a step lighter.
+
+**Chats are told apart by ink and by agent, not by decoration.** In the sidebar and on the timeline a chat that goes on or wants something (working, queued, needs you, failed) has its title in ink; one that is over or has not begun has it in grey, so the eye lands on the live ones. The agent is a quiet logo in ink (sidebar: under the time; timeline sheets: from 260px wide), never in brand colours. Step, effort and node stay out of lists; they are in the chat.
 
 ### Timeline
 Branches are lines through time that leave their parent and come back on a merge; chats are small sheets on the line, as long as they took: mark, title, facts in one line as far as there is room. Chats at the same time run side by side like a passing loop and join again. Far out the sheets become marks and the names stand at the ends of the lines. Everything that goes on ends at Now; behind it, in a column of its own, is the "+" that goes on with the branch.

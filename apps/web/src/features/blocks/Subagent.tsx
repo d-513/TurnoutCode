@@ -5,6 +5,7 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { BlockId, HarnessKind, SubagentState } from "../../bindings";
 import { AgentLogo } from "../../components/AgentLogo";
 import { IconChevron } from "../../components/icons";
+import { EndMark } from "../../components/status";
 import { Button, cx, Spinner } from "../../components/ui";
 import { describeTool, foldable } from "../../lib/tools";
 import type { ItemOf, SubItem } from "../../lib/timeline";
@@ -12,7 +13,7 @@ import { blockAction } from "../../store/app";
 import { Quoted } from "./EventStream";
 import { Markdown } from "./Markdown";
 import { PlanLine } from "./Plan";
-import { CHEVRON, DASH, LINE, Tick, ToolCall, ToolGroup } from "./ToolCall";
+import { CHEVRON, LINE, Tick, ToolCall, ToolGroup } from "./ToolCall";
 
 type Payload = ItemOf<"subagent">["payload"];
 
@@ -45,7 +46,12 @@ function look(p: Payload): { mark: ReactNode; word: string | null; tone: string 
       return { mark: <span className="size-[7px] border border-fg bg-bg outline-4 outline-bg" />, word: "State unknown", tone: "text-faint" };
     case "idle":
       if (p.stop_reason === "error") return { mark: <span className="size-[7px] bg-err outline-4 outline-bg" />, word: "Failed", tone: "text-err" };
-      return { mark: DASH, word: STOPPED[p.stop_reason ?? ""] ?? null, tone: "text-faint" };
+      {
+        // Answered: a check, as for a chat. Cut short: the open square of a chat that isn't going on.
+        const word = STOPPED[p.stop_reason ?? ""] ?? null;
+        const mark = word ? <span className="size-[7px] border border-faint bg-bg outline-4 outline-bg" /> : <span className="bg-bg py-1"><EndMark kind="check" className="text-muted" /></span>;
+        return { mark, word, tone: "text-faint" };
+      }
   }
 }
 

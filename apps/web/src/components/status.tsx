@@ -6,12 +6,33 @@ import { prNumber, prWords } from "../lib/forge";
 import { relativeTime, STATUS_LABEL, STATUS_TONE, type Tone } from "../lib/format";
 import { href } from "../lib/router";
 import { useApp } from "../store/app";
+import { lineAt, strokeWidth, usePixelRatio } from "../lib/pixels";
 import { Badge, cx, Spinner, toneText, useHint } from "./ui";
-import { IconAlert, IconArrowDown, IconArrowUp, IconCheck, IconQuarantine, IconReview, IconUncommitted, IconX } from "./icons";
+import { IconAlert, IconArrowDown, IconArrowUp, IconQuarantine, IconReview, IconUncommitted } from "./icons";
 
 /**
- * What a chat is doing, as a shape: the marks of the track in a chat.
- *   moving bar = working · filled square = waits for you · open square = hasn't started · dash = done or stopped
+ * The two marks of a chat that has ended, a check (the agent has answered) and a cross (it failed), as lines on
+ * whole screen pixels like the squares beside them. 12px box, 8 and 7px wide.
+ */
+export function EndMark({ kind, className }: { kind: "check" | "cross"; className?: string }) {
+  const r = usePixelRatio();
+  const w = strokeWidth(1.5, r);
+  const at = (v: number) => lineAt(v, w, r);
+  const d =
+    kind === "check"
+      ? `M${at(1.5)} ${at(5.5)}L${at(4.5)} ${at(8.5)}L${at(9.5)} ${at(3.5)}`
+      : `M${at(2.5)} ${at(2.5)}L${at(9.5)} ${at(9.5)}M${at(9.5)} ${at(2.5)}L${at(2.5)} ${at(9.5)}`;
+  return (
+    <svg aria-hidden width={12} height={12} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={w} className={cx("shrink-0", className)}>
+      <path d={d} />
+    </svg>
+  );
+}
+
+/**
+ * What a chat is doing, as a shape. Things that go on are a bar that moves (working) or a square (amber and filled =
+ * waits for you, open = not going on: hasn't started, or was stopped); what has ended is a line drawing: a check
+ * (the agent has answered, in grey) or a cross (failed, red).
  */
 export function StatusMark({ status, label = true, className }: { status: BlockStatus; label?: boolean; className?: string }) {
   const hint = useHint();
@@ -21,9 +42,9 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
     ) : status === "needs_approval" ? (
       <span className="size-2 bg-warn" />
     ) : status === "failed" ? (
-      <IconX size={12} className="text-err" />
-    ) : status === "completed" || status === "stopped" ? (
-      <span className="w-2 border-t border-faint" />
+      <EndMark kind="cross" className="text-err" />
+    ) : status === "completed" ? (
+      <EndMark kind="check" className="text-muted" />
     ) : (
       <span className="size-2 border border-faint" />
     );
@@ -78,9 +99,9 @@ export function CiMark({ pr }: { pr: PullRequest }) {
   return (
     <span role="img" aria-label={CI_TEXT[pr.ci_status]} {...hint(CI_TEXT[pr.ci_status])} className="inline-flex shrink-0">
       {pr.ci_status === "success" ? (
-        <IconCheck size={12} className="text-ok" />
+        <EndMark kind="check" className="text-ok" />
       ) : pr.ci_status === "failure" ? (
-        <IconX size={12} className="text-err" />
+        <EndMark kind="cross" className="text-err" />
       ) : (
         <Spinner className="text-muted" />
       )}
