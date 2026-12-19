@@ -13,6 +13,7 @@ import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
+import { PageBranch } from "../../components/PageBranch";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
 import { MicButton } from "../voice/MicButton";
@@ -294,6 +295,24 @@ export function ChatComposer({
     }
   }
 
+  const pickBranch = {
+    options: isNew ? [{ value: branch, label: branch, hint: "New branch" }, ...options] : options,
+    placeholder: "Find or name a new branch",
+    create: {
+      normalize: normalizeBranchName,
+      label: (name: string) => (
+        <>
+          New branch <span className="font-mono text-xs">{name}</span>
+        </>
+      ),
+      onCreate: (name: string) => {
+        // Branching from what was selected is nearly always what is meant.
+        if (!isNew) setBase(branch);
+        setBranch(name);
+      },
+    },
+  };
+
   const onKey = (e: KeyboardEvent) => {
     if (menu.onKeyDown(e) || e.key !== "Escape" || !onClose) return;
     e.preventDefault();
@@ -317,28 +336,21 @@ export function ChatComposer({
         )}
       >
         <div className={cx("flex min-w-0 items-center gap-0.5", page ? "px-2 pt-2" : "px-1.5 pt-1.5")}>
-          <Picker
-            label="Branch"
-            mono
-            icon={<IconBranch size={13} style={color ? { color } : undefined} />}
-            value={branch}
-            options={isNew ? [{ value: branch, label: branch, hint: "New branch" }, ...options] : options}
-            onChange={setBranch}
-            placeholder="Find or name a new branch"
-            create={{
-              normalize: normalizeBranchName,
-              label: (name) => (
-                <>
-                  New branch <span className="font-mono text-xs">{name}</span>
-                </>
-              ),
-              onCreate: (name) => {
-                // Branching from what was selected is nearly always what is meant.
-                if (!isNew) setBase(branch);
-                setBranch(name);
-              },
-            }}
-          />
+          {/* On the page the branch is the page's: in the top bar, like everywhere else. */}
+          {page ? (
+            <PageBranch branch={branch} options={pickBranch.options} onChange={setBranch} create={pickBranch.create} placeholder={pickBranch.placeholder} />
+          ) : (
+            <Picker
+              label="Branch"
+              mono
+              icon={<IconBranch size={13} style={color ? { color } : undefined} />}
+              value={branch}
+              options={pickBranch.options}
+              onChange={setBranch}
+              placeholder={pickBranch.placeholder}
+              create={pickBranch.create}
+            />
+          )}
           {isNew ? <Picker label="Starts from" mono value={base} display={`from ${base}`} options={options} searchable onChange={setBase} /> : null}
           <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
           {page && lane?.tip ? (

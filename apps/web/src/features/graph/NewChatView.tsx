@@ -66,7 +66,7 @@ export function NewChatView({ projectId, branch, attach, step }: { projectId: st
               </p>
             ) : (
               <p className="mt-3 px-1 text-xs leading-relaxed text-faint">
-                Pick a branch to continue its work, or type a new name to keep this change separate until you merge it.
+                Pick the branch above to continue its work, or type a new name there to keep this change separate until you merge it.
               </p>
             )}
           </>

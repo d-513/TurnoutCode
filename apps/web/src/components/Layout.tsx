@@ -8,6 +8,8 @@
 //  in the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
 //  Otherwise (narrow, or a phone on its side): top bar (menu + breadcrumb) + bottom tab bar; the menu opens a
 //  drawer with the same sidebar. Only `main` scrolls, never the page (see lib/viewport.ts).
+//  The branch a page is about (`PageBranch`) sits right after the project in the bar ("api › feat/x ›
+//  Code"), in the phone shell in a row under the bar. Pages without a single branch leave it empty.
 import { OfflineNote } from "./Offline";
 import { useHubLink } from "../api/hub";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -27,6 +29,8 @@ import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
 import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
+import { BranchSlot, barSlotClass, rowSlotClass } from "./PageBranch";
+import { useMedia } from "../lib/media";
 import { IconArtifacts } from "../features/artifacts/glyphs";
 import {
   IconChat,
@@ -155,6 +159,12 @@ export function Layout({
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [drawer, setDrawer] = useState(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // Where `PageBranch` goes: after the project in the bar, on a phone a row under it.
+  const [branchBar, setBranchBar] = useState<HTMLElement | null>(null);
+  const [branchRow, setBranchRow] = useState<HTMLElement | null>(null);
+  // The phone shell is everything that is not `desk:` (index.css), also a phone on its side.
+  const phone = !useMedia("(width >= 48rem) and (pointer: fine), (width >= 48rem) and (pointer: none), (width >= 48rem) and (height >= 30rem)");
+  const branchSlot = useMemo(() => ({ el: phone ? branchRow : branchBar, phone }), [phone, branchBar, branchRow]);
   const trail = crumbs?.length ? crumbs : title ? [{ label: title }] : [];
   const projectId = useActiveProjectId(route);
 
@@ -230,7 +240,7 @@ export function Layout({
                 </IconButton>
               </span>
             ) : null}
-            <Breadcrumbs trail={trail} chat={route.name === "block"} />
+            <Breadcrumbs trail={trail} chat={route.name === "block"} branchRef={setBranchBar} />
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
               {actions}
@@ -238,10 +248,13 @@ export function Layout({
             </div>
             {right.length ? <WindowControls buttons={right} className="-ml-1" /> : <span className="w-1 md:w-2" />}
           </div>
+          <div ref={setBranchRow} className={rowSlotClass} />
         </header>
 
         <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-          <HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider>
+          <HeaderSlot.Provider value={slot}>
+            <BranchSlot.Provider value={branchSlot}>{children}</BranchSlot.Provider>
+          </HeaderSlot.Provider>
         </main>
 
         <BottomNav route={route} onOpenChats={() => setDrawer(true)} />
@@ -824,34 +837,37 @@ function NavItem({
 /** Says so while the Hub can't be reached; a working connection is not news. */
 // --- header -----------------------------------------------------------------------------
 
-function Breadcrumbs({ trail, chat }: { trail: Crumb[]; chat: boolean }) {
+function Breadcrumbs({ trail, chat, branchRef }: { trail: Crumb[]; chat: boolean; branchRef: (el: HTMLElement | null) => void }) {
   if (!trail.length) return null;
   const last = trail.length - 1;
   return (
     <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
       <ol className="flex min-w-0 items-center gap-1 text-sm">
         {trail.map((c, i) => (
-          <li
-            key={i}
-            className={cx(
-              "flex min-w-0 items-center gap-1",
-              // A chat's title needs the whole phone.
-              i < last && chat && "max-md:hidden",
-              i === last ? "shrink" : "shrink-0",
-            )}
-          >
-            {c.href && i < last ? (
-              <a href={c.href} className="flex items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg">
-                {c.icon}
-                <span className="max-w-[16rem] truncate max-md:max-w-[8rem]">{c.label}</span>
-              </a>
-            ) : (
-              <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
-                <span className="truncate">{c.label}</span>
-              </span>
-            )}
-            {i < last ? <IconChevron size={13} className="shrink-0 text-ghost" /> : null}
-          </li>
+          <Fragment key={i}>
+            <li
+              className={cx(
+                "flex min-w-0 items-center gap-1",
+                // A chat's title needs the whole phone.
+                i < last && chat && "max-md:hidden",
+                i === last ? "shrink" : "shrink-0",
+              )}
+            >
+              {c.href && i < last ? (
+                <a href={c.href} className="flex items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg">
+                  {c.icon}
+                  <span className="max-w-[16rem] truncate max-md:max-w-[8rem]">{c.label}</span>
+                </a>
+              ) : (
+                <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
+                  <span className="truncate">{c.label}</span>
+                </span>
+              )}
+              {i < last ? <IconChevron size={13} className="shrink-0 text-ghost" /> : null}
+            </li>
+            {/* Inside a project, the branch the page is about comes right after the project: `PageBranch`. */}
+            {i === 0 && last > 0 ? <li ref={branchRef} className={barSlotClass} /> : null}
+          </Fragment>
         ))}
       </ol>
     </nav>

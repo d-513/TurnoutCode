@@ -9,6 +9,7 @@ import { href, navigate, type CodeLocation } from "../../lib/router";
 import { notify, useApp } from "../../store/app";
 import { useStore } from "../../store/store";
 import { PageHeader } from "../../components/Layout";
+import { PageBranch } from "../../components/PageBranch";
 import { useBranchSync } from "../../components/SyncNote";
 import { unsyncedPaths } from "../../lib/sync";
 import { Button, cx, EmptyState, IconButton, Modal } from "../../components/ui";
@@ -24,7 +25,7 @@ import { keys, mod } from "./keys";
 import { DEFAULT, layoutNow, MAX_SIDE, MIN_SIDE, setLayout, useCodeLayout } from "./layout";
 import { LoadError, PanelHeader, plural, sentence, useLoad, usePhone, useSlow } from "./parts";
 import { QuickOpen } from "./QuickOpen";
-import { PlacePickers, StatusBar, useEditingState, useSync, type Place } from "./StatusBar";
+import { StatusBar, VersionPicker, useEditingState, useSync, type Place } from "./StatusBar";
 import { TabStrip, tabTitle } from "./TabStrip";
 import { applyEdits, baseName, dirName, isUncommitted } from "./tree";
 import { activeDoc, workspaceFor, type State, type Workspace } from "./workspace";
@@ -377,8 +378,13 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
 
   return (
     <div className="code-page flex h-full min-h-0 flex-col">
+      <PageBranch
+        branch={branch}
+        options={branches.map((b) => ({ value: b, label: b }))}
+        onChange={place.onBranch}
+      />
       <PageHeader
-        title={`Code on ${branch}`}
+        title="Code"
         actions={
           <button
             type="button"
@@ -565,7 +571,7 @@ function Welcome({ tip }: { tip?: CodeTree }) {
 function PhoneTop({ place, onQuick }: { place: Place; onQuick: () => void }) {
   return (
     <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-2">
-      <PlacePickers {...place} className="min-w-0 shrink!" />
+      <VersionPicker {...place} className="min-w-0 shrink!" />
       <IconButton label="Go to file" tooltip={false} className="ml-auto" onClick={onQuick}>
         <IconSearch size={17} />
       </IconButton>

@@ -1,4 +1,4 @@
-// The line at the bottom: where you are on the left, the file on the right, and in between whether
+// The line at the bottom: the version on the left, the file on the right, and in between whether
 // you hold the branch. It says so in words; nothing here blinks.
 import { useState } from "react";
 import type { CodeTree, Project } from "../../bindings";
@@ -9,7 +9,7 @@ import { toneClass, useBranchSync } from "../../components/SyncNote";
 import { useStore } from "../../store/store";
 import { cx } from "../../components/ui";
 import { Picker } from "../../components/Popover";
-import { IconArrowDown, IconArrowUp, IconBranch } from "../../components/icons";
+import { IconArrowDown, IconArrowUp } from "../../components/icons";
 import { activeTab, dirtyPaths, isDirty } from "./buffers";
 import { keys } from "./keys";
 import { plural, sentence } from "./parts";
@@ -29,31 +29,20 @@ export type Place = {
   onSynced: () => void;
 };
 
-export function PlacePickers({ project, branch, branches, version, tip, onBranch, onVersion, className }: Place & { className?: string }) {
+/** Local or origin. Which branch is not here: that is `PageBranch`, in the top bar. */
+export function VersionPicker({ project, version, tip, onVersion, className }: Place & { className?: string }) {
   const noOrigin = !project.origin_url ? "This project has no origin" : tip && !tip.has_origin ? "This branch hasn't been pushed yet" : undefined;
   return (
-    <>
-      <Picker
-        label="Branch"
-        mono
-        searchable={branches.length > 8}
-        icon={<IconBranch size={13} />}
-        value={branch}
-        options={branches.map((b) => ({ value: b, label: b }))}
-        onChange={onBranch}
-        className={cx("max-w-60", className)}
-      />
-      <Picker
-        label="Version"
-        value={version}
-        options={[
-          { value: "local", label: "Local", hint: "What the agents have, with work that isn't committed" },
-          { value: "origin", label: "Origin", hint: noOrigin ?? `What is on ${project.origin_url}`, disabled: !!noOrigin && version !== "origin" },
-        ]}
-        onChange={onVersion}
-        className={className}
-      />
-    </>
+    <Picker
+      label="Version"
+      value={version}
+      options={[
+        { value: "local", label: "Local", hint: "What the agents have, with work that isn't committed" },
+        { value: "origin", label: "Origin", hint: noOrigin ?? `What is on ${project.origin_url}`, disabled: !!noOrigin && version !== "origin" },
+      ]}
+      onChange={onVersion}
+      className={className}
+    />
   );
 }
 
@@ -126,7 +115,7 @@ export function StatusBar({ ws, onDone, onLine, ...place }: Place & { ws: Worksp
 
   return (
     <footer aria-label="Status" className="flex h-6 shrink-0 items-stretch border-t border-line bg-surface text-xs text-muted max-md:hidden">
-      <PlacePickers {...place} className="h-full! rounded-none! text-xs! hover:bg-fg/[0.07]!" />
+      <VersionPicker {...place} className="h-full! rounded-none! text-xs! hover:bg-fg/[0.07]!" />
       {tip?.has_origin && (tip.ahead || tip.behind) ? (
         <span className={cx(ITEM, "text-faint")} title={[tip.ahead && `${plural(tip.ahead, "commit")} not on origin`, tip.behind && `${plural(tip.behind, "commit")} behind origin`].filter(Boolean).join(", ")}>
           {tip.ahead ? (

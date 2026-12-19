@@ -2,6 +2,12 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **One place for the branch** (`PageBranch`): the branch a page is about was in three different spots (the Code page's bottom status bar, and on a phone the explorer's top line; a chat's
+  context row between status and node; the New chat page's message bar). It is now one component in one place: right after the project in the top bar, in the phone shell a row under the bar;
+  a switcher where the page can change it, plain text with a reason where it can't (a reconciling chat). The version (Local/Origin) stays in the Code status bar. Timeline and Artifacts
+  show no single branch and leave it empty. Checked in Chromium against a real Hub, light and dark, wide, 800 px and phone width. **Not tested:** the desktop window's own title bar (Tauri; window
+  buttons left and right, Linux and macOS), touch, Safari, branch names far beyond truncation.
+
 * **Chat marks, and chats told apart**: the dash for done/stopped read as a minus or a button (and the working mark's track looked like one too). Now a chat that
   has ended is a line drawing, `status.tsx::EndMark`: a grey **check** (completed: the agent has answered) or a red **cross** (failed), both on whole screen pixels via
   `lib/pixels.ts`; what is not going on is the **open square** (planned, blocked, queued, **stopped**, which no longer claims to be done); needs-you stays the amber filled

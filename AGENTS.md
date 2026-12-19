@@ -576,6 +576,15 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   ancestor and, with the iOS keyboard up, the page); `block: "nearest"` inside a list is fine.
 * **Never swap the navigation per page.** One top bar; `PageHeader` portals actions into it. On desktop it is also the title bar, so a
   new full-screen view needs `PageHeader` or `BareTitleBar`.
+* **The branch a page is about has one place and one control** (`components/PageBranch.tsx`): right after the project in the top bar
+  ("api › feat/x › Code"), in the phone shell (not `desk:`) a row under the bar. A page that works on ONE branch renders
+  `<PageBranch branch options onChange [create] [busy] [disabled] [why] />` next to its `PageHeader`. With `options` + `onChange` it is the
+  switcher (Code; a chat via `MoveControls`; New chat via `ChatComposer variant="page"`); without them, or with `why` (the reason), it is
+  plain text for a branch the page can't change (a chat that reconciles). Pages with no single branch (Timeline, Artifacts, Tries, Nodes,
+  Settings) render nothing and the slot stays empty. Never put a branch picker in a status bar, a context row or the page body; the other
+  places a branch name shows are the timeline's inline composer (anchored to a lane) and an artifact's byline (who wrote it, not where you
+  are). `Layout` owns the two slots (`BranchSlot`, `barSlotClass`, `rowSlotClass`); without a `Layout` (tests) it renders in flow. A new
+  project page (e.g. Application) just renders `PageBranch`; its title is the breadcrumb's last crumb (`App.tsx`).
 * Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` runs in teardown.
 
 ### Shell (`components/Layout.tsx`)

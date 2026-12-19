@@ -5,8 +5,9 @@ import type { Block, MoveChat, Node, UncommittedInfo } from "../../bindings";
 import { blockAction, loadBlock, loadGraph, useApp } from "../../store/app";
 import { Button, Modal } from "../../components/ui";
 import { Checkbox } from "../../components/form";
+import { PageBranch } from "../../components/PageBranch";
 import { Picker } from "../../components/Popover";
-import { IconBranch, IconCpu, IconServer } from "../../components/icons";
+import { IconCpu, IconServer } from "../../components/icons";
 import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
 import { branchNames } from "../graph/NewChatView";
 
@@ -64,13 +65,10 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
 
   return (
     <>
-      <Picker
-        label="Branch"
-        mono
-        className="-mx-1 text-xs"
-        icon={<IconBranch size={12} />}
-        value={b.branch}
-        options={branchOptions(names, lanes)}
+      {/* The branch is the page's, in the top bar; a chat that reconciles one has no business on another. */}
+      <PageBranch
+        branch={b.branch}
+        options={b.reconciling ? undefined : branchOptions(names, lanes)}
         onChange={(branch) => request({ branch, new_from: null, with_changes: false, node_id: null })}
         placeholder="Find or name a new branch"
         create={{
@@ -82,8 +80,8 @@ export function MoveControls({ block: b, node }: { block: Block; node: Node | un
           ),
           onCreate: (branch) => request({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
         }}
-        // A chat that reconciles a branch has no business on another one.
-        disabled={b.reconciling || busy === "node"}
+        why={b.reconciling ? "This chat reconciles this branch, so it stays here" : undefined}
+        disabled={busy === "node"}
         busy={busy === "branch"}
       />
       <Picker
