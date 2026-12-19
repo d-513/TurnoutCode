@@ -11,7 +11,7 @@ const one = (s: string) => {
 };
 
 describe("parseMcp", () => {
-  it("reads Claude / Cursor JSON, with comments, trailing commas and a code fence", () => {
+  it("reads Claude JSON, with comments, trailing commas and a code fence", () => {
     const s = one('```json\n{\n  // from the docs\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "gh-mcp",], "env": { "T": "a//b" }, "cwd": "/x" },\n  },\n}\n```');
     expect(s).toEqual({ name: "github", config: { command: "npx", args: ["-y", "gh-mcp"], env: { T: "a//b" }, cwd: "/x" }, ignored: [] });
   });

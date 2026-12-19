@@ -1,4 +1,4 @@
-// MCP server definitions as people find them in docs (JSON for Claude, Cursor, VS Code, Antigravity,
+// MCP server definitions as people find them in docs (JSON for Claude, VS Code, Antigravity,
 // opencode or Zed, Codex TOML, `claude mcp add …` lines, a bare command or URL), turned into the one
 // shape Turnout stores: `{command, args, env}` or `{type, url, headers}`, as in
 // crates/protocol/src/agent_setup.rs::canonical_mcp. `${NAME}` in a value is filled in from the
@@ -37,7 +37,7 @@ export function isPlaceholder(value: string): boolean {
 
 type Dict = Record<string, unknown>;
 const isDict = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
-/** opencode writes `{env:NAME}`, Cursor `${env:NAME}`. */
+/** opencode writes `{env:NAME}`, VS Code `${env:NAME}`. */
 const refs = (s: string) => s.replace(/\$?\{env:(\w+)\}/g, "${$1}");
 const text = (v: unknown): string => (typeof v === "string" ? refs(v) : v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const dict = (v: unknown): Record<string, string> => (isDict(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, text(x)])) : {});
@@ -275,7 +275,7 @@ class Toml {
 
 // --- command lines ------------------------------------------------------------------------
 
-const ADD = /^(?:[\w./-]*\/)?(claude|codex|agy|code|cursor)\s+mcp\s+(add(?:-json)?)\s+/;
+const ADD = /^(?:[\w./-]*\/)?(claude|codex|agy|code)\s+mcp\s+(add(?:-json)?)\s+/;
 
 function fromCommand(line: string): McpServer | string {
   const m = ADD.exec(line);

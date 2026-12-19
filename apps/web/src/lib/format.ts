@@ -10,7 +10,6 @@ export const HARNESSES: { kind: HarnessKind; label: string }[] = [
   { kind: "copilot", label: "GitHub Copilot" },
   { kind: "grok", label: "Grok Build" },
   { kind: "qwen", label: "Qwen Code" },
-  { kind: "cursor", label: "Cursor" },
 ];
 
 export function harnessLabel(h: HarnessKind): string {
@@ -25,12 +24,11 @@ export const EFFORTS: Record<HarnessKind, Effort[]> = {
   codex: ["low", "medium", "high", "xhigh"],
   antigravity: ["low", "medium", "high", "xhigh"],
   opencode: ["low", "medium", "high", "max"],
-  // Kimi, Copilot, Qwen and Cursor offer no effort setting over ACP (Copilot's is fixed when it starts).
+  // Kimi, Copilot and Qwen offer no effort setting over ACP (Copilot's is fixed when it starts).
   kimi: [],
   copilot: [],
   grok: ["low", "medium", "high", "xhigh"],
   qwen: [],
-  cursor: [],
 };
 
 /** Choices for an effort picker; `""` = the agent's default. */

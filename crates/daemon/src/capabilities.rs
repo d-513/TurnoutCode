@@ -21,7 +21,6 @@ pub fn harness_binaries(kind: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Copilot => &["copilot"],
         HarnessKind::Grok => &["grok"],
         HarnessKind::Qwen => &["qwen"],
-        HarnessKind::Cursor => &["cursor-agent"],
     }
 }
 

@@ -2,6 +2,10 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Cursor agent removed**: `HarnessKind::Cursor` (`cursor-agent acp`) is deprecated, so its variant, command, `cursor_login`, `CURSOR_*` variables, config paths, credentials preset, logo and
+  catalog entry are gone, and with it the "no instruction file" special case in `profile.rs`. Existing rows with harness `cursor` are not migrated (their chats fail to read as an unknown harness).
+  **Not tested:** an old `.dev` database that still holds a `cursor` chat.
+
 * **Commands in the background**: Claude's adapter tells only JetBrains AIR clients about background tasks, so a `run_in_background` command was one
   finished line while it ran on. The daemon now spots it (a completed terminal call without `terminal_exit`, `run_in_background` or the "running in
   background" text; `stream.rs::backgrounded`), keeps the call at status `background`, follows Claude's output file every second as `LivePart::Background`
@@ -72,7 +76,7 @@ What each larger piece of work did, newest first, including what was not tested.
 * **Slash commands**: `/` in a message bar lists Turnout's commands (`/clear`, `/plan` `/build` `/review`, `/stop`, `/agent`, `/effort`) and the agent's own
   (what it advertises over ACP, kept on the Hub per node and agent, so idle chats, new chats and the offline cache have the list). `/clear` records a marker and the agent starts over
   with a new session. Verified live with `claude-agent-acp` through a Hub + node (69 commands, `/context` runs as a command, `/clear` then `/context` made a fresh session) and in Chromium,
-  light and dark. **Not tested:** commands of Codex, Kimi, Copilot, Grok, Qwen, Cursor (not installed), touch, the desktop window.
+  light and dark. **Not tested:** commands of Codex, Kimi, Copilot, Grok, Qwen (not installed), touch, the desktop window.
 
 * **Merged is not over; archive is a choice**: merging a branch no longer ends it (no `merged` chat status, no read-only chats, the line goes on and a second
   merge draws a second curve); archiving is its own action (menu, merge dialog option, CLI, agent tools) that hides without deleting and undoes itself when work

@@ -76,7 +76,6 @@ const KIMI: &[HarnessKind] = &[HarnessKind::Kimi];
 const COPILOT: &[HarnessKind] = &[HarnessKind::Copilot];
 const GROK: &[HarnessKind] = &[HarnessKind::Grok];
 const QWEN: &[HarnessKind] = &[HarnessKind::Qwen];
-const CURSOR: &[HarnessKind] = &[HarnessKind::Cursor];
 
 const fn tool(id: &'static str, label: &'static str, name: &'static str, read: Read) -> Preset {
     Preset {
@@ -257,7 +256,6 @@ pub const PRESETS: &[Preset] = &[
     agent("copilot", "GitHub Copilot", "Copilot · login", COPILOT),
     agent("grok", "Grok Build", "Grok · login", GROK),
     agent("qwen", "Qwen Code", "Qwen Code · login", QWEN),
-    agent("cursor", "Cursor", "Cursor · login", CURSOR),
     tool("custom", "Custom", "", Read::NamedFile),
 ];
 

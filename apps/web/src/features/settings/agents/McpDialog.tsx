@@ -159,7 +159,7 @@ export function McpDialog({
           <>
             <Field
               label="From the server's docs"
-              hint={pasted ? undefined : "JSON for Claude, Cursor or VS Code, TOML for Codex, or a “claude mcp add” command. A plain URL works too."}
+              hint={pasted ? undefined : "JSON for Claude or VS Code, TOML for Codex, or a “claude mcp add” command. A plain URL works too."}
               error={parsed.error}
             >
               <CodeInput

@@ -45,7 +45,6 @@ pub fn login_vars(harness: HarnessKind) -> &'static [&'static str] {
             "ANTHROPIC_API_KEY",
             "GEMINI_API_KEY",
         ],
-        HarnessKind::Cursor => &["CURSOR_API_KEY"],
     }
 }
 
@@ -63,8 +62,6 @@ pub fn login_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Copilot => &[".copilot/config.json"],
         HarnessKind::Grok => &[".grok/auth.json"],
         HarnessKind::Qwen => &[".qwen/oauth_creds.json"],
-        // `.config/cursor/` on Linux, `.cursor/` on macOS.
-        HarnessKind::Cursor => &[".config/cursor/auth.json", ".cursor/auth.json"],
     }
 }
 
@@ -88,7 +85,6 @@ pub fn mcp_files(harness: HarnessKind) -> &'static [&'static str] {
         HarnessKind::Copilot => &[".copilot/mcp-config.json"],
         HarnessKind::Grok => &[".grok/config.toml"],
         HarnessKind::Qwen => &[".qwen/settings.json"],
-        HarnessKind::Cursor => &[".cursor/mcp.json"],
     }
 }
 
@@ -216,7 +212,7 @@ pub fn canonical_mcp(def: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// opencode's `{env:NAME}` and Cursor's `${env:NAME}` -> `${NAME}`.
+/// opencode's `{env:NAME}` -> `${NAME}`.
 fn var_refs(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -224,8 +220,7 @@ fn var_refs(s: &str) -> String {
         let Some(end) = rest[i..].find('}') else {
             break;
         };
-        // Cursor writes `${env:NAME}`.
-        out.push_str(rest[..i].strip_suffix('$').unwrap_or(&rest[..i]));
+        out.push_str(&rest[..i]);
         out.push_str(&format!("${{{}}}", &rest[i + 5..i + end]));
         rest = &rest[i + end + 1..];
     }
@@ -918,11 +913,6 @@ mod tests {
                 HarnessKind::Grok,
                 "[mcp_servers.s]\ncommand=\"npx\"\nargs=[\"-y\",\"x\"]\nenv={A=\"1\"}\n\
                  [mcp_servers.h]\nurl=\"https://x/mcp\"\nbearer_token_env_var=\"T\"\n",
-            ),
-            (
-                HarnessKind::Cursor,
-                r#"{"mcpServers":{"s":{"command":"npx","args":["-y","x"],"env":{"A":"1"}},
-                   "h":{"url":"https://x/mcp","headers":{"Authorization":"Bearer ${env:T}"}}}}"#,
             ),
             (
                 HarnessKind::Qwen,

@@ -14,10 +14,9 @@ export const INSTALL: Partial<Record<HarnessKind, string>> = {
   copilot: "npm install -g @github/copilot",
   grok: "npm install -g @xai-official/grok",
   qwen: "npm install -g @qwen-code/qwen-code",
-  cursor: "curl https://cursor.com/install -fsS | bash",
 };
 
-export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "opencode", "kimi", "copilot", "grok", "qwen", "cursor"];
+export const AGENTS: HarnessKind[] = ["claude_code", "codex", "antigravity", "opencode", "kimi", "copilot", "grok", "qwen"];
 
 export const KIND_NAME: Record<AgentEntryKind, string> = {
   variable: "Variable",

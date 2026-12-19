@@ -1,7 +1,7 @@
 // Logos of the coding agents, so people can tell them apart without reading. Inline, no network.
 //
 // Marks belong to their owners and are used only to name the product. Path data:
-//  * Kimi Code, GitHub Copilot, Grok Build, Qwen Code, Cursor: the official marks from the ACP registry
+//  * Kimi Code, GitHub Copilot, Grok Build, Qwen Code: the official marks from the ACP registry
 //    (https://cdn.agentclientprotocol.com/registry/v1/latest/<id>.svg), drawn in ink; their view boxes are in `VIEW_BOX`.
 //  * Claude, Codex, Antigravity, OpenCode: lobe-icons 1.107 (@lobehub/icons-static-svg), MIT,
 //    https://github.com/lobehub/lobe-icons. Antigravity's blurred colour blobs are reduced to one gradient.
@@ -25,15 +25,12 @@ const GROK =
   "M0.58392448,14.9254204 L0.8326,14.66295 C2.004465,13.42985 3.1678,12.2082 2.45814,10.48105 C1.50813,8.1701 2.061355,5.4619 3.820575,3.70057 C5.6495,1.8709 8.3431,1.40957 10.59295,2.336505 C11.0907,2.52161 11.5245,2.785025 11.86295,3.02993 L9.98425,3.89849 C8.235,3.163775 6.23115,3.66355 5.0081,4.88809 C3.354105,6.5426 3.019895,9.4117 4.95835,11.2656 L-0.335,15.99995 C-0.066496,15.62975 0.2538896,15.275934 0.58392448,14.9254204 Z M14.0391,2.288155 L16.33165,2.57749377e-12 L16.20795,0.172288 C14.4658,2.574355 13.6153,3.749045 14.29795,6.6879 C14.76445,8.68415 14.261,10.90255 12.63545,12.53005 C10.5861,14.58325 7.3066,15.0403 4.6059,13.19215 L6.48885,12.3193 C8.2125,12.99705 10.0983,12.69945 11.4536,11.34255 C12.80895,9.9856 13.1133,8.00925 12.4321,6.3647 C12.30265,6.05285 11.9144,5.97455 11.64275,6.1753 L6.102,10.27035 L14.0391,2.288155 Z";
 const QWEN =
   "m140.93 85-16.35-28.33-1.93-3.34 8.66-15a3.323 3.323 0 0 0 0-3.34l-9.62-16.67c-.3-.51-.72-.93-1.22-1.22s-1.07-.45-1.67-.45H82.23l-8.66-15a3.33 3.33 0 0 0-2.89-1.67H51.43c-.59 0-1.17.16-1.66.45-.5.29-.92.71-1.22 1.22L32.19 29.98l-1.92 3.33H12.96c-.59 0-1.17.16-1.66.45-.5.29-.93.71-1.22 1.22L.45 51.66a3.323 3.323 0 0 0 0 3.34l18.28 31.67-8.66 15a3.32 3.32 0 0 0 0 3.34l9.62 16.67c.3.51.72.93 1.22 1.22s1.07.45 1.67.45h36.56l8.66 15a3.35 3.35 0 0 0 2.89 1.67h19.25a3.34 3.34 0 0 0 2.89-1.67l18.28-31.67h17.32c.6 0 1.17-.16 1.67-.45s.92-.71 1.22-1.22l9.62-16.67a3.323 3.323 0 0 0 0-3.34ZM51.44 3.33 61.07 20l-9.63 16.66h76.98l-9.62 16.66H45.67l-11.54-20zM57.21 120H22.58l9.63-16.67h19.25l-38.5-66.67h19.25l9.62 16.67L68.78 100l-11.55 20Zm61.59-33.34-9.62-16.67-38.49 66.67-9.63-16.67 9.63-16.66 26.94-46.67h23.1l17.32 30z";
-const CURSOR =
-  "M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z";
 
 /** Marks that are not drawn on a 24 x 24 grid. */
 const VIEW_BOX: Partial<Record<HarnessKind, string>> = {
   copilot: "0 0 16 16",
   grok: "0 0 16 16",
   qwen: "0 0 141.38 140",
-  cursor: "0 0 466.73 532.09",
 };
 
 /** `mono` draws in the current text colour, for places where colour would be noise. */
@@ -78,9 +75,6 @@ export function AgentLogo({ agent, size = 16, mono, title, className }: { agent:
       break;
     case "qwen":
       mark = <path d={QWEN} fill={own("var(--color-fg)")} />;
-      break;
-    case "cursor":
-      mark = <path d={CURSOR} fill={own("var(--color-fg)")} />;
       break;
   }
   return (

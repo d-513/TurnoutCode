@@ -63,7 +63,6 @@ pub(super) fn label(h: HarnessKind) -> &'static str {
         HarnessKind::Copilot => "GitHub Copilot",
         HarnessKind::Grok => "Grok Build",
         HarnessKind::Qwen => "Qwen Code",
-        HarnessKind::Cursor => "Cursor",
     }
 }
 

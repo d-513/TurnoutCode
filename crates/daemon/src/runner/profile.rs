@@ -87,11 +87,6 @@ fn write_private_file(p: &Path, contents: &str) -> std::io::Result<()> {
     opts.open(p)?.write_all(contents.as_bytes())
 }
 
-/// Whether the agent reads the user's instructions from a file in its home.
-pub fn has_instruction_file(harness: HarnessKind) -> bool {
-    harness != HarnessKind::Cursor
-}
-
 /// Where agents read the user's instructions (Antigravity keeps its own under `.gemini`).
 const INSTRUCTION_FILES: &[&str] = &[
     ".claude/CLAUDE.md",
@@ -225,14 +220,8 @@ pub fn materialize(
 
     let mut files = secret.files.clone();
     let note = Some(note.to_owned()).filter(|n| !n.trim().is_empty());
-    // Cursor reads none outside the project: its instructions go with the session.
-    let in_files = has_instruction_file(harness);
-    let taken = if in_files {
-        out.session_instructions.take()
-    } else {
-        None
-    };
-    for instr in [note.filter(|_| in_files), taken].into_iter().flatten() {
+    let taken = out.session_instructions.take();
+    for instr in [note, taken].into_iter().flatten() {
         for rel in INSTRUCTION_FILES {
             let text = files.entry((*rel).to_owned()).or_default();
             if !text.contains(instr.trim()) {
@@ -271,7 +260,6 @@ pub fn materialize(
         ".copilot",
         ".grok",
         ".qwen",
-        ".cursor",
     ] {
         create_private_dir(&dir.join(sub))?;
     }
@@ -284,7 +272,6 @@ pub fn materialize(
         ("COPILOT_HOME".to_owned(), d(".copilot")),
         ("GROK_HOME".to_owned(), d(".grok")),
         ("QWEN_HOME".to_owned(), d(".qwen")),
-        ("CURSOR_CONFIG_DIR".to_owned(), d(".cursor")),
         ("TURNOUT_PROFILE_DIR".to_owned(), dir.display().to_string()),
     ]);
     // Only when needed: package managers keep their stores under it.

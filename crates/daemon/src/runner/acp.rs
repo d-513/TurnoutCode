@@ -16,7 +16,7 @@
 //! `claude_code` -> `claude-code-acp` | `claude-agent-acp` | `npx -y @agentclientprotocol/claude-agent-acp`,
 //! `codex` -> `codex-acp` | `npx -y @agentclientprotocol/codex-acp`, `antigravity` -> `agy acp`,
 //! `opencode` -> `opencode acp`, `kimi` -> `kimi acp`, `copilot` -> `copilot --acp`,
-//! `grok` -> `grok agent stdio`, `qwen` -> `qwen --acp`, `cursor` -> `cursor-agent acp`.
+//! `grok` -> `grok agent stdio`, `qwen` -> `qwen --acp`.
 
 use crate::{
     hub_client::HubLink,
@@ -339,7 +339,6 @@ pub fn harness_command(kind: HarnessKind) -> String {
         HarnessKind::Copilot => "copilot --acp".into(),
         HarnessKind::Grok => "grok agent stdio".into(),
         HarnessKind::Qwen => "qwen --acp".into(),
-        HarnessKind::Cursor => "cursor-agent acp".into(),
     }
 }
 
@@ -370,7 +369,6 @@ fn auth_attempts(
             };
             vec![serde_json::json!({ "methodId": id, "_meta": { "headless": true } })]
         }
-        HarnessKind::Cursor => vec![method("cursor_login")],
         HarnessKind::Kimi => vec![method("login")],
         HarnessKind::Copilot => vec![method("copilot-login")],
         _ => Vec::new(),
@@ -385,7 +383,7 @@ fn auth_attempts(
 /// kimi: `default auto yolo plan` (`auto` = never ask, `yolo` = ask when needed); qwen: `plan default
 /// auto-edit auto yolo` (`auto` = a classifier decides, `yolo` = approve all); copilot: `agent plan`
 /// (ids are URLs ending in `#agent`; what it asks about is the `allow_all` option, see
-/// [`allow_all`]); cursor: `agent plan ask`; grok has no modes.
+/// [`allow_all`]); grok has no modes.
 pub fn preferred_modes(
     harness: HarnessKind,
     mode: PermissionMode,
@@ -397,7 +395,7 @@ pub fn preferred_modes(
         (HarnessKind::Kimi, PermissionMode::Ask) if !plan_mode => return &["default"],
         (HarnessKind::Qwen, PermissionMode::Bypass) if !plan_mode => return &["yolo"],
         (HarnessKind::Qwen, PermissionMode::Auto) if !plan_mode => return &["auto-edit"],
-        (HarnessKind::Copilot | HarnessKind::Cursor, _) if !plan_mode => return &["agent"],
+        (HarnessKind::Copilot, _) if !plan_mode => return &["agent"],
         _ => {}
     }
     if plan_mode {
@@ -1653,10 +1651,7 @@ async fn run_session(
             let user = profile.and_then(|p| p.session_instructions.as_deref());
             // In sandboxes it is in the agent's own file.
             let note = (start.artifacts.as_deref())
-                .filter(|_| {
-                    profile.is_none_or(|p| p.dir.is_none())
-                        || !super::profile::has_instruction_file(harness)
-                })
+                .filter(|_| profile.is_none_or(|p| p.dir.is_none()))
                 .map(super::artifacts::note);
             let text = [note.as_deref(), user].into_iter().flatten();
             let text = text.collect::<Vec<_>>().join("\n\n");
@@ -2181,11 +2176,6 @@ mod tests {
             (
                 HarnessKind::Copilot,
                 &copilot[..],
-                ["agent", "agent", "agent", "plan"],
-            ),
-            (
-                HarnessKind::Cursor,
-                &["agent", "plan", "ask"],
                 ["agent", "agent", "agent", "plan"],
             ),
         ] {

@@ -36,7 +36,6 @@ const KIMI: &[HarnessKind] = &[HarnessKind::Kimi];
 const COPILOT: &[HarnessKind] = &[HarnessKind::Copilot];
 const GROK: &[HarnessKind] = &[HarnessKind::Grok];
 const QWEN: &[HarnessKind] = &[HarnessKind::Qwen];
-const CURSOR: &[HarnessKind] = &[HarnessKind::Cursor];
 
 const fn known(
     harnesses: &'static [HarnessKind],
@@ -76,8 +75,6 @@ const KNOWN: &[Known] = &[
     known(GROK, ".grok/config.toml", "Settings"),
     known(QWEN, ".qwen/QWEN.md", "Instructions"),
     known(QWEN, ".qwen/settings.json", "Settings"),
-    known(CURSOR, ".cursor/cli-config.json", "Settings"),
-    known(CURSOR, ".cursor/mcp.json", "MCP servers"),
 ];
 
 /// `~/.claude.json` also holds Claude's whole history, so it can be big.

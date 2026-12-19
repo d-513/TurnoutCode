@@ -133,7 +133,6 @@ string_enum!(
         Copilot = "copilot",
         Grok = "grok",
         Qwen = "qwen",
-        Cursor = "cursor",
     }
 );
 string_enum!(

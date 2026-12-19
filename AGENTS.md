@@ -39,7 +39,7 @@ without losing state.
   (`plan | build | review | reconcile`).
 * **Two-layer sync**: commits via Git over iroh (`turnout` remote); uncommitted files via BLAKE3 CAS manifests.
 * **Scheduler**: DAG (`block_dependencies`) + `(project, branch)` leases with `lease_epoch` fencing, FIFO `lease_queue`.
-* **Agents** (`HarnessKind`): Claude Code, Codex, Antigravity, OpenCode, Kimi Code, GitHub Copilot, Grok Build, Qwen Code, Cursor.
+* **Agents** (`HarnessKind`): Claude Code, Codex, Antigravity, OpenCode, Kimi Code, GitHub Copilot, Grok Build, Qwen Code.
 
 Out of scope for V1: multi-user/RBAC, extensions, push notifications.
 
@@ -415,7 +415,7 @@ picks, keep deletes the others. `resume_tasks` at Hub start.
 
 ### 5.9 Agents
 
-`HarnessKind`: `claude_code`, `codex`, `antigravity`, `opencode`, `kimi`, `copilot`, `grok`, `qwen`, `cursor`. Command override:
+`HarnessKind`: `claude_code`, `codex`, `antigravity`, `opencode`, `kimi`, `copilot`, `grok`, `qwen`. Command override:
 `TURNOUT_HARNESS_CMD_<KIND>`. **Only real products with their own CLI and native ACP** (never a renamed entry pointing at another agent);
 probe each live with `initialize` + `session/new` before adding it. Rejected: Cline (no MCP, no resume), Goose (keyring, no resume).
 
@@ -426,9 +426,8 @@ probe each live with `initialize` + `session/new` before adding it. Rejected: Cl
 | Copilot | `copilot --acp` | `~/.copilot/` (`COPILOT_HOME`); steering; **no resume** (so no tool server); modes are URLs ending `#agent`/`#plan` (`acp.rs::preferred_modes`); access via config option `allow_all` |
 | Grok Build | `grok agent stdio` | `~/.grok/` (`GROK_HOME`), `XAI_API_KEY`; resume; effort `reasoning_effort`; needs `authenticate` (`acp.rs::auth_attempts`) |
 | Qwen Code | `qwen --acp` | `~/.qwen/` (`QWEN_HOME`), `OPENAI_*` or its settings; resume; no effort, no steering |
-| Cursor | `cursor-agent acp` | `~/.cursor/` (`CURSOR_CONFIG_DIR`), `CURSOR_API_KEY`; always `authenticate cursor_login`; **no resume**; no instruction file |
 
-Antigravity (`agy acp`) keeps its files under `~/.gemini/`. Kimi, Copilot, Grok, Qwen and Cursor were never driven with a real account.
+Antigravity (`agy acp`) keeps its files under `~/.gemini/`. Kimi, Copilot, Grok and Qwen were never driven with a real account.
 
 **Agent setup** (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`, shared `protocol/src/agent_setup.rs`): `GET /agent-access`,
 `PATCH /agent-access/{harness}` edit encrypted profiles and only return names; `…/sync` and `…/entry` compare and read nodes' files
