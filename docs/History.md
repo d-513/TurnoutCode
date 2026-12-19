@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Terminal feels native** (Ghostty/Konsole): the pane's xterm moved to `features/blocks/terminal/open.ts` + pure `lib/terminal.ts`. WebGL renderer
+  (lazy `@xterm/addon-webgl`, DOM fallback on failure or context loss) with `customGlyphs`, so powerline segments and rounded caps join with no seams;
+  Unicode 15 graphemes (`@xterm/addon-unicode-graphemes`), web links (Ctrl/Cmd+click, tap on touch), `lineHeight` 1, block cursor that blinks and goes
+  hollow when unfocused, 10 000 lines, no transparent canvas. Padding moved onto `.xterm` (it was on the parent, which FitAddon does not subtract: partial
+  rows and columns). Fonts: the old stack named `JetBrainsMono Nerd Font` (the two-cell icon flavour: icons overlapped the next character) and a
+  JetBrains Mono family name that the bundled font never had; now the user's one-cell `… Nerd Font Mono`, then bundled JetBrains Mono, then a bundled
+  `Symbols Nerd Font Mono` (1.1 MB woff2, all private-use ranges, MIT; loaded only with the terminal and waited for before the first measure). Palette:
+  saturated One-Dark-like dark and darkened light, every colour 4.5:1 on the page (tested); bold is bright. Keys: Ctrl+Shift+C/V, Ctrl/Shift+Insert,
+  right click copies a selection else pastes. New deps change `pnpm-lock.yaml`; the `pnpmDeps` hash in `nix/packages.nix` is updated (`nix build .#turnout-hub` passes).
+  **Not tested:** the real desktop app (WebKitGTK with a GPU: Playwright's WebKit and SwiftShader were used), fractional scaling on KDE Wayland, copy-on-select
+  (not built), real programs (vim, tmux, htop) over the PTY, the DOM fallback after a real context loss.
+
 * **Agent and model for git work, Settings search**: Settings → Hub chooses which agent and model write commit messages and split changes into
   commits (`HubSettings.git_agent`, `PATCH /settings`, honoured in `suggest_commit` and passed to the daemon's one-shot as
   `SuggestCommitMessage.model`). The model list per agent comes from the nodes (`DaemonEvent::Models` from `session/new`, table `agent_models`,

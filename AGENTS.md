@@ -557,7 +557,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 
 ### Look
 * Tokens in `apps/web/src/index.css` (light in `@theme`, dark in the `prefers-color-scheme` block); primitives in `components/ui.tsx`. Never
-  raw Tailwind palette colours. `index.html`, `lib/tauri.ts::setPageBackdrop`, `TerminalPane.tsx` and the preview page in `proxy.rs` repeat
+  raw Tailwind palette colours. `index.html`, `lib/tauri.ts::setPageBackdrop`, `lib/terminal.ts::terminalGround` and the preview page in `proxy.rs` repeat
   the page colours as hex.
 * Ink interface: colour only says needs you / uncommitted (amber), failed, passed, or which branch. Amber is never a rail colour.
 * No status dots, pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists; text buttons and tabs carry no icon.
@@ -628,6 +628,13 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 * **Code** (`features/code/`, `#/projects/:id/code?branch=&commit=&path=`): `Workbench.tsx`; `workspace.ts` owns tabs, drafts and the edit
   session (all writes via `Workspace.edit`/`run`). `editor/` is CodeMirror and **must only be imported lazily**. Every diff goes through
   `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language).
+* **Terminal** (`features/blocks/TerminalPane.tsx` = PTY socket + reconnect; `blocks/terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
+  font stack, options, keys): feels like Ghostty/Konsole. WebGL renderer (lazy `@xterm/addon-webgl`, DOM on failure or context loss) with
+  `customGlyphs` so powerline and box drawing are exact; Unicode 15 graphemes; block cursor (outline when unfocused); padding on `.xterm`
+  (`terminal.css`, so FitAddon counts it), never on its parent. Fonts: the user's one-cell `… Nerd Font Mono` first, then bundled JetBrains
+  Mono and `Symbols Nerd Font Mono` (`terminal/SymbolsNerdFontMono.woff2`, MIT, whole private-use ranges; waited for before the first
+  measure). Ctrl+Shift+C/V, Ctrl/Shift+Insert, right click = copy else paste, links open on Ctrl/Cmd+click (tap on touch). Never `lineHeight` ≠ 1
+  or `allowTransparency` (blur, powerline gaps). The palette is tested for contrast on the page (`terminal.test.ts`).
 * **Artifacts** (`features/artifacts/`): one viewer per `ArtifactKind`; whiteboard is Excalidraw, loaded lazily, fonts self-hosted.
 * **Nodes** (`features/nodes/`, `nodeTree.ts::groupNodes`): runners, sandbox backends with their sandboxes, executor hosts, routes.
   `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).

@@ -191,7 +191,7 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 
 ## Layout
 
-A 240px sidebar (56px collapsed), one 44px top bar, and the page. The timeline, code and terminal run edge to edge; lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
+A 240px sidebar (56px collapsed), one 44px top bar, and the page. The timeline, code and terminal run edge to edge (the terminal is the one place that does not use Atkinson: JetBrains Mono plus a symbols font, a native terminal's look, `lib/terminal.ts`); lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
 
 Below 768px, and on a phone on its side, the sidebar becomes a drawer and a bottom bar takes over; it shows how many chats need you. A row that does not fit drops its actions to a second line before it shortens the name. The branch a page is about is always in the same place: in the top bar right after the project ("api › feat/x › Code"), in the phone shell in a row under the bar. It is a switcher where the page can change it (Code, a chat, a new chat) and plain text where it can't; pages that show no single branch (Timeline, Artifacts) leave the place empty. The chat header puts status first, because the rest scrolls.
 
