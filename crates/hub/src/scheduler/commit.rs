@@ -219,6 +219,7 @@ impl Scheduler {
                 branch: branch.to_owned(),
                 harness,
                 model,
+                effort: chosen.effort,
                 setup: match harness {
                     Some(h) => Some(turnout_protocol::rpc::Json(
                         self.agent_setup(&n, p, h).await?,

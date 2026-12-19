@@ -1336,6 +1336,7 @@ impl Runner {
                 branch,
                 harness,
                 model,
+                effort,
                 setup,
             } => {
                 let wt = self
@@ -1378,6 +1379,7 @@ impl Runner {
                         harness,
                         profile,
                         model,
+                        effort,
                         command: None,
                     });
                 }

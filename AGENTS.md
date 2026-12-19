@@ -370,10 +370,12 @@ A tool call with an empty title is still being written. A WS client that falls b
   10 min, last 64 KiB); skipped when the last run passed and nothing changed. `Check` events → `BranchLane.check`.
 * Commit (`scheduler/commit.rs`): `POST …/code/commit` → committed, or queued in `pending_commits` while an agent works.
   `…/commit/suggest` asks the holder for a one-shot message (`runner/oneshot.rs`; keep one-shot code out of `acp.rs`), may name `groups` to split.
-  **Agent and model for git work** (`protocol/src/models.rs`, `HubSettings.git_agent {harness, model}`, `settings::git_agent`): `harness: null` =
+  **Agent, model and effort for git work** (`protocol/src/models.rs`, `HubSettings.git_agent {harness, model, effort}`, `settings::git_agent`): `harness: null` =
   automatic (the branch's latest chat's agent, else the node's first, and the quickest model); a chosen agent the node doesn't have falls back to
   automatic, and a model only goes with the agent it was chosen for (`HubRequest::SuggestCommitMessage.model`). The daemon's one-shot sets it
   through the config option of category `model` / `session/set_model` (`oneshot.rs::chosen_model`: the agent's own spelling, else sent as typed).
+  `effort` goes with any agent, automatic included (`SuggestCommitMessage.effort`; `oneshot.rs::effort_choice`: the nearest step, like chats'
+  `acp.rs::nearest_effort`; `null` = the agent's least).
   **Every new one-shot git helper uses the same choice.** Models are listed per (node, agent) from `session/new` of chats
   (`DaemonEvent::Models` → `db/models.rs`, table `agent_models` → `GET /agent-models?harness&node_id`); empty until a chat of that agent has
   started, so Settings also takes any typed name.

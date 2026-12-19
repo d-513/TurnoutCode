@@ -2,6 +2,12 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Effort for git work.** Settings → Hub → Agent for git work has an Effort picker next to Agent and Model (`GitAgent.effort`, sent as
+  `HubRequest::SuggestCommitMessage.effort`). Empty = the agent's least effort, as before; a step goes with any agent, automatic included, and
+  the node takes the agent's nearest step (`oneshot.rs::effort_choice`, the same rule as chats). With a chosen agent the picker lists that
+  agent's steps and is disabled for agents without one (Kimi, Copilot, Qwen). **Not tested:** a real agent writing a commit message at a
+  higher effort (only the choice of config value is unit-tested, and the Hub test checks the request carries it).
+
 * **Builds stopped rebuilding half the dependencies.** `nix develop` (desktop builds, `make app`, `make dev-desktop`) exports `CC=gcc`,
   `CXX=g++`, `AR=ar` and `SOURCE_DATE_EPOCH`; a plain shell (`make test`, `make lint`, agents, rust-analyzer) has none of them. `ring`,
   `blake3` and `libsqlite3-sys` watch those variables (the `cc` crate), so each switch reran their build scripts and recompiled rustls,

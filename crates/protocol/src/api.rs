@@ -1250,7 +1250,7 @@ pub struct HubSettings {
     pub agent_limits: crate::agents::AgentLimits,
     /// When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]).
     pub sync_mode: crate::sync::SyncMode,
-    /// Which agent and model do the Hub's git work ([`crate::models::GitAgent`]).
+    /// Which agent, model and effort do the Hub's git work ([`crate::models::GitAgent`]).
     pub git_agent: crate::models::GitAgent,
 }
 

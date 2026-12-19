@@ -105,7 +105,7 @@ pub async fn sync_mode(state: &AppState) -> SyncMode {
         .unwrap_or_default()
 }
 
-/// Which agent and model do the git work.
+/// Which agent, model and effort do the git work.
 pub async fn git_agent(state: &AppState) -> GitAgent {
     db::settings::get(&state.db, GIT_AGENT)
         .await

@@ -1,11 +1,11 @@
 // Settings → Hub (`#/settings/hub`): global settings (`/settings`), then accounts on Git hosts (`GitHosts`) and the SSH key
 // for Git (`GitSshKey`).
 import { useEffect, useState } from "react";
-import type { AgentLimits, AgentModels, GitAgent, HarnessKind, HubSettings, SyncMode } from "../../bindings";
+import type { AgentLimits, AgentModels, Effort, GitAgent, HarnessKind, HubSettings, SyncMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { Button, cx, ErrorLine } from "../../components/ui";
 import { FieldRow, FormActions, NumberInput, Select, TextField } from "../../components/form";
-import { harnessLabel } from "../../lib/format";
+import { EFFORT_LABEL, EFFORTS, harnessLabel } from "../../lib/format";
 import { appStore, logout, notify, useApp } from "../../store/app";
 import { AGENTS } from "./agents/catalog";
 import { GitHosts } from "./GitHosts";
@@ -62,6 +62,7 @@ type Draft = {
   limits: LimitsDraft;
   git_harness: HarnessKind | "";
   git_model: string;
+  git_effort: Effort | "";
 };
 
 const GIT_AGENTS: { value: HarnessKind | ""; label: string }[] = [
@@ -77,10 +78,24 @@ const draftOf = (h: HubSettings): Draft => ({
   limits: limitsDraft(h.agent_limits),
   git_harness: h.git_agent.harness ?? "",
   git_model: h.git_agent.model ?? "",
+  git_effort: h.git_agent.effort ?? "",
 });
 
-/** The agent and model draft as the Hub stores them: a model only goes with an agent. */
-const gitAgentOf = (d: Draft): GitAgent => ({ harness: d.git_harness || null, model: d.git_harness ? d.git_model.trim() || null : null });
+/** The agent, model and effort draft as the Hub stores them: a model only goes with an agent, effort with any. */
+const gitAgentOf = (d: Draft): GitAgent => ({
+  harness: d.git_harness || null,
+  model: d.git_harness ? d.git_model.trim() || null : null,
+  effort: d.git_effort || null,
+});
+
+const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+
+/** Effort for git work: the agent's steps (every step while the agent is automatic), and the one chosen even if this agent lacks it. */
+function gitEffortOptions(agent: HarnessKind | null, current: Effort | ""): { value: Effort | ""; label: string; hint?: string }[] {
+  const steps = agent ? EFFORTS[agent] : ALL_EFFORTS;
+  const shown = current && !steps.includes(current) ? [...steps, current] : steps;
+  return [{ value: "", label: "Least effort", hint: "The lowest step the agent has" }, ...shown.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))];
+}
 
 /** The models the chosen agent offered the last time a chat of it started, for suggestions. `null` while unknown. */
 function useModels(harness: HarnessKind | ""): AgentModels | null {
@@ -111,6 +126,7 @@ function HubGlobalSettings() {
     limits: limitsDraft(null),
     git_harness: "",
     git_model: "",
+    git_effort: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -141,7 +157,7 @@ function HubGlobalSettings() {
   const limits = limitsOf(draft.limits);
   const limitsBad = !limits;
   const git = gitAgentOf(draft);
-  const gitChanged = git.harness !== hub.git_agent.harness || git.model !== hub.git_agent.model;
+  const gitChanged = git.harness !== hub.git_agent.harness || git.model !== hub.git_agent.model || git.effort !== hub.git_agent.effort;
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
@@ -176,6 +192,10 @@ function HubGlobalSettings() {
       : models.models.length
         ? `The quickest model ${harnessLabel(agent)} offers, unless you name one. Pick from what it offered, or type any name.`
         : `The quickest model ${harnessLabel(agent)} offers, unless you name one. It has not listed its models yet; that happens when a chat of it starts, so type a name.`;
+  const effortHint =
+    agent && !EFFORTS[agent].length
+      ? `${harnessLabel(agent)} has no effort setting.`
+      : "Least effort is quickest. Higher effort can write better messages and groupings, and takes longer. An agent without the step takes its nearest one.";
 
   return (
     <>
@@ -247,7 +267,7 @@ function HubGlobalSettings() {
       <Group
         id="hub.git_agent"
         title="Agent for git work"
-        description="Commit messages, and how changes are split into commits, are written by a short one-off session of an agent: no tools, its least effort, nothing remembered afterwards."
+        description="Commit messages, and how changes are split into commits, are written by a short one-off session of an agent: no tools, nothing remembered afterwards."
       >
         <Setting id="hub.git_agent.harness">
           <FieldRow
@@ -279,6 +299,18 @@ function HubGlobalSettings() {
               suggestions={suggestions}
               maxLength={200}
               onValue={(git_model) => setDraft((d) => ({ ...d, git_model }))}
+            />
+          </FieldRow>
+        </Setting>
+        <Setting id="hub.git_agent.effort">
+          <FieldRow label="Effort" hint={effortHint}>
+            <Select<Effort | "">
+              label="Effort for git work"
+              className="sm:max-w-60"
+              disabled={!!agent && !EFFORTS[agent].length}
+              value={draft.git_effort}
+              onChange={(git_effort) => setDraft((d) => ({ ...d, git_effort }))}
+              options={gitEffortOptions(agent, draft.git_effort)}
             />
           </FieldRow>
         </Setting>

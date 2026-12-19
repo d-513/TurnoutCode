@@ -76,6 +76,7 @@ export const SETTINGS: SettingEntry[] = [
   { id: "hub.sync", tab: "hub", section: "Sync", label: "Sync", text: "automatic manual when I press sync nodes folders Hub uncommitted" },
   { id: "hub.git_agent.harness", tab: "hub", section: "Agent for git work", label: "Agent for git work", text: "commit message commit grouping split changes one-shot which agent writes git" },
   { id: "hub.git_agent.model", tab: "hub", section: "Agent for git work", label: "Model for git work", text: "commit message quickest model haiku mini flash" },
+  { id: "hub.git_agent.effort", tab: "hub", section: "Agent for git work", label: "Effort for git work", text: "commit message effort thinking reasoning level low medium high" },
   { id: "hub.limits.max_depth", tab: "hub", section: "Chats that agents start", label: "Depth of chats started by chats", text: "subagents levels limit" },
   { id: "hub.limits.max_running_per_chat", tab: "hub", section: "Chats that agents start", label: "Subagents running at once per chat", text: "subagents limit parallel" },
   { id: "hub.limits.max_per_family", tab: "hub", section: "Chats that agents start", label: "Chats per family", text: "subagents limit total" },

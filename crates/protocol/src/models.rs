@@ -9,7 +9,10 @@
 //!
 //! [`DaemonEvent::Models`]: crate::rpc::DaemonEvent::Models
 
-use crate::{ids::NodeId, model::HarnessKind};
+use crate::{
+    ids::NodeId,
+    model::{Effort, HarnessKind},
+};
 use serde::{Deserialize, Serialize};
 
 pub mod routes {
@@ -39,14 +42,16 @@ pub struct AgentModels {
     pub updated_at: i64,
 }
 
-/// Which agent and model make commit messages and split changes into commits.
+/// Which agent, model and effort make commit messages and split changes into commits.
 /// `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
 /// node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
-/// agent's quickest model.
+/// agent's quickest model. `effort` goes with any agent (the nearest step it has, as for chats);
+/// `None` is its least effort.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GitAgent {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
 }
 
 impl GitAgent {
@@ -63,6 +68,7 @@ impl GitAgent {
             _ => Ok(Self {
                 harness: self.harness,
                 model,
+                effort: self.effort,
             }),
         }
     }
@@ -163,6 +169,7 @@ mod tests {
         let g = |h, m: &str| GitAgent {
             harness: h,
             model: Some(m.into()),
+            effort: None,
         };
         let c = g(Some(HarnessKind::Codex), "  gpt-5-mini ")
             .cleaned()
@@ -177,6 +184,12 @@ mod tests {
             None
         );
         assert!(g(Some(HarnessKind::Codex), "a\nb").cleaned().is_err());
+        // Effort goes with any agent, automatic included.
+        let e = GitAgent {
+            effort: Some(Effort::High),
+            ..g(None, "x")
+        };
+        assert_eq!(e.cleaned().unwrap().effort, Some(Effort::High));
         assert!(
             g(Some(HarnessKind::Codex), &"x".repeat(MODEL_MAX + 1))
                 .cleaned()

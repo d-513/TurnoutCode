@@ -668,6 +668,8 @@ pub enum HubRequest {
         harness: Option<HarnessKind>,
         /// Only with `harness`; `None`: the quickest the agent offers.
         model: Option<String>,
+        /// The nearest step the agent has; `None`: its least.
+        effort: Option<Effort>,
         /// The agent's setup and login, as for a chat in this project here.
         setup: Option<Json<ChatSetup>>,
     },

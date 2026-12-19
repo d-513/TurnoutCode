@@ -1,5 +1,5 @@
 //! One-shot agent sessions: one question, one answer. No tools, no MCP servers, the quickest model
-//! the agent offers (or the one Settings names) and the least effort, an empty folder, and nothing remembered afterwards. Apart
+//! the agent offers (or the one Settings names) and the least effort (or the one Settings names), an empty folder, and nothing remembered afterwards. Apart
 //! from chats ([`super::acp`]) on purpose. Today: commit messages ([`suggest_commit`]).
 
 use super::{
@@ -31,7 +31,7 @@ use turnout_protocol::{
     api::{CommitGroup, CommitSuggestion, FileStatus},
     commit_message,
     ids::BlockId,
-    model::{HarnessKind, PermissionMode},
+    model::{Effort, HarnessKind, PermissionMode},
 };
 
 /// Longest wait for an answer, start of the agent included.
@@ -45,6 +45,8 @@ pub struct Asked {
     pub profile: Option<Arc<MaterializedProfile>>,
     /// The model to use (its id or name, as the agent offers it) instead of the quickest one.
     pub model: Option<String>,
+    /// How hard it thinks (the nearest step it has) instead of its least.
+    pub effort: Option<Effort>,
     /// Instead of the harness's own command (tests).
     pub command: Option<String>,
 }
@@ -303,6 +305,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
     let agent = acp::build_agent(&start)?;
     let harness = a.harness;
     let model = a.model.clone();
+    let effort = a.effort;
     let text = Arc::new(Mutex::new(String::new()));
     let said = text.clone();
     let (tx, rx) = oneshot::channel::<Result<String, agent_client_protocol::Error>>();
@@ -333,7 +336,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
-                let answer = converse(&cx, harness, &cwd, prompt, model.as_deref()).await;
+                let answer = converse(&cx, harness, &cwd, prompt, model.as_deref(), effort).await;
                 let answer = answer.map(|()| std::mem::take(&mut *text.lock().unwrap()));
                 let _ = tx.send(answer);
                 Ok(())
@@ -371,6 +374,7 @@ async fn converse(
     cwd: &Path,
     prompt: String,
     model: Option<&str>,
+    effort: Option<Effort>,
 ) -> Result<(), agent_client_protocol::Error> {
     let init = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1))
         .map_err(agent_client_protocol::Error::into_internal_error)?;
@@ -413,7 +417,7 @@ async fn converse(
         let set = json!({"sessionId": sid, "modelId": model});
         let _ = request(cx, "session/set_model", set).await;
     }
-    if let Some((id, value)) = quick_choice(&options, "thought_level", LEAST_EFFORT) {
+    if let Some((id, value)) = effort_choice(&options, effort) {
         let set = json!({"sessionId": sid, "configId": id, "value": value});
         let _ = request(cx, "session/set_config_option", set).await;
     }
@@ -466,6 +470,17 @@ fn quick_choice(options: &Value, category: &str, wanted: &[&str]) -> Option<(Str
     })?;
     let id = o["id"].as_str()?;
     (o["currentValue"].as_str() != Some(value)).then(|| (id.to_owned(), value.to_owned()))
+}
+
+/// `(option id, value)` of the effort to set: the agent's nearest step to `want`, else its least.
+/// `None`: it has no effort setting, or it is that already.
+fn effort_choice(options: &Value, want: Option<Effort>) -> Option<(String, String)> {
+    let Some(want) = want else {
+        return quick_choice(options, "thought_level", LEAST_EFFORT);
+    };
+    let o = acp::effort_option(options)?;
+    let value = acp::nearest_effort(&o.values, want)?;
+    (*value != o.current).then(|| (o.id.clone(), value.clone()))
 }
 
 /// The same from the older `models` of a session.
@@ -702,6 +717,17 @@ mod tests {
             quick_choice(&options, "thought_level", LEAST_EFFORT),
             Some(("effort".into(), "low".into()))
         );
+        // The effort Settings names: the agent's nearest step, nothing to do when it is that already.
+        assert_eq!(
+            effort_choice(&options, None),
+            Some(("effort".into(), "low".into()))
+        );
+        assert_eq!(
+            effort_choice(&options, Some(Effort::Medium)),
+            Some(("effort".into(), "medium".into()))
+        );
+        assert_eq!(effort_choice(&options, Some(Effort::Max)), None);
+        assert_eq!(effort_choice(&json!([]), Some(Effort::High)), None);
         // "gemini" is not "mini".
         let gemini = json!([{"id": "m", "category": "model", "currentValue": "gemini-2.5-pro", "options": [
             {"value": "gemini-2.5-pro"}, {"value": "gemini-2.5-flash"}, {"value": "gemini-2.5-flash-lite"},
@@ -759,6 +785,7 @@ mod tests {
             harness: HarnessKind::ClaudeCode,
             profile: None,
             model: None,
+            effort: None,
             command: Some(command),
         };
         (dir, asked)
@@ -845,6 +872,7 @@ mod tests {
             harness: HarnessKind::Codex,
             profile: None,
             model: None,
+            effort: None,
             command: Some("sh -c 'exit 1'".into()),
         };
         let got = suggest_commit(r.path(), Some(broken)).await.unwrap();

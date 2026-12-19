@@ -449,15 +449,15 @@ fn allow_all(mode: PermissionMode) -> &'static str {
 /// An agent's effort setting: the ACP config option of category `thought_level`. Its id, its
 /// steps and whether there is one depend on the agent and its model.
 #[derive(Debug, PartialEq)]
-struct EffortOption {
-    id: String,
-    current: String,
-    values: Vec<String>,
+pub(super) struct EffortOption {
+    pub id: String,
+    pub current: String,
+    pub values: Vec<String>,
 }
 
 /// Find it in the `configOptions` of a session (JSON, so that kinds of options this version of
 /// the schema doesn't know can't get in the way).
-fn effort_option(options: &serde_json::Value) -> Option<EffortOption> {
+pub(super) fn effort_option(options: &serde_json::Value) -> Option<EffortOption> {
     let o = options
         .as_array()?
         .iter()
@@ -480,7 +480,7 @@ fn effort_option(options: &serde_json::Value) -> Option<EffortOption> {
 }
 
 /// The agent's value for `want`: that step, else the nearest one below, else above.
-fn nearest_effort(values: &[String], want: Effort) -> Option<&String> {
+pub(super) fn nearest_effort(values: &[String], want: Effort) -> Option<&String> {
     let at = Effort::ALL.iter().position(|e| *e == want)?;
     let (below, above) = Effort::ALL.split_at(at + 1);
     below

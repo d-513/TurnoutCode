@@ -1228,14 +1228,16 @@ export type ForceUnlockRequest = {
 export type ForgeKind = "github" | "gitlab" | "gitea";
 
 /**
- *  Which agent and model make commit messages and split changes into commits.
+ *  Which agent, model and effort make commit messages and split changes into commits.
  *  `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
  *  node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
- *  agent's quickest model.
+ *  agent's quickest model. `effort` goes with any agent (the nearest step it has, as for chats);
+ *  `None` is its least effort.
  */
 export type GitAgent = {
 	harness?: HarnessKind | null,
 	model?: string | null,
+	effort?: Effort | null,
 };
 
 /**  An account on a Git host. The token is never sent back, only whether there is one. */
@@ -1375,7 +1377,7 @@ export type HubSettings = {
 	agent_limits: AgentLimits,
 	/**  When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]). */
 	sync_mode: SyncMode,
-	/**  Which agent and model do the Hub's git work ([`crate::models::GitAgent`]). */
+	/**  Which agent, model and effort do the Hub's git work ([`crate::models::GitAgent`]). */
 	git_agent: GitAgent,
 };
 
