@@ -6,21 +6,7 @@ import { handleServerEvent, notify } from "../../store/app";
 import { Button, CopyButton, cx, ErrorLine, Modal } from "../../components/ui";
 import { CheckboxCard, Field, RadioCards, TextField } from "../../components/form";
 import { IconClock, IconTerminal } from "../../components/icons";
-
-/** What a computer does besides forwarding (any computer can be a route). At least one is on. */
-export type NodeRolesChoice = { chats: boolean; executors: boolean };
-
-export function joinCommand(t: JoinTokenResponse, name: string, roles: NodeRolesChoice): string {
-  const q = (s: string) => (/^[\w.@/:+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-  return [
-    `turnoutd --hub ${t.hub_endpoint_id} --join-token ${t.token}`,
-    name ? `--name ${q(name)}` : "",
-    roles.chats ? "" : "--no-runner",
-    roles.executors ? "" : "--no-executor",
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
+import { joinCommand, type NodeRolesChoice } from "../../lib/join";
 
 /** Terminal-style block with a copy button. */
 function CommandBlock({ command, testId }: { command: string; testId?: string }) {
@@ -74,7 +60,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
     return (
       <Modal
         title={`Connect ${name.trim()}`}
-        description="Run this on the computer and leave it running. It connects to the Hub by itself; no open ports needed."
+        description="Run this on the computer. It joins the Hub and keeps running in the background as your user's service (turnoutd leave removes it); no open ports needed."
         onClose={onClose}
         size="lg"
         footer={

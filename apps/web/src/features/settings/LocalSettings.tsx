@@ -26,8 +26,8 @@ import { notify } from "../../store/app";
 import { Group, InfoRow, LoadingGroup, Notice } from "./parts";
 
 const NODE_MODES: { value: NodeMode; label: string }[] = [
-  { value: "auto", label: "Use turnoutd if it runs, else run the node in this app" },
-  { value: "external", label: "Only use turnoutd started separately (systemd, launchd)" },
+  { value: "auto", label: "Use the background service if it runs, else run the node in this app" },
+  { value: "external", label: "Only use the background service (set up with turnoutd join)" },
   { value: "off", label: "Run no node from this app (viewer only)" },
 ];
 
@@ -36,7 +36,7 @@ function nodeLine(s: DaemonStatus): string {
     case "in_app":
       return "Runs inside this app";
     case "external":
-      return "turnoutd, a separate program";
+      return "turnoutd, running in the background";
     case "waiting":
       return s.pid ? `turnoutd (pid ${s.pid}) is starting…` : "Waiting for turnoutd to start…";
     case "stuck":
@@ -98,7 +98,7 @@ export function AppAndNode() {
   const differs = status?.build && status.build !== status.app_build;
   return (
     <>
-      <Group id="local.node" title="Node on this computer" description="The program that runs chats here and keeps this computer's folders in sync with the Hub.">
+      <Group id="local.node" title="Node on this computer" description={<>The program that runs chats here and keeps this computer's folders in sync with the Hub. <span className="font-mono text-fg">turnoutd join &lt;hub-url&gt;</span> in a terminal adds it as a background service that runs without this app; the app then uses it.</>}>
         {status ? (
           <>
             <InfoRow label="Node" value={nodeLine(status)} mono={false} />

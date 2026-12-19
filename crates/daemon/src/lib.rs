@@ -17,6 +17,9 @@
 //! | `local_cache`  | W4    | `local_cache.db` (sqlx, `migrations/daemon`)                 |
 //! | `hub_client`   | W4    | iroh dial, Hello/Welcome, control loop, reconnect, outbox    |
 //! | `ipc`          | W4    | `daemon.sock` local control socket (Smart Attach)            |
+//! | `cli`          |       | the command line: `join`, `status`, `leave`, `run`           |
+//! | `join`         |       | `turnoutd join` / `status` / `leave`                         |
+//! | `service`      |       | systemd user unit / LaunchAgent that runs `turnoutd run`     |
 //! | `capabilities` | W4    | detect harness CLIs, git, GUI stack                          |
 //! | `agent_config` | W4    | find/read known agent dotfiles for import into Hub profiles  |
 //! | `node`         | W4    | routes HubRequests/streams to runner + executor; IPC status  |
@@ -27,12 +30,14 @@ pub mod agent_config;
 pub mod attach;
 pub mod capabilities;
 pub mod child_env;
+pub mod cli;
 pub mod config;
 pub mod enroll;
 pub mod executor;
 pub mod hub_client;
 pub mod identity;
 pub mod ipc;
+pub mod join;
 pub mod link;
 pub mod local_cache;
 pub mod local_view;
@@ -40,6 +45,7 @@ pub mod logins;
 pub mod mask;
 pub mod node;
 pub mod runner;
+pub mod service;
 pub mod tls;
 
 use config::DaemonConfig;
@@ -156,7 +162,10 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
 /// Hold the state dir for as long as the returned file is open. The socket alone can't tell:
 /// two sessions may disagree on `XDG_RUNTIME_DIR` and still share one node identity. The file
 /// says who holds it and where it answers, so the desktop app finds this daemon either way.
-async fn lock_state(dir: &std::path::Path, me: &attach::LockInfo) -> anyhow::Result<std::fs::File> {
+pub(crate) async fn lock_state(
+    dir: &std::path::Path,
+    me: &attach::LockInfo,
+) -> anyhow::Result<std::fs::File> {
     use std::io::Write;
     config::create_private_dir(dir)
         .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;

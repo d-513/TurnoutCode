@@ -102,6 +102,11 @@ impl HubClient {
         })
     }
 
+    /// The Hub's address without the API prefix: what `turnoutd join` takes.
+    pub fn hub_url(&self) -> &str {
+        self.base.strip_suffix(API_PREFIX).unwrap_or(&self.base)
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }

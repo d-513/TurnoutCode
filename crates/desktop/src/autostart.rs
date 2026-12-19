@@ -163,21 +163,10 @@ fn exec_quote(arg: &str) -> String {
     out
 }
 
-/// The path that starts this app. From the Nix store, prefer the same program on `PATH`
-/// (a profile link that survives updates, where the store path doesn't).
+/// The path that starts this app, one that survives updates (`turnout_daemon::service::stable_path`).
 fn launcher() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("turnout-desktop"));
-    if !exe.starts_with("/nix/store") {
-        return exe;
-    }
-    let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-    let name = exe.file_name().map(|n| n.to_owned()).unwrap_or_default();
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join(&name))
-        .find(|c| !c.starts_with("/nix/store") && std::fs::canonicalize(c).is_ok_and(|r| r == real))
-        .unwrap_or(exe)
+    turnout_daemon::service::stable_path(&exe)
 }
 
 #[cfg(test)]

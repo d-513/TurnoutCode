@@ -39,6 +39,37 @@ keys): back it up. The service runs as user `turnout-hub` with `ProtectSystem=st
 made from a local folder under `/home` needs `systemd.services.turnout-hub.serviceConfig.ProtectHome = lib.mkForce false` and a
 readable folder. Check: `curl http://127.0.0.1:7878/api/v1/health`. Then open the address in a browser or the desktop app.
 
+## Adding a computer: `turnoutd join`
+
+On any computer that should run chats, with `turnoutd` on its PATH (`nix run github:you/TurnoutCode#turnoutd -- join …`, or install the
+package):
+
+```
+turnoutd join https://turnout.example.com --token <token>     # the Hub's Nodes page, Add computer, shows this line
+turnoutd status                                               # registered? running? which Hub? connected?
+turnoutd leave                                                # stop the background service and remove it
+turnoutd leave --forget                                       # also drop the Hub and this computer's identity
+turnoutd run                                                  # in the foreground (what the service runs; plain `turnoutd` is the same)
+```
+
+`join` reaches the Hub, connects once with the one-time token (or with `--api-token` / `TURNOUT_API_TOKEN`, which makes the token itself)
+until the Hub welcomes the computer, then writes down only what a later start needs: the Hub's address in `~/.config/turnout/settings.json`
+(and `--name`, `--no-runner`, `--no-executor` there), the node's identity in `~/.local/state/turnout/node.key`. **No token is stored.**
+It then registers `turnoutd run` as a background service of your user and starts it: a systemd user unit
+(`~/.config/systemd/user/turnoutd.service`, `systemctl --user enable` + `restart`) on Linux, a LaunchAgent
+(`~/Library/LaunchAgents/dev.turnout.node.plist`) on macOS, pointing at this binary (a Nix profile path rather than a store path, so it
+survives updates) with the `PATH` of the shell you joined from, so the agent CLIs there are found. Run `join` again after installing
+an agent to refresh it. Logs: `journalctl --user -u turnoutd -f` (macOS: `<state>/turnoutd.log`). To keep it running after you log out:
+`loginctl enable-linger $USER`. Join again any time (no token needed for a computer the Hub knows); `--no-service` saves the settings and
+registers nothing.
+
+**NixOS and home-manager users with the modules below:** a `turnoutd.service` that `join` didn't write (a module's, a package's) is never
+touched. `join` saves the settings and says so; `systemctl --user restart turnoutd` applies them. `status` and `leave` say the same.
+
+**The desktop app** uses this service: it is the `external` node the app attaches to (Settings -> This computer: "Only use the
+background service"; `auto`, the default, uses the service when it runs and otherwise runs the node inside the app). The app doesn't
+register anything itself.
+
 ## NixOS: the desktop app and the node daemon
 
 ```nix
@@ -61,7 +92,7 @@ programs.turnout-desktop = {
 ```
 
 The first time, the daemon joins the Hub with `TURNOUT_API_TOKEN` (or a one-time `TURNOUT_JOIN_TOKEN`), both from
-`environmentFile`. After that `node.key` in `~/.local/state/turnout` is enough. The desktop app attaches to the running daemon: with the service on and `daemon.autostart`, the module sets
+`environmentFile` (or run `turnoutd join <hub-url> --token …` once: the module's unit is left alone and the settings are saved). After that `node.key` in `~/.local/state/turnout` is enough. The desktop app attaches to the running daemon: with the service on and `daemon.autostart`, the module sets
 `TURNOUT_DESKTOP_NODE=external` for the session (values `auto` | `external` | `off`; `~/.config/turnout/desktop.json` wins), because an
 app that started its own node first would make the service exit with "another turnoutd already using". `programs.turnout-desktop.autostart
 = true` adds the app's own login entry (`turnout-desktop --autostart`).

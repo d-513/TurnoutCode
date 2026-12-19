@@ -612,14 +612,13 @@ fn question_field(f: &QuestionField) -> String {
     )
 }
 
-pub fn join_token(t: &JoinTokenResponse) -> String {
+pub fn join_token(t: &JoinTokenResponse, hub_url: &str) -> String {
     format!(
-        "node_id:  {}\ntoken:    {}\nhub:      {}\nexpires:  in {}s\n\nOn the new machine run:\n  turnoutd --hub {} --join-token {}\n",
+        "node_id:  {}\ntoken:    {}\nexpires:  in {}s\n\nOn the new computer run (it keeps running in the background; `turnoutd leave` removes it):\n  turnoutd join {} --token {}\n",
         t.node_id,
         t.token,
-        t.hub_endpoint_id,
         ((t.expires_at - now_ms()) / 1000).max(0),
-        t.hub_endpoint_id,
+        hub_url,
         t.token
     )
 }

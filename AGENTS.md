@@ -177,6 +177,20 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.3 Nodes
 
+* **Command line** (`daemon/src/cli.rs`, `main.rs`): `turnoutd join <hub-url> [--token T | --api-token T] [--name] [--no-runner] [--no-executor]
+  [--no-service]`, `status` (exit 0 = running and connected), `leave [--forget]`, `run` (foreground; no verb = `run`, so `turnoutd --no-executor`
+  still works for guests and the Nix modules). A new verb or flag goes in `cli.rs` with its parse test.
+* **Adding a computer** (`daemon/src/join.rs`, `service.rs`; test `hub-tests/.../join_tests.rs`): `join` = `GET /health` → hold `daemon.lock`
+  → connect once with the token (`run_session` with a handler that serves nothing) until `Welcome` (the node id lands in `local_cache.db`)
+  → write `hub_url` (+ `node_name`, `run_chats`, `host_sandboxes` when given) into `settings.json` → register the service. **A token is
+  never stored**; nothing is written when the Hub can't be reached or refuses. A running `turnoutd` on that state refuses a new token
+  (no second link with one key). **The service** (`service.rs`): `~/.config/systemd/user/turnoutd.service` (`systemctl --user daemon-reload,
+  enable, restart`) or `~/Library/LaunchAgents/dev.turnout.node.plist` (`launchctl bootstrap gui/<uid>`); runs `<stable_path(exe)> run` with the
+  joining shell's `PATH` (agent CLIs) and, for `TURNOUT_HOME` setups, its folders. Only a plain file carrying the `Written by turnoutd join`
+  mark is ours: a symlink or a `turnoutd.service` in `/etc/systemd/user` etc. (NixOS/home-manager module) is `Registration::Elsewhere`, never
+  written or removed, `join` just saves settings. `Ctl` is the seam for `systemctl`/`launchctl` (tests use a recorder: **never run the real
+  one in a test**). `leave` removes ours; `--forget` also clears what `join` saved and deletes `node.key` + `local_cache.db`. This service is
+  the desktop app's `external` daemon (§5.4). `stable_path` (Nix profile link instead of a store path) is shared with the app's login item.
 * **Joining** (`daemon/src/hub_client.rs`, `enroll.rs`; Hub `scheduler/daemon.rs::hello_inner`): `Hello` with a one-time join token
   (new node) or a known `node_id` whose stored endpoint matches the peer. A token is sent only when never joined or rejected:
   `TURNOUT_JOIN_TOKEN`, else auto-enroll via `POST /nodes/join-tokens` with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN` (never stored).
@@ -229,8 +243,8 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   or without a Hub. The UI calls the Hub at `hub_address` cross-origin (Bearer from localStorage, WebSockets with `?token=`).
   Doesn't compile without `apps/web/dist` (`make web-dist`). Loads `.env` like the others; debug builds print the page's console.
 * **Which node** (`daemon.rs::DaemonState::tick`, every 5 s, 1 s while something changes): `attach::look` + `decide` with the app's `node`
-  setting: `auto` (a running `turnoutd`, else the node in-process; takes over when that one stops), `external` (only a separately started
-  `turnoutd`, waited for, used again after a restart), `off` (viewer only; one that runs anyway is used). A failing in-app node is retried
+  setting: `auto` (a running `turnoutd`, else the node in-process; takes over when that one stops), `external` (only a `turnoutd` that runs on its own: the service
+  `turnoutd join` registers, a module's, one by hand; waited for, used again after a restart), `off` (viewer only; one that runs anyway is used). A failing in-app node is retried
   with backoff (10 s doubling to 5 min). `daemon_status` → `DaemonStatusView {mode, pid, socket, state_dir, build, problem, warnings,
   hub_online, node_id}`; the tray's status line says the same, Settings → This computer shows it. Every IPC call goes to the node in use
   (`DaemonState::socket`), else falls back to the files.
@@ -242,7 +256,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   `--hidden` always starts in the tray.
 * **Lifecycle**: one app per runtime dir (`single.rs`: `desktop.lock` + `desktop.sock`; a second start shows the first's window and
   exits, quietly with `--autostart`). Quit (tray, Cmd+Q, SIGTERM/SIGINT/SIGHUP e.g. at logout) stops the in-process node (≤ 8 s); an
-  external one keeps running. The app installs no service: a `turnoutd` that outlives it is the packaging's job (`nix/`, mode `external`).
+  external one keeps running. The app installs no service: a `turnoutd` that outlives it is `turnoutd join`'s (§5.3) or the packaging's (`nix/`), mode `external`.
 * Tauri commands (`main.rs`): `get_local_settings`, `update_local_settings`, `get_app_settings`, `update_app_settings`, `inspect_local_dir`, `pick_folder`, `daemon_status`,
   `hub_address`, `local_view` (IPC `local`, else read `local_cache.db` directly), `window_buttons`. **A new command** goes in `build.rs`,
   `generate_handler!`, `capabilities/default.json` and `UI_PERMISSIONS` (used for `TURNOUT_DESKTOP_URL`; a test keeps both equal).

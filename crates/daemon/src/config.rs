@@ -13,7 +13,7 @@ use turnout_protocol::model::IsolationTier;
 )]
 pub struct DaemonConfig {
     /// Keep settings, state and socket together in this one directory. Unset = the XDG base
-    /// directories, see [`Self::config_dir`], [`Self::state_dir`] and [`Self::runtime_dir`].
+    /// directories, see `config_dir`, `state_dir` and `runtime_dir`.
     #[arg(long, env = "TURNOUT_HOME")]
     pub home: Option<PathBuf>,
 

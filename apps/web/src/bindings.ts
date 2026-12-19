@@ -1427,7 +1427,7 @@ export type IsolationTier = "host" | "sandboxed";
 
 export type JoinTokenResponse = {
 	node_id: NodeId,
-	/**  One-time secret; pass to `turnoutd --join-token`. */
+	/**  One-time secret; pass to `turnoutd join <hub-url> --token`. */
 	token: string,
 	hub_endpoint_id: string,
 	expires_at: number,

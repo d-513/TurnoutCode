@@ -158,7 +158,7 @@ describe("SettingsView — the node and the app", () => {
     (window as Win).__TAURI_INTERNALS__ = { invoke };
     render(<SettingsView tab="local" />);
 
-    expect(await screen.findByText("turnoutd, a separate program")).toBeTruthy();
+    expect(await screen.findByText("turnoutd, running in the background")).toBeTruthy();
     expect(screen.getByText("pid 4242")).toBeTruthy();
     expect(screen.getByText("0.1.0+old (this app: 0.1.0+abc)")).toBeTruthy();
     expect(screen.getByText("turnoutd was built from other sources")).toBeTruthy();
@@ -168,13 +168,13 @@ describe("SettingsView — the node and the app", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { autostart: true } }));
     await userEvent.click(screen.getByRole("switch", { name: /Keep running in the tray/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { close_to_tray: false } }));
-    await pick("Node", "Only use turnoutd started separately (systemd, launchd)");
+    await pick("Node", "Only use the background service (set up with turnoutd join)");
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { node: "external" } }));
     expect(await screen.findByText(/The node setting applies after you quit Turnout/)).toBeTruthy();
   });
 
   it("says plainly why there is no node, and that a login item set up elsewhere isn't the app's to change", async () => {
-    const problem = "No turnoutd is running for /s. Start it (for example `systemctl --user start turnoutd`), or let the app run the node.";
+    const problem = "No turnoutd is running for /s. Set it up with `turnoutd join <hub-url>` (it then runs in the background), or start it with `turnoutd run`, or let the app run the node.";
     (window as Win).__TAURI_INTERNALS__ = {
       invoke: vi.fn(async (cmd: string) =>
         cmd === "daemon_status"

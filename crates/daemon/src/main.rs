@@ -1,12 +1,75 @@
-//! `turnoutd` binary. OWNER: W4.
+//! `turnoutd` binary: `join`, `status`, `leave` and `run` (see `turnout_daemon::cli`).
 
-use clap::Parser;
+use std::process::ExitCode;
+use turnout_daemon::cli::{Command, parse_from};
+use turnout_daemon::config::DaemonConfig;
+use turnout_daemon::join;
+use turnout_daemon::service::{self, Service, System};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
     // Started as a chat network's helper (`runner/netns.rs`)?
     turnout_daemon::runner::netns::helper_if_asked();
+    let cli = match parse_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
     let dotenv_path = dotenvy::dotenv().ok();
+    match go(cli.command, dotenv_path).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("turnoutd: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn go(command: Command, dotenv_path: Option<std::path::PathBuf>) -> anyhow::Result<ExitCode> {
+    match command {
+        Command::Run(cfg) => {
+            let cfg = *cfg;
+            let cfg = cfg.resolve_paths_from_env_file(dotenv_path.as_deref());
+            run(cfg, dotenv_path).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Join(args) => {
+            let cfg = DaemonConfig::from_env(dotenv_path.as_deref());
+            let ctl = System;
+            let svc = if args.no_service {
+                None
+            } else {
+                Some(Service::here(&ctl, service::Spec::here(&cfg))?)
+            };
+            let joined = join::join(cfg, args.options(), svc.as_ref()).await?;
+            print!("{}", joined.render());
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Status => {
+            let cfg = DaemonConfig::from_env(dotenv_path.as_deref());
+            let ctl = System;
+            let svc = Service::here(&ctl, service::Spec::here(&cfg));
+            let status =
+                join::status(&cfg, svc.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))).await;
+            print!("{}", status.render());
+            Ok(if status.healthy() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Command::Leave(args) => {
+            let cfg = DaemonConfig::from_env(dotenv_path.as_deref());
+            let ctl = System;
+            let svc = Service::here(&ctl, service::Spec::here(&cfg)).ok();
+            let left = join::leave(&cfg, args.forget, svc.as_ref()).await?;
+            print!("{}", left.render());
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// The node in the foreground until SIGINT/SIGTERM.
+async fn run(cfg: DaemonConfig, dotenv_path: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     turnout_daemon::child_env::init(dotenv_path.as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -14,8 +77,6 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "info,turnout_daemon=debug".into()),
         )
         .init();
-    let cfg = turnout_daemon::config::DaemonConfig::parse()
-        .resolve_paths_from_env_file(dotenv_path.as_deref());
     let shutdown = tokio_util::sync::CancellationToken::new();
     {
         let shutdown = shutdown.clone();

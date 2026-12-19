@@ -523,7 +523,7 @@ impl NodeRegistry {
         }
     }
 
-    /// Hub's iroh `EndpointId` as a string (what `turnoutd --hub` dials).
+    /// Hub's iroh `EndpointId` as a string (what a node dials).
     pub fn hub_endpoint_id(&self) -> String {
         self.hub_endpoint_id.to_string()
     }

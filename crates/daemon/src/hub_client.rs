@@ -554,8 +554,7 @@ pub async fn run(
             Ok(Some(h)) => h,
             Ok(None) => {
                 tracing::warn!(
-                    "no hub endpoint: set TURNOUT_HUB_ENDPOINT_ID, TURNOUT_HUB_ENDPOINT_FILE or \
-                     TURNOUT_HUB_URL; running offline"
+                    "no Hub set: run `turnoutd join <hub-url>` (or set TURNOUT_HUB_URL); running offline"
                 );
                 sleep_or_shutdown(backoff.next_delay(), &shutdown).await;
                 continue;
@@ -611,9 +610,9 @@ pub async fn run(
             if join_token.is_none() && node_id.is_none() && !warned_no_token {
                 warned_no_token = true;
                 tracing::error!(
-                    "this node has never joined the hub and has no join token: set \
-                     TURNOUT_JOIN_TOKEN (`turnout join-token create <name>`), or TURNOUT_HUB_URL + \
-                     TURNOUT_API_TOKEN to auto-enroll"
+                    "this node has never joined the hub and has no join token: run \
+                     `turnoutd join <hub-url> --token <token>` (Nodes -> Add computer, or `turnout \
+                     join-token create <name>`), or set TURNOUT_HUB_URL + TURNOUT_API_TOKEN to auto-enroll"
                 );
             }
             let (send, recv) = conn.open_bi().await?;

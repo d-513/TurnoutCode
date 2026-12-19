@@ -25,7 +25,8 @@ pub enum NodeMode {
     /// Use a running `turnoutd`, else run the node inside the app (also when that one stops).
     #[default]
     Auto,
-    /// Only use a `turnoutd` started otherwise (systemd, launchd, by hand); never run one in the app.
+    /// Only use a `turnoutd` that runs on its own (the service `turnoutd join` registers, a module, by
+    /// hand); never run one in the app.
     External,
     /// Run no node from the app (viewer only). A `turnoutd` that runs anyway is still used.
     Off,
@@ -155,7 +156,7 @@ pub fn decide(mode: NodeMode, seen: &Seen, waited: Duration) -> Plan {
             NodeMode::Auto => Plan::RunInApp,
             NodeMode::External => Plan::Absent {
                 problem: format!(
-                    "No turnoutd is running for {}. Start it (for example `systemctl --user start turnoutd`), or let the app run the node.",
+                    "No turnoutd is running for {}. Set it up with `turnoutd join <hub-url>` (it then runs in the background), or start it with `turnoutd run`, or let the app run the node.",
                     seen.state_dir.display()
                 ),
             },
@@ -309,7 +310,7 @@ mod tests {
         assert_eq!(decide(NodeMode::Auto, &s, Duration::ZERO), Plan::RunInApp);
         assert!(matches!(
             decide(NodeMode::External, &s, Duration::ZERO),
-            Plan::Absent { problem } if problem.contains("systemctl --user start turnoutd")
+            Plan::Absent { problem } if problem.contains("turnoutd join")
         ));
         assert_eq!(decide(NodeMode::Off, &s, Duration::ZERO), Plan::Off);
     }

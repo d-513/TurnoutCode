@@ -558,7 +558,7 @@ pub struct CreateJoinTokenRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct JoinTokenResponse {
     pub node_id: NodeId,
-    /// One-time secret; pass to `turnoutd --join-token`.
+    /// One-time secret; pass to `turnoutd join <hub-url> --token`.
     pub token: String,
     pub hub_endpoint_id: String,
     #[specta(type = specta_typescript::Number)]

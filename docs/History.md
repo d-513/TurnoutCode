@@ -2,6 +2,14 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **`turnoutd join`: adding a computer registers a background service instead of "keep this running".** `turnoutd` got verbs (`cli.rs`): `join <hub-url>
+  --token T` (or `--api-token`), `status`, `leave [--forget]`, `run` (no verb = run). `join` connects once until the Hub welcomes the node, saves `hub_url`
+  (name, roles) in `settings.json`, never a token, and registers `turnoutd run` as a systemd user unit / LaunchAgent with the joining shell's `PATH`
+  (`service.rs`); a unit it didn't write (NixOS/home-manager module) is left alone. The web join command (`lib/join.ts::joinCommand`, the one place), the
+  CLI's `join-token create` output, daemon log hints, Settings copy for the desktop's `external` node and Install.md say the same; the desktop's login item
+  shares `stable_path`. Tested: command-line parsing, unit and plist text, install/remove/module detection with a recording `systemctl`, and `join`/`leave`/
+  `status` against a real Hub (`join_tests`, temp folders, no real service). Not tested: real `systemctl --user` / `launchctl` runs, macOS, a join from
+  another machine over a relay, lingering after logout, the Nodes page by eye.
 * **A branch glyph before every branch name.** Timeline lane labels and the read-out, the sidebar's second line, the branch pickers' options,
   the subagent list, Projects, Branches/clean-up/merge rows, the commit dialog, Tries and artifact bylines showed bare mono names; only a few places had
   the glyph, at different sizes (10 to 13px). The glyph was redrawn (two tips and a curve that meets the lower one; same 24px grid and stroke) and one

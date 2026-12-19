@@ -13,7 +13,8 @@ import { Button, cx, EmptyState, ErrorLine, IconButton, Modal, Skeleton, Spinner
 import { NodeStatusBadge, StatusMark } from "../../components/status";
 import { IconRefresh } from "../../components/icons";
 import { activeSessionsByNode, groupNodes, linkWords, routesThrough, type BackendGroup } from "./nodeTree";
-import { JoinTokenModal, ProvisionModal, type NodeRolesChoice } from "./NodeModals";
+import { JoinTokenModal, ProvisionModal } from "./NodeModals";
+import type { NodeRolesChoice } from "../../lib/join";
 import { BackendDialog, abilities } from "./BackendDialog";
 import { BACKEND_LABEL, routeWords, statusWords } from "./backendForm";
 

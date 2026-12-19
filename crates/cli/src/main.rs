@@ -636,7 +636,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 parent_node_id: parent,
             };
             let t: JoinTokenResponse = c.post(routes::NODE_JOIN_TOKENS, &req).await?;
-            emit(json, &t, output::join_token)?;
+            emit(json, &t, |t| output::join_token(t, c.hub_url()))?;
         }
     }
     Ok(())
