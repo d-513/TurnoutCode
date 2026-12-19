@@ -460,6 +460,7 @@ impl Scheduler {
                 prompt: None,
                 attachments: Vec::new(),
                 step: None,
+                step_input: None,
                 task: None,
                 trial: None,
                 reviews: None,

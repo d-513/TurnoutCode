@@ -26,6 +26,7 @@ import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextF
 import { navigate, type SettingsTab } from "../../lib/router";
 import {
   getLocalSettings,
+  isMac,
   isTauri,
   pickFolder,
   updateLocalSettings,
@@ -125,8 +126,8 @@ function LoadingGroup() {
 
 // --- this computer ---------------------------------------------------------------------
 
-type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null };
-type LocalDraft = ValueDraft & { run_chats: boolean; host_sandboxes: boolean };
+type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null; browser_path: string };
+type LocalDraft = ValueDraft & { run_chats: boolean; host_sandboxes: boolean; isolate_network: boolean };
 
 const draftOf = (s: LocalSettings): LocalDraft => ({
   node_name: s.node_name,
@@ -134,8 +135,10 @@ const draftOf = (s: LocalSettings): LocalDraft => ({
   worktree_root: s.worktree_root ?? "",
   hub_url: s.hub_url ?? "",
   cas_debounce_ms: s.cas_debounce_ms,
+  browser_path: s.browser_path ?? "",
   run_chats: s.run_chats,
   host_sandboxes: s.host_sandboxes,
+  isolate_network: s.isolate_network,
 });
 
 /** Only the fields the user changed. Empty string / `0` clears an override (daemon contract). */
@@ -147,8 +150,10 @@ function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
   if (d.worktree_root.trim() !== base.worktree_root) p.worktree_root = d.worktree_root.trim();
   if (d.hub_url.trim() !== base.hub_url) p.hub_url = d.hub_url.trim();
   if (d.cas_debounce_ms !== base.cas_debounce_ms) p.cas_debounce_ms = d.cas_debounce_ms ?? 0;
+  if (d.browser_path.trim() !== base.browser_path) p.browser_path = d.browser_path.trim();
   if (d.run_chats !== base.run_chats) p.run_chats = d.run_chats;
   if (d.host_sandboxes !== base.host_sandboxes) p.host_sandboxes = d.host_sandboxes;
+  if (d.isolate_network !== base.isolate_network) p.isolate_network = d.isolate_network;
   return p;
 }
 
@@ -210,16 +215,17 @@ function LocalNodeSettings() {
     }
   };
 
-  const role = (k: "run_chats" | "host_sandboxes", label: string, hint: string) => (
+  const role = (k: "run_chats" | "host_sandboxes" | "isolate_network", label: string, hint: string, blocked = false) => (
     <SwitchRow
       className="py-3.5"
       title={label}
       description={hint}
       checked={draft[k]}
-      disabled={saving}
+      disabled={saving || blocked}
       onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
     />
   );
+  const noNetwork = settings.isolate_network_unavailable;
 
   const reset = (k: keyof ValueDraft) =>
     settings.saved[k] !== undefined ? (
@@ -257,6 +263,19 @@ function LocalNodeSettings() {
         {role("host_sandboxes", "Run sandboxes", "Start Firecracker microVMs on this computer for agents to work in. Needs Firecracker and KVM.")}
       </Group>
 
+      {isMac() ? null : (
+        <Group title="Ports" description="Every chat gets its own block of ports ($PORT and the nine after it).">
+          {role(
+            "isolate_network",
+            "A network of its own for each chat",
+            noNetwork
+              ? `Not available here: ${noNetwork} It needs bubblewrap, pasta (passt) and nsenter.`
+              : "Each chat gets its own localhost, so servers on hard-coded ports (3000, 5173) don't collide; one outside the block is reachable on a free port of it. Chats can't reach what you run on this computer's localhost. Applies to chats that start after the change.",
+            noNetwork !== null && !draft.isolate_network,
+          )}
+        </Group>
+      )}
+
       <Group title="Folders" description="Where project checkouts and branch worktrees live on this device.">
         <FieldRow label="Projects folder" hint="Each project is cloned to <folder>/<repo>." action={reset("code_root")}>
           <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
@@ -293,6 +312,22 @@ function LocalNodeSettings() {
           action={reset("cas_debounce_ms")}
         >
           <NumberInput label="sync delay" className="sm:max-w-40" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
+        </FieldRow>
+      </Group>
+
+      <Group title="Browser for agents" description="Agents use it to open and try the app they work on. Chrome, Chromium or chrome-headless-shell.">
+        <FieldRow
+          label="Browser"
+          hint={
+            settings.browser
+              ? `Found: ${settings.browser}`
+              : settings.browser_path
+                ? `Not a file: ${settings.browser_path}. Agents have no browser tools here.`
+                : "None found on this computer, so agents have no browser tools here. Install one or set its path."
+          }
+          action={reset("browser_path")}
+        >
+          <TextField mono value={draft.browser_path} placeholder="Look for one on PATH" onValue={set("browser_path")} autoComplete="off" spellCheck={false} />
         </FieldRow>
       </Group>
 

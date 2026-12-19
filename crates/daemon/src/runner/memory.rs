@@ -546,6 +546,7 @@ mod tests {
         Input::new(vec![UserMessage {
             event_id: SessionEventId::new(),
             text: text.into(),
+            said: None,
             attachments: vec![],
         }])
     }
@@ -725,6 +726,7 @@ mod tests {
         let m = |t: &str| UserMessage {
             event_id: SessionEventId::new(),
             text: t.into(),
+            said: None,
             attachments: vec![],
         };
         let mut i = Input::new(vec![m("a"), m("b")]);

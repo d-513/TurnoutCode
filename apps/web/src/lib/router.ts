@@ -52,7 +52,7 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "projects" && parts[1] && parts[2] === "new") {
     const q = new URLSearchParams(search);
     const branch = q.get("branch");
-    const step = STEPS.find((s) => s.kind === q.get("step"))?.kind;
+    const step = STEPS.find((s) => s.kind !== "fix" && s.kind === q.get("step"))?.kind;
     return { name: "new-chat", projectId: parts[1], ...(branch ? { branch } : {}), ...attachments(q), ...(step ? { step } : {}) };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "code") {

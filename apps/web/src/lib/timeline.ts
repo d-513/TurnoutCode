@@ -10,7 +10,8 @@ type P<T extends SessionPayload["type"]> = Extract<SessionPayload, { type: T }>;
 type Base = { id: SessionEventId; ids: SessionEventId[]; seq: number; rev: number; at: number };
 export type TimelineItem = Base &
   (
-    | { kind: "user"; payload: P<"user_prompt"> }
+    /** `brief`: the step it starts, as the Hub told it to the agent (the text is only the user's words). */
+    | { kind: "user"; payload: P<"user_prompt">; brief?: P<"step_brief"> }
     | { kind: "agent"; payload: P<"agent_msg"> }
     | { kind: "tool"; payload: P<"tool_call">; toolKind?: string; live?: { input?: string; output?: string } }
     | { kind: "handoff"; payload: P<"handoff"> }
@@ -61,6 +62,7 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
   const asks = new Map<string, number>(); // credential request_id → index
   const pendingAnswers = new Map<string, P<"credential_res">>();
   const questions = new Map<string, number>(); // request_id → index
+  const prompts = new Map<SessionEventId, number>(); // user_prompt id → index
   const early = new Map<string, P<"answer">>(); // answers that come before their question in the order of the conversation
   // Subagents by session; their lists are filled in as their events come.
   const subs = new Map<string, ItemOf<"subagent">>();
@@ -77,8 +79,16 @@ export function buildTimeline(events: SessionEvent[], previous: TimelineItem[] =
     const base: Base = { id: ev.id, ids: [ev.id], seq: ev.seq, rev: ev.seq, at: ev.created_at };
     switch (p.type) {
       case "user_prompt":
+        prompts.set(ev.id, items.length);
         items.push({ kind: "user", ...base, payload: p });
         break;
+      case "step_brief": {
+        const i = prompts.get(ev.turn ?? "");
+        if (i === undefined) break;
+        const prev = items[i] as ItemOf<"user">;
+        items[i] = { ...prev, ids: [...prev.ids, ev.id], rev: ev.seq, brief: p };
+        break;
+      }
       case "agent_msg": {
         // Consecutive messages of one agent are one text.
         const last = items[items.length - 1];

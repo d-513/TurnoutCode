@@ -144,6 +144,18 @@ impl Scheduler {
 
     pub(crate) async fn handle_disconnect(&self, node_id: NodeId) {
         self.artifacts.forget(node_id);
+        for block_id in self.state.browsers.forget_node(node_id) {
+            self.state.emit(ServerEvent::BrowserChanged {
+                block_id,
+                state: None,
+            });
+        }
+        for block_id in self.state.ports.forget_node(node_id) {
+            self.state.emit(ServerEvent::PortsChanged {
+                block_id,
+                ports: None,
+            });
+        }
         let db = &self.state.db;
         match db::nodes::get(db, node_id).await {
             Ok(Some(n)) if n.status != NodeStatus::Destroying => {
@@ -355,10 +367,23 @@ impl Scheduler {
             DaemonEvent::WorkspaceReady(mut w) => {
                 w.node_id = node_id; // a node only reports its own workspaces
                 w.updated_at = now;
-                let mut tx = db::begin_write(db).await?;
-                db::workspaces::delete_slot_conflict(&mut *tx, &w).await?;
-                db::workspaces::upsert(&mut *tx, &w).await?;
-                tx.commit().await?;
+                db::workspaces::upsert(db, &w).await?;
+            }
+            DaemonEvent::Browser { block_id, state } => {
+                if self.owns_block(node_id, block_id).await?
+                    && self.state.browsers.set(block_id, node_id, state.clone())
+                {
+                    self.state
+                        .emit(ServerEvent::BrowserChanged { block_id, state });
+                }
+            }
+            DaemonEvent::Ports { block_id, ports } => {
+                if self.owns_block(node_id, block_id).await?
+                    && self.state.ports.set(block_id, node_id, ports.clone())
+                {
+                    self.state
+                        .emit(ServerEvent::PortsChanged { block_id, ports });
+                }
             }
             DaemonEvent::Commands { harness, commands } => {
                 self.commands_reported(node_id, harness, commands).await?;
@@ -937,6 +962,7 @@ impl Scheduler {
                 project_id,
                 title: format!("Agent-Managed Merge: {q} -> {branch}"),
                 step: Some(StepKind::Reconcile),
+                step_input: None,
                 branch: branch.to_owned(),
                 parent_branch: Some(q.clone()),
                 harness,

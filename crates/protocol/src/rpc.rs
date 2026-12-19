@@ -97,6 +97,8 @@ pub enum StreamHeader {
     /// The node only connects to targets in its last [`HubRequest::ForwardTargets`] (or
     /// [`Welcome::forward_targets`]) and closes the stream on anything else. Sandboxes refuse all.
     Forward { target: String },
+    /// The user watches a chat's browser (hub -> daemon): [`crate::browser`] frames both ways.
+    Browser { block_id: BlockId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +247,19 @@ pub enum DaemonEvent {
     Commands {
         harness: HarnessKind,
         commands: Vec<crate::commands::AgentCommand>,
+    },
+    /// A chat's browser opened, navigated, was taken over or closed (`state: None`). Never
+    /// queued: the node resends all open ones when it connects.
+    Browser {
+        block_id: BlockId,
+        state: Option<crate::browser::BrowserState>,
+    },
+    /// A chat's ports changed (block given, a port opened or closed). `None`: the chat has no
+    /// block on this node any more and nothing of it listens. Never queued: the node resends all
+    /// of them when it connects.
+    Ports {
+        block_id: BlockId,
+        ports: Option<crate::ports::ChatPorts>,
     },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
@@ -449,7 +464,11 @@ pub enum ReconcileOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserMessage {
     pub event_id: SessionEventId,
+    /// What the agent is given.
     pub text: String,
+    /// The user's own words when `text` has more (a step's brief before them): what the node
+    /// shows of the message while the Hub is away.
+    pub said: Option<String>,
     /// Paths in the project's artifacts. The node has them in its folder before the agent gets
     /// the message, and passes them as the agent understands them (links, embedded text, images).
     pub attachments: Vec<String>,
@@ -463,8 +482,6 @@ pub struct StartBlockSpec {
     pub open_branches: Vec<String>,
     pub project: Project,
     pub lease_epoch: i64,
-    /// Workspace port slot (see [`crate::ports`]).
-    pub slot_id: u16,
     pub repo_config: RepoConfig,
     /// Hydrate this snapshot before starting (moving compute between nodes).
     pub restore_snapshot: Option<CasManifest>,
@@ -504,6 +521,11 @@ pub enum InstanceOp {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HubRequest {
     StartBlock(StartBlockSpec),
+    /// Stop whatever of this chat listens on `port` (its process group). `NOT_FOUND`: nothing does.
+    StopPort {
+        block_id: BlockId,
+        port: u16,
+    },
     /// Answer a pending ACP `session/request_permission`.
     ResolvePermission {
         block_id: BlockId,

@@ -32,7 +32,7 @@ use turnout_protocol::{
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockStatus, HarnessKind, NodeStatus, SessionEvent, SessionEventType,
-        SessionPayload, StepKind,
+        SessionPayload, StepInput, StepKind,
     },
     now_ms,
     rpc::{HubRequest, HubResponse, UserMessage},
@@ -45,6 +45,7 @@ pub(super) fn message(e: SessionEvent) -> Option<UserMessage> {
         } => Some(UserMessage {
             event_id: e.id,
             text,
+            said: None,
             attachments,
         }),
         SessionPayload::AgentMessage {
@@ -57,14 +58,20 @@ pub(super) fn message(e: SessionEvent) -> Option<UserMessage> {
         } if to == e.block_id => Some(UserMessage {
             event_id: e.id,
             text: super::agents::told(from, &from_title, kind, &text),
+            said: None,
             attachments: Vec::new(),
         }),
         _ => None,
     }
 }
 
-/// A message as it is recorded: trimmed, with normalized attachment paths, not empty.
-pub(super) fn said(text: String, attachments: Vec<String>) -> ApiResult<(String, Vec<String>)> {
+/// A message as it is recorded: trimmed, with normalized attachment paths, not empty unless it
+/// starts a step (`stepped`), whose brief says what to do.
+pub(super) fn said(
+    text: String,
+    attachments: Vec<String>,
+    stepped: bool,
+) -> ApiResult<(String, Vec<String>)> {
     let text = text.trim().to_owned();
     let mut paths = Vec::with_capacity(attachments.len());
     for a in attachments {
@@ -74,10 +81,18 @@ pub(super) fn said(text: String, attachments: Vec<String>) -> ApiResult<(String,
             paths.push(p);
         }
     }
-    if text.is_empty() && paths.is_empty() {
+    if text.is_empty() && paths.is_empty() && !stepped {
         return Err(ApiErr::BadRequest("prompt must not be empty".into()));
     }
     Ok((text, paths))
+}
+
+/// What a message that replaces another says ([`Scheduler::rewind`]).
+struct Said {
+    text: String,
+    attachments: Vec<String>,
+    step: Option<StepKind>,
+    briefed: Option<super::steps::Briefed>,
 }
 
 impl Scheduler {
@@ -101,7 +116,7 @@ impl Scheduler {
         Ok(())
     }
 
-    /// `POST /blocks/{id}/prompt`: record the message, and start the agent unless it is at work.
+    /// A message whose text says everything: a plain one, or one of Turnout's with a step.
     pub async fn prompt(
         &self,
         id: BlockId,
@@ -109,7 +124,21 @@ impl Scheduler {
         attachments: Vec<String>,
         step: Option<StepKind>,
     ) -> ApiResult<SessionEvent> {
-        let (text, attachments) = said(text, attachments)?;
+        self.prompt_step(id, text, attachments, step, None).await
+    }
+
+    /// `POST /blocks/{id}/prompt`: record the message, and start the agent unless it is at work.
+    /// `step_input`: the user chose the step, whose brief the Hub writes ([`super::steps`]).
+    pub async fn prompt_step(
+        &self,
+        id: BlockId,
+        text: String,
+        attachments: Vec<String>,
+        step: Option<StepKind>,
+        step_input: Option<StepInput>,
+    ) -> ApiResult<SessionEvent> {
+        let stepped = step.is_some() && step_input.is_some();
+        let (text, mut attachments) = said(text, attachments, stepped)?;
         let (ev, idle) = {
             let _g = self.lock.lock().await;
             if self.rewinding.lock().unwrap().contains(&id) {
@@ -119,6 +148,16 @@ impl Scheduler {
             }
             let b = self.block(id).await?;
             self.usable(b.project_id, &b.branch).await?;
+            let briefed = self
+                .prepare_step(
+                    b.project_id,
+                    &b.branch,
+                    b.parent_branch.as_deref(),
+                    step.zip(step_input),
+                    !text.is_empty(),
+                    &mut attachments,
+                )
+                .await?;
             self.check_attached(b.project_id, &attachments).await?;
             let idle = matches!(
                 b.status,
@@ -128,12 +167,9 @@ impl Scheduler {
                     | BlockStatus::Stopped
                     | BlockStatus::NeedsApproval
             ) && db::leases::get_hold(&self.state.db, id).await?.is_none();
-            let said = SessionPayload::UserPrompt {
-                text,
-                attachments,
-                step,
-            };
-            let ev = self.append_event(id, said).await?;
+            let ev = self
+                .record_prompt(id, text, attachments, step, briefed)
+                .await?;
             self.task_message(id, ev.id).await?;
             // Whatever agents started goes on from here.
             self.user_wrote(id).await?;
@@ -151,7 +187,7 @@ impl Scheduler {
         let db = &self.state.db;
         let after = db::blocks::delivered(db, id).await?;
         let events = db::events::prompts_after(db, id, after).await?;
-        Ok(events.into_iter().filter_map(message).collect())
+        self.told(id, events).await
     }
 
     /// `PATCH /blocks/{id}`.
@@ -254,15 +290,32 @@ impl Scheduler {
         let db = &self.state.db;
         let event = req.event_id;
         let step = req.step;
-        let text = req
-            .text
-            .map(|t| said(t, req.attachments).map(|(t, a)| (t, a, step)))
-            .transpose()?;
+        let stepped = step.is_some() && req.step_input.is_some();
         let b = self.block(id).await?;
-        if let Some((_, attached, _)) = &text {
-            self.usable(b.project_id, &b.branch).await?;
-            self.check_attached(b.project_id, attached).await?;
-        }
+        let text = match req.text {
+            Some(t) => {
+                let (t, mut attached) = said(t, req.attachments, stepped)?;
+                self.usable(b.project_id, &b.branch).await?;
+                let briefed = self
+                    .prepare_step(
+                        b.project_id,
+                        &b.branch,
+                        b.parent_branch.as_deref(),
+                        step.zip(req.step_input),
+                        !t.is_empty(),
+                        &mut attached,
+                    )
+                    .await?;
+                self.check_attached(b.project_id, &attached).await?;
+                Some(Said {
+                    text: t,
+                    attachments: attached,
+                    step,
+                    briefed,
+                })
+            }
+            None => None,
+        };
         let ev = db::events::get(db, id, event)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("message {event}")))?;
@@ -339,7 +392,7 @@ impl Scheduler {
         id: BlockId,
         ev: &SessionEvent,
         stopped: bool,
-        text: Option<(String, Vec<String>, Option<StepKind>)>,
+        text: Option<Said>,
     ) -> ApiResult<()> {
         let db = &self.state.db;
         if db::events::get(db, id, ev.id).await?.is_none() {
@@ -399,13 +452,9 @@ impl Scheduler {
         }
         self.stay_where_it_is(&b, &removed).await?;
         let says = text.is_some();
-        if let Some((text, attachments, step)) = text {
-            let said = SessionPayload::UserPrompt {
-                text,
-                attachments,
-                step,
-            };
-            self.append_event(id, said).await?;
+        if let Some(s) = text {
+            self.record_prompt(id, s.text, s.attachments, s.step, s.briefed)
+                .await?;
         }
         if !working && !matches!(b.status, BlockStatus::Planned | BlockStatus::Blocked) {
             b.status = if says {

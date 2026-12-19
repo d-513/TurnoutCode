@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BranchGraph } from "../graph/BranchGraph";
 import { ProjectView } from "../graph/ProjectView";
@@ -8,7 +8,6 @@ import { appStore, resetAppStore } from "../../store/app";
 import { isSettled, settleChat } from "../../store/settled";
 import { NewChatView } from "../graph/NewChatView";
 import { block, callBody, graph, lane, mockFetch, openRunSettings, pick, node, pr, project } from "../../test/fixtures";
-import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -67,6 +66,29 @@ describe("BranchGraph", () => {
     await userEvent.click(within(dot.parentElement!).getByRole("button", { name: "Unsettle" }));
     expect(isSettled(chat.id)).toBe(false);
     expect(screen.getByRole("link", { name: "Quick question, Completed" })).toBeTruthy();
+  });
+
+  it("settles and unsettles the chat the arrow keys are at with S", async () => {
+    const { g, chat } = sample();
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    screen.getByRole("region", { name: "Branch timeline" }).focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByTestId("peek").textContent).toContain("S settles it");
+    await userEvent.keyboard("s");
+    expect(isSettled(chat.id)).toBe(true);
+    expect(screen.getByRole("link", { name: "Quick question, Settled" })).toBeTruthy();
+    expect(screen.getByTestId("peek").textContent).toContain("S brings it back");
+    await userEvent.keyboard("s");
+    expect(isSettled(chat.id)).toBe(false);
+  });
+
+  it("offers Settle chat and Bring back in a menu on the chat, without hovering", async () => {
+    const { g, chat } = sample();
+    render(<BranchGraph project={project()} graph={g} nodes={[]} />);
+    const card = screen.getByRole("link", { name: "Quick question, Completed" });
+    fireEvent.contextMenu(card);
+    await userEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /Settle chat/ }));
+    expect(isSettled(chat.id)).toBe(true);
   });
 
   it("hides settled chats when asked", () => {
@@ -230,16 +252,21 @@ describe("BranchGraph", () => {
     expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: null, branch: "feat/a", parent_branch: null, prompt: "Fix the login bug" });
   });
 
-  it("a step goes with the first message, its instruction in the text", async () => {
+  it("a step goes with the first message, and the text stays the user's own", async () => {
     const fetch = mountProject();
     await screen.findByRole("button", { name: "All branches (3)" });
     await newChatOn("feat/a");
     await pick("Step", /^Plan/);
-    const plan = STEPS.find((s) => s.kind === "plan")!.instruction;
-    expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe(`${plan}\n\n`);
+    expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByRole("group", { name: "Plan step" }).textContent).toContain("writes a plan");
     await userEvent.type(screen.getByLabelText("Prompt"), "Add audit log{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
-    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: "plan", branch: "feat/a", prompt: `${plan}\n\nAdd audit log` });
+    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({
+      step: "plan",
+      step_input: { plan: null, base: null, problems: [] },
+      branch: "feat/a",
+      prompt: "Add audit log",
+    });
   });
 
   it("typing /build chooses the Build step", async () => {
@@ -248,10 +275,10 @@ describe("BranchGraph", () => {
     await newChatOn("feat/a");
     await userEvent.type(screen.getByLabelText("Prompt"), "/build ");
     expect(screen.getByRole("button", { name: /^Step: / }).textContent).toContain("Build");
+    expect((screen.getByLabelText("Prompt") as HTMLTextAreaElement).value).toBe("");
     await userEvent.type(screen.getByLabelText("Prompt"), "the login{Enter}");
     await waitFor(() => expect(location.hash).toBe("#/blocks/new-1"));
-    const build = STEPS.find((s) => s.kind === "build")!.instruction;
-    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: "build", prompt: `${build}\n\nthe login` });
+    expect(callBody(fetch, "POST /projects/p1/blocks")).toMatchObject({ step: "build", step_input: { plan: null }, prompt: "the login" });
   });
 
   it("creates a branch without a prompt and selects it on the timeline", async () => {

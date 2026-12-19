@@ -89,6 +89,22 @@ string_enum!(
     ///   message stays on its branch and waits for the user after each turn.
     StepKind { Plan = "plan", Build = "build", Review = "review", Reconcile = "reconcile" }
 );
+
+/// What a step the user chose works from ([`SessionPayload::StepBrief`]). The Hub turns step and
+/// input into the step's brief, so the user's text is only their own words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct StepInput {
+    /// Build, Review: the plan, a path in the project's artifacts. It goes with the message.
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// Review: the branch the changes are compared with. `None`: where the chat's branch started,
+    /// else the project's default branch.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Build: problems of a review to fix, word for word (the user's "Fix").
+    #[serde(default)]
+    pub problems: Vec<String>,
+}
 string_enum!(
     /// `blocks.status`. `stopped` = by the user.
     BlockStatus {
@@ -159,6 +175,7 @@ string_enum!(
         AgentMessage = "agent_message",
         Plan = "plan",
         Cleared = "cleared",
+        StepBrief = "step_brief",
     }
 );
 string_enum!(
@@ -615,6 +632,16 @@ pub enum SessionPayload {
     /// The user cleared the chat (`/clear`): what came before stays visible, but no agent is told
     /// of it any more; the next message starts a new session.
     Cleared {},
+    /// The step a message of the user starts, as the Hub told it to the agent: right after that
+    /// message, in its turn. The message's `text` stays the user's own words; the agent is given
+    /// `brief` before them. Only for steps the user chose (Turnout's own messages for task rounds,
+    /// reviewers and merges say everything in their text).
+    StepBrief {
+        /// What the user chose the step to work from.
+        input: StepInput,
+        /// What the agent was told before the user's text.
+        brief: String,
+    },
 }
 
 /// One answer an agent offers with a request.
@@ -651,6 +678,7 @@ impl SessionPayload {
             SessionPayload::AgentMessage { .. } => SessionEventType::AgentMessage,
             SessionPayload::Plan { .. } => SessionEventType::Plan,
             SessionPayload::Cleared { .. } => SessionEventType::Cleared,
+            SessionPayload::StepBrief { .. } => SessionEventType::StepBrief,
         }
     }
 }
@@ -730,8 +758,6 @@ pub struct Workspace {
     pub project_id: ProjectId,
     pub branch: String,
     pub path: String,
-    #[specta(type = specta_typescript::Number)]
-    pub slot_id: i64,
     pub kind: WorkspaceKind,
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,

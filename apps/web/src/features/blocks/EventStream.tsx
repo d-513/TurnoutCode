@@ -2,7 +2,7 @@
 // tool calls are ticks, approvals hold the line. OWNER: W5 (Team B — session workspace).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApprovalKind, BlockId, HarnessKind, ProjectId, Round, SessionEventId, StepKind, Task } from "../../bindings";
-import { STEP_LABEL, STEPS } from "../../lib/steps";
+import { stepName, type Outcome } from "../../lib/steps";
 import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
 import { splitInlineCode, splitMessage, type ItemOf, type TimelineItem } from "../../lib/timeline";
@@ -29,6 +29,7 @@ import { Subagent } from "./Subagent";
 import { AgentMessage } from "./AgentMessage";
 import { SendNow } from "./SendNow";
 import { PlanLine } from "./Plan";
+import { StepResult } from "./StepResult";
 
 export function EventStream({
   projectId,
@@ -46,6 +47,7 @@ export function EventStream({
   onRevise,
   tail,
   task,
+  outcomes,
 }: {
   projectId: ProjectId;
   blockId: BlockId;
@@ -72,6 +74,8 @@ export function EventStream({
   tail?: ReactNode;
   /** The chat is a task: its messages start rounds. */
   task?: Task | null;
+  /** What its steps came to, each shown after the last item of its turn. */
+  outcomes?: Outcome[];
 }) {
   const view = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -138,8 +142,10 @@ export function EventStream({
   const cutAt = revising ? items.findIndex((i) => i.id === revising.id) : -1;
   const now = items.length - waiting;
   const units = useMemo(() => fold(rows), [rows]);
-  const lines = units.map(({ i, r, group }) =>
-    group ? (
+  const results = new Map(outcomes?.map((o) => [o.after, o]));
+  // Each line with the first item it shows; a step's result follows the last item of its turn.
+  const lines = units.flatMap(({ i, r, group }) => {
+    const line = group ? (
       <li key={r.it.id} data-id={r.it.id} data-step={r.step ?? undefined} className={r.gap}>
         <ToolGroup items={group} />
       </li>
@@ -163,11 +169,19 @@ export function EventStream({
       onRevise={onRevise}
       onDone={finish}
     />
-    ),
-  );
+    );
+    const o = results.get(items[i + (group ? group.length - 1 : 0)]?.id);
+    if (!o) return [{ i, line }];
+    const result = (
+      <li key={`result:${o.message}`} className="[--gap:1.25rem]">
+        <StepResult projectId={projectId} blockId={blockId} outcome={o} />
+      </li>
+    );
+    return [{ i, line }, { i, line: result }];
+  });
   // Where the messages for after this turn begin.
-  const later = units.findIndex((u) => u.i >= now);
-  const at = later < 0 ? units.length : later;
+  const later = lines.findIndex((l) => l.i >= now);
+  const at = later < 0 ? lines.length : later;
   // One list, so that a message that has waited stays the same element when its turn comes.
   const ends = [
     tail ? (
@@ -207,7 +221,7 @@ export function EventStream({
             </div>
           ) : (
             <ol ref={list} className="track">
-              {[...lines.slice(0, at), ...ends, ...lines.slice(at)]}
+              {[...lines.slice(0, at).map((l) => l.line), ...ends, ...lines.slice(at).map((l) => l.line)]}
             </ol>
           )}
         </div>
@@ -429,7 +443,7 @@ function UserMessage({
       </Mark>
       <span className="sr-only">{turnout ? "Turnout: " : "You: "}</span>
       <time className="float-right ml-4 text-xs leading-6 text-faint select-none">{relativeTime(it.at)}</time>
-      {it.payload.step ? <StepText step={it.payload.step} text={it.payload.text} bare={bare} /> : <MessageText text={it.payload.text} />}
+      {it.payload.step ? <StepText step={it.payload.step} brief={it.brief} text={it.payload.text} bare={bare} /> : <MessageText text={it.payload.text} />}
       {files.length ? <Chips projectId={projectId} paths={files} onOpen={(p) => openArtifact(blockId, p)} className={it.payload.text ? "mt-2" : "pt-0.5"} /> : null}
     </div>
   );
@@ -492,25 +506,29 @@ function Item({
   }
 }
 
-/** A message that starts a step: its name, the prepared instruction quietly, then what the user added. */
-function StepText({ step, text, bare }: { step: StepKind; text: string; bare?: boolean }) {
+/** A message that starts a step: the step and what it compares with, the user's own words, and what the agent was told, closed. */
+function StepText({ step, brief, text, bare }: { step: StepKind; brief: ItemOf<"user">["brief"]; text: string; bare?: boolean }) {
   const [open, setOpen] = useState(false);
-  const instruction = STEPS.find((s) => s.kind === step)?.instruction;
-  const own = instruction && text.startsWith(instruction) ? text.slice(instruction.length).replace(/^\n+/, "") : null;
+  const input = brief?.input;
+  const problems = input?.problems?.length ?? 0;
+  const fact = problems ? (problems === 1 ? "1 problem" : `${problems} problems`) : input?.base ? `since ${input.base}` : null;
   return (
     <>
-      {bare ? null : <p className="text-xs leading-6 font-medium text-fg">{STEP_LABEL[step]}</p>}
-      {own === null ? (
-        <MessageText text={text} />
-      ) : (
-        <>
-          <Button variant="ghost" size="xs" className="-ml-1.5 text-faint" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? "Hide the instruction" : "Instruction"}
-          </Button>
-          {open ? <p className="mb-2 text-[13px] leading-5 text-muted">{instruction}</p> : null}
-          {own ? <MessageText text={own} /> : null}
-        </>
+      {bare ? null : (
+        <p className="text-xs leading-6 text-muted">
+          <span className="font-medium text-fg">{stepName(step, input)}</span>
+          {fact ? `, ${fact}` : null}
+        </p>
       )}
+      {text ? <MessageText text={text} /> : null}
+      {brief ? (
+        <>
+          <Button variant="ghost" size="xs" className="-ml-2 text-faint" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? "Hide what the agent was told" : "What the agent was told"}
+          </Button>
+          {open ? <p className="mb-1 text-[13px] leading-5 wrap-anywhere whitespace-pre-wrap text-muted">{brief.brief}</p> : null}
+        </>
+      ) : null}
     </>
   );
 }

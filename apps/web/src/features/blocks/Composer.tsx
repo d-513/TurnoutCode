@@ -11,10 +11,12 @@ import { withQuotes } from "../../lib/timeline";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
 import { PromptArea } from "../../components/form";
 import { IconX } from "../../components/icons";
-import { changeDraft, typeDraft, useDraft } from "./drafts";
+import { changeDraft, chooseStep, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
+import { NextStep, StepLine } from "./StepLine";
 import { ACCESS, RunSettings } from "./RunSettings";
-import { latestPlan } from "../../lib/steps";
+import { latestPlan, newestPlan, stepRequest, stepSends, type Chosen } from "../../lib/steps";
+import { useKnownArtifacts } from "../artifacts/data";
 import { DraftAttachments, DropHint, openArtifact, useAttach } from "./Attachments";
 import { MicButton } from "../voice/MicButton";
 import { commandList, ownCommand, runCommand, type RunContext } from "../../lib/commands";
@@ -30,6 +32,7 @@ export function Composer({
   writing,
   canSteer,
   onEditLast,
+  next,
 }: {
   detail: BlockDetail;
   /** The agent is in the middle of a turn, also while it waits for an answer. */
@@ -40,11 +43,18 @@ export function Composer({
   canSteer: boolean;
   /** Undefined: there is no message to edit. */
   onEditLast?: () => void;
+  /** The natural next move of the last step (`lib/steps.ts::nextMove`). */
+  next?: Chosen | null;
 }) {
   const b = detail.block;
   const { text, quotes, attachments, uploads, step } = useDraft(b.id);
   const events = useApp((s) => s.events[b.id]);
-  const plan = events ? latestPlan(events) : null;
+  const files = useKnownArtifacts(b.project_id);
+  // What Build and Review work from unless another plan is picked: the newest this chat wrote, else its branch's.
+  const plan = (events ? latestPlan(events) : null) ?? newestPlan(files ?? [], b.branch);
+  const lanes = useApp((s) => s.graphs[b.project_id]?.lanes);
+  const project = useApp((s) => s.projects?.find((p) => p.id === b.project_id));
+  const from = b.parent_branch ?? project?.default_branch ?? "main";
   const [busy, setBusy] = useState<"send" | "stop" | "run" | null>(null);
   const [armed, setArmed] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -52,13 +62,13 @@ export function Composer({
   const commands = useMemo(() => commandList("chat", offered), [offered]);
   const menu = useCommandMenu({ text, onText: (v) => typeDraft(b.id, v), field, commands, agent: b.harness });
 
-  const files = useAttach(b.project_id, b.id, false);
+  const attach = useAttach(b.project_id, b.id, false);
   const waiting = b.status === "queued_for_lease" || b.status === "blocked";
   const canStop = working || b.status === "queued_for_lease";
   const uploading = uploads.some((u) => !u.error);
   // Without the Hub nothing can be sent; the draft stays and the button says why.
   const offline = useHubLink().state === "offline";
-  const canSend = !uploading && !offline && (!!text.trim() || attachments.length > 0);
+  const canSend = !uploading && !offline && (!!text.trim() || attachments.length > 0 || stepSends(step, !!events?.length));
   // A chat that has not begun goes off with what is in the bar, if anything.
   const start = b.status === "planned" ? "Start" : (b.status === "failed" || b.status === "stopped") && !canSend ? "Retry" : null;
 
@@ -96,9 +106,9 @@ export function Composer({
       if (!ran.ok) return notify("error", ran.message);
       said = ran.rest;
       changeDraft(b.id, { text: said });
-      if (!said && !quotes.length && !attachments.length) return;
+      if (!said && !quotes.length && !attachments.length && !step) return;
     }
-    const ev = await sendPrompt(b.id, withQuotes(quotes, said), attachments, step);
+    const ev = await sendPrompt(b.id, withQuotes(quotes, said), attachments, step ? stepRequest(step, plan) : null);
     changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [], step: null });
     // If it can't go now it keeps waiting, and the Hub says why.
     if (now) await steerMessage(b.id, ev.id).catch(() => {});
@@ -136,18 +146,24 @@ export function Composer({
     }
   };
 
-  const placeholder = working && writing !== b.harness
+  const placeholder = step
+    ? step.kind === "plan"
+      ? "What the plan is for"
+      : "Anything to add (optional)"
+    : working && writing !== b.harness
       ? `Your next message goes to ${harnessLabel(b.harness)}`
       : b.status === "completed" || b.status === "failed" || b.status === "stopped"
         ? "Send a follow-up"
         : "Message the agent";
+  // The last step's next move, while the bar is empty and nothing else is chosen.
+  const offer = !step && !text && !quotes.length && !working && next ? next : null;
 
   return (
     <>
       <form onSubmit={submit} data-message-bar className="shrink-0 px-3 pt-1 pb-3 md:px-6 md:pb-4">
         {waiting ? <Waiting detail={detail} /> : null}
         <div
-          {...files.drop}
+          {...attach.drop}
           data-bar
           className={cx(
             "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field transition-colors duration-150",
@@ -175,6 +191,26 @@ export function Composer({
               ))}
             </ul>
           ) : null}
+          {step ? (
+            <StepLine
+              projectId={b.project_id}
+              draftKey={b.id}
+              step={step}
+              newest={plan}
+              from={from}
+              branches={lanes?.filter((l) => !l.archived_at).map((l) => l.branch) ?? []}
+              className="px-3.5 pt-2"
+            />
+          ) : offer ? (
+            <NextStep
+              move={offer}
+              className="px-2.5 pt-1.5"
+              onChoose={() => {
+                chooseStep(b.id, offer);
+                field.current?.focus();
+              }}
+            />
+          ) : null}
           <PromptArea
             ref={field}
             value={text}
@@ -186,14 +222,14 @@ export function Composer({
               setArmed(false);
               menu.onBlur();
             }}
-            onPaste={files.onPaste}
+            onPaste={attach.onPaste}
             placeholder={placeholder}
             className="min-h-11 px-3.5 pt-3 pb-1.5 text-[15px]"
           />
           <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3 pt-1 pb-1.5" />
           <div className="flex items-center gap-1 px-2 pb-2">
-            {files.menu}
-            <StepPicker draftKey={b.id} plan={plan} />
+            {attach.menu}
+            <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
             <HowItWorks block={b} />
             <div className="flex shrink-0 items-center gap-1.5">
               <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />
@@ -235,11 +271,11 @@ export function Composer({
               ) : null}
             </div>
           </div>
-          {files.over ? <DropHint /> : null}
+          {attach.over ? <DropHint /> : null}
         </div>
       </form>
       {menu.menu}
-      {files.dialogs}
+      {attach.dialogs}
     </>
   );
 }

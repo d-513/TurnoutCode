@@ -168,6 +168,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Started as a chat network's helper (`turnout_daemon::runner::netns`)?
+    turnout_daemon::runner::netns::helper_if_asked();
     // Same as turnoutd/hub/cli: `.env` (cwd or a parent) so `cargo run -p turnout-desktop`
     // gets TURNOUT_HOME / TURNOUT_HUB_* / TURNOUT_API_TOKEN without going through `make`.
     let dotenv_path = dotenvy::dotenv().ok();

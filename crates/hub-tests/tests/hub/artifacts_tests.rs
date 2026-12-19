@@ -251,7 +251,7 @@ async fn shared(log: PathBuf) {
     .await;
 
     // Attachments are in the folder before the agent gets them, and it gets them its way.
-    t.put("uploads/sketch.png", &[0x89, b'P', b'N', b'G']).await;
+    t.put("uploads/sketch.png", &ONE_PIXEL_PNG).await;
     t.put("uploads/notes.md", b"# Notes\n").await;
     let req = json!({"text": "look", "attachments": ["uploads/sketch.png", "uploads/notes.md"]});
     t.hub.post(&url, req).await;
@@ -274,7 +274,7 @@ async fn shared(log: PathBuf) {
     assert!(blocks[0]["text"].as_str().unwrap().contains(&png));
     assert_eq!(blocks[4]["resource"]["text"], "# Notes\n");
     let png = std::fs::read(t.folder("node-a").join("uploads/sketch.png")).unwrap();
-    assert_eq!(png.len(), 4);
+    assert_eq!(png.len(), ONE_PIXEL_PNG.len());
 
     // None of it is in the repository.
     let main = t.hub.dir.path().join("node-a/code/app-turnout/main");
@@ -283,3 +283,12 @@ async fn shared(log: PathBuf) {
     a.stop(&t.hub).await;
     b.stop(&t.hub).await;
 }
+
+/// A real picture: agents' images are shrunk before they are sent, and unreadable ones are not.
+const ONE_PIXEL_PNG: [u8; 69] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];

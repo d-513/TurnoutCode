@@ -3,11 +3,12 @@
 //! [`Runner`] ties the subsystems together and implements the runner half of
 //! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
 //! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`, `ResetBranch`,
-//! `PtyResize`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
+//! `PtyResize`, `StopPort`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
 
 pub mod acp;
 pub mod agents;
 pub mod artifacts;
+pub mod browser;
 pub mod cas_sync;
 pub mod check;
 mod cleanup;
@@ -18,8 +19,11 @@ pub mod git;
 pub mod git_proxy;
 mod media;
 pub mod memory;
+pub mod netns;
 mod oneshot;
 mod open;
+pub mod ports;
+pub mod procs;
 pub mod profile;
 pub mod pty;
 pub mod publish;
@@ -109,6 +113,10 @@ pub struct Runner {
     checks: check::Checks,
     /// Folders as reviewers found them ([`readonly`]).
     reviewing: Mutex<HashMap<BlockId, (PathBuf, readonly::Before)>>,
+    /// The chats' browsers ([`browser`]).
+    pub browsers: Arc<browser::Browsers>,
+    /// The chats' ports and processes ([`ports`]).
+    pub ports: Arc<ports::Ports>,
 }
 
 /// A lock for each key.
@@ -129,19 +137,21 @@ impl<K: Eq + std::hash::Hash> OnePer<K> {
 }
 
 /// Run a `setup_cmd`, unless another chat was faster. `None`: there was nothing left to do.
+/// `started` gets its process group.
 async fn run_setup_once(
     folders: &OnePer<PathBuf>,
     cache: &LocalCache,
     (cmd, key): (&str, &str),
     (cwd, env): (&std::path::Path, &[(String, String)]),
     begin: impl AsyncFnOnce(),
+    started: impl FnOnce(u32),
 ) -> Option<Result<String, String>> {
     let _one = folders.lock(cwd.to_owned()).await;
     if cache.meta_get(key).await.ok().flatten().as_deref() == Some(cmd) {
         return None;
     }
     begin().await;
-    let result = workspace::run_setup_cmd(cwd, cmd, env).await;
+    let result = workspace::run_setup_cmd(cwd, cmd, env, started).await;
     if result.is_ok()
         && let Err(e) = cache.meta_set(key, cmd).await
     {
@@ -171,6 +181,17 @@ impl Runner {
             debounce,
             shutdown.clone(),
         );
+        let ports = Arc::new(ports::Ports::new(cache.clone(), link.clone()).await?);
+        // Chats' own networks (`isolate_network`): this program is their helper, and their
+        // agents reach the tool server and the Git proxy.
+        ports.set_net_setup(netns::NetSetup {
+            root: cfg.runtime_dir().join("net"),
+            host_ports: vec![tools.port(), git_proxy.port()],
+            helper: std::env::current_exe()
+                .map(|p| vec![p.display().to_string()])
+                .unwrap_or_default(),
+        });
+        ports.isolate(cfg.isolate_network);
         let runner = Arc::new(Self {
             tier: cfg.isolation_tier,
             credentials: credentials::Credentials::new(
@@ -189,7 +210,7 @@ impl Runner {
             acp: Arc::new(
                 AcpManager::new(link.clone(), cache.clone(), turn_tx).with_store(store.clone()),
             ),
-            cas: Arc::new(CasSync::new(store, link, cache, debounce)),
+            cas: Arc::new(CasSync::new(store, link.clone(), cache, debounce)),
             artifacts,
             git_proxy,
             blocks: Default::default(),
@@ -203,8 +224,51 @@ impl Runner {
             sizes: Default::default(),
             checks: Default::default(),
             reviewing: Default::default(),
+            browsers: browser::Browsers::new(
+                cfg.state_dir().join("browser"),
+                cfg.browser.clone(),
+                cfg.isolation_tier == IsolationTier::Sandboxed,
+                link.clone(),
+                shutdown.clone(),
+            ),
+            ports: ports.clone(),
         });
+        // A chat whose agent failed is done with its browser.
+        let browsers = Arc::downgrade(&runner.browsers);
+        runner.acp.on_failed(move |id| {
+            if let Some(b) = browsers.upgrade() {
+                b.close(id, false);
+            }
+        });
+        // A command may have started (or stopped) a server.
+        let p = Arc::downgrade(&ports);
+        runner.acp.on_tool_done(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.kick();
+            }
+        });
+        tokio::spawn(Self::ports_loop(ports, shutdown.clone()));
         let _ = handle.send(Arc::downgrade(&runner));
+        // Blobs of Media events made while the Hub was away go up when it is back.
+        {
+            let weak = Arc::downgrade(&runner);
+            let mut online = link.watch_online();
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                loop {
+                    if *online.borrow_and_update() {
+                        let Some(r) = weak.upgrade() else { break };
+                        if let Err(e) = media::send_unsent(&r.link, &r.cas.store).await {
+                            tracing::warn!(error = %e, "uploading kept blobs failed");
+                        }
+                    }
+                    tokio::select! {
+                        () = stop.cancelled() => break,
+                        r = online.changed() => if r.is_err() { break },
+                    }
+                }
+            });
+        }
         let weak = Arc::downgrade(&runner);
         runner.artifacts.set_working(move |p| {
             let Some(r) = weak.upgrade() else {
@@ -248,6 +312,23 @@ impl Runner {
 
     pub fn active_blocks(&self) -> Vec<BlockId> {
         self.acp.active_blocks()
+    }
+
+    /// Look at the chats' ports after each tool call (a little later, so that a burst is one look)
+    /// and every [`ports::EVERY`] while any chat has a block.
+    async fn ports_loop(ports: Arc<ports::Ports>, stop: CancellationToken) {
+        loop {
+            ports.scan().await;
+            let wait = match ports.any() {
+                true => ports::EVERY,
+                false => Duration::from_secs(3600),
+            };
+            tokio::select! {
+                () = stop.cancelled() => break,
+                () = tokio::time::sleep(wait) => {}
+                () = ports.kicked() => tokio::time::sleep(Duration::from_millis(300)).await,
+            }
+        }
     }
 
     pub fn block(&self, id: BlockId) -> Option<BlockState> {
@@ -448,9 +529,10 @@ impl Runner {
         Ok(Some(Arc::new(p)))
     }
 
-    /// Variables of a chat's processes: ports, and its credentials.
+    /// Variables of a chat's processes: its folder's, its ports, and its credentials.
     fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
         let mut env = ws.env();
+        env.extend(self.ports.env(id));
         env.extend(self.credentials.env(id));
         env
     }
@@ -509,6 +591,7 @@ impl Runner {
             return Err(e);
         }
         let ws = self.prepare(&spec).await?;
+        self.ports.acquire(block.id, spec.project.id).await?;
         self.restore_open(&spec).await?;
         if block.reviewer {
             match readonly::note(&ws.path, &self.cas.store).await {
@@ -707,7 +790,6 @@ impl Runner {
                 project,
                 branch,
                 spec.block.parent_branch.as_deref(),
-                Some(spec.slot_id),
                 Some(&remote),
             )
             .await?;
@@ -813,6 +895,7 @@ impl Runner {
         self.setups.lock().unwrap().insert(id, cancel.clone());
         let (setups, acp, cache) = (self.setups.clone(), self.acp.clone(), self.cache.clone());
         let folders = self.setting_up.clone();
+        let ports = self.ports.clone();
         tokio::spawn(async move {
             use turnout_protocol::model::BlockStatus;
             let title = format!("Setup: {cmd}");
@@ -825,7 +908,9 @@ impl Runner {
             };
             let folder = (start.cwd.as_path(), start.env.as_slice());
             let result = tokio::select! {
-                r = run_setup_once(&folders, &cache, (&cmd, &key), folder, begin) => r,
+                r = run_setup_once(&folders, &cache, (&cmd, &key), folder, begin, |g| {
+                    ports.groups.add(id, g as i32)
+                }) => r,
                 () = cancel.cancelled() => return,
             };
             match result {
@@ -856,6 +941,8 @@ impl Runner {
         }
         self.acp.stop(block_id);
         self.ptys.close_block(block_id);
+        self.ports.leave(block_id);
+        self.browsers.close(block_id, true);
         self.blocks.lock().unwrap().remove(&block_id);
         self.opened.lock().unwrap().remove(&block_id);
         self.credentials.close(block_id);
@@ -918,6 +1005,13 @@ impl Runner {
         match req {
             HubRequest::StartBlock(spec) => {
                 self.start_block(spec).await.map_err(internal)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::StopPort { block_id, port } => {
+                if !self.ports.stop(block_id, port).await {
+                    let why = format!("nothing of this chat listens on {port}");
+                    return Err(rpc_err(codes::NOT_FOUND, anyhow::anyhow!(why)));
+                }
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::ResolvePermission {
@@ -1338,12 +1432,20 @@ impl Runner {
                             let ws = self.workspaces.get(project_id, &branch).await?.ok_or_else(
                                 || anyhow::anyhow!("no workspace for {branch} on this node"),
                             )?;
-                            (ws.path.clone(), ws.env())
+                            // Its terminal makes it a chat of this node again.
+                            self.ports.acquire(block_id, project_id).await?;
+                            let mut env = ws.env();
+                            env.extend(self.ports.env(block_id));
+                            (ws.path.clone(), env)
                         }
                     };
                     let s = self
                         .ptys
                         .get_or_spawn(block_id, session, &path, &env, cols, rows)?;
+                    // A session of its own: its group is the shell's.
+                    if let Some(pid) = s.pid() {
+                        self.ports.groups.add(block_id, pid as i32);
+                    }
                     pty::bridge(s, recv, send).await
                 }
                 StreamHeader::Tcp {
@@ -1357,12 +1459,17 @@ impl Runner {
                     tunnels::forward_tcp(port, recv, send).await
                 }
                 StreamHeader::Vnc { block_id } => {
-                    let b = self
-                        .block(block_id)
+                    self.block(block_id)
                         .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
-                    let port = workspace::vnc_port(b.workspace.slot_id)
-                        .ok_or_else(|| anyhow::anyhow!("invalid slot"))?;
+                    let port = self
+                        .ports
+                        .start_of(block_id)
+                        .map(|s| s + turnout_protocol::ports::BLOCK_SIZE - 1)
+                        .ok_or_else(|| anyhow::anyhow!("the chat has no ports here"))?;
                     tunnels::forward_tcp(port, recv, send).await
+                }
+                StreamHeader::Browser { block_id } => {
+                    self.browsers.view(block_id, send, recv).await
                 }
                 other => {
                     let _ = tokio::io::AsyncWriteExt::shutdown(&mut send).await;
@@ -1401,6 +1508,9 @@ impl Runner {
     pub async fn on_connected(&self) {
         // The Hub keeps no record of what is not synced; say it again.
         self.cas.report_all().await;
+        // Nor of which chats have a browser open, or which ports.
+        self.browsers.report_all().await;
+        self.ports.report_all().await;
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
             Ok(ws) => ws
                 .into_iter()
@@ -1492,6 +1602,7 @@ impl Runner {
 
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
+            "browser": self.browsers.found(),
             "git_proxy": self.git_proxy.addr().to_string(),
             "active_blocks": self.active_blocks(),
             "blocks": self.blocks.lock().unwrap().len(),
@@ -1519,7 +1630,7 @@ mod tests {
         let setup = |cmd: &'static str| {
             let (folders, cache) = (&folders, &cache);
             let folder = (dir.path(), &[][..]);
-            async move { run_setup_once(folders, cache, (cmd, "k"), folder, async || {}).await }
+            async move { run_setup_once(folders, cache, (cmd, "k"), folder, async || {}, |_| {}).await }
         };
         let ok = "echo x >> ran; sleep 0.2";
         let (a, b) = tokio::join!(setup(ok), setup(ok));

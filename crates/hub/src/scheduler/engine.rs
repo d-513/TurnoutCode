@@ -1,6 +1,6 @@
 //! Scheduling passes: DAG promotion (Layer 1) and branch-lease grants (Layer 2).
 
-use super::{DISPATCH_BACKOFF_MS, Scheduler, conversation::message};
+use super::{DISPATCH_BACKOFF_MS, Scheduler};
 use crate::{
     db::{self, leases::LeaseHold},
     error::{ApiErr, ApiResult},
@@ -303,7 +303,7 @@ impl Scheduler {
         if let Some(last) = last {
             db::blocks::set_delivered(db, b.id, last.seq).await?;
             if retry && spec.prompts.is_empty() {
-                spec.prompts.extend(message(last));
+                spec.prompts = self.told(b.id, vec![last]).await?;
                 spec.again = true;
             }
             let from = db::blocks::agent(db, b.id).await?;
@@ -393,32 +393,29 @@ impl Scheduler {
             }
         }
 
-        // Deterministic port slot: reuse the branch workspace's slot or reserve a new one.
-        let slot = match db::workspaces::get(db, node, block.project_id, &block.branch).await? {
-            Some(w) => w.slot_id,
-            None => {
-                let slot = db::workspaces::next_free_slot(db, node).await?;
-                let tier = db::nodes::get(db, node).await?.map(|n| n.isolation_tier);
-                db::workspaces::upsert(
-                    db,
-                    &Workspace {
-                        node_id: node,
-                        project_id: block.project_id,
-                        branch: block.branch.clone(),
-                        path: String::new(),
-                        slot_id: slot,
-                        kind: if tier == Some(IsolationTier::Sandboxed) {
-                            WorkspaceKind::Clone
-                        } else {
-                            WorkspaceKind::Worktree
-                        },
-                        updated_at: now,
+        // The branch's folder on that node, until the node says where it is (`WorkspaceReady`).
+        if db::workspaces::get(db, node, block.project_id, &block.branch)
+            .await?
+            .is_none()
+        {
+            let tier = db::nodes::get(db, node).await?.map(|n| n.isolation_tier);
+            db::workspaces::upsert(
+                db,
+                &Workspace {
+                    node_id: node,
+                    project_id: block.project_id,
+                    branch: block.branch.clone(),
+                    path: String::new(),
+                    kind: if tier == Some(IsolationTier::Sandboxed) {
+                        WorkspaceKind::Clone
+                    } else {
+                        WorkspaceKind::Worktree
                     },
-                )
-                .await?;
-                slot
-            }
-        };
+                    updated_at: now,
+                },
+            )
+            .await?;
+        }
 
         // Moving compute: hydrate the latest snapshot unless it describes this node's own folder, or
         // another chat works there: its files are newer. Also if nothing is uncommitted any more,
@@ -470,7 +467,6 @@ impl Scheduler {
             block,
             project,
             lease_epoch: lease.lease_epoch,
-            slot_id: u16::try_from(slot).unwrap_or(u16::MAX),
             repo_config: RepoConfig::default(),
             restore_snapshot,
             prompts: Vec::new(),

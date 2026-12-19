@@ -18,6 +18,7 @@ import type {
   ServerEvent,
   SessionEvent,
   SessionEventId,
+  StepInput,
   StepKind,
   SyncMode,
   UpdateBlockRequest,
@@ -426,7 +427,8 @@ async function fetchEvents(id: BlockId, fresh: boolean) {
   set((s) => ({ ...s, events: { ...s.events, [id]: mergeEvents(s.events[id]?.filter((e) => !stale.has(e)), all) } }));
 }
 
-export async function sendPrompt(id: BlockId, text: string, attachments: string[], step: StepKind | null = null) {
+/** `step`: the step the user chose, with what it works from (`lib/steps.ts::stepRequest`). */
+export async function sendPrompt(id: BlockId, text: string, attachments: string[], step: { step: StepKind; step_input: StepInput } | null = null) {
   const ev = await guarded(api.prompt(id, text, attachments, step), "Send prompt");
   handleServerEvent({ type: "session_event_appended", event: ev });
   return ev;
@@ -473,7 +475,7 @@ export async function updateBlock(id: BlockId, change: UpdateBlockRequest, label
 }
 
 /** Back to an earlier message of the user: without it (`said: null`) or with another text and attachments. */
-export async function rewind(id: BlockId, to: SessionEventId, said: { text: string; attachments: string[]; step?: StepKind | null } | null, restoreFiles = false) {
+export async function rewind(id: BlockId, to: SessionEventId, said: { text: string; attachments: string[]; step?: StepKind | null; step_input?: StepInput | null } | null, restoreFiles = false) {
   const req = said ? { event_id: to, ...said, restore_files: restoreFiles } : { event_id: to, text: null, restore_files: restoreFiles };
   const block = await guarded(api.rewind(id, req), said === null ? "Delete message" : "Edit message");
   handleServerEvent({ type: "block_upserted", block });

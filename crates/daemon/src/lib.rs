@@ -89,12 +89,15 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     if let Some(r) = &runner {
         r.workspaces
             .set_roots(cfg.code_root.clone(), cfg.worktree_root.clone());
-        // Saved code_root / worktree_root apply to new workspaces without a restart.
+        // Saved code_root / worktree_root (new workspaces), browser_path and isolate_network (chats
+        // that start from now on) apply without a restart.
         let weak = Arc::downgrade(r);
         settings.set_on_apply(move |c| {
             if let Some(r) = weak.upgrade() {
                 r.workspaces
                     .set_roots(c.code_root.clone(), c.worktree_root.clone());
+                r.browsers.set_configured(c.browser.clone());
+                r.ports.isolate(c.isolate_network);
                 tracing::info!(code_root = %c.code_root.display(),
                     worktree_root = ?c.worktree_root, "workspace roots updated from settings");
             }

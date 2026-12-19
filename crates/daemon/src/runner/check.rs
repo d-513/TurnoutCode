@@ -66,18 +66,10 @@ pub async fn run(
     live: Option<mpsc::UnboundedSender<String>>,
 ) -> Ran {
     let started = Instant::now();
-    let mut c = tokio::process::Command::new("sh");
-    c.arg("-c").arg("exec 2>&1; eval \"$0\"").arg(cmd);
-    for k in crate::child_env::private_names() {
-        c.env_remove(k);
-    }
-    c.current_dir(dir)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true);
+    let argv = ["sh", "-c", "exec 2>&1; eval \"$0\"", cmd].map(String::from);
+    let mut c = super::procs::command(argv.to_vec(), dir, env);
+    c.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
     let failed = |output: String| Ran {
         state: CheckState::Failed,
         exit_code: None,
@@ -122,7 +114,7 @@ pub async fn run(
     };
     // Also what it left running in the background, which would hold the folder and its ports.
     if let Some(g) = group {
-        // SAFETY: plain syscall; the group is ours (`process_group(0)` above).
+        // SAFETY: plain syscall; the group is ours (`procs::command`).
         unsafe { libc::killpg(g, libc::SIGKILL) };
     }
     let _ = child.wait().await;
@@ -479,7 +471,11 @@ impl Runner {
 
         let (tx, rx) = mpsc::unbounded_channel();
         let live = tokio::spawn(stream_live(told.clone(), id.to_owned(), rx));
-        let env = ws.env();
+        // The ports of the chat it checks for (of the first, when several waited).
+        let mut env = ws.env();
+        if let Some(c) = chats.first() {
+            env.extend(self.ports.env(*c));
+        }
         let ran = run(
             &ws.path,
             &command,

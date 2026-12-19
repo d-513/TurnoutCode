@@ -6,11 +6,9 @@ import {
   roundFacts,
   roundOf,
   taskBranch,
-  taskGoal,
   taskState,
   tryAgents,
 } from "./tasks";
-import { STEPS } from "./steps";
 
 const round = (o: Partial<Round> = {}): Round =>
   ({ round: 1, message: "m1", automatic: false, problems: [], ...o }) as Round;
@@ -27,13 +25,6 @@ const task = (o: Partial<Task> = {}): Task =>
   }) as Task;
 
 describe("tasks", () => {
-  it("takes the goal from the message without the Build instruction", () => {
-    expect(taskGoal(`${STEPS[1].instruction}\n\nLogin with passkeys`)).toBe(
-      "Login with passkeys",
-    );
-    expect(taskGoal("Just this")).toBe("Just this");
-  });
-
   it("names a branch after the goal", () => {
     expect(taskBranch("Login with Passkeys!")).toBe("task/login-with-passkeys");
     expect(taskBranch("???")).toBe("task/work");

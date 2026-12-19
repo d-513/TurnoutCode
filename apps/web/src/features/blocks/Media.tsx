@@ -142,11 +142,13 @@ function Missing({ error }: { error: string }) {
 
 function Thumb({ blockId, file: f, onOpen }: { blockId: BlockId; file: Shown; onOpen: () => void }) {
   const { url, error } = useBytes(blockId, f.hash);
+  const [broken, setBroken] = useState(false);
   if (error) return <Missing error={error} />;
+  if (broken) return <Missing error="This file can't be shown as a picture." />;
   if (!url) return <Skeleton className="mt-1.5 h-24 w-40 rounded-md" />;
   return (
     <button type="button" onClick={onOpen} aria-label={`Enlarge ${f.name}`} className="block max-w-full cursor-zoom-in">
-      <img src={url} alt={f.caption ?? f.name} className={THUMB} />
+      <img src={url} alt={f.caption ?? f.name} onError={() => setBroken(true)} className={THUMB} />
     </button>
   );
 }

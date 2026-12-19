@@ -23,7 +23,11 @@ DESKTOP_LIBS := glib-2.0 gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3
 
 # Tests run with nextest: every test in its own process, all binaries at once (4x faster than
 # `cargo test`, and the tests with a real node must be alone in their process anyway).
-NEXTEST := $(if $(shell command -v cargo-nextest),$(CARGO),nix shell nixpkgs\#cargo-nextest -c $(CARGO)) nextest run
+# Linux: pasta (passt) for the per-chat network tests (`isolate_network`), from nixpkgs if missing.
+TEST_PKGS := $(if $(shell command -v cargo-nextest),,nixpkgs\#cargo-nextest) \
+  $(if $(filter Linux,$(shell uname -s)),$(if $(shell command -v pasta),,nixpkgs\#passt))
+TEST_PKGS := $(strip $(if $(shell command -v nix),$(TEST_PKGS),$(filter %cargo-nextest,$(TEST_PKGS))))
+NEXTEST := $(if $(TEST_PKGS),nix shell $(TEST_PKGS) -c $(CARGO),$(CARGO)) nextest run
 
 # sqlx compile-time macros need an absolute path (rustc's cwd differs per crate).
 DATABASE_URL := sqlite:$(ROOT)/.dev/hub/hub.db

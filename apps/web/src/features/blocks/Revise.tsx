@@ -75,11 +75,12 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
     changeDraft(key, { text: it.payload.text, attachments: it.payload.attachments });
     return () => dropDraft(key);
   }, [key]);
-  const ready = !uploads.some((u) => !u.error) && (!!text.trim() || attachments.length > 0);
+  // A message that starts a step may be empty: the step says what to do.
+  const ready = !uploads.some((u) => !u.error) && (!!text.trim() || attachments.length > 0 || !!it.brief);
   const send = async () => {
     if (!ready || busy) return;
     setBusy(true);
-    await rewind(blockId, it.id, { text: text.trim(), attachments, ...(it.payload.step ? { step: it.payload.step } : {}) }, restore).then(onDone, () => setBusy(false));
+    await rewind(blockId, it.id, { text: text.trim(), attachments, ...(it.payload.step ? { step: it.payload.step, step_input: it.brief?.input ?? null } : {}) }, restore).then(onDone, () => setBusy(false));
   };
   return (
     <>

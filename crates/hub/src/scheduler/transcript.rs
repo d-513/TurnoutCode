@@ -484,6 +484,17 @@ fn entries(
                 }
                 push(Speaker::Turnout, text, true, false);
             }
+            // The step's brief, for an agent that wasn't given the message: what it was told.
+            SessionPayload::StepBrief { brief, .. }
+                if !e.turn.is_some_and(|t| next.contains(&t)) =>
+            {
+                push(
+                    Speaker::Turnout,
+                    format!("With that message Turnout told the agent: {brief}"),
+                    false,
+                    pinned,
+                )
+            }
             SessionPayload::Cleared {} => push(
                 Speaker::Turnout,
                 "The user cleared the chat here: the agent started over, and what came before is no longer part of its conversation.".into(),
@@ -491,6 +502,7 @@ fn entries(
                 false,
             ),
             SessionPayload::UserPrompt { .. }
+            | SessionPayload::StepBrief { .. }
             | SessionPayload::Check { .. }
             | SessionPayload::Diff { .. }
             | SessionPayload::ApprovalRes { .. }

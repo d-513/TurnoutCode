@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Artifact, ArtifactList, SessionPayload } from "../../bindings";
 import { BlockView } from "../blocks/BlockView";
@@ -94,6 +94,14 @@ describe("what agents show", () => {
     expect(fetch.mock.calls.some(([u, init]) => String(u).includes("/media/") && (init?.headers as Record<string, string>).Authorization === "Bearer t")).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Enlarge shot.png" }));
     expect(await screen.findByRole("dialog", { name: "shot.png" })).toBeTruthy();
+  });
+
+  it("says so when the bytes are not a picture a browser can draw", async () => {
+    setup([shown({ caption: "Broken" })]);
+    const img = await screen.findByRole("img", { name: "Broken" });
+    fireEvent.error(img);
+    expect(await screen.findByText("This file can't be shown as a picture.")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Broken" })).toBeNull();
   });
 
   it("opens artifacts beside the chat and files on the Code page", async () => {

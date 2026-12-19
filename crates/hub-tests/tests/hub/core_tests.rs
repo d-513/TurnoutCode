@@ -30,8 +30,8 @@ use turnout_protocol::{
     model::{
         ApprovalKind, ApprovalOption, Block, BlockStatus, Effort, HarnessKind,
         HarnessProfileSecret, IsolationTier, NodeCapabilities, NodeStatus, PermissionMode, PrState,
-        PullRequest, RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload, StepKind,
-        Workspace, WorkspaceKind,
+        PullRequest, RunnerCapabilities, SessionEvent, SessionEventType, SessionPayload, StepInput,
+        StepKind, Workspace, WorkspaceKind,
     },
     now_ms,
     rpc::{
@@ -199,6 +199,8 @@ async fn harness() -> H {
             .unwrap(),
         branches: Default::default(),
         live: Default::default(),
+        browsers: Default::default(),
+        ports: Default::default(),
     };
     let mock = Arc::new(MockDispatch::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));
@@ -368,6 +370,7 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         project_id: project,
         title: format!("work on {branch}"),
         step: None,
+        step_input: None,
         branch: branch.into(),
         parent_branch: None,
         harness: HarnessKind::ClaudeCode,
@@ -1795,7 +1798,6 @@ async fn daemon_events_session_dedupe_diff_workspace_heartbeat() {
                 project_id: p,
                 branch: "feat/ev".into(),
                 path: "/home/me/code/demo-turnout/feat-ev".into(),
-                slot_id: 1,
                 kind: WorkspaceKind::Worktree,
                 updated_at: 0,
             }),
@@ -1897,16 +1899,11 @@ async fn dispatch_builds_start_spec() {
     let (n, spec) = &starts[0];
     assert_eq!(*n, node);
     assert_eq!(spec.lease_epoch, 1);
-    assert_eq!(spec.slot_id, 1);
     assert_eq!(texts(spec), ["do it"]);
     assert_eq!(spec.project.id, p);
     assert!(spec.restore_snapshot.is_none());
     let l = h.lease(p, "feat/s").await;
     assert_eq!((l.holder_node_id, l.active_count), (Some(node), 1));
-
-    // Second branch on the same node gets the next port slot.
-    h.new_block(p, "feat/t", None).await;
-    assert_eq!(h.mock.starts()[0].1.slot_id, 2);
 }
 
 #[tokio::test]
@@ -2117,9 +2114,6 @@ async fn same_node_same_branch_runs_in_parallel() {
     );
     let l = h.lease(p, "feat/x").await;
     assert_eq!((l.holder_node_id, l.active_count), (Some(node), 2));
-    // Same workspace slot for both.
-    let starts = h.mock.starts();
-    assert_eq!(starts[0].1.slot_id, starts[1].1.slot_id);
     h.status(node, a.id, BlockStatus::Completed).await;
     assert_eq!(h.lease(p, "feat/x").await.active_count, 1);
     h.status(node, b.id, BlockStatus::Failed).await;
@@ -2656,6 +2650,122 @@ async fn steps_go_with_their_message() {
     // An ordinary chat doesn't wait for approval after its turn.
     h.status(node, b.id, BlockStatus::Completed).await;
     assert_eq!(h.block(b.id).await.status, BlockStatus::Completed);
+}
+
+/// The brief of a step the user chose, recorded right after their message.
+fn brief_of(events: &[SessionEvent], message: SessionEventId) -> (StepInput, String) {
+    events
+        .iter()
+        .find_map(|e| match &e.payload {
+            SessionPayload::StepBrief { input, brief } if e.turn == Some(message) => {
+                Some((input.clone(), brief.clone()))
+            }
+            _ => None,
+        })
+        .expect("a brief")
+}
+
+#[tokio::test]
+async fn the_hub_briefs_a_step_and_the_text_stays_the_users() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let node = h.runner("n").await;
+    let p = h.project().await;
+    let (st, a) = srv
+        .send_bytes(
+            &format!("/projects/{p}/artifacts/file?path=plans/login.md"),
+            b"# Login\n- [ ] form\n- [ ] tests\n",
+        )
+        .await;
+    assert_eq!(st, 200, "{a}");
+
+    // Build with only a plan: no words of the user, the brief says it all.
+    let (st, b) = srv
+        .post(
+            &format!("/projects/{p}/blocks"),
+            json!({
+                "title": "Build login", "branch": "feat/login", "parent_branch": "main",
+                "harness": "claude_code", "target_node_id": node, "depends_on": [],
+                "step": "build", "step_input": {"plan": "plans/login.md"},
+            }),
+        )
+        .await;
+    assert_eq!(st, 200, "{b}");
+    let id: BlockId = b["id"].as_str().unwrap().parse().unwrap();
+    let events = h.events(id).await;
+    let SessionPayload::UserPrompt {
+        text, attachments, ..
+    } = &events[0].payload
+    else {
+        panic!("{events:?}")
+    };
+    assert_eq!(text, "");
+    assert_eq!(attachments, &["plans/login.md"], "the plan goes along");
+    let (input, brief) = brief_of(&events, events[0].id);
+    assert_eq!(input.plan.as_deref(), Some("plans/login.md"));
+    assert!(
+        brief.contains("carry out the plan `plans/login.md`"),
+        "{brief}"
+    );
+    let start = h.mock.starts().last().unwrap().1.clone();
+    assert_eq!(texts(&start), [brief.as_str()]);
+    assert_eq!(start.step, Some(StepKind::Build));
+    h.status(node, id, BlockStatus::Completed).await;
+
+    // Review: compared with where the branch started, the user's words after the brief.
+    let (st, ev) = srv
+        .post(
+            &format!("/blocks/{id}/prompt"),
+            json!({"text": "look at the error paths", "step": "review", "step_input": {"plan": "plans/login.md"}}),
+        )
+        .await;
+    assert_eq!(st, 200, "{ev}");
+    let review: SessionEventId = ev["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(ev["payload"]["text"], "look at the error paths");
+    let (input, brief) = brief_of(&h.events(id).await, review);
+    assert_eq!(input.base.as_deref(), Some("main"));
+    assert!(brief.contains("`git diff main...HEAD`"), "{brief}");
+    let start = h.mock.starts().last().unwrap().1.clone();
+    assert_eq!(
+        texts(&start),
+        [format!("{brief}\n\nlook at the error paths")]
+    );
+    h.status(node, id, BlockStatus::Completed).await;
+
+    // Fix: the problems word for word.
+    let (st, ev) = srv
+        .post(
+            &format!("/blocks/{id}/prompt"),
+            json!({"text": "", "step": "build", "step_input": {"problems": ["no test for a wrong password"]}}),
+        )
+        .await;
+    assert_eq!(st, 200, "{ev}");
+    let fix: SessionEventId = ev["id"].as_str().unwrap().parse().unwrap();
+    let (_, brief) = brief_of(&h.events(id).await, fix);
+    assert!(brief.contains("1. no test for a wrong password"), "{brief}");
+
+    // A plan that isn't in the artifacts, and a plain empty message, are refused.
+    h.status(node, id, BlockStatus::Completed).await;
+    let (st, _) = srv
+        .post(
+            &format!("/blocks/{id}/prompt"),
+            json!({"text": "", "step": "build", "step_input": {"plan": "plans/nope.md"}}),
+        )
+        .await;
+    assert_eq!(st, 400);
+    let (st, _) = srv
+        .post(&format!("/blocks/{id}/prompt"), json!({"text": " "}))
+        .await;
+    assert_eq!(st, 400);
+
+    // Going back to the review takes its brief along.
+    h.sched.rewind(id, back(review, None)).await.unwrap();
+    assert!(
+        !h.events(id)
+            .await
+            .iter()
+            .any(|e| e.turn == Some(review) || e.turn == Some(fix))
+    );
 }
 
 #[tokio::test]
@@ -5203,7 +5313,8 @@ async fn agent_switches_branch_and_keeps_working() {
 
     // The server works on feat/x: not from here.
     let there = h.new_block(p, "feat/x", Some(n2)).await;
-    assert_eq!(h.block(there.id).await.status, BlockStatus::Running);
+    // The laptop hands feat/x over first (`FlushAndRelease`), then the server starts.
+    h.until_status(there.id, BlockStatus::Running).await;
     let e = ask_switch(&h, n1, b.id, "feat/x", None).await.unwrap_err();
     assert!(e.message.contains(&there.title), "{}", e.message);
     assert_eq!(h.block(b.id).await.branch, "feat/new");
@@ -6000,19 +6111,18 @@ impl H {
     /// A finished chat on `feat/x`, whose folder is on `node`.
     async fn settled_chat(&self, p: ProjectId, node: NodeId) -> Block {
         let b = answered_chat(self, p, node).await;
-        self.folder(node, p, "feat/x", 1).await;
+        self.folder(node, p, "feat/x").await;
         self.status(node, b.id, BlockStatus::Completed).await;
         self.mock.take();
         b
     }
 
-    async fn folder(&self, node: NodeId, p: ProjectId, branch: &str, slot_id: i64) {
+    async fn folder(&self, node: NodeId, p: ProjectId, branch: &str) {
         let w = Workspace {
             node_id: node,
             project_id: p,
             branch: branch.into(),
             path: format!("/code/demo-turnout/{branch}"),
-            slot_id,
             kind: WorkspaceKind::Worktree,
             updated_at: 0,
         };
@@ -6101,7 +6211,7 @@ async fn deletions_are_refused_for_a_reason() {
     let n = h.runner("laptop").await;
     let (p, tip) = repo_project(&h).await;
     let b = answered_chat(&h, p, n).await;
-    h.folder(n, p, "feat/x", 1).await;
+    h.folder(n, p, "feat/x").await;
     let refused = |r: &Value| {
         assert_eq!(r["deleted"], json!([]), "{r}");
         let r = &r["refused"][0];
@@ -7299,7 +7409,6 @@ async fn chats_share_a_branch_and_its_files() {
     let b = h.new_block(p, "feat/y", Some(n)).await;
     assert_eq!(b.status, BlockStatus::Running, "no waiting for each other");
     let second = h.mock.starts().pop().unwrap().1;
-    assert_eq!(second.slot_id, first.slot_id);
     // The first chat may have changed the files since.
     assert!(second.restore_snapshot.is_none());
     assert_eq!(h.lease(p, "feat/y").await.active_count, 2);
@@ -7316,6 +7425,7 @@ fn back(event: SessionEventId, text: Option<&str>) -> RewindRequest {
         attachments: vec![],
         restore_files: false,
         step: None,
+        step_input: None,
     }
 }
 
@@ -8678,9 +8788,10 @@ async fn try_three_times_compare_and_keep_one() {
         permission_mode: None,
         effort: None,
         target_node_id: Some(node),
-        prompt: Some("Build this. Passkeys".into()),
+        prompt: Some("Passkeys".into()),
         attachments: vec![],
         step: Some(StepKind::Build),
+        step_input: None,
         task: Some(TaskSpec {
             goal: "Passkeys".into(),
             review: false,
@@ -10157,4 +10268,59 @@ async fn agents_archive_through_the_tool_with_the_same_rules() {
         call("archive_branch", "old").await.is_err(),
         "a sandbox's chat, someone else's branch"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The chat's browser
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_chats_browser_is_kept_for_its_node_only() {
+    use turnout_protocol::browser::BrowserState;
+    let h = harness().await;
+    let srv = h.serve().await;
+    let (n1, n2) = (h.runner("n1").await, h.runner("n2").await);
+    let p = h.project().await;
+    let b = h.new_block(p, "main", Some(n1)).await;
+    let mut rx = h.state.events.subscribe();
+    let state = |url: &str, taken_over| BrowserState {
+        url: url.into(),
+        title: "App".into(),
+        taken_over,
+    };
+    let report = |n, s: Option<BrowserState>| {
+        h.sched.on_event(
+            n,
+            DaemonEvent::Browser {
+                block_id: b.id,
+                state: s,
+            },
+        )
+    };
+    report(n1, Some(state("http://localhost:3000/", false))).await;
+    report(n1, Some(state("http://localhost:3000/", false))).await; // same: no news
+    report(n2, Some(state("http://evil/", false))).await; // not its chat
+    let mut sent = vec![];
+    while let Ok(e) = rx.try_recv() {
+        if let ServerEvent::BrowserChanged { state, .. } = e {
+            sent.push(state);
+        }
+    }
+    assert_eq!(sent, vec![Some(state("http://localhost:3000/", false))]);
+    let detail = srv.get(&format!("/blocks/{}", b.id)).await.1;
+    assert_eq!(detail["browser"]["url"], "http://localhost:3000/");
+    assert_eq!(detail["browser"]["taken_over"], false);
+
+    report(n1, Some(state("http://localhost:3000/", true))).await;
+    assert!(h.state.browsers.of(b.id).unwrap().taken_over);
+    report(n2, None).await; // not its chat
+    assert!(h.state.browsers.of(b.id).is_some());
+
+    h.sched.node_disconnected(n1).await;
+    assert!(h.state.browsers.of(b.id).is_none());
+    let mut closed = false;
+    while let Ok(e) = rx.try_recv() {
+        closed |= matches!(e, ServerEvent::BrowserChanged { state: None, .. });
+    }
+    assert!(closed);
 }

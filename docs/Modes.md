@@ -3,6 +3,7 @@
 Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Built 15 December 2026: questions (1), the check after a turn (2), the commit button (3, without "split into commits"), steps instead of
 kinds with Plan, Build and Review on `plans/*.md` (4). Decided: Build keeps the access the user set; plans always go to `plans/`. Also built: tasks with rounds and a limit (5), the reviewer (6), Bring together and keep up to date with Reconcile as a step (7), Try N× (8).
 Also built: reviewers read-only by permission, task rounds on the timeline, "Split into N commits".
+Changed 18 December 2026: **a step is data, not pasted text** (see "Steps as data" below).
 
 ## Short version
 **The plain chat is the default and stays exactly as it is**: you write, the agent answers and changes code, with the access you chose. No kind to
@@ -42,7 +43,8 @@ Nothing changes for it, and it is what you get when you choose nothing:
   *talk → Plan → talk → Build → Review → talk*.
 
 **In the composer** a step is one quiet choice left of the text, normally empty: *Plan · Build · Review · …* (or type `/plan`). It applies to this
-message only and is gone after sending. Commit and Reconcile also have their own buttons where they belong (below).
+message only and is gone after sending. Commit and Reconcile also have their own buttons where they belong (below). What the step works from is one line
+above the text; the text itself stays the user's own words (see "Steps as data").
 
 ## Steps
 | Step | Told to the agent | Reads | Asks you | Done when | Then |
@@ -53,16 +55,30 @@ message only and is gone after sending. Commit and Reconcile also have their own
 | **Commit** | – (see below) | uncommitted changes | – | committed | – |
 | **Reconcile** | Finish the merge, keep both intentions | both sides, conflicts | Only when both sides can't be kept | merge complete, no markers, checks pass | merged |
 
-Each is a short text plus a little logic in the Hub, not a framework. You see the text before it is sent and can change it. Own steps
-(`.turnout/steps/*.md` in the repo: instruction, what it reads, when it is done) come for free.
+Each is a short brief plus a little logic in the Hub, not a framework. The brief is not put into your message: the Hub writes it from the step and
+its inputs, and the message shows it closed ("What the agent was told"). Own steps (`.turnout/steps/*.md` in the repo: instruction, what it reads, when it
+is done) would be more briefs in the same place; not built.
+
+### Steps as data (built 18 December 2026)
+The first version put a canned paragraph into the text box, which felt pasted. Now:
+- **Inputs, not prose.** A step carries `StepInput {plan, base, problems}`. Plan: the text is the goal (or, with no text, what the chat has been about).
+  Build: which plan (default the newest one the chat wrote, else the branch's; any plan in `plans/`; or none = what was agreed), shown with its progress
+  "3/7 done"; the text is optional extra direction, an empty Build sends. Review: against which plan, since which branch (default where the branch started).
+  **Fix**: a Build whose input is the problems of a review, sent word for word.
+- **One place for the briefs**: Hub `scheduler/steps.rs`. It checks the input (the plan goes along as an attachment), writes the brief and records it as
+  its own event right after the message (`StepBrief`); the agent gets brief, then your words. Task rounds, reviewers and merges write their own text and
+  get no brief.
+- **Steps lead into each other.** When a step's turn is over its result is on the track: a plan (title, points, Open) with *Build this plan*; a build
+  ("3 of 7 points done", under Turnout's check) with *Review*; a review's problems with *Fix these*. The empty message bar offers the same move as one quiet line; one
+  click chooses the step with its inputs filled, typing leaves it be.
 
 ### Plans are artifacts (being built)
 This round adds one synced artifacts folder per project, which agents are told about in their prompt, an Artifacts tab, plans as their own type
 (`plans/*.md`, with progress from their checklist and a *Build this* button), and a file picker in the composer that attaches a file from disk or
 from the artifacts. The steps use exactly that:
 - **Plan** writes `plans/<short-name>.md`: goal, decisions, open questions, and the work as `- [ ]` points.
-- **Build** gets the plan attached through the same file picker. *Build this* on a plan is simply the composer with Build chosen and the plan
-  attached, in this chat or a new one.
+- **Build** works from a plan chosen on the step's line (the Hub attaches it). *Build this* on a plan is the composer with Build chosen and that plan,
+  in this chat or a new one.
 - **Progress** is the plan's checklist, so the Artifacts tab and the chat show the same "7 of 9".
 - **Split into branches** works on the plan's points instead of on every message: choose points, each becomes a chat on its own branch, or all in one.
 

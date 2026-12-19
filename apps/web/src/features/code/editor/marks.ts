@@ -2,6 +2,7 @@
 import { Chunk } from "@codemirror/merge";
 import { RangeSet, RangeSetBuilder, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
 import { EditorView, gutter, GutterMarker } from "@codemirror/view";
+import { byLines } from "./lineDiff";
 
 /** The committed text. `null`: none, so nothing is marked. */
 export const setCommitted = StateEffect.define<string | null>();
@@ -18,7 +19,7 @@ const cut = new Mark("cm-mark-cut");
 
 type Marks = { committed: Text | null; chunks: readonly Chunk[]; set: RangeSet<GutterMarker> };
 /** Fast and imprecise beats exact and slow while typing. */
-const diff = { scanLimit: 500, timeout: 50 };
+const diff = byLines({ scanLimit: 500, timeout: 50 });
 
 function draw(chunks: readonly Chunk[], doc: Text): RangeSet<GutterMarker> {
   const b = new RangeSetBuilder<GutterMarker>();

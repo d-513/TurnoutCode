@@ -110,6 +110,11 @@ impl GitProxy {
         Ok(Self { addr, cancel })
     }
 
+    /// The port it listens on (127.0.0.1).
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }

@@ -4,6 +4,8 @@ use clap::Parser;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Started as a chat network's helper (`runner/netns.rs`)?
+    turnout_daemon::runner::netns::helper_if_asked();
     let dotenv_path = dotenvy::dotenv().ok();
     turnout_daemon::child_env::init(dotenv_path.as_deref());
     tracing_subscriber::fmt()

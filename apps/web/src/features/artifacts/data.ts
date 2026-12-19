@@ -61,6 +61,9 @@ export function useArtifacts(id: ProjectId): Entry {
   return entry;
 }
 
+/** What is known of the project's artifacts, without loading them (something else that shows them does). */
+export const useKnownArtifacts = (id: ProjectId): Artifact[] | undefined => useStore(projects, (s) => s[id]?.list?.files);
+
 export function useArtifact(id: ProjectId, path: string | null | undefined): Artifact | undefined {
   return useStore(projects, (s) => (path ? s[id]?.list?.files.find((a) => a.path === path) : undefined));
 }

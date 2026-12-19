@@ -176,7 +176,7 @@ include_ignored = [".env.local", ".env.test"]  # Included in BLAKE3 CAS snapshot
 
 ## 8. Tunnels, Port Assignment & ACP Handoffs
 
-*   **Deterministic Port Blocks:** Active Workspaces receive `slot_id` ($1, 2, \dots$) mapped to `10000 + (slot_id * 100)`, injected via `PORT`, `API_PORT`, `DB_PORT`, and `TURNOUT_PORT_OFFSET`.
+*   **Port Blocks per Chat:** Every chat gets its own block of 10 ports from its node's pool (20000–32759), injected via `PORT`, `API_PORT`, `DB_PORT`, and `TURNOUT_PORT_OFFSET`; chats on one branch share the folder, not the ports. The node finds what really listens and reports it.
 *   **Multiplexed over `iroh`:**
     *   **Web Preview:** Hub reverse-proxies `<branch>.<project>.turnout.local` to the Node port.
     *   **PTY Terminal:** `portable-pty` + 64KB ring buffer streamed to `@xterm/xterm` or `turnout ssh <block>`.

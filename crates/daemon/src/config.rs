@@ -71,6 +71,17 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_WORKTREE_ROOT")]
     pub worktree_root: Option<PathBuf>,
 
+    /// The browser for agents' `browser_*` tools. Unset = the first of `chrome-headless-shell`,
+    /// `chromium`, `google-chrome-stable` on `PATH`.
+    #[arg(long, env = "TURNOUT_BROWSER")]
+    pub browser: Option<PathBuf>,
+
+    /// Linux: every chat that starts gets a network of its own (its own loopback, the internet
+    /// through pasta), so ports it hard-codes don't collide with other chats'. Needs bwrap,
+    /// pasta and nsenter on `PATH` (`runner/netns.rs`).
+    #[arg(long, env = "TURNOUT_ISOLATE_NETWORK", value_parser = parse_switch)]
+    pub isolate_network: bool,
+
     /// PTY scrollback ring buffer size in bytes (replayed when a terminal re-attaches).
     #[arg(long, env = "TURNOUT_PTY_RING_BYTES", default_value_t = 64 * 1024)]
     pub pty_ring_bytes: usize,
@@ -197,6 +208,7 @@ impl DaemonConfig {
         self.runtime_dir = self.runtime_dir.take().map(|p| absolutize(&base, &p));
         self.code_root = absolutize(&base, &self.code_root);
         self.worktree_root = self.worktree_root.take().map(|p| absolutize(&base, &p));
+        self.browser = self.browser.take().map(|p| absolutize(&base, &p));
         self.hub_endpoint_file = self.hub_endpoint_file.take().map(|p| absolutize(&base, &p));
         self
     }
@@ -245,6 +257,8 @@ impl DaemonConfig {
                 code_root: self.code_root.clone(),
                 worktree_root: self.worktree_root.clone(),
                 hub_url: self.hub_url.clone(),
+                browser: self.browser.clone(),
+                isolate_network: self.isolate_network,
                 cas_debounce_ms: self.cas_debounce_ms,
                 no_runner: self.no_runner,
                 no_executor: self.no_executor,
@@ -262,7 +276,13 @@ impl DaemonConfig {
             .map(PathBuf::from)
             .or(base.worktree_root);
         self.hub_url = saved.hub_url.clone().or(base.hub_url);
+        self.browser = saved
+            .browser_path
+            .as_deref()
+            .map(PathBuf::from)
+            .or(base.browser);
         self.cas_debounce_ms = saved.cas_debounce_ms.unwrap_or(base.cas_debounce_ms);
+        self.isolate_network = saved.isolate_network.unwrap_or(base.isolate_network);
         (self.no_runner, self.no_executor) = if self.isolation_tier == IsolationTier::Sandboxed {
             // A sandbox exists to run chats, whatever its flags or settings say.
             (false, true)
@@ -417,6 +437,8 @@ pub struct SettingsBase {
     pub code_root: PathBuf,
     pub worktree_root: Option<PathBuf>,
     pub hub_url: Option<String>,
+    pub browser: Option<PathBuf>,
+    pub isolate_network: bool,
     pub cas_debounce_ms: u64,
     pub no_runner: bool,
     pub no_executor: bool,
@@ -436,12 +458,18 @@ pub struct SavedSettings {
     pub hub_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cas_debounce_ms: Option<u64>,
+    /// The browser for agents (overrides `TURNOUT_BROWSER`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_path: Option<String>,
     /// Runner role: chats run on this node (overrides `--no-runner`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_chats: Option<bool>,
     /// Executor role: this node runs sandboxes (overrides `--no-executor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_sandboxes: Option<bool>,
+    /// Each chat gets a network of its own (overrides `TURNOUT_ISOLATE_NETWORK`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate_network: Option<bool>,
 }
 
 impl SavedSettings {
@@ -491,10 +519,19 @@ pub struct LocalSettings {
     pub worktree_pattern: String,
     pub hub_url: Option<String>,
     pub cas_debounce_ms: u64,
+    /// The configured browser for agents (settings or `TURNOUT_BROWSER`), `None` = look on `PATH`.
+    pub browser_path: Option<String>,
+    /// The browser agents get, as found now (`None`: no browser tools on this node).
+    pub browser: Option<String>,
     /// Runner role: chats run on this node.
     pub run_chats: bool,
     /// Executor role: this node runs sandboxes (Firecracker).
     pub host_sandboxes: bool,
+    /// Chats that start from now on get a network of their own (Linux).
+    pub isolate_network: bool,
+    /// Why chats can't get a network of their own here (not Linux, a tool missing), `None`
+    /// when they can.
+    pub isolate_network_unavailable: Option<String>,
     /// Node identity, local database and blobs (read-only).
     pub state_dir: String,
     /// `<config_dir>/settings.json` (read-only).
@@ -522,11 +559,17 @@ pub struct LocalSettingsPatch {
     /// `0` clears the override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cas_debounce_ms: Option<u64>,
+    /// A Chrome or Chromium executable; empty clears the override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_path: Option<String>,
     /// Both may be off: the computer is then only a route for the Hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_chats: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_sandboxes: Option<bool>,
+    /// Turning it on is refused where it can't work (see [`LocalSettings::isolate_network_unavailable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate_network: Option<bool>,
 }
 
 /// Expand a leading `~` / `~/` to `$HOME`. Other inputs are returned unchanged.
@@ -620,8 +663,23 @@ impl LocalSettingsPatch {
                 Some(ms)
             };
         }
+        if let Some(b) = &self.browser_path {
+            saved.browser_path = if b.trim().is_empty() {
+                None
+            } else {
+                let p = normalize_user_path(b).map_err(|e| anyhow::anyhow!("browser_path: {e}"))?;
+                anyhow::ensure!(p.is_file(), "browser_path: {} is not a file", p.display());
+                Some(path_string(&p))
+            };
+        }
         saved.run_chats = self.run_chats.or(saved.run_chats);
         saved.host_sandboxes = self.host_sandboxes.or(saved.host_sandboxes);
+        if self.isolate_network == Some(true)
+            && let Some(why) = crate::runner::netns::unavailable()
+        {
+            anyhow::bail!("isolate_network: {why}");
+        }
+        saved.isolate_network = self.isolate_network.or(saved.isolate_network);
         Ok(())
     }
 }
@@ -711,6 +769,9 @@ impl SettingsStore {
                 // A switch has no "clear": putting it back where env/CLI has it drops the override.
                 saved.run_chats = saved.run_chats.filter(|on| *on == base.no_runner);
                 saved.host_sandboxes = saved.host_sandboxes.filter(|on| *on == base.no_executor);
+                saved.isolate_network = saved
+                    .isolate_network
+                    .filter(|on| *on != base.isolate_network);
             }
             let mut cfg = g.cfg.clone();
             cfg.apply_saved(&saved);
@@ -747,8 +808,14 @@ impl SettingsStore {
             worktree_pattern,
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
+            browser_path: cfg.browser.as_deref().map(path_string),
+            browser: crate::runner::browser::find(cfg.browser.as_deref())
+                .as_deref()
+                .map(path_string),
             run_chats: !cfg.no_runner,
             host_sandboxes: !cfg.no_executor,
+            isolate_network: cfg.isolate_network,
+            isolate_network_unavailable: crate::runner::netns::unavailable(),
             state_dir: path_string(&cfg.state_dir()),
             settings_path: path_string(&cfg.settings_path()),
             saved: saved.clone(),
@@ -876,8 +943,10 @@ mod tests {
             worktree_root: Some(tmp.path().join("w").display().to_string()),
             hub_url: Some("https://hub.example".into()),
             cas_debounce_ms: Some(500),
+            browser_path: Some("/opt/chromium/chrome".into()),
             run_chats: Some(false),
             host_sandboxes: None,
+            isolate_network: Some(true),
         };
         saved.save(&home).unwrap();
         assert_eq!(SavedSettings::load(&home).unwrap(), saved);
@@ -898,7 +967,9 @@ mod tests {
         assert_eq!(cfg.worktree_root, Some(tmp.path().join("w")));
         assert_eq!(cfg.hub_url.as_deref(), Some("https://hub.example"));
         assert_eq!(cfg.cas_debounce_ms, 500);
+        assert_eq!(cfg.browser, Some(PathBuf::from("/opt/chromium/chrome")));
         assert!(cfg.no_runner && !cfg.no_executor);
+        assert!(cfg.isolate_network);
         // Idempotent; base keeps the env values.
         let again = cfg.clone().with_saved_settings();
         assert_eq!(again.code_root, cfg.code_root);
@@ -1056,6 +1127,50 @@ mod tests {
     }
 
     #[test]
+    fn isolate_network_is_saved_without_a_restart_where_it_works() {
+        use clap::CommandFactory;
+        let cmd = DaemonConfig::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "isolate_network")
+            .unwrap();
+        assert_eq!(
+            arg.get_env().and_then(|e| e.to_str()),
+            Some("TURNOUT_ISOLATE_NETWORK")
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::new(&test_cfg(tmp.path()), true);
+        let s = store.get();
+        assert!(!s.isolate_network);
+        assert_eq!(
+            s.isolate_network_unavailable,
+            crate::runner::netns::unavailable()
+        );
+        let on = store.update(&LocalSettingsPatch {
+            isolate_network: Some(true),
+            ..Default::default()
+        });
+        match crate::runner::netns::unavailable() {
+            // Refused, with the reason.
+            Some(why) => assert!(on.unwrap_err().to_string().contains(&why)),
+            None => {
+                let s = on.unwrap();
+                assert!(s.isolate_network && !s.restart_required);
+                assert_eq!(s.saved.isolate_network, Some(true));
+            }
+        }
+        // Off is always allowed; back where env has it, the override goes.
+        let s = store
+            .update(&LocalSettingsPatch {
+                isolate_network: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!s.isolate_network);
+        assert_eq!(s.saved.isolate_network, None);
+    }
+
+    #[test]
     fn roles_are_saved_and_need_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(&test_cfg(tmp.path()), true);
@@ -1118,5 +1233,30 @@ mod tests {
         assert_eq!(p.worktree_root.as_deref(), Some("~/trees"));
         assert_eq!(p.hub_url, None);
         assert_eq!(p.code_root, None);
+    }
+
+    #[test]
+    fn browser_path_must_be_a_file_and_empty_clears_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("chrome");
+        std::fs::write(&exe, "").unwrap();
+        let mut saved = SavedSettings::default();
+        let patch = |p: &str| LocalSettingsPatch {
+            browser_path: Some(p.into()),
+            ..Default::default()
+        };
+        patch(&exe.display().to_string())
+            .apply_to(&mut saved)
+            .unwrap();
+        assert_eq!(saved.browser_path, Some(exe.display().to_string()));
+        let missing = tmp.path().join("nope").display().to_string();
+        assert!(patch(&missing).apply_to(&mut saved).is_err());
+        assert!(
+            patch(&tmp.path().display().to_string())
+                .apply_to(&mut saved)
+                .is_err()
+        );
+        patch("").apply_to(&mut saved).unwrap();
+        assert_eq!(saved.browser_path, None);
     }
 }

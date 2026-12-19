@@ -137,23 +137,24 @@ impl PtySession {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let mut builder = match cmd {
-            Some([prog, args @ ..]) => {
-                let mut b = CommandBuilder::new(prog);
-                b.args(args);
-                b
-            }
+        let (argv, shell) = match cmd {
+            Some(argv @ [_, ..]) => (argv.to_vec(), None),
             _ => {
                 // From the user database, not our `$SHELL`: `nix develop` points that at a bash
                 // without line editing.
                 let mut b = CommandBuilder::new_default_prog();
                 b.env_remove("SHELL");
                 let shell = b.get_shell();
-                let mut b = CommandBuilder::new(&shell);
-                b.env("SHELL", &shell);
-                b
+                (vec![shell.clone()], Some(shell))
             }
         };
+        // A process of the chat (`procs.rs`); `portable-pty` gives it a session of its own.
+        let argv = super::procs::launch(argv, cwd, env);
+        let mut builder = CommandBuilder::new(&argv[0]);
+        builder.args(&argv[1..]);
+        if let Some(shell) = shell {
+            builder.env("SHELL", shell);
+        }
         builder.cwd(cwd);
         builder.env("TERM", "xterm-256color");
         for k in crate::child_env::private_names() {
@@ -231,6 +232,11 @@ impl PtySession {
 
     pub fn is_alive(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
+    }
+
+    /// The process in the terminal, which leads its own session and process group.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().process_id()
     }
 
     pub fn kill(&self) {

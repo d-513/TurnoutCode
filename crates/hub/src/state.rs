@@ -35,6 +35,10 @@ pub struct AppState {
     pub branches: Branches,
     /// What agents are writing right now.
     pub live: Live,
+    /// What each chat's browser shows (`docs/Browser.md`).
+    pub browsers: crate::browser::Browsers,
+    /// What listens on each chat's ports; also the ports tunnels may reach.
+    pub ports: crate::ports::Ports,
 }
 
 impl AppState {

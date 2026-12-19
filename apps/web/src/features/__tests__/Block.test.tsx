@@ -10,7 +10,6 @@ import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
 import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
-import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -270,36 +269,69 @@ describe("BlockView", () => {
     expect(moveWarnings({ block: b, move: { branch: "x", new_from: "main", with_changes: true }, dirty })).toEqual([]);
   });
 
-  it("Build after a plan attaches the plan and goes as a build step", async () => {
+  it("a written plan is a result with its next move: Build this plan, chosen with one click", async () => {
     const { fetch } = setup({ status: "completed" });
     const was = fetch.getMockImplementation()!;
     const events = [
       event("b1", 1, { type: "user_prompt", text: "Plan auth", attachments: [], step: "plan" }),
-      event("b1", 2, { type: "artifact", path: "plans/auth.md", deleted: false }),
-      event("b1", 3, { type: "agent_msg", text: "Plan written.", harness: "claude_code" }),
+      event("b1", 2, { type: "step_brief", input: { plan: null, base: null, problems: [] }, brief: "Plan this with me." }),
+      event("b1", 3, { type: "artifact", path: "plans/auth.md", deleted: false }),
+      event("b1", 4, { type: "agent_msg", text: "Plan written.", harness: "claude_code" }),
     ];
     fetch.mockImplementation(async (url, init) => (/\/events/.test(String(url)) ? new Response(JSON.stringify(events), { headers: { "Content-Type": "application/json" } }) : was(url, init)));
     render(<BlockView blockId="b1" tab="session" />);
     expect(await screen.findByText("Plan written.")).toBeTruthy();
-    // The message that started the step carries its name.
-    expect(screen.getByText("Plan", { selector: "p" })).toBeTruthy();
-    await pick("Step", /^Build/);
-    await userEvent.type(screen.getByLabelText("Prompt"), "go{Enter}");
-    const build = STEPS.find((s) => s.kind === "build")!.instruction;
-    await waitFor(() => expect(callBody(fetch, "POST /blocks/b1/prompt")).toEqual({ text: `${build}\n\ngo`, attachments: ["plans/auth.md"], step: "build" }));
+    // The message shows the user's words under the step; what the agent was told is closed.
+    expect(screen.getByText("Plan", { selector: "span" })).toBeTruthy();
+    expect(screen.queryByText("Plan this with me.")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "What the agent was told" }));
+    expect(screen.getByText("Plan this with me.")).toBeTruthy();
+    expect(screen.getByText("Plan: auth.md")).toBeTruthy();
+    // On the result and, while the bar is empty, in the bar.
+    const moves = screen.getAllByRole("button", { name: "Build this plan" });
+    expect(moves).toHaveLength(2);
+    await userEvent.click(moves[0]);
+    expect(screen.getByRole("group", { name: "Build step" })).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "Build this plan" })).toHaveLength(1);
+    await userEvent.type(screen.getByLabelText("Prompt"), "{Enter}");
+    await waitFor(() =>
+      expect(callBody(fetch, "POST /blocks/b1/prompt")).toEqual({
+        text: "",
+        attachments: [],
+        step: "build",
+        step_input: { plan: "plans/auth.md", base: null, problems: [] },
+      }),
+    );
   });
 
-  it("shows a review's verdict", async () => {
+  it("a review's problems go back as a Fix, word for word", async () => {
     const { fetch } = setup({ status: "completed" });
     const was = fetch.getMockImplementation()!;
     const events = [
-      event("b1", 1, { type: "user_prompt", text: "Review it", attachments: [], step: "review" }),
-      event("b1", 2, { type: "verdict", ok: false, problems: ["No test for logout"] }),
+      event("b1", 1, { type: "user_prompt", text: "", attachments: ["plans/auth.md"], step: "review" }),
+      event("b1", 2, { type: "step_brief", input: { plan: "plans/auth.md", base: "main", problems: [] }, brief: "Review the changes." }),
+      event("b1", 3, { type: "verdict", ok: false, problems: ["No test for logout"] }),
     ];
     fetch.mockImplementation(async (url, init) => (/\/events/.test(String(url)) ? new Response(JSON.stringify(events), { headers: { "Content-Type": "application/json" } }) : was(url, init)));
     render(<BlockView blockId="b1" tab="session" />);
     expect(await screen.findByText("Review: 1 problem")).toBeTruthy();
     expect(screen.getByText("No test for logout")).toBeTruthy();
+    expect(screen.getByText(", since main")).toBeTruthy();
+    // Typing leaves the offer be: it is gone from the bar, the result keeps it.
+    await userEvent.type(screen.getByLabelText("Prompt"), "x");
+    expect(screen.getAllByRole("button", { name: "Fix the problem" })).toHaveLength(1);
+    await userEvent.clear(screen.getByLabelText("Prompt"));
+    await userEvent.click(screen.getAllByRole("button", { name: "Fix the problem" })[0]);
+    expect(screen.getByRole("group", { name: "Fix step" }).textContent).toContain("the problem the review found");
+    await userEvent.type(screen.getByLabelText("Prompt"), "{Enter}");
+    await waitFor(() =>
+      expect(callBody(fetch, "POST /blocks/b1/prompt")).toEqual({
+        text: "",
+        attachments: [],
+        step: "build",
+        step_input: { plan: "plans/auth.md", base: null, problems: ["No test for logout"] },
+      }),
+    );
   });
 
   it("session-level approval gate without a pending request", async () => {

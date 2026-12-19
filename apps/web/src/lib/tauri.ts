@@ -10,8 +10,10 @@ export type LocalSettingsSaved = Partial<{
   worktree_root: string;
   hub_url: string;
   cas_debounce_ms: number;
+  browser_path: string;
   run_chats: boolean;
   host_sandboxes: boolean;
+  isolate_network: boolean;
 }>;
 
 /** Effective local node (daemon) settings plus where they are stored. */
@@ -24,9 +26,17 @@ export type LocalSettings = {
   worktree_pattern: string;
   hub_url: string | null;
   cas_debounce_ms: number;
+  /** The browser set for agents' `browser_*` tools; `null` = look on PATH. */
+  browser_path: string | null;
+  /** The browser agents get, as found now; `null` = none (no browser tools on this computer). */
+  browser: string | null;
   /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Proxmox through. */
   run_chats: boolean;
   host_sandboxes: boolean;
+  /** Linux: chats that start from now on get a network of their own (own loopback, ports forwarded). */
+  isolate_network: boolean;
+  /** Why that can't be turned on here (not Linux, bwrap / pasta / nsenter missing); `null` = it can. */
+  isolate_network_unavailable: string | null;
   /** Node identity, local database, blobs. */
   state_dir: string;
   settings_path: string;

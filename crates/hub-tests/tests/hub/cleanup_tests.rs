@@ -95,6 +95,8 @@ impl World {
                 .unwrap(),
             branches: Default::default(),
             live: Default::default(),
+            browsers: Default::default(),
+            ports: Default::default(),
         };
         let sched = Arc::new(Scheduler::new(state.clone()));
         let handler: Arc<dyn DaemonHandler> = sched.clone();
@@ -182,6 +184,7 @@ impl World {
                 project_id: self.project.id,
                 title: "work".into(),
                 step: None,
+                step_input: None,
                 branch: branch.into(),
                 parent_branch: Some("main".into()),
                 harness: self.harness().await,

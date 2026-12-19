@@ -10,6 +10,7 @@ import { useSettled } from "../../store/settled";
 import { useFamily, useProjectChats } from "../../store/chats";
 import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
+import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
 import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
@@ -35,6 +36,9 @@ import { attach as attachTo, quote } from "./drafts";
 import { CommitButton, useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
+import { BrowserPanel } from "./BrowserPanel";
+import { browserLine } from "./browserView";
+import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { taskState } from "../../lib/tasks";
 
@@ -54,6 +58,8 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
   const [revising, setRevising] = useState<Revising | null>(null);
+  const [showBrowser, setShowBrowser] = useState(false);
+  const hubOffline = useHubLink().state === "offline";
 
   // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
   const attaching = attach?.join("\n");
@@ -91,6 +97,8 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const gate = sessionGate(b, pending.length > 0);
   // The agent takes a message into the turn it is on, if it is the one the message is for.
   const canSteer = working && work?.can_steer === true && writing === b.harness;
+  // A task's rounds say themselves what came of them.
+  const outcomes = b.task || b.reviewer ? undefined : stepOutcomes(stored, working || b.status === "queued_for_lease");
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
@@ -119,6 +127,19 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
             </span>
           ) : null}
           {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
+          {detail.browser ? (
+            <button
+              type="button"
+              disabled={hubOffline}
+              title={hubOffline ? NEEDS_HUB : "Watch the agent's browser"}
+              aria-expanded={showBrowser}
+              onClick={() => setShowBrowser((v) => !v)}
+              className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
+            >
+              Browser: {browserLine(detail.browser)}
+            </button>
+          ) : null}
+          <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
           <MoveControls block={b} node={node} />
           <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
           <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
@@ -170,11 +191,12 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 onRevise={setRevising}
                 tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
                 task={b.task}
+                outcomes={outcomes}
               />
               </MediaScope>
               <StartedChats block={b} family={family} />
               <PlanPanel key={blockId} block={b} events={events} />
-              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} />
+              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
             </>
           ) : working || b.status === "queued_for_lease" || detail.workspace ? (
             <Suspense fallback={<Centered><Spinner /></Centered>}>
@@ -201,6 +223,10 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 quote(blockId, text);
               }}
             />
+          </aside>
+        ) : detail.browser && showBrowser && tab === "session" ? (
+          <aside className="flex min-h-0 flex-col bg-bg max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+            <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setShowBrowser(false)} />
           </aside>
         ) : null}
       </div>

@@ -1,16 +1,10 @@
 // Tasks: a Build step that Turnout keeps at work round by round (`crates/protocol/src/tasks.rs`). Pure + tested.
 import type { HarnessKind, Round, SessionEventId, Task } from "../bindings";
 import { harnessLabel } from "./format";
-import { switchStep } from "./steps";
 
 export const DEFAULT_LIMIT = 3;
 export const MAX_LIMIT = 10;
 export const MAX_TRIES = 5;
-
-/** What the task is for: the message without the Build instruction. */
-export function taskGoal(text: string): string {
-  return switchStep(text, "build", null).trim();
-}
 
 /** A task's own new branch, named after its goal. */
 export function taskBranch(goal: string): string {

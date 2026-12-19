@@ -319,6 +319,7 @@ impl Scheduler {
                 prompt: Some(prompt),
                 attachments: vec![],
                 step: None,
+                step_input: None,
                 task: None,
                 trial: None,
                 reviews: None,

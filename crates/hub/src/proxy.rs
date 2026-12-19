@@ -6,11 +6,13 @@
 //!     except JSON `{"type":"resize","cols":N,"rows":M}` -> `HubRequest::PtyResize`.
 //!   - `GET /blocks/{block_id}/vnc` — noVNC WebSocket (subprotocol `binary`) bridged to
 //!     `StreamHeader::Vnc`.
-//!   - `GET /blocks/{block_id}/tcp/{port}` — raw TCP forward (`turnout forward`).
+//!   - `GET /blocks/{block_id}/tcp/{port}` — raw TCP forward (`turnout forward`); only ports the
+//!     chat reports open or that lie in its block.
 //! * `preview_routes()`: installs the **root fallback**: requests whose `Host` is
-//!   `<branch-slug>.<project-slug|project-id>.<preview_domain>` are reverse-proxied as
-//!   HTTP/1.1 over a `StreamHeader::Tcp` stream to the workspace's `PORT`
-//!   (`ports::port_offset(slot_id)`); every other request is served from
+//!   `[<port>-]<branch-slug>.<project-slug|project-id>.<preview_domain>` are reverse-proxied as
+//!   HTTP/1.1 over a `StreamHeader::Tcp` stream to that port on the node of a chat on the
+//!   branch that reports it (`ports::Ports`); without a port, the lowest open web port of the
+//!   branch's chats, else the start of a chat's block; every other request is served from
 //!   `config.web_dist` (SPA, `index.html` fallback). W2: don't add another fallback.
 //!   WebSocket upgrades (live reload) are spliced through. `*.localhost` always works as a
 //!   preview domain: browsers resolve it to this computer, so local use needs no DNS.
@@ -40,9 +42,10 @@ use sqlx::Row;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use turnout_protocol::{
     api::routes,
+    browser::{BrowserIn, BrowserOut, BrowserState, BrowserViewMsg},
+    framing,
     ids::{BlockId, NodeId, ProjectId},
-    ports::port_offset,
-    rpc::{HubRequest, StreamHeader},
+    rpc::{HubRequest, Json, StreamHeader},
 };
 
 /// Max proxied request body (previews are dev servers; uploads beyond this are refused).
@@ -54,6 +57,7 @@ pub fn api_routes() -> Router<AppState> {
         .route(routes::BLOCK_PTY, get(pty_ws))
         .route(routes::BLOCK_VNC, get(vnc_ws))
         .route(routes::BLOCK_TCP, get(tcp_ws))
+        .route(routes::BLOCK_BROWSER, get(browser_ws))
 }
 
 pub fn preview_routes() -> Router<AppState> {
@@ -165,18 +169,118 @@ async fn vnc_ws(
         .on_upgrade(move |socket| bridge(socket, send, recv, None)))
 }
 
+/// The user watches a chat's browser: JPEG frames down as binary messages, `BrowserViewMsg` as
+/// text; `BrowserIn` text up. Only the node that holds the chat is dialed.
+async fn browser_ws(
+    State(state): State<AppState>,
+    Path(block_id): Path<BlockId>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let route = resolve_block(&state, block_id).await?;
+    let (send, recv) = open(&state, route.node_id, StreamHeader::Browser { block_id }).await?;
+    let first = state.browsers.of(block_id);
+    Ok(ws.on_upgrade(move |socket| browser_bridge(socket, send, recv, first)))
+}
+
+async fn browser_bridge(
+    socket: WebSocket,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    first: Option<BrowserState>,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let up = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                Message::Text(t) => {
+                    let Ok(input) = serde_json::from_str::<BrowserIn>(t.as_str()) else {
+                        continue;
+                    };
+                    if framing::write_frame(&mut send, &Json(input)).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = send.finish();
+    };
+    let down = async {
+        let text =
+            |m: BrowserViewMsg| Message::Text(serde_json::to_string(&m).unwrap_or_default().into());
+        if let Some(state) = first
+            && ws_tx
+                .send(text(BrowserViewMsg::State { state }))
+                .await
+                .is_err()
+        {
+            return;
+        }
+        let mut size = (0, 0);
+        loop {
+            let out: BrowserOut = match framing::read_frame(&mut recv).await {
+                Ok(o) => o,
+                Err(_) => break,
+            };
+            let sent = match out {
+                BrowserOut::Frame {
+                    jpeg,
+                    width,
+                    height,
+                } => {
+                    if (width, height) != size {
+                        size = (width, height);
+                        if ws_tx
+                            .send(text(BrowserViewMsg::Size { width, height }))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    ws_tx.send(Message::Binary(jpeg.into())).await
+                }
+                BrowserOut::State(state) => ws_tx.send(text(BrowserViewMsg::State { state })).await,
+                BrowserOut::Closed => {
+                    let _ = ws_tx.send(text(BrowserViewMsg::Closed)).await;
+                    break;
+                }
+            };
+            if sent.is_err() {
+                break;
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
+}
+
 async fn tcp_ws(
     State(state): State<AppState>,
     Path((block_id, port)): Path<(BlockId, u16)>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     let route = resolve_block(&state, block_id).await?;
+    // Only what the chat reports open or what lies in its block: not any port of the node.
+    let node_id = state
+        .ports
+        .node_for(block_id, port)
+        .filter(|n| *n == route.node_id)
+        .ok_or_else(|| {
+            ApiErr::BadRequest(format!(
+                "port {port} is neither open in this chat nor in its block"
+            ))
+        })?;
     let header = StreamHeader::Tcp {
         project_id: route.project_id,
         branch: route.branch,
         port,
     };
-    let (send, recv) = open(&state, route.node_id, header).await?;
+    let (send, recv) = open(&state, node_id, header).await?;
     Ok(ws.on_upgrade(move |socket| bridge(socket, send, recv, None)))
 }
 
@@ -292,6 +396,20 @@ pub fn parse_preview_host(host: &str, domain: &str) -> Option<(String, String)> 
         .then(|| (branch.to_owned(), project.to_owned()))
 }
 
+/// `3000-feat-x` -> `(Some(3000), "feat-x")`; no port prefix -> `(None, label)`.
+pub fn split_port(label: &str) -> (Option<u16>, &str) {
+    if let Some((p, rest)) = label.split_once('-')
+        && !rest.is_empty()
+        && p.len() <= 5
+        && p.bytes().all(|c| c.is_ascii_digit())
+        && let Ok(port) = p.parse::<u16>()
+        && port > 0
+    {
+        return (Some(port), rest);
+    }
+    (None, label)
+}
+
 async fn preview_or_static(State(state): State<AppState>, req: Request) -> Response {
     let host = req
         .headers()
@@ -403,27 +521,42 @@ async fn resolve_preview(
                 .then_some(id)
         })
         .ok_or_else(|| ApiErr::NotFound(format!("preview project {project_label}")))?;
-    let rows = sqlx::query("SELECT node_id, branch, slot_id FROM workspaces WHERE project_id = ?")
+    let rows = sqlx::query("SELECT id, branch FROM blocks WHERE project_id = ?")
         .bind(&project_id)
         .fetch_all(&state.db)
         .await?;
+    let blocks: Vec<(BlockId, String)> = rows
+        .iter()
+        .filter_map(|r| {
+            let id: String = r.try_get("id").ok()?;
+            Some((id.parse().ok()?, r.try_get("branch").ok()?))
+        })
+        .collect();
+    // `3000-feat-x` is port 3000 on feat-x, unless a branch really is called `3000-feat-x`.
+    let (port, label) = split_port(branch_label);
+    let mut tries = vec![(port, label)];
+    if port.is_some() {
+        tries.push((None, branch_label));
+    }
     let mut found = false;
-    for r in rows {
-        let branch: String = r.try_get("branch").map_err(anyhow::Error::from)?;
-        if slugify(&branch) != branch_label {
+    for (port, label) in tries {
+        let on: Vec<&(BlockId, String)> =
+            blocks.iter().filter(|(_, b)| slugify(b) == label).collect();
+        if on.is_empty() {
             continue;
         }
         found = true;
-        let node: String = r.try_get("node_id").map_err(anyhow::Error::from)?;
-        let slot: i64 = r.try_get("slot_id").map_err(anyhow::Error::from)?;
-        let Ok(node_id) = node.parse::<NodeId>() else {
-            continue;
+        let ids: Vec<BlockId> = on.iter().map(|(id, _)| *id).collect();
+        let hit = match port {
+            Some(p) => state.ports.among(&ids, p).map(|(b, n)| (b, n, p)),
+            None => state.ports.default_port(&ids),
         };
-        if state.nodes.is_online(node_id).await {
-            let port = u16::try_from(slot)
-                .ok()
-                .and_then(port_offset)
-                .ok_or_else(|| anyhow::anyhow!("bad workspace slot {slot}"))?;
+        if let Some((block, node_id, port)) = hit {
+            let branch = on
+                .iter()
+                .find(|(id, _)| *id == block)
+                .map(|(_, b)| b.clone())
+                .unwrap_or_default();
             return Ok(PreviewTarget {
                 node_id,
                 project_id: project_id.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
@@ -433,9 +566,11 @@ async fn resolve_preview(
         }
     }
     Err(if found {
-        ApiErr::NodeOffline(format!("workspace node for {branch_label} is offline"))
+        ApiErr::NodeOffline(format!(
+            "no chat on {branch_label} reports that port, or its node is offline"
+        ))
     } else {
-        ApiErr::NotFound(format!("no workspace for branch {branch_label}"))
+        ApiErr::NotFound(format!("no chat on branch {branch_label}"))
     })
 }
 
@@ -860,6 +995,22 @@ mod tests {
             parse_preview_host("a.b.c.turnout.local", "turnout.local"),
             None
         );
+    }
+
+    #[test]
+    fn preview_host_with_a_port() {
+        assert_eq!(split_port("3000-feat-x"), (Some(3000), "feat-x"));
+        assert_eq!(split_port("feat-x"), (None, "feat-x"));
+        assert_eq!(split_port("3000"), (None, "3000"));
+        assert_eq!(split_port("99999-x"), (None, "99999-x"));
+        assert_eq!(split_port("0-x"), (None, "0-x"));
+        let (label, project) =
+            parse_preview_host("20012-feat-x.my-proj.localhost:7878", "localhost").unwrap();
+        assert_eq!(
+            (label.as_str(), project.as_str()),
+            ("20012-feat-x", "my-proj")
+        );
+        assert_eq!(split_port(&label), (Some(20012), "feat-x"));
     }
 
     #[tokio::test]

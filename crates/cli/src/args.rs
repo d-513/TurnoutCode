@@ -50,6 +50,17 @@ pub enum Cmd {
     /// Manage blocks (units of work).
     #[command(subcommand, visible_alias = "blocks")]
     Block(BlockCmd),
+    /// Listen on this computer and pipe each connection to a port of a chat (through the Hub).
+    Forward {
+        chat: BlockId,
+        /// The chat's port (it must be open, or in the chat's block).
+        port: u16,
+        /// Local port to listen on (default: the same, else a free one).
+        #[arg(long)]
+        local: Option<u16>,
+    },
+    /// List the ports of a chat: its block and what listens.
+    Ports { chat: BlockId },
     /// Mint node join tokens.
     #[command(subcommand)]
     JoinToken(JoinTokenCmd),
@@ -250,9 +261,13 @@ pub struct CreateBlockArgs {
     /// Target node (default: scheduler picks).
     #[arg(long)]
     pub node: Option<NodeId>,
-    /// The step the initial prompt starts: plan, build or review.
+    /// The step the initial prompt starts: plan, build or review. The Hub tells the agent what
+    /// the step is; the prompt is only your own words and may be left out.
     #[arg(long)]
     pub step: Option<StepKind>,
+    /// With `--step build` or `review`: the plan to work from, a path in the artifacts.
+    #[arg(long)]
+    pub plan: Option<String>,
     /// Initial prompt.
     #[arg(long, short = 'p')]
     pub prompt: Option<String>,

@@ -859,6 +859,7 @@ impl Scheduler {
                 project_id: p.id,
                 title,
                 step: Some(StepKind::Reconcile),
+                step_input: None,
                 branch: job.branch.clone(),
                 parent_branch: last.as_ref().and_then(|b| b.parent_branch.clone()),
                 harness: with

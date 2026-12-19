@@ -670,6 +670,7 @@ impl Scheduler {
             prompt: Some(prompt),
             attachments: plan.into_iter().collect(),
             step: Some(StepKind::Review),
+            step_input: None,
             task: None,
             trial: None,
             reviews: Some(Reviews::Task(b.id)),
@@ -886,6 +887,7 @@ impl Scheduler {
                     prompt: chat.prompt.clone(),
                     attachments: chat.attachments.clone(),
                     step: Some(StepKind::Build),
+                    step_input: Some(chat.step_input.clone().unwrap_or_default()),
                     task: Some(spec.clone()),
                     trial: Some(TrialPart {
                         id: trial.id,
@@ -1039,6 +1041,7 @@ impl Scheduler {
             prompt: Some(prompt),
             attachments: vec![],
             step: Some(StepKind::Review),
+            step_input: None,
             task: None,
             trial: None,
             reviews: Some(Reviews::Trial(task.trial.as_ref().unwrap().id)),

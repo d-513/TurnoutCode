@@ -894,7 +894,6 @@ mod tests {
                 project_id: project,
                 branch: "main".into(),
                 path: dir.display().to_string(),
-                slot_id: 1,
                 kind: WorkspaceKind::Worktree,
             })
             .await

@@ -85,6 +85,23 @@ impl HubClient {
         })
     }
 
+    /// The WebSocket address of a route, with the token in the query (`ws://` for `http://`,
+    /// `wss://` for `https://`).
+    pub fn ws_url(&self, path: &str) -> anyhow::Result<String> {
+        let url = self.url(path);
+        let url = if let Some(rest) = url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else if let Some(rest) = url.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else {
+            return Err(anyhow!("not an http(s) address: {}", self.base));
+        };
+        Ok(match &self.token {
+            Some(t) => format!("{url}?token={}", escape(t)),
+            None => url,
+        })
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }

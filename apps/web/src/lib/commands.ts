@@ -23,7 +23,7 @@ const BOTH: Where[] = ["chat", "new"];
 
 export const TURNOUT_COMMANDS: Own[] = [
   { name: "clear", description: "The agent starts over with your next message. This chat stays as it is", where: ["chat"], source: "turnout" },
-  ...STEPS.map((s): Own => ({ name: s.kind, description: s.hint, where: BOTH, source: "turnout" })),
+  ...STEPS.filter((s) => s.kind !== "fix").map((s): Own => ({ name: s.kind, description: s.hint, where: BOTH, source: "turnout" })),
   { name: "stop", description: "Stop the agent", where: ["chat"], source: "turnout" },
   { name: "agent", description: "Choose the agent for your next message", hint: "<name>", where: BOTH, source: "turnout" },
   { name: "effort", description: "Choose how hard the agent thinks", hint: "<level>", where: BOTH, source: "turnout", yields: true },

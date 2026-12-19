@@ -298,6 +298,105 @@ pub async fn keep(
     Ok(())
 }
 
+/// Longest side of a picture handed to a model: bigger ones are scaled down by the model's own
+/// service anyway, after costing the upload and, for some agents, the context.
+pub const MODEL_EDGE: u32 = 1568;
+/// Pictures up to this size and `MODEL_EDGE` go to the model as they are.
+const MODEL_KEEP: usize = 512 * 1024;
+/// Never decode more pixels than this.
+const MODEL_PIXELS: u64 = 64_000_000;
+
+/// A picture as a model should get it (png, jpeg, gif or webp only: the formats every agent's
+/// model takes): longest side at most [`MODEL_EDGE`], re-encoded (JPEG, PNG if it has
+/// transparency) only when that makes it smaller. `None`: not a picture of those formats, or
+/// unreadable; send no bytes then. Blocking: run it off the async threads.
+pub fn for_model(bytes: &[u8], mime: &str) -> Option<(Vec<u8>, &'static str)> {
+    use image::{ImageFormat as F, ImageReader};
+    let (format, same) = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "image/png" => (F::Png, "image/png"),
+        "image/jpeg" => (F::Jpeg, "image/jpeg"),
+        "image/gif" => (F::Gif, "image/gif"),
+        "image/webp" => (F::WebP, "image/webp"),
+        _ => return None,
+    };
+    let reader = || ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let (w, h) = reader().into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > MODEL_PIXELS {
+        return None;
+    }
+    let big = w.max(h) > MODEL_EDGE;
+    if !big && bytes.len() <= MODEL_KEEP {
+        return Some((bytes.to_vec(), same));
+    }
+    let mut img = reader().decode().ok()?;
+    if big {
+        img = img.resize(
+            MODEL_EDGE,
+            MODEL_EDGE,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    let made = if img.color().has_alpha() {
+        img.write_to(&mut out, F::Png).map(|()| "image/png")
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&img.to_rgb8())
+            .map(|()| "image/jpeg")
+    }
+    .ok()?;
+    let out = out.into_inner();
+    // Re-encoding a small, already-fine picture can grow it.
+    if !big && out.len() >= bytes.len() {
+        return Some((bytes.to_vec(), same));
+    }
+    Some((out, made))
+}
+
+/// Meta keys of blobs a Media event refers to that the Hub's vault doesn't have yet.
+const UNSENT: &str = "unsent_blob:";
+
+/// Like [`keep`], but a Hub that can't be reached is no failure: the blob stays in the local
+/// store, is written down, and [`send_unsent`] uploads it when the Hub is back.
+pub async fn keep_or_later(
+    link: &HubLink,
+    store: &BlobStore,
+    hash: &BlobHash,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
+    if let Err(e) = keep(link, store, hash, bytes).await {
+        tracing::debug!(%hash, error = %e, "the blob stays on this node for now");
+        store.put_bytes(bytes).await?;
+        link.cache()
+            .meta_set(&format!("{UNSENT}{hash}"), "1")
+            .await?;
+    }
+    Ok(())
+}
+
+/// Upload what [`keep_or_later`] left here. A blob that is gone from the store is forgotten; one
+/// that can't be sent now stays listed.
+pub async fn send_unsent(link: &HubLink, store: &BlobStore) -> anyhow::Result<()> {
+    for (key, _) in link.cache().meta_like(UNSENT).await? {
+        let Ok(hash) = key[UNSENT.len()..].parse::<BlobHash>() else {
+            link.cache().meta_delete(&key).await?;
+            continue;
+        };
+        if !store.contains(&hash).await {
+            link.cache().meta_delete(&key).await?;
+            continue;
+        }
+        match super::cas_sync::upload_blob(link, store, &hash).await {
+            Ok(()) => link.cache().meta_delete(&key).await?,
+            Err(e) => {
+                tracing::debug!(%hash, error = %e, "uploading a kept blob failed; later");
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub const SHOW_DESCRIPTION: &str = "Show the user a file in this chat: an image (a screenshot, a chart, a rendered page), audio or video, an HTML page or document of the artifacts, or any other file. Images and media are shown inline, other files as a line that opens them. Use it whenever seeing something says more than describing it. Paths are absolute or relative to your folder.";
 
 impl Runner {
@@ -341,7 +440,7 @@ impl Runner {
         if store {
             let bytes = tokio::fs::read(&file).await?;
             let h = turnout_cas::hash_bytes(&bytes);
-            keep(&self.link, &self.cas.store, &h, &bytes).await?;
+            keep_or_later(&self.link, &self.cas.store, &h, &bytes).await?;
             hash = Some(h);
         }
         let payload = SessionPayload::Media {
@@ -376,6 +475,22 @@ fn resolve(cwd: &Path, artifacts: Option<&Path>, path: &str) -> Option<PathBuf> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_blob_made_offline_is_remembered_until_it_can_go_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = BlobStore::open(tmp.path().join("blobs")).await.unwrap();
+        let link = HubLink::new(crate::local_cache::LocalCache::in_memory().await.unwrap());
+        let bytes = b"a screenshot".to_vec();
+        let hash = turnout_cas::hash_bytes(&bytes);
+        keep_or_later(&link, &store, &hash, &bytes).await.unwrap();
+        assert!(store.contains(&hash).await);
+        let key = format!("{UNSENT}{hash}");
+        assert!(link.cache().meta_get(&key).await.unwrap().is_some());
+        // Still offline: it stays listed.
+        send_unsent(&link, &store).await.unwrap();
+        assert!(link.cache().meta_get(&key).await.unwrap().is_some());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -407,6 +522,33 @@ mod tests {
                 uri: "https://example.com/x.png".into()
             }
         );
+    }
+
+    fn picture(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([((x * 7) ^ (y * 3)) as u8, (x ^ y) as u8, (x * y) as u8])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn pictures_for_a_model_are_shrunk_but_small_ones_stay() {
+        let small = picture(64, 48);
+        assert_eq!(
+            for_model(&small, "image/png"),
+            Some((small.clone(), "image/png"))
+        );
+        let big = picture(3200, 1800);
+        let (out, mime) = for_model(&big, "image/png").unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(out.len() < big.len());
+        let img = image::load_from_memory(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (MODEL_EDGE, 882));
+        // Not a picture a model takes, or not a picture at all.
+        assert_eq!(for_model(&small, "image/bmp"), None);
+        assert_eq!(for_model(b"nope", "image/png"), None);
     }
 
     #[test]

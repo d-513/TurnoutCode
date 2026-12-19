@@ -99,7 +99,7 @@ function chatPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
         {c.sub ? <span>Subagent</span> : null}
         {c.subs.length ? <span>{subagentWords(subs)}</span> : null}
       </Facts>
-      <Hint>{by === "keys" ? "Enter opens it" : "Click to open it"}</Hint>
+      <Hint>{by === "keys" ? `Enter opens it${c.live || c.sub ? "" : c.settled ? ", S brings it back" : ", S settles it"}` : `Click to open it${c.live || c.sub ? "" : c.settled ? ", right-click to bring it back" : ", right-click to settle it"}`}</Hint>
     </>
   );
 }

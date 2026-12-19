@@ -84,6 +84,12 @@ export function CopyIcon({ text, label, className }: { text: string; label: stri
 
 const OVERSCAN = 12;
 
+/** A scroll offset as far as rows of `rowHeight` care: the row it is in, and whether exactly at its top. */
+export const rowTop = (top: number, rowHeight: number) => {
+  const row = Math.floor(top / rowHeight) * rowHeight;
+  return top > row ? row + 1 : row;
+};
+
 /** Fixed-height rows; only the ones near the viewport are in the DOM. */
 export function VirtualRows({
   count,
@@ -110,7 +116,12 @@ export function VirtualRows({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const measure = () => setView((v) => (v.top === el.scrollTop && v.height === el.clientHeight ? v : { top: el.scrollTop, height: el.clientHeight }));
+    // What is drawn changes only from one row to the next, so a scroll within a row renders nothing:
+    // `top` is the row's own top, or 1px below it once the list is anywhere inside the row.
+    const measure = () => {
+      const top = rowTop(el.scrollTop, rowHeight);
+      setView((v) => (v.top === top && v.height === el.clientHeight ? v : { top, height: el.clientHeight }));
+    };
     measure();
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     ro?.observe(el);
@@ -119,7 +130,7 @@ export function VirtualRows({
       ro?.disconnect();
       el.removeEventListener("scroll", measure);
     };
-  }, []);
+  }, [rowHeight]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || reveal === undefined || reveal < 0) return;
@@ -129,10 +140,20 @@ export function VirtualRows({
     else if (top + rowHeight > el.scrollTop + el.clientHeight) el.scrollTop = top + rowHeight * 2 - el.clientHeight;
   }, [reveal, rowHeight]);
 
-  const first = Math.max(0, Math.floor(view.top / rowHeight) - OVERSCAN);
-  const last = Math.min(count, Math.ceil((view.top + (view.height || 800)) / rowHeight) + OVERSCAN);
+  // Whole blocks of rows come and go, so scrolling renders rows only every OVERSCAN rows, and then
+  // only the new ones: the others are the same elements and React leaves them alone.
+  const first = Math.max(0, (Math.floor(view.top / rowHeight / OVERSCAN) - 1) * OVERSCAN);
+  const last = Math.min(count, (Math.ceil((view.top + (view.height || 800)) / rowHeight / OVERSCAN) + 1) * OVERSCAN);
+  const drawn = useRef<{ render: typeof render; rowHeight: number; rows: Map<number, ReactNode> } | null>(null);
+  if (drawn.current?.render !== render || drawn.current.rowHeight !== rowHeight) drawn.current = { render, rowHeight, rows: new Map() };
+  const kept = drawn.current.rows;
   const rows: ReactNode[] = [];
-  for (let i = first; i < last; i++) rows.push(render(i, { position: "absolute", top: i * rowHeight, left: 0, right: 0, height: rowHeight }));
+  for (let i = first; i < last; i++) {
+    let row = kept.get(i);
+    if (row === undefined) kept.set(i, (row = render(i, { position: "absolute", top: i * rowHeight, left: 0, right: 0, height: rowHeight })));
+    rows.push(row);
+  }
+  for (const i of kept.keys()) if (i < first || i >= last) kept.delete(i);
   return (
     <div ref={ref} className={cx("overflow-y-auto", className)} {...rest}>
       {overlay ? <div className="sticky top-0 z-10 h-0">{overlay(view.top).node}</div> : null}

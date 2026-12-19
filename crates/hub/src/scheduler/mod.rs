@@ -42,6 +42,7 @@ mod plans;
 mod questions;
 mod sandboxes;
 mod steer;
+mod steps;
 mod sync;
 mod tasks;
 mod tidy;

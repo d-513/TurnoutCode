@@ -577,10 +577,13 @@ impl Track {
             }
         }
         self.tool_call(who, id, &v, first, over, out);
-        // A subagent's files stay with its call: they can't be shown on the chat's own track.
-        if who.sub.is_none() {
-            out.extend(shown);
-        }
+        // A subagent's files stay with its call: they can't be shown on the chat's own track, but
+        // the call refers to their hashes, so the bytes are kept.
+        out.extend(
+            shown
+                .into_iter()
+                .filter(|o| who.sub.is_none() || matches!(o, Out::Blob { .. })),
+        );
     }
 
     fn tool_call(

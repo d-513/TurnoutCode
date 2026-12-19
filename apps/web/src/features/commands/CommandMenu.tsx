@@ -52,7 +52,7 @@ export function useCommandMenu({
     }
     if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       // A command that is all there and takes nothing goes as it is; otherwise Enter completes it
-      // (a step wants its instruction put into the message first).
+      // (a step is chosen by completing it, and then Enter sends it).
       if (c.name === query && !c.hint && !STEPS.some((s) => c.source === "turnout" && s.kind === c.name)) return false;
       e.preventDefault();
       pick(c);

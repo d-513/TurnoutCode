@@ -19,8 +19,11 @@ export function NewChatView({ projectId, branch, attach, step }: { projectId: st
   const attaching = attach?.join("\n");
   useEffect(() => {
     if (!attach?.length && !step) return;
-    if (step) chooseStep(`new:${projectId}`, step);
-    if (attach?.length) attachTo(`new:${projectId}`, attach);
+    // Build this: the plan is what the step works from, the Hub sends it along.
+    const plan = step === "build" || step === "review" ? attach?.find((p) => p.startsWith("plans/")) : undefined;
+    if (step) chooseStep(`new:${projectId}`, { kind: step, ...(plan ? { plan } : {}) });
+    const rest = attach?.filter((p) => p !== plan) ?? [];
+    if (rest.length) attachTo(`new:${projectId}`, rest);
     replaceRoute({ name: "new-chat", projectId, ...(branch ? { branch } : {}) });
   }, [attaching, step]);
 

@@ -20,7 +20,6 @@ import {
   pick,
   project,
 } from "../../test/fixtures";
-import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -95,10 +94,9 @@ describe("Tasks", () => {
       task: { goal: "Login with passkeys", review: true, limit: 5 },
     });
     expect(
-      (
-        callBody(fetch, "POST /projects/p1/blocks") as { prompt: string }
-      ).prompt.startsWith(STEPS[1].instruction),
-    ).toBe(true);
+      (callBody(fetch, "POST /projects/p1/blocks") as { prompt: string })
+        .prompt,
+    ).toBe("Login with passkeys");
   });
 
   it("says so when the repo has no check, and tries several times with other agents", async () => {
@@ -171,7 +169,7 @@ describe("Tasks", () => {
       "GET /blocks/b1/events": () => [
         event("b1", 1, {
           type: "user_prompt",
-          text: `${STEPS[1].instruction}\n\nLogin with passkeys`,
+          text: "Login with passkeys",
           attachments: [],
           step: "build",
         }),

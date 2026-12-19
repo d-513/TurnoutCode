@@ -937,13 +937,12 @@ mod tests {
         let code = tmp.path().join("code");
         let mgr = WorkspaceManager::new(code.clone(), IsolationTier::Host, cache.clone());
         let p = project("demo", &origin);
-        let ws = mgr.ensure(&p, "feat/x", None, None, None).await.unwrap();
+        let ws = mgr.ensure(&p, "feat/x", None, None).await.unwrap();
 
         // However it got into the list, a repository of the user's is not ours to delete.
         let mut row = cache.workspace(p.id, "feat/x").await.unwrap().unwrap();
         row.path = origin.display().to_string();
         row.branch = "main".into();
-        row.slot_id = 9;
         cache.upsert_workspace(&row).await.unwrap();
         let err = mgr.remove(p.id, "main").await.unwrap_err();
         assert!(err.to_string().contains("a repository of its own"), "{err}");
@@ -965,7 +964,7 @@ mod tests {
         let list = git(&code.join("demo"), &["worktree", "list"]).await;
         assert_eq!(list.unwrap().lines().count(), 1);
         // And it can be made again.
-        let again = mgr.ensure(&p, "feat/x", None, None, None).await.unwrap();
+        let again = mgr.ensure(&p, "feat/x", None, None).await.unwrap();
         assert!(again.created && again.path == ws.path);
     }
 

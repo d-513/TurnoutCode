@@ -95,6 +95,9 @@ pub async fn create(
             prompt: req.prompt,
             attachments: req.attachments,
             step: req.step,
+            // The user chose it: the Hub writes its brief.
+            step_input: (req.step.is_some() || req.task.is_some())
+                .then(|| req.step_input.unwrap_or_default()),
             task: req.task,
             trial: None,
             reviews: None,
@@ -120,6 +123,8 @@ pub async fn detail(
     let pr = db::prs::for_branch(db, b.project_id, &b.branch).await?;
     Ok(Json(BlockDetail {
         live: state.live.of(b.id),
+        browser: state.browsers.of(b.id),
+        ports: state.ports.of(b.id),
         pins: db::pins::list(db, b.id).await?,
         block: b,
         dependencies,
@@ -174,7 +179,13 @@ pub async fn prompt(
     let b = block(&state, &id).await?;
     Ok(Json(
         sched
-            .prompt(b.id, req.text, req.attachments, req.step)
+            .prompt_step(
+                b.id,
+                req.text,
+                req.attachments,
+                req.step,
+                req.step.map(|_| req.step_input.unwrap_or_default()),
+            )
             .await?,
     ))
 }
@@ -232,6 +243,24 @@ pub async fn continue_family(
 ) -> ApiResult<Json<Block>> {
     let b = block(&state, &id).await?;
     Ok(Json(sched.continue_family(b.id).await?))
+}
+
+/// `POST /blocks/{id}/ports/{port}/stop`: stop what of this chat listens on a port. Only a port
+/// the chat reports open can be stopped.
+pub async fn stop_port(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path((id, port)): Path<(String, u16)>,
+) -> ApiResult<Json<Block>> {
+    let b = block(&state, &id).await?;
+    let node = state
+        .ports
+        .of(b.id)
+        .filter(|p| p.open.iter().any(|o| o.port == port))
+        .and_then(|_| state.ports.node_for(b.id, port))
+        .ok_or_else(|| ApiErr::NotFound(format!("nothing of this chat listens on port {port}")))?;
+    sched.stop_port(b.id, node, port).await?;
+    Ok(Json(b))
 }
 
 pub async fn unpin(

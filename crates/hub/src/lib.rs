@@ -31,6 +31,7 @@ pub mod api;
 pub mod artifacts;
 pub mod auth;
 pub mod branches;
+pub mod browser;
 pub mod code;
 pub mod collab;
 pub mod config;
@@ -45,6 +46,7 @@ pub mod git;
 pub mod history;
 pub mod live;
 pub mod observe;
+pub mod ports;
 pub mod proxy;
 pub mod sandboxes;
 pub mod scheduler;
@@ -91,6 +93,8 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         vault,
         branches: Default::default(),
         live: Default::default(),
+        browsers: Default::default(),
+        ports: Default::default(),
     };
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {

@@ -78,6 +78,9 @@ pub struct SessionEmitter {
     cache: LocalCache,
     /// Where files the agent shows are kept before they go to the Hub ([`super::media`]).
     store: Option<turnout_cas::BlobStore>,
+    /// Files Turnout's own tools showed already (a browser screenshot): when the agent repeats
+    /// them in the tool's result, they aren't shown twice.
+    shown: Arc<Mutex<std::collections::HashSet<turnout_protocol::cas::BlobHash>>>,
 }
 
 impl SessionEmitter {
@@ -91,14 +94,15 @@ impl SessionEmitter {
             link,
             cache,
             store: None,
+            shown: Default::default(),
         })
     }
 
     /// Bytes the agent showed: kept here and sent to the Hub's vault, before the event that refers
-    /// to them. If the Hub can't be reached the chat says the file is missing.
+    /// to them. If the Hub can't be reached they wait in the local store (`media::send_unsent`).
     async fn keep(&self, hash: &turnout_protocol::cas::BlobHash, bytes: &[u8]) {
         let Some(store) = &self.store else { return };
-        if let Err(e) = super::media::keep(&self.link, store, hash, bytes).await {
+        if let Err(e) = super::media::keep_or_later(&self.link, store, hash, bytes).await {
             tracing::warn!(%hash, error = %e, "keeping a file the agent showed failed");
         }
     }
@@ -651,6 +655,10 @@ struct Elsewhere {
     cmd_rx: mpsc::UnboundedReceiver<AcpCmd>,
 }
 
+type OnFailed = Box<dyn Fn(BlockId) + Send + Sync>;
+/// Called when one of a chat's tool calls ended (a command may have started a server).
+type OnToolDone = Arc<dyn Fn(BlockId) + Send + Sync>;
+
 /// Notification sent to the runner when a prompt turn ends.
 #[derive(Debug, Clone)]
 pub struct TurnEnded {
@@ -684,6 +692,9 @@ pub struct AcpManager {
     sessions: Mutex<HashMap<BlockId, Handle>>,
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
     store: Option<turnout_cas::BlobStore>,
+    /// Called when a chat's agent fails.
+    failed: Mutex<Option<OnFailed>>,
+    tool_done: Mutex<Option<OnToolDone>>,
 }
 
 impl AcpManager {
@@ -698,7 +709,17 @@ impl AcpManager {
             sessions: Default::default(),
             turn_tx,
             store: None,
+            failed: Mutex::new(None),
+            tool_done: Mutex::new(None),
         }
+    }
+
+    pub fn on_failed(&self, f: impl Fn(BlockId) + Send + Sync + 'static) {
+        *self.failed.lock().unwrap() = Some(Box::new(f));
+    }
+
+    pub fn on_tool_done(&self, f: impl Fn(BlockId) + Send + Sync + 'static) {
+        *self.tool_done.lock().unwrap() = Some(Arc::new(f));
     }
 
     /// Where files that agents show are kept ([`super::media`]).
@@ -775,6 +796,7 @@ impl AcpManager {
                     turn_tx: turn_tx.clone(),
                     movable: movable.clone(),
                     place: place.clone(),
+                    tool_done: this.tool_done.lock().unwrap().clone(),
                 };
                 let result = run_session(start.clone(), from, queue, rx, run).await;
                 // Its process is gone, and with it whoever waited for an answer.
@@ -824,6 +846,9 @@ impl AcpManager {
                     emitter
                         .status(BlockStatus::Failed, Some(format!("{e:#}")))
                         .await;
+                    if let Some(f) = this.failed.lock().unwrap().as_ref() {
+                        f(block_id);
+                    }
                 }
             }
         });
@@ -964,6 +989,26 @@ impl AcpManager {
         Ok(())
     }
 
+    /// Like [`Self::emit`], for a file Turnout's own tool showed: the agent's copy of it in the
+    /// tool's result is not shown again.
+    pub async fn emit_shown(
+        &self,
+        block_id: BlockId,
+        hash: turnout_protocol::cas::BlobHash,
+        payload: SessionPayload,
+    ) -> anyhow::Result<()> {
+        let emitter = {
+            let map = self.sessions.lock().unwrap();
+            let h = map
+                .get(&block_id)
+                .ok_or_else(|| anyhow::anyhow!("this chat has no agent here"))?;
+            h.emitter.clone()
+        };
+        emitter.shown.lock().unwrap().insert(hash);
+        emitter.emit(payload).await;
+        Ok(())
+    }
+
     /// Ask the user for the chat's agent (Turnout's `ask`). The question stays open after the
     /// agent stopped waiting: then the answer comes as the next message.
     pub async fn ask(&self, block_id: BlockId, asked: &questions::Asked) -> anyhow::Result<Asking> {
@@ -1078,12 +1123,18 @@ pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         .filter(|k| ident(k) && !given.contains(k))
         .map(|k| format!("unset {k}; "))
         .collect();
-    let mut cfg = AcpAgentConfig::new("sh")
-        .arg("-c")
-        .arg(format!("{unset}cd \"$0\" && exec \"$@\""))
-        .arg(start.cwd.display().to_string())
-        .arg(parsed.command().display().to_string())
-        .args(parsed.arguments().iter().cloned())
+    let mut argv = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        format!("{unset}cd \"$0\" && exec \"$@\""),
+        start.cwd.display().to_string(),
+        parsed.command().display().to_string(),
+    ];
+    argv.extend(parsed.arguments().iter().cloned());
+    // ACP starts it in a process group of its own and stops that group with the session.
+    let argv = super::procs::launch(argv, &start.cwd, &start.env);
+    let mut cfg = AcpAgentConfig::new(&argv[0])
+        .args(argv[1..].iter().cloned())
         .envs(parsed.environment().clone());
     if start.harness == HarnessKind::Antigravity && start.command.is_none() {
         // `agy` finds its files through `$HOME` only.
@@ -1111,7 +1162,10 @@ const AUTH_REQUIRED: i32 = -32000;
 /// Pass on what a [`Stream`] made of an update, in order.
 async fn deliver(emitter: &SessionEmitter, out: Vec<Out>) {
     for o in out {
+        let ours = |h: &turnout_protocol::cas::BlobHash| emitter.shown.lock().unwrap().contains(h);
         match o {
+            Out::Event(_, SessionPayload::Media { hash: Some(h), .. }) if ours(&h) => {}
+            Out::Blob { hash, .. } if ours(&hash) => {}
             Out::Event(id, payload) => emitter.emit_as(id, payload).await,
             Out::Blob { hash, bytes } => emitter.keep(&hash, &bytes).await,
             Out::Live {
@@ -1177,6 +1231,7 @@ struct Run {
     turn_tx: mpsc::UnboundedSender<TurnEnded>,
     movable: Arc<Mutex<Option<bool>>>,
     place: Arc<Mutex<Option<Place>>>,
+    tool_done: Option<OnToolDone>,
 }
 
 /// `_session/steering`: the message joins the running turn (Claude takes it at its next tool
@@ -1248,6 +1303,7 @@ async fn run_session(
         turn_tx,
         movable,
         place,
+        tool_done,
     } = run;
     let agent = build_agent(&start)?;
     let stream = Stream::new(start.harness, &start.cwd).with_artifacts(start.artifacts.as_deref());
@@ -1295,6 +1351,11 @@ async fn run_session(
                                 n_emitter.commands(n_harness, list).await;
                             }
                             return Ok(());
+                        }
+                        let ended = u["sessionUpdate"] == "tool_call_update"
+                            && matches!(u["status"].as_str(), Some("completed" | "failed"));
+                        if ended && let Some(f) = &tool_done {
+                            f(n_emitter.block_id);
                         }
                         n_state.lock().unwrap().update_from(session_id, u)
                     }

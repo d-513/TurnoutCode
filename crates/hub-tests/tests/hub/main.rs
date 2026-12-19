@@ -5,6 +5,7 @@ mod real;
 
 mod agents_tests;
 mod artifacts_tests;
+mod browser_tests;
 mod check_tests;
 mod cleanup_tests;
 mod commands_tests;
@@ -12,6 +13,7 @@ mod core_tests;
 mod editing_tests;
 mod history_tests;
 mod integration_tests;
+mod netns_tests;
 mod observe_tests;
 mod sandbox_tests;
 mod steer_tests;

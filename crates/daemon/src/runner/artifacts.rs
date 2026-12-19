@@ -73,12 +73,24 @@ pub async fn prompt_blocks(
         }
         blocks.push(link);
         let Some(size) = size else { continue };
-        let image = mime.starts_with("image/") && mime != "image/svg+xml";
-        if image && caps["image"] == true && size <= EMBED_IMAGE {
-            if let Ok(bytes) = tokio::fs::read(&abs).await {
-                blocks.push(serde_json::json!({
-                    "type": "image", "mimeType": mime, "data": base64(&bytes), "uri": uri,
-                }));
+        let image = mime.starts_with("image/");
+        if image {
+            // Only pictures a model takes, shrunk first; the original stays one link away.
+            if caps["image"] == true
+                && size <= EMBED_IMAGE
+                && let Ok(bytes) = tokio::fs::read(&abs).await
+            {
+                let m = mime.clone();
+                let shrunk =
+                    tokio::task::spawn_blocking(move || super::media::for_model(&bytes, &m))
+                        .await
+                        .ok()
+                        .flatten();
+                if let Some((bytes, mime)) = shrunk {
+                    blocks.push(serde_json::json!({
+                        "type": "image", "mimeType": mime, "data": base64(&bytes), "uri": uri,
+                    }));
+                }
             }
         } else if !image && caps["embeddedContext"] == true && size <= EMBED_TEXT {
             let text = tokio::fs::read(&abs)
@@ -767,7 +779,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
         std::fs::create_dir_all(d.join("uploads")).unwrap();
-        std::fs::write(d.join("uploads/a.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(4, 4)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(d.join("uploads/a.png"), png.into_inner()).unwrap();
+        std::fs::write(d.join("uploads/broken.png"), [0x89, b'P']).unwrap();
         std::fs::write(d.join("plan.md"), "# Plan").unwrap();
         let paths = ["uploads/a.png".to_owned(), "plan.md".to_owned()];
         let (line, b) = prompt_blocks(d, &paths, &serde_json::json!({})).await;
@@ -791,6 +808,9 @@ mod tests {
             serde_json::from_value::<agent_client_protocol::v1::schema::ContentBlock>(block)
                 .unwrap();
         }
+        // A picture that can't be read is only linked, never sent as bytes.
+        let (_, b) = prompt_blocks(d, &["uploads/broken.png".to_owned()], &caps).await;
+        assert_eq!(b.len(), 1);
     }
 
     #[test]

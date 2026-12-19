@@ -402,10 +402,7 @@ pub fn block_detail(d: &BlockDetail, now: i64) -> String {
         ));
     }
     if let Some(w) = &d.workspace {
-        s.push_str(&format!(
-            "workspace:  {} ({}, slot {})\n",
-            w.path, w.kind, w.slot_id
-        ));
+        s.push_str(&format!("workspace:  {} ({})\n", w.path, w.kind));
     }
     if let Some(pr) = &d.pr {
         s.push_str(&format!(
@@ -464,6 +461,7 @@ pub fn event(e: &SessionEvent) -> String {
             format!("plan  {done}/{}", entries.len())
         }
         SessionPayload::Cleared {} => "clear (new session from here)".to_string(),
+        SessionPayload::StepBrief { brief, .. } => format!("      told the agent: {brief}"),
         SessionPayload::SubagentTool { title, status, .. } => {
             format!("  sub tool {title} [{status}]")
         }

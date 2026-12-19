@@ -136,6 +136,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK_MEDIA, get(media::get))
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
+        .route(routes::BLOCK_PORT_STOP, post(blocks::stop_port))
         .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
         .route(cmd_routes::AGENT_COMMANDS, get(commands::list))
         .route(cmd_routes::BLOCK_CLEAR, post(commands::clear))

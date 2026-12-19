@@ -19,6 +19,7 @@ import {
   splitBranches,
   TERMINUS_W,
   TOP_PAD,
+  type ChatLayout,
   type Hit,
   type LaneLayout,
   type MarkLayout,
@@ -89,8 +90,11 @@ export function BranchGraph({
   const [hover, setHover] = useState<Hit | null>(null);
   /** The chat the arrow keys are at, on the selected branch (or the spine). */
   const [cursor, setCursor] = useState<{ branch: string; chat: string | null } | null>(null);
+  /** Right-click or long-press on a chat: what can be done with it without hovering. */
+  const [chatMenu, setChatMenu] = useState<{ chat: string; x: number; y: number } | null>(null);
+  const menuAnchor = useRef<HTMLSpanElement>(null);
   const [scope, setScope] = useState<PanelScope | null>(null);
-  const { settled, settle, unsettle } = useSettled();
+  const { settled, settle, unsettle, toggle } = useSettled();
   const now = useMinute();
   const coarse = useMemo(coarsePointer, []);
 
@@ -318,6 +322,13 @@ export function BranchGraph({
       else if (!isDeleted(layout.lanes[cursorHit.lane].lane)) newChat(cursor.branch);
       return;
     }
+    if ((e.key === "s" || e.key === "S") && !e.shiftKey && cursorHit?.chat != null) {
+      const c = layout.chats[cursorHit.chat];
+      if (c.live || c.sub) return;
+      e.preventDefault();
+      toggle(c.block.id);
+      return;
+    }
     const step = { ArrowLeft: -120, ArrowRight: 120, PageUp: -el.clientWidth * 0.8, PageDown: el.clientWidth * 0.8 }[e.key];
     if (e.key === "End") toNow();
     else if (e.key === "Home") scrollToX(0);
@@ -418,6 +429,14 @@ export function BranchGraph({
           onFocus={(e) => setFocused(e.target === e.currentTarget || !e.target.matches(":focus-visible") ? null : peekOf(e.target))}
           onBlur={() => setFocused(null)}
           onDoubleClick={onDouble}
+          onContextMenu={(e) => {
+            const [x, y] = toCanvas(e);
+            const drawnChat = (e.target as Element).closest?.("[data-chat]")?.getAttribute("data-chat");
+            const i = drawnChat != null ? Number(drawnChat) : hitTest(layout, x, y)?.chat;
+            if (i == null || !layout.chats[i]) return;
+            e.preventDefault();
+            setChatMenu({ chat: layout.chats[i].block.id, x, y });
+          }}
           onKeyDown={onKeyDown}
         >
           {/* Clipped: a name at the end of its line may not make the canvas wider than the layout says */}
@@ -517,6 +536,8 @@ export function BranchGraph({
                   );
                 }),
               )}
+
+              {chatMenu ? <ChatMenu at={chatMenu} anchor={menuAnchor} isSettled={settled.has(chatMenu.chat)} chat={layout.chats.find((c) => c.block.id === chatMenu.chat)} onToggle={toggle} onClose={() => setChatMenu(null)} /> : null}
 
               {drawn.map((l) =>
                 l.state === "current" || l.state === "spine" ? (
@@ -795,8 +816,21 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
   );
 }
 
+/** What a chat offers on the timeline without hovering: open it, settle it or bring it back. Not for what still works. */
+function ChatMenu({ at, anchor, chat, isSettled, onToggle, onClose }: { at: { chat: string; x: number; y: number }; anchor: React.RefObject<HTMLSpanElement | null>; chat?: ChatLayout; isSettled: boolean; onToggle: (id: string) => void; onClose: () => void }) {
+  if (!chat) return null;
+  const items: MenuItem[] = [{ label: "Open chat", shortcut: "O", onSelect: () => navigate({ name: "block", blockId: at.chat, tab: "session" }) }];
+  if (!chat.live && !chat.sub) items.push({ label: isSettled ? "Bring back" : "Settle chat", shortcut: "S", onSelect: () => onToggle(at.chat) });
+  return (
+    <>
+      <span ref={anchor} aria-hidden className="pointer-events-none absolute size-px" style={{ left: at.x, top: at.y }} />
+      <TipMenu anchor={anchor} items={items} label={`${chat.block.title}`} onClose={onClose} />
+    </>
+  );
+}
+
 /** What the "+" offers. Arrow keys move, the letter of an item picks it, Esc closes (Popover). */
-function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HTMLButtonElement | null>; items: MenuItem[]; label: string; onClose: () => void }) {
+function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HTMLElement | null>; items: MenuItem[]; label: string; onClose: () => void }) {
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();

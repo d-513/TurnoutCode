@@ -8,6 +8,7 @@
 
 mod args;
 mod client;
+mod forward;
 mod output;
 
 use anyhow::bail;
@@ -27,7 +28,7 @@ use turnout_protocol::api::{
 };
 use turnout_protocol::ids::{BlockId, NodeId};
 use turnout_protocol::model::{
-    Block, HarnessKind, Node, Project, SessionEvent, SessionPayload, StepKind,
+    Block, HarnessKind, Node, Project, SessionEvent, SessionPayload, StepInput, StepKind,
 };
 use turnout_protocol::questions::{Answer, AnswerAction};
 
@@ -157,6 +158,10 @@ pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
         prompt: a.prompt.clone(),
         attachments: vec![],
         step: a.step,
+        step_input: a.plan.clone().map(|plan| StepInput {
+            plan: Some(plan),
+            ..Default::default()
+        }),
         task: None,
         depends_on: a
             .depends_on
@@ -200,6 +205,7 @@ pub fn merge_request(src: &Block, harness: Option<HarnessKind>) -> CreateBlockRe
         )),
         attachments: vec![],
         step: Some(StepKind::Reconcile),
+        step_input: None,
         task: None,
         depends_on: vec![DependsOn {
             block_id: src.id,
@@ -349,6 +355,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 })?;
             }
         },
+
+        Cmd::Forward { chat, port, local } => forward::run(&c, chat, port, local).await?,
+        Cmd::Ports { chat } => {
+            let d: BlockDetail = c.get(&block_path(routes::BLOCK, chat), &[]).await?;
+            emit(json, &d.ports, |p| forward::describe(chat, p.as_ref()))?;
+        }
 
         Cmd::Block(cmd) => match cmd {
             BlockCmd::List {

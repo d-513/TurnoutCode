@@ -1,0 +1,227 @@
+# History
+
+What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
+
+* **Browser for agents, context and fidelity**: actions return a diff (`+`/`-`/`~` under their element) instead of a whole snapshot, a snapshot only for a new
+  page; snapshots are 12 KB by default with `ref`/`find`/`interactive`/`full`, stable short refs, no stray or repeated text, links inline in prose (`[text](eN)`).
+  Iframes (also cross-site) with working refs; clickable divs get refs; `dialog` on actions (accept, dismiss, prompt text); full phone emulation (UA + client
+  hints, taps, reload) and clean undo; eval keeps what JSON loses; screenshots are JPEG sized for models (element and full page). Wikipedia: a section toggle
+  went from up to 40 KB to 426 bytes. **Not tested:** nested cross-site iframes, transformed iframes, whether each ACP agent passes JPEG to its model, the
+  live view in phone mode, macOS.
+
+* **Images audit**: agent images and `show` survive an offline Hub (`keep_or_later`, uploaded later); subagent tool-call images keep their blob; attached
+  images go to agents as png/jpeg/gif/webp only, shrunk to 1568 px and re-encoded when smaller (`media::for_model`, `image` crate, decoders only); the chat
+  says when a picture can't be drawn. **Not tested:** live agents, offline end to end, the subagent image path, light/dark in a browser.
+
+* **Ports visible**: the feature worked end to end (verified with a real Hub, node and a scripted agent serving `$PORT`, previews included) but the chat
+  header showed nothing unless a port listened. It now always shows `Ports :20000–20009` (or what listens), with a panel for the block, its variables and
+  listeners. **Not tested:** the desktop localhost link, a network per chat, macOS, phone, `turnout forward` live.
+
+* **Settle from the timeline**: right-click or long-press any chat opens Open chat / Settle chat / Bring back at any sheet width; `S` settles the chat the
+  arrow keys are at; the read-out hints at both. Same `store/settled.ts` as the sidebar. Checked in headless Chromium, light and dark, 231 and 142 px sheets.
+  **Not tested:** iOS long-press (no contextmenu there), tiny zoomed-out marks.
+
+* **A network of its own per chat** (opt-in `isolate_network`, Linux): bubblewrap + pasta give each chat its own loopback, so hard-coded ports
+  (3000, 5173) no longer collide; its block is forwarded 1:1, a port outside it is reachable on a free block port (":20018 → 3000"); stopping the chat
+  stops everything in its network. Settings → This computer has the switch and says why it is unavailable. Verified for real (pasta from
+  `nix shell nixpkgs#passt`): two chats on 127.0.0.1:3000, stdio, a PTY, kill by group, re-made networks, and a Hub + node + scripted ACP agent that
+  reaches the tool server from inside. **Not tested:** a real agent CLI inside, the desktop window, a host whose resolver is on loopback (only the
+  `resolv.conf` rewrite is unit-tested), older pasta without `--host-lo-to-ns-lo`.
+
+* **Steps are data, not pasted text**: choosing Plan/Build/Review (or Fix, a review's problems) no longer puts an instruction into the text box; the step
+  carries what it works from (plan, base, problems) and the Hub writes its brief (`scheduler/steps.rs`, `SessionPayload::StepBrief`), shown closed under the
+  message. Results sit on the track with the next move (Build this plan → Review → Fix these), also offered in the empty message bar. **Not tested:** real
+  agents with the new briefs, the desktop window, a phone.
+
+* **Slash commands**: `/` in a message bar lists Turnout's commands (`/clear`, `/plan` `/build` `/review`, `/stop`, `/agent`, `/effort`) and the agent's own
+  (what it advertises over ACP, kept on the Hub per node and agent, so idle chats, new chats and the offline cache have the list). `/clear` records a marker and the agent starts over
+  with a new session. Verified live with `claude-agent-acp` through a Hub + node (69 commands, `/context` runs as a command, `/clear` then `/context` made a fresh session) and in Chromium,
+  light and dark. **Not tested:** commands of Codex, Kimi, Copilot, Grok, Qwen, Cursor (not installed), touch, the desktop window.
+
+* **Merged is not over; archive is a choice**: merging a branch no longer ends it (no `merged` chat status, no read-only chats, the line goes on and a second
+  merge draws a second curve); archiving is its own action (menu, merge dialog option, CLI, agent tools) that hides without deleting and undoes itself when work
+  comes back. Old `merged` chats became `completed` (migration 0038). **Not tested:** the screen in light and dark (checked by tests only), real agents calling the tools.
+
+* **Offline first**: the desktop app bundles its own UI (no start page, nothing loaded from the Hub) and opens without a Hub; it reads
+  this computer's projects, branch folders (files, diffs, commits), artifacts and chats through the daemon (`local` IPC, chats cached
+  in `local_cache.db`). Browsers keep every answer in IndexedDB and the service worker keeps the shell. One quiet top-bar line says
+  so, controls that need the Hub are greyed, drafts survive, and the UI switches back by itself when the Hub answers. Fixed: the
+  service worker never served its cached scripts (CORS `Vary: origin`). Verified live: the desktop app under Xvfb (Hub down from the
+  start, Hub started mid-session → sign-in, Hub killed → chat, timeline, code, artifacts from the folders; light and dark) and
+  Chromium (Hub killed after the first load, reload, back without a reload). **Not tested:** macOS window, a phone, offline hand edits
+  (not built: files are read-only offline).
+
+* **iroh on a LAN**: nodes dialed the Hub's id with no addresses unless they shared its computer, so a LAN node always started through an n0
+  relay and never connected without the internet; and at 100 open streams per connection (iroh's default) the next PTY, preview connection
+  or forward waited. Now `/health` serves the Hub's live direct addresses and nodes dial them (direct from the first packet, LAN-only works),
+  streams go to 1024, path changes are logged and the Nodes page says "Direct, 2 ms" / "Through a relay, 48 ms" (`GET /nodes/links`),
+  `TURNOUT_HUB_IROH_PORT` binds IPv6 too. Measured with a Hub and a node in two Incus containers, internet on and blocked (numbers in §5
+  "iroh paths"). **Not tested:** two physical machines on Wi-Fi, a real laptop sleep, a Hub whose own IP changes, IPv6-only networks.
+
+* **Sandbox backends**: Incus and Proxmox moved from the daemon into the Hub, configured in the app with sealed secrets, reached directly or
+  through a computer that forwards bytes only to configured targets; Firecracker stays on nodes as an executor; one `SandboxBackend` trait;
+  guests download `turnoutd` from the Hub with their join token. "Provider" role gone (`--no-executor`, `host_sandboxes`). Tested against a fake
+  Incus (unix socket and TCP, direct and through a real node). **Not tested:** a real Incus, Proxmox or Firecracker host, TLS client
+  certificates, the guest bootstrap in a real VM.
+
+* **Faster builds, all tests green on macOS and Linux**: cold `cargo build --all-targets` 129 s → 58 s (CPU 889 → ~310 s), test builds after an
+  edit 15–25 % faster. Dependencies unoptimized (BLAKE3 excepted) and never stripped; aws-lc and the second reqwest gone (reqwest 0.13 on
+  iroh's ring provider via `tls::http()`, own Incus socket lookup instead of `incus-client`); the Hub's 8 integration-test binaries are one
+  (`crates/hub-tests`), which also frees the Hub's unit tests from waiting for the daemon; nextest kills hung tests after 3 min. Fixed:
+  Nix's `strip` made proc-macro dylibs that macOS 27 refuses; on macOS every scripted-agent test failed or hung (GNU-only `sed \|`) and a
+  credentials test counted the system's git helpers; one test needed Python. Tried and dropped: lld on macOS (can't read the macOS 27
+  SDK), `-Zthreads` (<0.1 s), optimizing runtime crates only. Verified: `make lint test` on macOS; `make build-rust` + all targets +
+  `make test-rust` (443/443) in a Linux container.
+
+* **Tasks, reviewer, Try N×, Reconcile as a step**: Task = Build with goal, check, reviewer and a round limit, a commit per green round, report artifact;
+  a hidden reviewer of another agent; Try N× with a compare view; Reconcile steps in any chat, Bring together… for several branches (preview, fewest
+  conflicts first, drag a branch onto another), keep up to date with a base. A QA pass ran everything from today live (two nodes, scripted agent,
+  Chromium) and fixed renamed branches, lost steps on live sessions, silent restarts and pixel breaks. **Not tested:** real agent accounts, sandboxes,
+  the desktop window, a phone; reviewers are read-only by instruction only.
+
+* **Credentials, steps, undo**: one encrypted credential store (presets, Use my login on ask, per-chat private folder, request card, masking; agents'
+  logins moved into it); Plan · Build · Review as steps on a plain chat (old kinds and plan mode removed); undo points with Go back to…, push with lease,
+  rewritten history on origin, rewind that also puts files back. **Not tested:** any of this live with real agents; screenshots of the new cards and dialogs.
+
+* **Check after every turn, commit button, working with others, crisp pixels**: `check_cmd` runs after each turn and its result is on the chat and the
+  lane; Commit with a suggested message (or after this turn); fetch before a chat, "N new commits" with rebase or merge, restack, squash detection, renames,
+  tags; lines on whole screen pixels and the desktop app drawn natively at KDE's fractional scales. Fixed: background fetches raced folder deletion.
+  **Not tested:** live runs of commit, rename and following a rewritten branch; the desktop window on the real screen (typing, IME, clipboard, two monitors).
+
+* **Artifacts, whiteboard, attachments, questions, git hosts, code page**: one synced artifacts folder per project with a tab that opens plans, Markdown,
+  HTML, whiteboards (Excalidraw), Mermaid, media and tables; files attached to messages from disk or the artifacts; agents ask questions and wait (Claude's own
+  tool, `ask` for the others); GitLab and Gitea/Forgejo next to GitHub; code page with only the file browser, Material file icons, VS Code fonts and colours.
+  Verified with a real Hub, two nodes and a scripted agent (artifacts sync, conflicts, offline edits, questions across a Hub restart), Forgejo in podman,
+  Chromium at 1440/390 in both themes. **Not tested:** real agent accounts, sandboxes, PDFs/SVG in a browser, a real GitLab, the desktop window.
+
+* **Conversation you can change, code page with an editor, timeline with zoom, deleting branches, merges that travel**: rewind (edit or delete messages), pins,
+  quotes, maths, switching agents without a hand-off; editing by hand under a branch lock; branch and folder clean-up with blob GC; unfinished merges are synced
+  with everything Git knows about them. Removed: Preview tab, hand-off dialog, "files changed" lines, settled undo. Chats that the user stops are `stopped`, not
+  `failed`. Fixed: a project could take over or delete the user's own folder of the same name in the code root; files weren't followed after a daemon restart; a
+  second chat on a branch could restore an old snapshot over fresh work. Plans: `docs/{Git,Artifacts,Credentials,Modes}.md`. Verified live with a Hub, two nodes
+  and scripted agents (rewind, switch mid-turn, parallel chats, edit, restart, move, conflict → move → finish → merge, delete) and in Chromium.
+  **Not tested:** real agent accounts, sandboxes, GitHub remotes, macOS, the desktop window, a real phone.
+
+* **Own look, light and dark** — `DESIGN.md`: ink interface, colour as information, shapes and words instead of dots and pills, ruled lists instead of
+  cards. Approval options carry their kind, so there is one Reject. Rebuild and restart Hub, daemon and desktop together. Checked in Chromium at 1440 and
+  390 px in both themes, with contrast and tap targets measured. **Not tested:** light mode in the desktop window, a permission request from a real agent.
+
+* **XDG paths** — the daemon and desktop app follow the XDG base directories instead of `~/.turnout` (no migration: unreleased); sandbox socket in
+  `/run/turnout`, jailer default `/var/lib/turnout/jailer`. Also fixed: the UI stayed black on macOS (`Diff.tsx` next to `diff.ts`).
+
+* **Timeline through time, all branches, reconciliation, forms, agent setup** — every local and origin branch, branches without a chat, dirty
+  work signal, agent merge/pull with `auto_finish`; `components/form`; Settings → Agents with logos and Compare nodes; Antigravity; sandboxes
+  limited to their own chats' branches, projects and logins. Fixed: instructions never reached agents on computers; Codex API keys and Gemini MCP
+  servers were ignored; local-model chats could silently use a cloud model. Verified live with a scripted agent in Chromium: conflict → agent →
+  automatic merge, one-server import, and in an Incus container the push/read limits and branches made there. **Not tested:** chats with real
+  accounts, real GitHub remotes, Firecracker, Proxmox, macOS, the desktop window with the new UI. `docs/Turnout_MCP.md` is a plan.
+
+* **Runner / provider roles, code browser, repo setup** — Nodes page and Settings split by role; provider-only and runner-only nodes; Code page;
+  `docs/Environments.md`. Fixed: a second branch in one sandbox worked on the first one's branch; agents and terminals inherited Turnout's own
+  secrets; `setup_cmd` never ran; plain and amended commits did not sync; Retry sent no prompt; a failed destroy left a sandbox stuck; chats
+  pinned to a node that stopped running chats waited forever. Verified live with a scripted ACP agent: provider-only node → Incus container →
+  two branches, uncommitted work moving from the computer into it, the Code page in Chromium. **Not tested:** a logged-in Claude chat in a
+  sandbox, Firecracker, Proxmox, macOS.
+
+* **Standalone desktop, working previews** — the desktop app no longer needs Vite (start page → Hub-served UI, least-privilege capability for
+  that origin); `make app`. Previews never worked out of the box (no port in the URL, unresolvable `turnout.local`): now `*.localhost`,
+  IPv6-only dev servers, WebSocket pass-through and an explanatory page. The terminal uses the user's login shell, not `$SHELL` (wrong inside
+  `nix develop`). Verified in the real app under Xvfb with a Vite project: start before the Hub, sign in, preview, live reload, terminal.
+
+* **Merging, agent setup, sandboxes, frameless desktop** — branch merge/push/compare with agent conflict resolution, Settings → Agents,
+  Incus containers + VMs that come online by themselves, New chat page, portal pickers, single top bar, no native window frame.
+  Fixed: Incus detection hung on the user socket (sandboxes were invisible); projects could not be deleted after a chat; pushes to a
+  local-folder origin were refused; git remotes went stale after a daemon restart; chats stayed `running` after one. Verified live on an
+  isolated Hub + node (merge, conflict → agent → approve, config import, container + VM chats up to the agent login, window drag / maximize /
+  resize / close under Xvfb). **Not tested:** Firecracker, Proxmox, the macOS window, the Linux folder portal. Hub, daemon and desktop must be
+  upgraded together (new RPC variants).
+
+* **Settings, local import, Nodes copy (Stages 1–3)** — Hub: `0004_hub_settings.sql`, `GET/PATCH /settings`
+  (`hub::settings` overlay used by preview proxy, GitHub poll, project creation), `DELETE /harness-profiles/{id}`, TS
+  export of profile upsert types, local-path `origin_url` import. Daemon: `settings.json` + `TURNOUT_WORKTREE_ROOT` +
+  IPC `get_settings`/`update_settings`/`inspect_local_dir`; desktop Tauri commands + native folder picker. UI: Machines →
+  Nodes everywhere (incl. BlockView node pill/tooltips, preview, empty states), Nerd Font xterm, `Chat · Plan · Task`
+  pill, Local folder import, two-tab `#/settings`. Tests: `SettingsView.test.tsx` (browser notice, Tauri load/edit/save
+  + restart banner, profile add/delete, Hub settings PATCH), mode-pill kinds, local-folder import — vitest 75/75, Rust
+  190 passed; `make db`, typecheck, `pnpm build`, fmt/clippy/tsc, `cargo check -p turnout-desktop` green. Note:
+  `make check-bindings` diffs against git, so it fails until `bindings.ts` (additive +51 lines, regen stable) is committed.
+
+* **Horizontal timeline + project-locked sidebar** — project page is now a horizontal scrollable branch timeline
+  (`graphLayout.ts::layoutGraph`: `lanes/nodes/edges/forks/merges/ticks/composer/nowX/width/height`; deprecated
+  vertical aliases `HEADER_H`/`SECTION_GAP`/`ROW_H` removed). Sidebar locks to the active project with settled-chat
+  drawer (`store/settled.ts`); Settle/Reopen in BlockView, Settle/Unsettle on timeline nodes. Sidebar `+ New chat`
+  from a chat page now opens the composer via `takePendingNewChat` on `ProjectView` mount. Tests: layout (timeline,
+  merge-back, settled compaction/hiding, composer + ghost fork, empty project), `Sidebar.test.tsx`, Settle/Reopen,
+  timeline Settle/Unsettle, pending new-chat handoff — vitest 68/68; `make lint` + `pnpm build` green.
+
+* **Live E2E pass (real `turnout-hub` + `turnoutd` + `claude-agent-acp`)** — flows: empty project chat on `main`,
+  follow-up + WS stream, fork `feat/smoke` + CAS snapshot to vault, PTY over WS, project with a local `origin_url`;
+  plus empty-origin, legacy-unborn-mirror, daemon-restart and Hub-restart probes (21/21). Bugs fixed:
+  1. *Unborn HEAD* (`git rev-parse HEAD … ambiguous argument 'HEAD'`): new projects without origin (or with an empty
+     origin) had a bare mirror with no commits. `RepoStore::ensure_initial_commit` now seeds an unsigned empty
+     "Initial commit" (author/committer `Turnout <turnout@localhost>`) on `default_branch` + points `HEAD` at it;
+     called from `POST /projects`, `github::refresh_origin` (re-init) and `scheduler::engine::build_spec` (heals
+     legacy unborn mirrors before every StartBlock). Daemon/CAS tolerate a truly unborn HEAD anyway:
+     `runner/git.rs::head_commit` → `""`, `resolve_start` → `Option` (worktree `--orphan -b` / clone
+     `symbolic-ref`), `cas::walker::dirty_tree` → `base_commit: ""`, `push_branch` skips, `hydrate` skips checkout.
+  2. *Default branch never got a worktree* (`'main' is already used by worktree`): the anchor clone
+     (`<code_root>/<repo>`) now always has a **detached HEAD** (`release_anchor_branch`; unborn anchors park on
+     `refs/heads/turnout-anchor-unborn`), so every branch incl. the default gets `<repo>-turnout/<slug>`. Existing
+     local branches are fast-forwarded to `turnout/<branch>` before `worktree add`.
+  3. *Duplicate user prompts*: the daemon re-emitted `UserPrompt` per turn; the Hub is now the only writer.
+  4. *Chats stuck in `running`*: every ACP turn that ends with nothing queued emits `completed` (all kinds). The
+     ACP session stays alive idle; a follow-up re-grants the sticky lease and the daemon's `start_block` **reuses
+     the live session** (sends the prompt, keeps context) instead of respawning. New session only if the daemon
+     restarted or a handoff is pending.
+  5. *PTY after daemon restart* (`unknown block`): `start_block` caches the block (`local_cache::cache_block`,
+     `cached_blocks` table); the PTY stream falls back to the cached `(project, branch)` → local workspace.
+  6. *Diff stats ignored new files* (`+0`, empty stat): untracked files now count their lines and get
+     ` <path> (new) | N +` stat lines.
+  Agent CLIs on the dev Mac: `claude-agent-acp` 0.114 (used for `claude_code`), `claude` 2.1;
+  no codex/gemini. Note: there is no `/blocks/{id}/terminal` route — the PTY WebSocket is `/blocks/{id}/pty`.
+
+* **Fix: `git clone … destination path already exists`** — relative `TURNOUT_CODE_ROOT=.dev/code` was passed to
+  `git -C .dev/code clone <url> .dev/code/<repo>`, which cloned into `.dev/code/.dev/code/<repo>`; the next start saw no
+  checkout at the real path and re-cloned into the stale nested one. Fixed: daemon paths are absolutized
+  (`config::absolutize`, also in `WorkspaceManager::new`), and `runner/workspace.rs::heal_checkout` reuses a valid
+  checkout root of the same project (refreshing the `turnout` remote URL) and deletes anything else at the target
+  (non-git/partial dir, dir merely nested in another repo, checkout whose remote is `/git/<other project>`).
+
+* **UI redesign (Obsidian & Precision Slate)** — design system (`index.css` tokens, `components/ui.tsx`), shell +
+  login, SVG git-style branch graph with inline branch chat creation / new-branch fork, Session workspace
+  (composer, terminal, preview), Projects (Sync with origin), Machines (Drain, Provision VM, Destroy VM), PWA assets.
+  Copy renamed Block → Chat/Session, Node → Machine. Stage 3 QA: copy + colour audit clean, vitest updated for new
+  copy/layout + new tests (inline chat + fork, lane chat, Drain, Sync with origin, empty Machines state, composer
+  layout row): 59/59 passing; `make lint` + `pnpm build` green.
+
+* **Fix: desktop/daemon never became a node** — root cause: Hub rejects unknown nodes without a join token
+  (`join token required`) and dev `.env` has none, so `make dev-daemon` / desktop retried forever while the tray
+  said "running". Also: desktop didn't load `.env` (plain `cargo run -p turnout-desktop` fell back to `~/.turnout`
+  with no Hub endpoint), and a configured `TURNOUT_JOIN_TOKEN` was re-sent on every reconnect (rejected once used).
+  Fixed: auto-enroll (`enroll.rs`), token only on first join/re-join, automatic re-join when the Hub forgets the node,
+  `/health` endpoint discovery, `hub.addrs` direct-dial hints, desktop dotenvy + Hub status in the tray.
+  Verified live: hub + turnoutd → `dev-laptop online` (auto-enroll), restart reconnects without a token, fresh Hub
+  re-join, desktop `smart_attach` path under `env -i` (in-process → online, second attach → External).
+
+* **Phase 2 + integration (V1 core)** — all five workstreams implemented and integrated:
+  W1 CAS (store/walker/snapshot/hydrate), Incus/Proxmox/Firecracker providers, full CLI;
+  W2 Hub DB repos, API, auth (Bearer/`?token=`/cookie), WS events, encrypted harness profiles,
+  two-layer scheduler (+ `0003_lease_holds.sql`); W3 iroh transport (control/Git/blob/PTY/VNC/TCP
+  streams), bare mirrors, ETag GitHub sync + PR actions, preview reverse proxy + SPA serving;
+  W4 daemon runner (worktrees, ACP, CAS sync, git proxy, PTY, tunnels, offline outbox, IPC,
+  Smart Attach); W5 React PWA (graph, blocks, terminal, nodes, auth) + Tauri desktop.
+  Integration: single root fallback (W3), PR actions wired to `github::*`, new routes
+  `DELETE /projects/{id}`, `POST /projects/{id}/sync`, `POST /nodes/{id}/drain` (+
+  `NodeStatus::Draining`), `POST /harness-profiles` + `BLOCK_TCP` in the protocol; CLI uses
+  protocol route constants only. Gates green: `make db lint test build`, `cargo check -p
+  turnout-desktop`, live Hub smoke test (health, login, `?token=` WS upgrade, `turnout status`,
+  clean SIGINT/SIGTERM shutdown — added in integration; previously the Hub had none).
+  Known limits: draining is cleared when a node
+  reconnects after going offline; desktop bundling
+  needs tauri-cli (not installed).
+
+* **Phase 1 (foundation)** — workspace, protocol contracts, migrations, stubs, Makefile, web
+  scaffold, desktop scaffold. Working: `make lint test build`, Hub boots (binds iroh, writes
+  `hub.key`/`hub.endpoint`, migrates DB, serves `/api/v1/health`), `turnout status`.
+  Stubs return `NotImplemented`/`TODO(Wn)` errors. Known: stub `transport::serve` drops the
+  iroh endpoint (logs "Endpoint dropped") until W3 implements it.

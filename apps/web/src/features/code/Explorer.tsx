@@ -231,6 +231,8 @@ export function Explorer({
   const inserted = naming && naming.what !== "rename" ? 1 : 0;
   const rowAt = (i: number) => (inserted && i > at ? rows[i - 1] : rows[i]);
 
+  /** The folders kept at the top, per set of them, until anything else changes. */
+  const stuck = new Map<string, { height: number; node: ReactNode }>();
   const row = (r: TreeRow, i: number, style: React.CSSProperties, sticky = false): ReactNode => {
     const { depth } = r;
     const common = {
@@ -328,7 +330,10 @@ export function Explorer({
         reveal={naming ? at : cursor}
         overlay={(top) => {
           const sticky = naming ? [] : stickyFolders(rows, top, rowHeight);
-          return {
+          const key = sticky.join();
+          const kept = stuck.get(key);
+          if (kept) return kept;
+          const made = {
             height: sticky.length * rowHeight,
             node: sticky.length ? (
               <div className="relative border-b border-line bg-surface" style={{ height: sticky.length * rowHeight + 1 }}>
@@ -336,6 +341,8 @@ export function Explorer({
               </div>
             ) : null,
           };
+          stuck.set(key, made);
+          return made;
         }}
         render={(i, style) => {
           if (naming && i === at) {

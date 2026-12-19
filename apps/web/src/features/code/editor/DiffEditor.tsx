@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView, originalDocChangeEffect, getOriginalDoc, unifiedMergeView } from "@codemirror/merge";
 import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, keymap, gutterWidgetClass, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { byLines } from "./lineDiff";
 import { baseSetup, cursorOf, External, fitTo, setAccess, textChange, wrapped, type Cursor, type Fit } from "./setup";
 
 export type DiffProps = {
@@ -22,7 +23,7 @@ export type DiffProps = {
 };
 
 const collapseUnchanged = { margin: 3, minSize: 6 };
-const diffConfig = { scanLimit: 2000, timeout: 400 };
+const diffConfig = byLines({ scanLimit: 2000, timeout: 400 });
 
 const whole = Decoration.line({ class: "cm-whole" });
 

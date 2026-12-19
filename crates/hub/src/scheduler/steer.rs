@@ -19,7 +19,7 @@ use turnout_protocol::{
     rpc::HubRequest,
 };
 
-use super::{Scheduler, conversation::message};
+use super::Scheduler;
 use crate::{
     db,
     error::{ApiErr, ApiResult},
@@ -107,12 +107,12 @@ impl Scheduler {
             None => return Steered::waits("The agent has not said yet if it takes messages now."),
         }
         // Older messages that wait too go first.
-        let messages: Vec<_> = db::events::prompts_after(db, id, delivered)
+        let waiting: Vec<_> = db::events::prompts_after(db, id, delivered)
             .await?
             .into_iter()
             .take_while(|e| e.seq <= ev.seq)
-            .filter_map(message)
             .collect();
+        let messages = self.told(id, waiting).await?;
         let req = HubRequest::Steer {
             block_id: id,
             messages: messages.clone(),

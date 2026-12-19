@@ -71,6 +71,8 @@ pub async fn hub() -> Hub {
             .unwrap(),
         branches: Default::default(),
         live: Default::default(),
+        browsers: Default::default(),
+        ports: Default::default(),
     };
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(
@@ -143,10 +145,21 @@ impl Node {
 }
 
 pub async fn node(hub: &Hub, name: &str) -> Node {
+    node_with(hub, name, None).await
+}
+
+/// A node whose chats get a network of their own (`isolate_network`), with `helper` as the
+/// network helper's command line (this test binary can't be `turnoutd`).
+pub async fn isolated_node(hub: &Hub, name: &str, helper: Vec<String>) -> Node {
+    node_with(hub, name, Some(helper)).await
+}
+
+async fn node_with(hub: &Hub, name: &str, net_helper: Option<Vec<String>>) -> Node {
     let home = hub.dir.path().join(name).join("home");
     let mut cfg = DaemonConfig::for_home(&home);
     cfg.code_root = hub.dir.path().join(name).join("code");
     cfg.cas_debounce_ms = 50;
+    cfg.isolate_network = net_helper.is_some();
     tokio::fs::create_dir_all(&home).await.unwrap();
     let cache = LocalCache::open(&cfg.local_cache_path()).await.unwrap();
     let link = hub_client::HubLink::new(cache.clone());
@@ -154,6 +167,11 @@ pub async fn node(hub: &Hub, name: &str) -> Node {
     let runner = Runner::start(&cfg, link.clone(), cache.clone(), stop.clone())
         .await
         .unwrap();
+    if let Some(helper) = net_helper {
+        let mut setup = runner.ports.net_setup().expect("set by the runner");
+        setup.helper = helper;
+        runner.ports.set_net_setup(setup);
+    }
     let secret = turnout_daemon::identity::load_or_create(&cfg.node_key_path())
         .await
         .unwrap();

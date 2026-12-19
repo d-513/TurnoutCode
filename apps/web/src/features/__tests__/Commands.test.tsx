@@ -7,7 +7,6 @@ import { drafts } from "../blocks/drafts";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { block, callBody, event, graph, lane, mockFetch, node, project } from "../../test/fixtures";
-import { STEPS } from "../../lib/steps";
 
 beforeEach(() => {
   setToken("t");
@@ -112,10 +111,13 @@ describe("the command menu in a chat", () => {
     await waitFor(() => expect(callBody(fetch, "POST /blocks/b1/prompt")).toMatchObject({ text: "/init" }));
   });
 
-  it("puts a step's instruction into the message when it is completed", async () => {
-    await open();
-    await userEvent.type(bar(), "/pla{Enter}");
-    expect((bar() as HTMLTextAreaElement).value.startsWith(STEPS[0].instruction)).toBe(true);
+  it("chooses a step when it is completed, and Enter then sends it without a word", async () => {
+    const fetch = await open();
+    await userEvent.type(bar(), "/bui{Enter}");
+    expect((bar() as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByRole("group", { name: "Build step" })).toBeTruthy();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(callBody(fetch, "POST /blocks/b1/prompt")).toMatchObject({ text: "", step: "build", step_input: { plan: null, problems: [] } }));
   });
 
   it("clears: the Hub is told, nothing is sent to the agent", async () => {

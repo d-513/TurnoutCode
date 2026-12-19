@@ -214,6 +214,16 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       };
     }
 
+    case "browser_changed": {
+      const d = s.details[ev.block_id];
+      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, browser: ev.state } } } : s;
+    }
+
+    case "ports_changed": {
+      const d = s.details[ev.block_id];
+      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, ports: ev.ports } } } : s;
+    }
+
     case "pins_changed": {
       const d = s.details[ev.block_id];
       return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, pins: ev.pins } } } : s;

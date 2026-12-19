@@ -345,6 +345,10 @@ export type BlockDetail = {
 	live: LiveItem[],
 	/**  Pinned messages, in the order of the conversation. */
 	pins: SessionEventId[],
+	/**  The chat's browser, while one is open (kept in the Hub's memory only). */
+	browser?: BrowserState | null,
+	/**  The chat's ports on its node (kept in the Hub's memory only). */
+	ports?: ChatPorts | null,
 };
 
 /**  `blocks.id` */
@@ -549,6 +553,33 @@ export type BringIn =
 "merge";
 
 /**
+ *  Page -> Hub (text JSON) -> node (postcard). Coordinates are in the frame's pixels. Input is only
+ *  acted on while the user has taken over. `modifiers`: CDP bits (1 Alt, 2 Ctrl, 4 Meta, 8 Shift).
+ */
+export type BrowserIn = { type: "take" } | { type: "give_back" } | { type: "pointer"; kind: PointerKind; x: number | null; y: number | null; 
+/**  `left` | `middle` | `right` | `none` */
+button: string; clicks: number; modifiers: number } | { type: "wheel"; x: number | null; y: number | null; dx: number | null; dy: number | null } | { type: "key"; kind: KeyKind; 
+/**  DOM `KeyboardEvent.key` */
+key: string; 
+/**  DOM `KeyboardEvent.code` */
+code: string; modifiers: number } | 
+/**  Text typed (IME, paste): `Input.insertText`. */
+{ type: "text"; text: string };
+
+/**  What the chat's browser shows now. `None` where an `Option<BrowserState>` is = no browser open. */
+export type BrowserState = {
+	url: string,
+	title: string,
+	/**  The user has taken over: the agent's browser tools wait. */
+	taken_over: boolean,
+};
+
+/**  Text messages from the Hub to the page (JSON). Frames go as binary messages. */
+export type BrowserViewMsg = 
+/**  Size of the frames that follow, in CSS pixels of the page. */
+{ type: "size"; width: number; height: number } | { type: "state"; state: BrowserState } | { type: "closed" };
+
+/**
  *  Monotonic dirty-tree snapshot for `(project, branch)`. Stored as
  *  `cas_snapshots.manifest_json`. Paths are repo-relative, `/`-separated.
  */
@@ -595,6 +626,16 @@ export type ChatMove = {
 	from_branch: string,
 	to_branch: string,
 	at: number,
+};
+
+/**  The ports of one chat on its node: the block Turnout gave it, and what is actually open. */
+export type ChatPorts = {
+	/**  First port of the chat's block (`PORT`). */
+	start: number,
+	/**  Last port of the block, inclusive. */
+	end: number,
+	/**  Listening now, inside the block or not, lowest first. */
+	open: OpenPort[],
 };
 
 /**  `POST /credentials/{id}/check`. */
@@ -762,6 +803,8 @@ export type CreateBlockRequest = {
 	attachments?: string[],
 	/**  The step `prompt` starts. */
 	step?: StepKind | null,
+	/**  What that step works from (plan, base, problems). */
+	step_input?: StepInput | null,
 	/**  Make it a task: `prompt` is a Build step, on a new branch. */
 	task?: TaskSpec | null,
 	/**  DAG parents (`block_dependencies`). */
@@ -1242,6 +1285,8 @@ export type Kept = {
 	files: { [key in string]: string },
 };
 
+export type KeyKind = "down" | "up";
+
 /**
  *  A branch's own commits: its first-parent line back to where it left its parent's (the
  *  default branch: its latest ones). A merged branch keeps the commits it had.
@@ -1469,6 +1514,28 @@ export type OpenEditRequest = {
 	branch: string,
 };
 
+/**  A port a chat's processes listen on, as the node found it (not as anybody said). */
+export type OpenPort = {
+	port: number,
+	/**  What it is bound to: `127.0.0.1`, `::1`, `0.0.0.0`, `::` or another address. */
+	addr: string,
+	pid: number,
+	/**  The process's name (`node`, `vite`, `postgres`). */
+	process: string,
+	/**  Answers HTTP (a page can be opened). */
+	web: boolean,
+	/**  The page's `<title>`, when it is a web page with one. */
+	title?: string | null,
+	/**  Still listening after its chat stopped: something left running. */
+	left_running: boolean,
+	/**
+	 *  The port inside the chat's own network (`isolate_network`) when it differs from `port`,
+	 *  the one this computer reaches it on: a port bound outside the block, forwarded from a
+	 *  free one of the block.
+	 */
+	inner?: number | null,
+};
+
 /**
  *  The branch here and on origin are neither ahead nor behind of each other, because history was
  *  rewritten: on origin (it no longer has what both had, it was force-pushed), or here while origin
@@ -1522,6 +1589,8 @@ export type PlanSummary = {
 	/**  The entry that is being worked on, the first one if there are several. */
 	current?: string | null,
 };
+
+export type PointerKind = "down" | "up" | "move";
 
 export type PrAction = 
 /**  Push branch to `origin` and open a PR drafted from the block summary/diff. */
@@ -1585,6 +1654,8 @@ export type PromptRequest = {
 	attachments?: string[],
 	/**  The step this message starts (`None`: a plain message). */
 	step?: StepKind | null,
+	/**  What that step works from (plan, base, problems). */
+	step_input?: StepInput | null,
 };
 
 /**  `POST /sandbox-backends/{backend_id}/provision`. */
@@ -1773,6 +1844,8 @@ export type RewindRequest = {
 	attachments?: string[],
 	/**  With `text`: the step it starts. */
 	step?: StepKind | null,
+	/**  With `step`: what it works from. */
+	step_input?: StepInput | null,
 	/**
 	 *  Also put the branch's files back as they were when the message was given to the agent
 	 *  (see [`RewindPreview`]).
@@ -1907,7 +1980,11 @@ export type SavedFile = {
 
 export type ServerEvent = 
 /**  First frame after connect. */
-{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | { type: "session_event_appended"; event: SessionEvent } | 
+{ type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | 
+/**  A chat's ports changed ([`crate::ports::ChatPorts`]); `None` = none. */
+{ type: "ports_changed"; block_id: BlockId; ports?: ChatPorts | null } | 
+/**  A chat's browser opened, changed page, was taken over or closed (`None`). */
+{ type: "browser_changed"; block_id: BlockId; state?: BrowserState | null } | { type: "session_event_appended"; event: SessionEvent } | 
 /**  The user went back: these are no longer part of the chat. */
 { type: "session_rewound"; block_id: BlockId; removed: SessionEventId[] } | { type: "pins_changed"; block_id: BlockId; pins: SessionEventId[] } | { type: "live"; chunk: LiveChunk } | { type: "lease_changed"; lease: BranchLease } | 
 /**  A node reported what of a branch's folder the Hub does not have yet, or the progress of a sync. */
@@ -1950,7 +2027,7 @@ export type SessionEvent = {
 export type SessionEventId = string;
 
 /**  `session_events.event_type` */
-export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media" | "subagent" | "subagent_msg" | "subagent_tool" | "agent_message" | "plan" | "cleared";
+export type SessionEventType = "user_prompt" | "agent_msg" | "tool_call" | "diff" | "handoff" | "moved" | "approval_req" | "approval_res" | "question" | "answer" | "artifact" | "verdict" | "check" | "credential_req" | "credential_res" | "media" | "subagent" | "subagent_msg" | "subagent_tool" | "agent_message" | "plan" | "cleared" | "step_brief";
 
 /**
  *  Typed body of `session_events.payload_json` (internally tagged by `type`,
@@ -2085,7 +2162,18 @@ session_id?: string | null; entries: PlanEntry[] } |
  *  The user cleared the chat (`/clear`): what came before stays visible, but no agent is told
  *  of it any more; the next message starts a new session.
  */
-{ type: "cleared" };
+{ type: "cleared" } | 
+/**
+ *  The step a message of the user starts, as the Hub told it to the agent: right after that
+ *  message, in its turn. The message's `text` stays the user's own words; the agent is given
+ *  `brief` before them. Only for steps the user chose (Turnout's own messages for task rounds,
+ *  reviewers and merges say everything in their text).
+ */
+{ type: "step_brief"; 
+/**  What the user chose the step to work from. */
+input: StepInput; 
+/**  What the agent was told before the user's text. */
+brief: string };
 
 /**
  *  `PUT /git-ssh-key`: use this private key (OpenSSH or PEM, without a passphrase), or, without
@@ -2118,6 +2206,22 @@ export type SteerResponse = {
 	delivered: boolean,
 	/**  Why not: the message goes on waiting for the turn to end. */
 	reason?: string | null,
+};
+
+/**
+ *  What a step the user chose works from ([`SessionPayload::StepBrief`]). The Hub turns step and
+ *  input into the step's brief, so the user's text is only their own words.
+ */
+export type StepInput = {
+	/**  Build, Review: the plan, a path in the project's artifacts. It goes with the message. */
+	plan?: string | null,
+	/**
+	 *  Review: the branch the changes are compared with. `None`: where the chat's branch started,
+	 *  else the project's default branch.
+	 */
+	base?: string | null,
+	/**  Build: problems of a review to fix, word for word (the user's "Fix"). */
+	problems?: string[],
 };
 
 /**
@@ -2482,7 +2586,6 @@ export type Workspace = {
 	project_id: ProjectId,
 	branch: string,
 	path: string,
-	slot_id: number,
 	kind: WorkspaceKind,
 	updated_at: number,
 };

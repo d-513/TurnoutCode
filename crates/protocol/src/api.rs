@@ -123,7 +123,7 @@ use crate::{
     ids::{BlockId, NodeId, ProjectId, SessionEventId},
     model::{
         Block, BlockDependency, BranchLease, CheckState, Effort, ForgeKind, HarnessKind,
-        HarnessProfileSecret, Node, PermissionMode, PullRequest, SessionEvent, StepKind,
+        HarnessProfileSecret, Node, PermissionMode, PullRequest, SessionEvent, StepInput, StepKind,
         UndoReason, Workspace,
     },
     questions::Answer,
@@ -153,6 +153,10 @@ pub mod routes {
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
     /// Raw TCP forward WebSocket to a port inside the block's workspace.
     pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
+    /// WebSocket: the chat's browser (`crate::browser`).
+    pub const BLOCK_BROWSER: &str = "/blocks/{block_id}/browser";
+    /// POST: stop what listens on a port of the chat (`HubRequest::StopPort`).
+    pub const BLOCK_PORT_STOP: &str = "/blocks/{block_id}/ports/{port}/stop";
     /// `POST`: sync pull requests + `git fetch origin` for one project now.
     pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
     /// `GET`: what of the branches' folders the Hub does not have yet ([`crate::sync::BranchSyncView`]).
@@ -334,6 +338,9 @@ pub struct CreateBlockRequest {
     /// The step `prompt` starts.
     #[serde(default)]
     pub step: Option<StepKind>,
+    /// What that step works from (plan, base, problems).
+    #[serde(default)]
+    pub step_input: Option<StepInput>,
     /// Make it a task: `prompt` is a Build step, on a new branch.
     #[serde(default)]
     pub task: Option<crate::tasks::TaskSpec>,
@@ -436,6 +443,9 @@ pub struct PromptRequest {
     /// The step this message starts (`None`: a plain message).
     #[serde(default)]
     pub step: Option<StepKind>,
+    /// What that step works from (plan, base, problems).
+    #[serde(default)]
+    pub step_input: Option<StepInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -449,6 +459,10 @@ pub struct BlockDetail {
     pub live: Vec<LiveItem>,
     /// Pinned messages, in the order of the conversation.
     pub pins: Vec<SessionEventId>,
+    /// The chat's browser, while one is open (kept in the Hub's memory only).
+    pub browser: Option<crate::browser::BrowserState>,
+    /// The chat's ports on its node (kept in the Hub's memory only).
+    pub ports: Option<crate::ports::ChatPorts>,
 }
 
 /// Go back to an earlier message of the user: it, later ones and all that belongs to them leave
@@ -466,6 +480,9 @@ pub struct RewindRequest {
     /// With `text`: the step it starts.
     #[serde(default)]
     pub step: Option<StepKind>,
+    /// With `step`: what it works from.
+    #[serde(default)]
+    pub step_input: Option<StepInput>,
     /// Also put the branch's files back as they were when the message was given to the agent
     /// (see [`RewindPreview`]).
     #[serde(default)]

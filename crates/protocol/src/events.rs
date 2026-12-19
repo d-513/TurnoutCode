@@ -64,6 +64,16 @@ pub enum ServerEvent {
     BlockDeleted {
         block_id: BlockId,
     },
+    /// A chat's ports changed ([`crate::ports::ChatPorts`]); `None` = none.
+    PortsChanged {
+        block_id: BlockId,
+        ports: Option<crate::ports::ChatPorts>,
+    },
+    /// A chat's browser opened, changed page, was taken over or closed (`None`).
+    BrowserChanged {
+        block_id: BlockId,
+        state: Option<crate::browser::BrowserState>,
+    },
     SessionEventAppended {
         event: SessionEvent,
     },

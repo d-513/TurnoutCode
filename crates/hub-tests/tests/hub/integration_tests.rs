@@ -122,6 +122,8 @@ async fn start_hub() -> Hub {
             .unwrap(),
         branches: Default::default(),
         live: Default::default(),
+        browsers: Default::default(),
+        ports: Default::default(),
     };
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),
@@ -647,15 +649,26 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     let node_id = hub.handler.node_id;
     let (d, _) = dial(&hub, None).await;
 
-    // DB rows: project "My Proj", node, workspace on branch feat/x slot 1.
+    // DB rows: project "My Proj", node, workspace on branch feat/x chat.
     let pid = ProjectId::new();
     let db = &hub.state.db;
     sqlx::query("INSERT INTO projects (id, name, bare_repo_path, default_branch, created_at) VALUES (?, 'My Proj', '/x', 'main', 0)")
         .bind(pid.to_string()).execute(db).await.unwrap();
     sqlx::query("INSERT INTO nodes (id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, 'n', 'host', '{}', 'online', 0)")
         .bind(node_id.to_string()).execute(db).await.unwrap();
-    sqlx::query("INSERT INTO workspaces (node_id, project_id, branch, path, slot_id, kind, updated_at) VALUES (?, ?, 'feat/x', '/w', 1, 'worktree', 0)")
-        .bind(node_id.to_string()).bind(pid.to_string()).execute(db).await.unwrap();
+    let chat = turnout_protocol::ids::BlockId::new();
+    sqlx::query("INSERT INTO blocks (id, project_id, branch, title, status, harness, permission_mode, target_node_id, created_at, updated_at) VALUES (?, ?, 'feat/x', 't', 'running', 'claude_code', 'auto', ?, 0, 0)")
+        .bind(chat.to_string()).bind(pid.to_string()).bind(node_id.to_string()).execute(db).await.unwrap();
+    // The node reports the chat's block (20000..=20009), nothing open yet: the preview goes to its start.
+    hub.state.ports.set(
+        chat,
+        node_id,
+        Some(turnout_protocol::ports::ChatPorts {
+            start: 20000,
+            end: 20009,
+            open: vec![],
+        }),
+    );
 
     // Fake daemon: accept the hub-opened Tcp stream and answer like a dev server.
     let conn = d.conn.clone();
@@ -701,11 +714,11 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         StreamHeader::Tcp {
             project_id: pid,
             branch: "feat/x".into(),
-            port: turnout_protocol::ports::port_offset(1).unwrap(),
+            port: 20000,
         }
     );
     assert!(
-        req.starts_with("GET /index.html?q=1 HTTP/1.1\r\nHost: 127.0.0.1:10100\r\n"),
+        req.starts_with("GET /index.html?q=1 HTTP/1.1\r\nHost: 127.0.0.1:20000\r\n"),
         "{req}"
     );
     assert!(req.contains("X-Forwarded-Host: feat-x.my-proj.turnout.local"));
@@ -772,7 +785,7 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 503);
-    assert!(resp.text().await.unwrap().contains("port 10100 in feat/x"));
+    assert!(resp.text().await.unwrap().contains("port 20000 in feat/x"));
 
     // Unknown branch -> 404; non-preview host without web_dist -> 404.
     let resp = turnout_hub::tls::http()
@@ -829,4 +842,124 @@ async fn many_streams_and_the_path_of_a_node() {
         held.push(s);
     }
     drop(d);
+}
+
+/// Ports: only the node that owns a chat reports them, a disconnect clears them, tunnels reach
+/// only reported or block ports, and `<port>-<branch>.<project>` hosts pick the port.
+#[tokio::test(flavor = "multi_thread")]
+async fn ports_gate_tunnels_and_previews() {
+    use turnout_protocol::ports::{ChatPorts, OpenPort};
+    let hub = start_hub().await;
+    let node_id = hub.handler.node_id;
+    let (d, _) = dial(&hub, None).await;
+    let pid = ProjectId::new();
+    let db = &hub.state.db;
+    sqlx::query("INSERT INTO projects (id, name, bare_repo_path, default_branch, created_at) VALUES (?, 'My Proj', '/x', 'main', 0)")
+        .bind(pid.to_string()).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO nodes (id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, 'n', 'host', '{}', 'online', 0)")
+        .bind(node_id.to_string()).execute(db).await.unwrap();
+    let chat = turnout_protocol::ids::BlockId::new();
+    sqlx::query("INSERT INTO blocks (id, project_id, branch, title, status, harness, permission_mode, target_node_id, created_at, updated_at) VALUES (?, ?, 'feat/x', 't', 'running', 'claude_code', 'auto', ?, 0, 0)")
+        .bind(chat.to_string()).bind(pid.to_string()).bind(node_id.to_string()).execute(db).await.unwrap();
+    let open = |port, web| OpenPort {
+        port,
+        addr: "127.0.0.1".into(),
+        pid: 1,
+        process: "node".into(),
+        web,
+        title: None,
+        left_running: false,
+        inner: None,
+    };
+    hub.state.ports.set(
+        chat,
+        node_id,
+        Some(ChatPorts {
+            start: 20000,
+            end: 20009,
+            open: vec![open(20012, true), open(5432, false)],
+        }),
+    );
+
+    let app = axum::Router::new()
+        .merge(turnout_hub::proxy::api_routes())
+        .merge(turnout_hub::proxy::preview_routes())
+        .with_state(hub.state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // Previews: `<port>-feat-x` picks that port; the plain host the lowest open web port.
+    let conn = d.conn.clone();
+    let server = tokio::spawn(async move {
+        let mut got = Vec::new();
+        // The first stream is the allowed tunnel; hold it open.
+        let (_held, mut r) = conn.accept_bi().await.unwrap();
+        let _: StreamHeader = read_frame(&mut r).await.unwrap();
+        for _ in 0..2 {
+            let (mut s, mut r) = conn.accept_bi().await.unwrap();
+            let h: StreamHeader = read_frame(&mut r).await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = AsyncReadExt::read(&mut r, &mut buf).await.unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            s.finish().unwrap();
+            let _ = s.stopped().await;
+            got.push(h);
+        }
+        got
+    });
+    // BLOCK_TCP: a WebSocket upgrade to an unreported port is refused, a reported one switches.
+    let upgrade = |port: u16| async move {
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        AsyncWriteExt::write_all(
+            &mut sock,
+            format!("GET /blocks/{chat}/tcp/{port} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = vec![0u8; 12];
+        sock.read_exact(&mut head).await.unwrap();
+        String::from_utf8(head).unwrap()
+    };
+    assert_eq!(upgrade(22).await, "HTTP/1.1 400");
+    assert_eq!(upgrade(20500).await, "HTTP/1.1 400");
+    assert_eq!(upgrade(5432).await, "HTTP/1.1 101");
+
+    let get = |host: &'static str| async move {
+        turnout_hub::tls::http()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .header("Host", host)
+            .send()
+            .await
+            .unwrap()
+    };
+    let get = |h: &'static str| async move {
+        let r = get(h).await;
+        let st = r.status();
+        let body = r.text().await.unwrap_or_default();
+        eprintln!("{h}: {st} {body}");
+        st
+    };
+    assert_eq!(get("20003-feat-x.my-proj.localhost:7878").await, 200);
+    assert_eq!(get("feat-x.my-proj.localhost:7878").await, 200);
+    // A port the chat does not report is not reachable.
+    assert_ne!(get("22-feat-x.my-proj.localhost:7878").await, 200);
+    let ports: Vec<u16> = server
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|h| match h {
+            StreamHeader::Tcp { port, .. } => port,
+            h => panic!("{h:?}"),
+        })
+        .collect();
+    assert_eq!(ports, [20003, 20012]);
+
+    // Disconnect clears.
+    assert_eq!(hub.state.ports.forget_node(node_id), vec![chat]);
+    assert!(hub.state.ports.of(chat).is_none());
 }

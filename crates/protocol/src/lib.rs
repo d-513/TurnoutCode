@@ -10,7 +10,7 @@
 //! | [`model`]   | Domain enums + row structs mirroring `migrations/hub/*.sql`               |
 //! | [`cas`]     | BLAKE3 CAS manifest (`CasManifest`) + `BlobHash`                          |
 //! | [`config`]  | `.turnout.toml` repo config (`RepoConfig`)                                |
-//! | [`ports`]   | Deterministic port-slot assignment (`10000 + slot*100`)                   |
+//! | [`ports`]   | Per-chat port blocks from each node's pool, ports found open              |
 //! | [`api`]     | Hub HTTP/JSON API DTOs + route path constants (`/api/v1/...`)             |
 //! | [`events`]  | Hub -> UI WebSocket `ServerEvent`                                         |
 //! | [`rpc`]     | Daemon <-> Hub iroh frames (ALPN, stream headers, control messages)       |
@@ -22,6 +22,7 @@ pub mod agent_setup;
 pub mod agents;
 pub mod api;
 pub mod artifacts;
+pub mod browser;
 pub mod cas;
 pub mod collab;
 pub mod commands;
@@ -68,6 +69,13 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::CredentialId>()
         .register_mut::<ids::GrantId>()
         .register_mut::<ids::TrialId>();
+    // ports
+    t.register_mut::<ports::OpenPort>()
+        .register_mut::<ports::ChatPorts>();
+    // browser
+    t.register_mut::<browser::BrowserState>()
+        .register_mut::<browser::BrowserViewMsg>()
+        .register_mut::<browser::BrowserIn>();
     // model
     t.register_mut::<model::Project>()
         .register_mut::<model::Node>()

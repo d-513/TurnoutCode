@@ -25,8 +25,12 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
   worktree_pattern: "/Users/me/code/<repo>-turnout/<branch>",
   hub_url: "http://localhost:7878",
   cas_debounce_ms: 2000,
+  browser_path: null,
+  browser: "/usr/bin/chromium",
   run_chats: true,
   host_sandboxes: true,
+  isolate_network: false,
+  isolate_network_unavailable: null,
   state_dir: "/Users/me/.local/state/turnout",
   settings_path: "/Users/me/.config/turnout/settings.json",
   saved: {},
@@ -68,6 +72,33 @@ describe("SettingsView — This computer", () => {
     expect((screen.getByLabelText("Node name") as HTMLInputElement).value).toBe("studio");
   });
 
+  it("says which browser agents get and saves a path for it; empty clears it", async () => {
+    let current = local();
+    const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) => {
+      if (args) {
+        const p = args.patch as LocalSettingsPatch;
+        const path = p.browser_path || null;
+        current = local({ browser_path: path, browser: path, saved: p });
+      }
+      return current;
+    });
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    render(<SettingsView tab="local" />);
+    expect(await screen.findByText("Found: /usr/bin/chromium")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Browser"), "/opt/chrome/chrome");
+    await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { browser_path: "/opt/chrome/chrome" } }));
+    expect(await screen.findByText("Found: /opt/chrome/chrome")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { browser_path: "" } }));
+  });
+
+  it("says plainly when no browser is found", async () => {
+    (window as Win).__TAURI_INTERNALS__ = { invoke: vi.fn(async () => local({ browser: null })) };
+    render(<SettingsView tab="local" />);
+    expect(await screen.findByText(/None found on this computer, so agents have no browser tools here/)).toBeTruthy();
+  });
+
   it("switches the two roles separately; both may be off", async () => {
     const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>
       args ? local({ ...(args.patch as LocalSettingsPatch), restart_required: true }) : local(),
@@ -82,6 +113,30 @@ describe("SettingsView — This computer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { run_chats: false } }));
     expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
+  });
+});
+
+describe("SettingsView — a network of its own for each chat", () => {
+  it("turns it on for chats that start after the change", async () => {
+    const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) => (args ? local(args.patch as LocalSettingsPatch) : local()));
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    render(<SettingsView tab="local" />);
+    const net = (await screen.findByRole("switch", { name: "A network of its own for each chat" })) as HTMLButtonElement;
+    expect(screen.getByText(/servers on hard-coded ports \(3000, 5173\) don't collide/)).toBeTruthy();
+    expect(net.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(net);
+    await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { isolate_network: true } }));
+    expect(screen.queryByText(/take effect after restarting the daemon/)).toBeNull();
+  });
+
+  it("says why it can't be turned on here", async () => {
+    const why = "Needs pasta (passt) on the PATH of Turnout's node.";
+    (window as Win).__TAURI_INTERNALS__ = { invoke: vi.fn(async () => local({ isolate_network_unavailable: why })) };
+    render(<SettingsView tab="local" />);
+    const net = (await screen.findByRole("switch", { name: "A network of its own for each chat" })) as HTMLButtonElement;
+    expect(net.disabled).toBe(true);
+    expect(screen.getByText(/Not available here: Needs pasta \(passt\) on the PATH/)).toBeTruthy();
   });
 });
 

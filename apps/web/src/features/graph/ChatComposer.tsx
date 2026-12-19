@@ -5,7 +5,7 @@
 // starts from), agent, access and node.
 import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, TaskSpec } from "../../bindings";
+import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, StepInput, StepKind, TaskSpec } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
 import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
@@ -26,11 +26,13 @@ import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
 import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
 import { StepPicker } from "../blocks/StepPicker";
+import { StepLine } from "../blocks/StepLine";
 import { ACCESS, RunSettings, type AccessChoice } from "../blocks/RunSettings";
-import type { UserStep } from "../../lib/steps";
+import { newestPlan, STEP_LABEL, stepRequest, stepSends } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
+import { useKnownArtifacts } from "../artifacts/data";
 import { Checkbox } from "../../components/form";
-import { checkCommand, DEFAULT_LIMIT, doneWhen, MAX_LIMIT, MAX_TRIES, taskBranch, taskGoal, tryAgents } from "../../lib/tasks";
+import { checkCommand, DEFAULT_LIMIT, doneWhen, MAX_LIMIT, MAX_TRIES, taskBranch, tryAgents } from "../../lib/tasks";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
 export function chatTitle(prompt: string): string {
@@ -72,15 +74,15 @@ export function chatRequest(o: {
   forkFrom?: string | null;
   harness: HarnessKind;
   machine?: string | null;
-  /** The step the first message starts. */
-  step?: UserStep | null;
+  /** The step the first message starts, with what it works from (`lib/steps.ts::stepRequest`). */
+  step?: { step: StepKind; step_input: StepInput } | null;
   permission?: PermissionMode | null;
   effort?: Effort | null;
   /** Make it a task. */
   task?: TaskSpec | null;
 }): CreateBlockRequest {
   return {
-    title: chatTitle(o.prompt) || (o.attachments?.length ? fileName(o.attachments[0]) : `Chat on ${o.branch}`),
+    title: chatTitle(o.prompt) || stepTitle(o.step) || (o.attachments?.length ? fileName(o.attachments[0]) : `Chat on ${o.branch}`),
     branch: o.branch,
     parent_branch: o.forkFrom ?? null,
     harness: o.harness,
@@ -89,10 +91,18 @@ export function chatRequest(o: {
     target_node_id: o.machine || null,
     prompt: o.prompt.trim() || null,
     attachments: o.attachments ?? [],
-    step: o.task ? "build" : (o.step ?? null),
+    step: o.task ? "build" : (o.step?.step ?? null),
+    step_input: o.step?.step_input ?? null,
     task: o.task ?? null,
     depends_on: [],
   };
+}
+
+/** A chat started with only a step is named after it: "Build login.md". */
+function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefined): string {
+  if (!s) return "";
+  const name = s.step === "build" && s.step_input.problems?.length ? STEP_LABEL.fix : STEP_LABEL[s.step];
+  return s.step_input.plan ? `${name} ${fileName(s.step_input.plan)}` : name;
 }
 
 // Agent, access and node stay as last chosen: most people use the same ones all day.
@@ -172,7 +182,7 @@ export function ChatComposer({
   const uploading = uploads.some((u) => !u.error);
   // Without the Hub nothing starts; what is typed stays (`drafts`).
   const offline = useHubLink().state === "offline";
-  const ready = !offline && (!uploading && (!!prompt.trim() || attachments.length > 0));
+  const ready = !offline && !uploading && (!!prompt.trim() || attachments.length > 0 || stepSends(step, false));
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
   const [{ harness, permission, effort, node }, setSettings] = useState(remembered);
@@ -191,6 +201,9 @@ export function ChatComposer({
   const options = useMemo(() => branchOptions(known, lanes), [known, lanes]);
   const lane = lanes?.find((l) => l.branch === (isNew ? base : branch));
   const dirty = isNew ? null : lane?.dirty;
+  // What Build and Review work from unless another plan is picked: the newest made on that branch.
+  const plans = useKnownArtifacts(project.id);
+  const plan = newestPlan(plans ?? [], isNew ? base : branch);
 
   const runners = nodes.filter((n) => n.capabilities.runner);
   const local = useLocalNodeId(nodes);
@@ -248,11 +261,11 @@ export function ChatComposer({
       }
       said = ran.rest;
       setPrompt(said);
-      if (!said.trim() && !attachments.length) return;
+      if (!said.trim() && !attachments.length && !step) return;
     }
-    const goal = task ? taskGoal(said) : "";
+    const goal = task ? said.trim() : "";
     if (task && !goal) {
-      setError("Say what the task is for, below the instruction.");
+      setError("Say what the task is for.");
       return;
     }
     setBusy(true);
@@ -260,7 +273,7 @@ export function ChatComposer({
     // A task works on a branch of its own: a new one, named after it, unless one was named.
     const [on, from] = task && !isNew ? [taskBranch(goal), branch] : [branch, isNew ? base : null];
     const spec = task ? { goal, review: task.review, limit: task.limit } : null;
-    const req = chatRequest({ prompt: said, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step, permission: permission || null, effort: effort || null, task: spec });
+    const req = chatRequest({ prompt: said, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step: step ? stepRequest(step, plan) : null, permission: permission || null, effort: effort || null, task: spec });
     try {
       if (task && task.tries > 1) {
         // The first try is the agent chosen in the bar.
@@ -340,6 +353,17 @@ export function ChatComposer({
             </IconButton>
           ) : null}
         </div>
+        {step && !task ? (
+          <StepLine
+            projectId={project.id}
+            draftKey={key}
+            step={step}
+            newest={plan}
+            from={isNew ? base : (lane?.parent_branch ?? project.default_branch)}
+            branches={known}
+            className={page ? "px-4 pt-2" : "px-3.5 pt-1.5"}
+          />
+        ) : null}
         <PromptArea
           ref={ref}
           value={prompt}
@@ -351,7 +375,9 @@ export function ChatComposer({
           onPaste={files.onPaste}
           maxHeight={page ? 360 : 200}
           rows={page ? 3 : 2}
-          placeholder="Ask for a change, a fix or an explanation, or type /plan"
+          placeholder={
+            task ? "What the task is for" : step?.kind === "plan" ? "What the plan is for" : step ? "Anything to add (optional)" : "Ask for a change, a fix or an explanation, or type /plan"
+          }
           className={page ? "px-4 pt-2.5 pb-1 text-base" : "px-3.5 pt-1.5 text-sm"}
         />
         <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3 pt-1 pb-1.5" : "px-2 pb-1"} />
@@ -359,7 +385,7 @@ export function ChatComposer({
           <TaskOptions
             projectId={project.id}
             from={isNew ? base : branch}
-            newBranch={isNew ? null : taskBranch(taskGoal(prompt))}
+            newBranch={isNew ? null : taskBranch(prompt.trim())}
             task={task}
             onChange={setTask}
             agents={HARNESSES.filter((h) => has(h.kind)).map((h) => h.kind)}

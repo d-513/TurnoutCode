@@ -92,6 +92,7 @@ import type {
   SaveFilesResponse,
   SessionEvent,
   SessionEventId,
+  StepInput,
   StepKind,
   UpdateAgentAccessRequest,
   UpdateBlockRequest,
@@ -344,8 +345,8 @@ export const api = {
   getBlock: (id: BlockId) => request<BlockDetail>("GET", `/blocks/${enc(id)}`),
   updateBlock: (id: BlockId, req: UpdateBlockRequest) => request<Block>("PATCH", `/blocks/${enc(id)}`, req),
   blockAction: (id: BlockId, action: BlockAction) => request<Block>("POST", `/blocks/${enc(id)}/actions`, action),
-  prompt: (id: BlockId, text: string, attachments: string[] = [], step: StepKind | null = null) =>
-    request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments, ...(step ? { step } : {}) }),
+  prompt: (id: BlockId, text: string, attachments: string[] = [], step: { step: StepKind; step_input: StepInput } | null = null) =>
+    request<SessionEvent>("POST", `/blocks/${enc(id)}/prompt`, { text, attachments, ...(step ?? {}) }),
   /** What to do about a task that needs you. */
   taskAction: (id: BlockId, action: TaskAction) => request<Block>("POST", `/blocks/${enc(id)}/task`, action),
   /** A paused family of chats that agents started goes on. */
@@ -354,6 +355,8 @@ export const api = {
     request<AgentCommands>("GET", `/agent-commands${query({ harness, node_id: on.nodeId ?? undefined, block_id: on.blockId ?? undefined })}`),
   /** `/clear`: the agent starts over with the next message. */
   clearBlock: (id: BlockId) => request<SessionEvent>("POST", `/blocks/${enc(id)}/clear`),
+  /** Stop what of this chat listens on a port. */
+  stopPort: (id: BlockId, port: number) => request<Block>("POST", `/blocks/${enc(id)}/ports/${port}/stop`, {}),
   continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),
   /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
   rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),

@@ -95,8 +95,17 @@ pub struct LocalWorkspace {
     pub project_id: ProjectId,
     pub branch: String,
     pub path: String,
-    pub slot_id: u16,
     pub kind: WorkspaceKind,
+}
+
+/// A chat's port block (`port_blocks`, see `runner/ports.rs`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortBlock {
+    pub block_id: BlockId,
+    pub start: u16,
+    /// Still the chat's. Else it is free, kept so that the chat gets it back if nobody took it.
+    pub held: bool,
+    pub updated_at: i64,
 }
 
 /// A point in a conversation, as named by the agent in one of its sessions.
@@ -384,7 +393,7 @@ impl LocalCache {
         let last = prompts.len().saturating_sub(1);
         for (i, p) in prompts.iter().enumerate() {
             let payload = turnout_protocol::model::SessionPayload::UserPrompt {
-                text: p.text.clone(),
+                text: p.said.clone().unwrap_or_else(|| p.text.clone()),
                 attachments: p.attachments.clone(),
                 step: if i == last { step } else { None },
             };
@@ -858,15 +867,14 @@ impl LocalCache {
 
     pub async fn upsert_workspace(&self, w: &LocalWorkspace) -> anyhow::Result<()> {
         sqlx::query(
-            "INSERT INTO local_workspaces (project_id, branch, path, slot_id, kind, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?) \
+            "INSERT INTO local_workspaces (project_id, branch, path, kind, created_at) \
+             VALUES (?, ?, ?, ?, ?) \
              ON CONFLICT(project_id, branch) DO UPDATE SET \
-               path = excluded.path, slot_id = excluded.slot_id, kind = excluded.kind",
+               path = excluded.path, kind = excluded.kind",
         )
         .bind(w.project_id.to_string())
         .bind(&w.branch)
         .bind(&w.path)
-        .bind(i64::from(w.slot_id))
         .bind(w.kind.as_str())
         .bind(now())
         .execute(&self.pool)
@@ -880,7 +888,7 @@ impl LocalCache {
         branch: &str,
     ) -> anyhow::Result<Option<LocalWorkspace>> {
         let row = sqlx::query(
-            "SELECT project_id, branch, path, slot_id, kind FROM local_workspaces \
+            "SELECT project_id, branch, path, kind FROM local_workspaces \
              WHERE project_id = ? AND branch = ?",
         )
         .bind(project_id.to_string())
@@ -892,40 +900,12 @@ impl LocalCache {
 
     pub async fn workspaces(&self) -> anyhow::Result<Vec<LocalWorkspace>> {
         let rows = sqlx::query(
-            "SELECT project_id, branch, path, slot_id, kind FROM local_workspaces ORDER BY slot_id",
+            "SELECT project_id, branch, path, kind FROM local_workspaces \
+             ORDER BY created_at, branch",
         )
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(row_to_workspace).collect()
-    }
-
-    /// Slot already used by another workspace (slots are unique per node).
-    pub async fn slot_owner(&self, slot_id: u16) -> anyhow::Result<Option<(ProjectId, String)>> {
-        let row = sqlx::query("SELECT project_id, branch FROM local_workspaces WHERE slot_id = ?")
-            .bind(i64::from(slot_id))
-            .fetch_optional(&self.pool)
-            .await?;
-        row.map(|r| Ok((r.get::<String, _>(0).parse()?, r.get(1))))
-            .transpose()
-    }
-
-    /// Lowest slot (>= 1) not used by any local workspace.
-    pub async fn free_slot(&self) -> anyhow::Result<u16> {
-        let used: Vec<i64> = sqlx::query("SELECT slot_id FROM local_workspaces ORDER BY slot_id")
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(|r| r.get(0))
-            .collect();
-        let mut slot = 1i64;
-        for u in used {
-            if u == slot {
-                slot += 1;
-            } else if u > slot {
-                break;
-            }
-        }
-        u16::try_from(slot).map_err(|_| anyhow::anyhow!("no free port slot"))
     }
 
     pub async fn delete_workspace(
@@ -936,6 +916,57 @@ impl LocalCache {
         sqlx::query("DELETE FROM local_workspaces WHERE project_id = ? AND branch = ?")
             .bind(project_id.to_string())
             .bind(branch)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- port blocks
+
+    /// Every chat's block, held or kept for it.
+    pub async fn port_blocks(&self) -> anyhow::Result<Vec<PortBlock>> {
+        let rows = sqlx::query("SELECT block_id, start, held, updated_at FROM port_blocks")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(PortBlock {
+                    block_id: r.get::<String, _>(0).parse()?,
+                    start: u16::try_from(r.get::<i64, _>(1))?,
+                    held: r.get(2),
+                    updated_at: r.get(3),
+                })
+            })
+            .collect()
+    }
+
+    /// `chat` holds the block at `start` from now on; whoever had it kept for them loses it.
+    pub async fn hold_port_block(&self, chat: BlockId, start: u16) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM port_blocks WHERE start = ? AND block_id != ?")
+            .bind(i64::from(start))
+            .bind(chat.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO port_blocks (block_id, start, held, updated_at) VALUES (?, ?, 1, ?) \
+             ON CONFLICT(block_id) DO UPDATE SET start = excluded.start, held = 1, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(chat.to_string())
+        .bind(i64::from(start))
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The chat's block is free for others, and kept for it while nobody needs it.
+    pub async fn release_port_block(&self, chat: BlockId) -> anyhow::Result<()> {
+        sqlx::query("UPDATE port_blocks SET held = 0, updated_at = ? WHERE block_id = ?")
+            .bind(now())
+            .bind(chat.to_string())
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -967,8 +998,7 @@ fn row_to_workspace(r: sqlx::sqlite::SqliteRow) -> anyhow::Result<LocalWorkspace
         project_id: r.get::<String, _>(0).parse()?,
         branch: r.get(1),
         path: r.get(2),
-        slot_id: u16::try_from(r.get::<i64, _>(3))?,
-        kind: r.get::<String, _>(4).parse()?,
+        kind: r.get::<String, _>(3).parse()?,
     })
 }
 
@@ -1062,22 +1092,28 @@ mod tests {
         assert_eq!(cache.lease(p, "main").await.unwrap(), Some(lease.clone()));
         assert_eq!(cache.offline_leases().await.unwrap(), vec![lease]);
 
-        assert_eq!(cache.free_slot().await.unwrap(), 1);
-        for (slot, br) in [(1u16, "a"), (3, "c")] {
+        for br in ["a", "c"] {
             cache
                 .upsert_workspace(&LocalWorkspace {
                     project_id: p,
                     branch: br.into(),
                     path: format!("/tmp/{br}"),
-                    slot_id: slot,
                     kind: WorkspaceKind::Worktree,
                 })
                 .await
                 .unwrap();
         }
-        assert_eq!(cache.free_slot().await.unwrap(), 2);
-        assert_eq!(cache.slot_owner(3).await.unwrap(), Some((p, "c".into())));
         assert_eq!(cache.workspaces().await.unwrap().len(), 2);
+
+        // A block taken from a chat it was kept for is gone for it.
+        let (x, y) = (BlockId::new(), BlockId::new());
+        cache.hold_port_block(x, 20000).await.unwrap();
+        cache.release_port_block(x).await.unwrap();
+        let kept = cache.port_blocks().await.unwrap();
+        assert_eq!((kept.len(), kept[0].held), (1, false));
+        cache.hold_port_block(y, 20000).await.unwrap();
+        let now = cache.port_blocks().await.unwrap();
+        assert_eq!((now.len(), now[0].block_id, now[0].held), (1, y, true));
 
         let b = BlockId::new();
         let ev = SessionEvent {
@@ -1106,6 +1142,7 @@ mod tests {
         let msg = |event_id, text: &str| turnout_protocol::rpc::UserMessage {
             event_id,
             text: text.into(),
+            said: None,
             attachments: vec![],
         };
         cache
@@ -1129,7 +1166,10 @@ mod tests {
         cache
             .cache_prompts(
                 b,
-                &[msg(second, "build it")],
+                &[turnout_protocol::rpc::UserMessage {
+                    said: Some("build it".into()),
+                    ..msg(second, "Build the plan.\n\nbuild it")
+                }],
                 Some(turnout_protocol::model::StepKind::Build),
             )
             .await
@@ -1142,8 +1182,9 @@ mod tests {
             &events[2].payload,
             SessionPayload::UserPrompt {
                 step: Some(turnout_protocol::model::StepKind::Build),
+                text,
                 ..
-            }
+            } if text == "build it"
         ));
         // The agent's next event still gets a seq of its own.
         assert_eq!(cache.max_event_seq(b).await.unwrap(), 1);

@@ -41,6 +41,9 @@ pub struct NewBlock {
     pub attachments: Vec<String>,
     /// The step `prompt` starts.
     pub step: Option<StepKind>,
+    /// The user chose that step, with what it works from ([`super::steps`]). `None`: Turnout
+    /// wrote `prompt`, which says everything.
+    pub step_input: Option<turnout_protocol::model::StepInput>,
     /// Make it a task ([`super::tasks`]): on a new branch, `prompt` a Build step.
     pub task: Option<turnout_protocol::tasks::TaskSpec>,
     /// One attempt of a Try (with `task`).
@@ -137,12 +140,24 @@ impl Scheduler {
         let project = db::projects::get(db, nb.project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", nb.project_id)))?;
-        self.check_attached(project.id, &nb.attachments).await?;
         let task = Self::task_spec(&nb)?;
         let step = match task {
             Some(_) => Some(StepKind::Build),
             None => nb.step,
         };
+        let first = nb.prompt.clone().unwrap_or_default();
+        let mut attachments = nb.attachments.clone();
+        let briefed = self
+            .prepare_step(
+                project.id,
+                &nb.branch,
+                nb.parent_branch.as_deref(),
+                step.zip(nb.step_input.clone()),
+                !first.trim().is_empty(),
+                &mut attachments,
+            )
+            .await?;
+        self.check_attached(project.id, &attachments).await?;
         let target = match nb.target_node_id {
             Some(t) => Some(
                 db::nodes::get(db, t)
@@ -272,15 +287,12 @@ impl Scheduler {
         }
         tx.commit().await?;
         self.emit_block(block.id).await;
-        let first = nb.prompt.clone().unwrap_or_default();
-        if !first.trim().is_empty() || !nb.attachments.is_empty() {
-            let (text, attachments) = super::conversation::said(first, nb.attachments.clone())?;
-            let said = SessionPayload::UserPrompt {
-                text,
-                attachments,
-                step,
-            };
-            let ev = self.append_event(block.id, said).await?;
+        if !first.trim().is_empty() || !attachments.is_empty() || briefed.is_some() {
+            let (text, attachments) =
+                super::conversation::said(first, attachments, briefed.is_some())?;
+            let ev = self
+                .record_prompt(block.id, text, attachments, step, briefed)
+                .await?;
             if let Some(spec) = task {
                 self.begin_task(block.id, spec, nb.trial.clone(), ev.id)
                     .await?;
@@ -443,6 +455,18 @@ impl Scheduler {
             Ok(_) => Ok(b),
             Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::Conflict(
                 "the agent is not running any more, so nothing is left to stop".into(),
+            )),
+            Err(e) => Err(ApiErr::NodeOffline(e.message)),
+        }
+    }
+
+    /// Stop what listens on `port` for this chat, on the node that reported it.
+    pub async fn stop_port(&self, id: BlockId, node: NodeId, port: u16) -> ApiResult<()> {
+        let req = HubRequest::StopPort { block_id: id, port };
+        match self.dispatch.request(node, req).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::NotFound(
+                "nothing listens on that port any more".into(),
             )),
             Err(e) => Err(ApiErr::NodeOffline(e.message)),
         }
@@ -653,6 +677,7 @@ impl Scheduler {
             project_id: b.project_id,
             title: format!("Agent-Managed Rebase: {} onto {onto}", b.branch),
             step: Some(StepKind::Reconcile),
+            step_input: None,
             branch: b.branch.clone(),
             parent_branch: Some(project.default_branch.clone()),
             harness: b.harness,
