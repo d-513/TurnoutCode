@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use turnout_protocol::{
     model::{HarnessKind, NodeCapabilities, RunnerCapabilities},
-    sandboxes::ExecutorCapability,
+    sandboxes::BuiltInCapability,
 };
 
 /// Executables that indicate a harness is usable (ACP adapter or native CLI).
@@ -154,15 +154,15 @@ pub async fn runner_capabilities() -> RunnerCapabilities {
     }
 }
 
-/// Full handshake capabilities. `executors` comes from `executor::detect()`.
-pub async fn detect(cfg: &DaemonConfig, executors: Vec<ExecutorCapability>) -> NodeCapabilities {
+/// Full handshake capabilities. `built_in` comes from `executor::detect()`.
+pub async fn detect(cfg: &DaemonConfig, built_in: Vec<BuiltInCapability>) -> NodeCapabilities {
     NodeCapabilities {
         runner: if cfg.no_runner {
             None
         } else {
             Some(runner_capabilities().await)
         },
-        executors,
+        built_in,
         build: Some(crate::BUILD.to_owned()),
     }
 }
@@ -209,6 +209,6 @@ mod tests {
         cfg.no_runner = true;
         let caps = detect(&cfg, Vec::new()).await;
         assert!(caps.runner.is_none());
-        assert!(caps.executors.is_empty());
+        assert!(caps.built_in.is_empty());
     }
 }

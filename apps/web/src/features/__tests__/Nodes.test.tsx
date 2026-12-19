@@ -22,7 +22,8 @@ const backend = (o: Partial<SandboxBackend> = {}): SandboxBackend => ({
   id: "lab",
   name: "lab",
   kind: "incus",
-  driver: "hub",
+  family: "connected",
+  description: "",
   route: { kind: "direct" },
   host_node: null,
   status: "ok",
@@ -36,10 +37,10 @@ const backend = (o: Partial<SandboxBackend> = {}): SandboxBackend => ({
 });
 
 // pve: a computer that only runs Firecracker; gw: a runner that forwards the Hub to Proxmox.
-const pve = node({ id: "h1", name: "pve", capabilities: { runner: null, executors: [fc] } });
+const pve = node({ id: "h1", name: "pve", capabilities: { runner: null, built_in: [fc] } });
 const gw = node({ id: "gw", name: "gateway" });
 const off = node({ id: "o1", name: "old-box", status: "offline" });
-const bare = node({ id: "b1", name: "bare", capabilities: { runner: null, executors: [] } });
+const bare = node({ id: "b1", name: "bare", capabilities: { runner: null, built_in: [] } });
 const lab = backend({ sandbox_count: 1 });
 const prox = backend({
   id: "px",
@@ -50,7 +51,7 @@ const prox = backend({
   secrets_set: ["token_secret"],
   capabilities: { containers: false, vms: true },
 });
-const micro = backend({ id: "h1/firecracker", name: "Firecracker", kind: "firecracker", driver: "node", route: null, host_node: "h1", capabilities: { containers: false, vms: true } });
+const micro = backend({ id: "h1/firecracker", name: "Firecracker", kind: "firecracker", family: "built_in", route: null, host_node: "h1", capabilities: { containers: false, vms: true } });
 const box = node({ id: "c1", name: "sandbox-1", isolation_tier: "sandboxed", sandbox_backend: "lab", provider_instance: "tc-sandbox-1" });
 const vm = node({ id: "c2", name: "vm-1", isolation_tier: "sandboxed", sandbox_backend: "h1/firecracker" });
 const lost = node({ id: "l1", name: "lost", isolation_tier: "sandboxed", sandbox_backend: "gone" });
@@ -95,7 +96,7 @@ describe("node map", () => {
   });
   it("shows a built-in type the computer can't use, and kinds it doesn't know, usable ones first", () => {
     const oci = { kind: "oci", available: false, capabilities: { containers: true, vms: false }, detail: "No podman", hint: null } as unknown as typeof fc;
-    const pc = node({ id: "h1", name: "pc", capabilities: { runner: null, executors: [oci, fc] } });
+    const pc = node({ id: "h1", name: "pc", capabilities: { runner: null, built_in: [oci, fc] } });
     const [c] = mapNodes([pc], [micro]).computers;
     expect(c.builtins.map((b) => [b.kind, !!b.backend, b.capability?.detail])).toEqual([
       ["firecracker", true, "/usr/bin/firecracker"],
@@ -130,7 +131,7 @@ describe("node map", () => {
   });
   it("flags nodes on another build than most, never on a tie or offline", () => {
     const b = (id: string, build: string | null, status: "online" | "offline" = "online") =>
-      node({ id, status, capabilities: { runner: null, executors: [], build } });
+      node({ id, status, capabilities: { runner: null, built_in: [], build } });
     expect([...oddBuilds([b("a", "1+x"), b("b", "1+x"), b("c", "1+y"), b("d", null)])]).toEqual(["c"]);
     expect([...oddBuilds([b("a", "1+x"), b("c", "1+y")])]).toEqual([]);
     expect([...oddBuilds([b("a", "1+x"), b("b", "1+x"), b("c", "1+y", "offline")])]).toEqual([]);
@@ -377,7 +378,7 @@ describe("NodesView", () => {
   });
 
   it("lists a computer that runs chats and sandboxes once, and sandboxes whose source is gone", async () => {
-    const both = node({ id: "h1", name: "pc", capabilities: { runner: gw.capabilities.runner, executors: [fc] } });
+    const both = node({ id: "h1", name: "pc", capabilities: { runner: gw.capabilities.runner, built_in: [fc] } });
     mockFetch({ "GET /nodes": () => [both, lost], "GET /sandbox-backends": () => [micro], "GET /projects": () => [] });
     render(<NodesView />);
     await screen.findByText("1 of 1 computer online, 1 sandbox");
@@ -388,7 +389,7 @@ describe("NodesView", () => {
 
   it("says why a computer can't run a built-in type", async () => {
     const broken = { ...fc, available: false, detail: "No /dev/kvm", hint: "Turn on virtualization" };
-    mockFetch({ "GET /nodes": () => [node({ id: "h9", name: "nuc", capabilities: { runner: null, executors: [broken] } })], "GET /sandbox-backends": () => [], "GET /projects": () => [] });
+    mockFetch({ "GET /nodes": () => [node({ id: "h9", name: "nuc", capabilities: { runner: null, built_in: [broken] } })], "GET /sandbox-backends": () => [], "GET /projects": () => [] });
     render(<NodesView />);
     expect(await screen.findByText(/Can't be used: No \/dev\/kvm\. Turn on virtualization/)).toBeTruthy();
   });

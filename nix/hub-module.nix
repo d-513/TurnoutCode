@@ -109,7 +109,7 @@ in
       type = types.nullOr types.str;
       default = null;
       example = "http://10.0.0.1:7878";
-      description = "Address sandboxes (Incus, Proxmox, Firecracker) reach the Hub at, when not the listen address.";
+      description = "Address sandboxes (Incus, Proxmox, Firecracker, containers) reach the Hub at, when not the listen address.";
     };
 
     environmentFile = mkOption {

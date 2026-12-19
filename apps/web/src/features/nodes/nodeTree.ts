@@ -2,13 +2,13 @@
 //
 //  * Computers: every node that is not a sandbox, whatever it does (runs chats, runs built-in
 //    sandboxes, forwards the Hub to a server, or nothing yet). Each carries its built-in sandbox
-//    types (executors: Firecracker microVMs, containers, any kind a newer daemon reports) with the
+//    types (Firecracker microVMs, containers, any kind a newer daemon reports) with the
 //    sandboxes they made, and the connected backends it is the route of.
 //  * Connected: Incus / Proxmox the Hub drives through their APIs, each with its sandboxes.
 //  * Orphans: sandboxes whose source the Hub no longer knows.
 //
 // Every node ends up in exactly one place.
-import type { Block, BranchGraph, ExecutorCapability, Node, NodeLink, SandboxBackend } from "../../bindings";
+import type { Block, BranchGraph, BuiltInCapability, Node, NodeLink, SandboxBackend } from "../../bindings";
 
 /** A backend and the sandboxes it made. */
 export interface BackendGroup {
@@ -21,7 +21,7 @@ export interface Builtin {
   kind: string;
   backend: SandboxBackend | null;
   /** What the computer said about it (where it was found, or why it can't be used). */
-  capability: ExecutorCapability | null;
+  capability: BuiltInCapability | null;
   sandboxes: Node[];
 }
 
@@ -49,13 +49,13 @@ export function mapNodes(nodes: Node[], backends: SandboxBackend[] = []): NodeMa
   const known = new Set(backends.map((b) => b.id));
   const sandboxes = sorted.filter(isSandbox);
   const made = (id: string) => sandboxes.filter((n) => n.sandbox_backend === id);
-  const executors = backends.filter((b) => b.driver === "node");
+  const builtIn = backends.filter((b) => b.family === "built_in");
   return {
     computers: sorted
       .filter((n) => !isSandbox(n))
       .map((node) => {
-        const own = executors.filter((b) => b.host_node === node.id);
-        const caps = node.capabilities.executors;
+        const own = builtIn.filter((b) => b.host_node === node.id);
+        const caps = node.capabilities.built_in;
         const builtins: Builtin[] = own.map((backend) => ({
           kind: backend.kind,
           backend,
@@ -67,7 +67,7 @@ export function mapNodes(nodes: Node[], backends: SandboxBackend[] = []): NodeMa
         return { node, builtins, routes: routesThrough(node, backends) };
       }),
     connected: backends
-      .filter((b) => b.driver === "hub")
+      .filter((b) => b.family === "connected")
       .sort(byName)
       .map((backend) => ({ backend, sandboxes: made(backend.id) })),
     orphans: sandboxes.filter((n) => !n.sandbox_backend || !known.has(n.sandbox_backend)),
@@ -106,8 +106,6 @@ export function builtinLabel(kind: string): string {
     case "firecracker":
       return "Firecracker microVMs";
     case "oci":
-    case "docker":
-    case "podman":
       return "Containers";
     default:
       return kind ? kind[0].toUpperCase() + kind.slice(1) : "Sandboxes";

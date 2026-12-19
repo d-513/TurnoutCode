@@ -1,25 +1,28 @@
-//! Sandbox backends: where sandboxes (sandboxed child nodes) are made.
+//! Sandbox backends: where sandboxes (sandboxed child nodes) are made. Two families
+//! ([`BackendFamily`]):
 //!
-//! Two kinds, by where the driver runs ([`BackendDriver`]):
-//!
-//! * **API backends** (`incus`, `proxmox`) are driven by the **Hub** only. They are configured on
-//!   the Hub (`POST /sandbox-backends`); secrets (Incus client certificate and key, Proxmox token
-//!   secret) are sealed on the Hub and only their names are ever returned. Each has a
-//!   [`BackendRoute`]: the Hub connects itself (`direct`), or through a computer it trusts
-//!   (`via_node`): the Hub opens a `Forward` stream to that node, which pipes bytes to exactly the
-//!   configured target and refuses anything else. Sandboxes are never routes.
-//! * **Executors** (`firecracker`; `docker` later) run on a computer (a node role). Nodes advertise
-//!   them ([`ExecutorCapability`] in `NodeCapabilities.executors`); the Hub lists one backend per
-//!   node and executor, with id [`executor_id`]. They can't be created, changed or deleted.
+//! * **Built-in** (`firecracker`, `oci`): Turnout runs them itself on one of your computers. The
+//!   node finds what it can run ([`BuiltInCapability`] in `NodeCapabilities.built_in`, set up with
+//!   `TURNOUT_FC_*` / `TURNOUT_OCI_*` on that computer); the Hub lists one backend per computer and
+//!   type, with id [`built_in_id`]. They can't be created, changed or deleted through the API.
+//!   Firecracker makes microVMs (own kernel); `oci` makes containers with Podman or Docker, which
+//!   share the computer's kernel: weaker isolation than a microVM.
+//! * **Connected** (`incus`, `proxmox`): a system Turnout talks to through its API, driven by the
+//!   **Hub**. They are configured on the Hub (`POST /sandbox-backends`); secrets (Incus client
+//!   certificate and key, Proxmox token secret) are sealed on the Hub and only their names are
+//!   ever returned. Each has a [`BackendRoute`]: the Hub connects itself (`direct`), or through a
+//!   computer it trusts (`via_node`): the Hub opens a `Forward` stream to that node, which pipes
+//!   bytes to exactly the configured target and refuses anything else. Sandboxes are never routes.
 //!
 //! Every backend bootstraps its guests the same way: the guest gets the Hub's URL, a one-time join
-//! token and its arch, and fetches `turnoutd` from `GET /api/v1/guest/turnoutd?arch=`.
+//! token and its arch, runs [`bootstrap_script`] and fetches `turnoutd` from
+//! `GET /api/v1/guest/turnoutd?arch=`.
 //!
 //! Routes (relative to `/api/v1`):
 //!
 //! | Method | Path | Request | Response |
 //! |---|---|---|---|
-//! | GET    | `/sandbox-backends`                      | –                               | `Vec<SandboxBackend>` (configured + executors) |
+//! | GET    | `/sandbox-backends`                      | –                               | `Vec<SandboxBackend>` (connected + built-in)    |
 //! | POST   | `/sandbox-backends`                      | `CreateSandboxBackendRequest`   | `SandboxBackend` |
 //! | PATCH  | `/sandbox-backends/{backend_id}`         | `UpdateSandboxBackendRequest`   | `SandboxBackend` |
 //! | DELETE | `/sandbox-backends/{backend_id}`         | –                               | `SandboxBackend` (409 while it has sandboxes) |
@@ -57,8 +60,8 @@ pub enum SandboxBackendKind {
     Incus,
     Proxmox,
     Firecracker,
-    /// Rootless Podman / Docker on a computer. Not implemented yet.
-    Docker,
+    /// OCI containers through Podman (preferred, rootless) or Docker on a computer.
+    Oci,
 }
 
 impl SandboxBackendKind {
@@ -67,7 +70,7 @@ impl SandboxBackendKind {
             Self::Incus => "incus",
             Self::Proxmox => "proxmox",
             Self::Firecracker => "firecracker",
-            Self::Docker => "docker",
+            Self::Oci => "oci",
         }
     }
 
@@ -76,15 +79,32 @@ impl SandboxBackendKind {
             Self::Incus => "Incus",
             Self::Proxmox => "Proxmox VE",
             Self::Firecracker => "Firecracker",
-            Self::Docker => "Docker / Podman",
+            Self::Oci => "Podman / Docker",
         }
     }
 
-    /// Who drives it: the Hub (API backends) or a node (executors).
-    pub fn driver(self) -> BackendDriver {
+    /// Built-in (Turnout runs it on a computer) or connected (the Hub drives its API).
+    pub fn family(self) -> BackendFamily {
         match self {
-            Self::Incus | Self::Proxmox => BackendDriver::Hub,
-            Self::Firecracker | Self::Docker => BackendDriver::Node,
+            Self::Incus | Self::Proxmox => BackendFamily::Connected,
+            Self::Firecracker | Self::Oci => BackendFamily::BuiltIn,
+        }
+    }
+
+    /// One honest sentence on what it makes and how well it keeps agents apart.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Incus => "Containers or VMs on an Incus server, through its API.",
+            Self::Proxmox => "VMs cloned from a template on Proxmox VE, through its API.",
+            Self::Firecracker => {
+                "MicroVMs Turnout starts on this computer: each has its own kernel. Needs KVM, \
+                 a guest kernel and a root filesystem."
+            }
+            Self::Oci => {
+                "Containers Turnout starts on this computer with Podman or Docker. They share \
+                 the computer's kernel, so they keep agents apart less strongly than a microVM; \
+                 rootless Podman is the safer choice."
+            }
         }
     }
 }
@@ -102,20 +122,23 @@ impl std::str::FromStr for SandboxBackendKind {
             "incus" => Self::Incus,
             "proxmox" => Self::Proxmox,
             "firecracker" => Self::Firecracker,
-            "docker" => Self::Docker,
+            "oci" => Self::Oci,
             other => return Err(format!("unknown sandbox backend kind `{other}`")),
         })
     }
 }
 
+/// Where sandboxes of a backend come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
-pub enum BackendDriver {
-    Hub,
-    Node,
+pub enum BackendFamily {
+    /// Turnout runs them itself on one of your computers (Firecracker, OCI containers).
+    BuiltIn,
+    /// A system the Hub drives through its API (Incus, Proxmox).
+    Connected,
 }
 
-/// How the Hub reaches an API backend.
+/// How the Hub reaches a connected backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackendRoute {
@@ -135,7 +158,7 @@ pub enum BackendStatus {
     Unreachable,
     /// Something is missing or invalid in the settings or secrets.
     Misconfigured,
-    /// The node it goes through (or, for executors, the host) is not online.
+    /// The node it goes through (or, for a built-in one, the computer it runs on) is not online.
     RouteOffline,
 }
 
@@ -148,20 +171,22 @@ pub struct SandboxCapabilities {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct SandboxBackend {
-    /// A UUID for configured backends; [`executor_id`] for executors.
+    /// A UUID for connected backends; [`built_in_id`] for built-in ones.
     pub id: String,
     pub name: String,
     pub kind: SandboxBackendKind,
-    pub driver: BackendDriver,
-    /// `None` for executors.
+    pub family: BackendFamily,
+    /// [`SandboxBackendKind::description`].
+    pub description: String,
+    /// `None` for built-in backends.
     pub route: Option<BackendRoute>,
-    /// The computer an executor runs on; `None` for API backends.
+    /// The computer a built-in backend runs on; `None` for connected ones.
     pub host_node: Option<NodeId>,
     pub status: BackendStatus,
     /// Why it isn't `ok`, in words a user can act on.
     pub reason: Option<String>,
     pub capabilities: SandboxCapabilities,
-    /// Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for executors).
+    /// Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for built-in ones).
     #[specta(type = specta_typescript::Unknown)]
     pub settings: serde_json::Value,
     /// Names of the secrets that are set, never values.
@@ -175,7 +200,7 @@ pub struct SandboxBackend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CreateSandboxBackendRequest {
     pub name: String,
-    /// `incus` or `proxmox` (executors come from nodes).
+    /// `incus` or `proxmox` (built-in backends come from nodes).
     pub kind: SandboxBackendKind,
     pub route: BackendRoute,
     #[specta(type = specta_typescript::Unknown)]
@@ -211,7 +236,8 @@ pub struct BackendTestResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct ProvisionSandboxRequest {
     pub name: String,
-    /// Backend-specific image / template (Incus image, Proxmox template VMID, rootfs path).
+    /// Backend-specific image / template (Incus image, Proxmox template VMID, Firecracker rootfs
+    /// path, OCI image reference).
     /// `None`: the backend's default.
     #[serde(default)]
     pub template: Option<String>,
@@ -277,10 +303,9 @@ pub struct ProxmoxSettings {
     pub hub_url: Option<String>,
 }
 
-/// What a computer can run sandboxes with by itself (`NodeCapabilities.executors`): one entry per
-/// executor kind it knows, available or not.
+/// A built-in sandbox type a computer knows (`NodeCapabilities.built_in`), available or not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct ExecutorCapability {
+pub struct BuiltInCapability {
     pub kind: SandboxBackendKind,
     pub available: bool,
     pub capabilities: SandboxCapabilities,
@@ -290,13 +315,13 @@ pub struct ExecutorCapability {
     pub hint: Option<String>,
 }
 
-/// The backend id of an executor: `<node id>/<kind>`.
-pub fn executor_id(node: NodeId, kind: SandboxBackendKind) -> String {
+/// The backend id of a built-in backend: `<node id>/<kind>`.
+pub fn built_in_id(node: NodeId, kind: SandboxBackendKind) -> String {
     format!("{node}/{kind}")
 }
 
-/// Parses [`executor_id`].
-pub fn parse_executor_id(id: &str) -> Option<(NodeId, SandboxBackendKind)> {
+/// Parses [`built_in_id`].
+pub fn parse_built_in_id(id: &str) -> Option<(NodeId, SandboxBackendKind)> {
     let (node, kind) = id.split_once('/')?;
     Some((node.parse().ok()?, kind.parse().ok()?))
 }
@@ -310,6 +335,9 @@ pub struct GuestBootstrap {
     pub join_token: String,
     /// The sandbox's name (`TURNOUT_NODE_NAME`).
     pub name: String,
+    /// Git identity for commits made in the sandbox (the Hub user's, else "Turnout").
+    pub git_name: String,
+    pub git_email: String,
 }
 
 /// Where a guest's `turnoutd` env file lives.
@@ -366,6 +394,102 @@ impl GuestBootstrap {
             .map(|(k, v)| format!("{k}={v}\n"))
             .collect())
     }
+}
+
+/// Where the guest unpacks the download.
+pub const GUEST_DIR: &str = "/opt/turnout";
+pub const GUEST_UNIT: &str = "/etc/systemd/system/turnoutd.service";
+pub const GUEST_SCRIPT: &str = "/etc/turnout/bootstrap.sh";
+
+pub fn systemd_unit() -> String {
+    format!(
+        "[Unit]\n\
+         Description=Turnout node daemon (sandbox)\n\
+         Wants=network-online.target\n\
+         After=network-online.target\n\
+         \n\
+         [Service]\n\
+         Environment=HOME=/root IS_SANDBOX=1\n\
+         EnvironmentFile={GUEST_ENV_FILE}\n\
+         ExecStart=/usr/local/bin/turnoutd --no-executor\n\
+         RuntimeDirectory=turnout\n\
+         RuntimeDirectoryMode=0700\n\
+         Restart=always\n\
+         RestartSec=3\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+/// How the guest's `turnoutd` is kept running once [`bootstrap_script`] has set it up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestStart {
+    /// A systemd service ([`systemd_unit`] at [`GUEST_UNIT`]): VMs and system containers.
+    Systemd,
+    /// Nothing: the caller runs `turnoutd` itself (OCI containers have no init system).
+    Caller,
+}
+
+/// Run as root in the guest after the env file (and for [`GuestStart::Systemd`] the unit) is
+/// in place. Skips whatever a pre-baked image already has.
+pub fn bootstrap_script(guest: &GuestBootstrap, start: GuestStart) -> String {
+    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    format!(
+        r#"set -e
+export DEBIAN_FRONTEND=noninteractive HOME=/root
+set -a; . {GUEST_ENV_FILE}; set +a
+has() {{ command -v "$1" >/dev/null 2>&1; }}
+has_claude() {{ has claude-agent-acp || has claude-code-acp; }}
+for i in $(seq 60); do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
+if ! has git || ! has curl || ! has tar || {{ ! has rg && ! has_claude; }}; then
+  has apt-get || {{ echo "no apt-get here: use a Debian/Ubuntu image, or bake in git, curl and an agent" >&2; exit 1; }}
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends git ca-certificates curl tar ripgrep procps >/dev/null
+fi
+# The agent's browser (docs/Browser.md); best effort, the tools just aren't offered without it.
+if ! has chromium && ! has chrome-headless-shell && has apt-get; then
+  {{ apt-get update -qq && apt-get install -y -qq --no-install-recommends chromium; }} >/dev/null 2>&1 || echo "chromium not installed: no browser tools here" >&2
+fi
+# turnoutd from the Hub, with the join token this guest is about to use.
+rm -rf {GUEST_DIR}.new && mkdir -p {GUEST_DIR}.new
+curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
+  "$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)" | tar -x -C {GUEST_DIR}.new
+rm -rf {GUEST_DIR} && mv {GUEST_DIR}.new {GUEST_DIR}
+ln -sf {GUEST_DIR}/turnoutd /usr/local/bin/turnoutd
+major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+if [ "$major" -lt 22 ] && ! has_claude; then
+  case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) echo "no Node build for $(uname -m)" >&2; exit 1 ;; esac
+  base=https://nodejs.org/dist/latest-v24.x
+  tmp=$(mktemp -d); cd "$tmp"
+  curl -fsSL --retry 3 -o sums $base/SHASUMS256.txt
+  file=$(sed -n "s/^[0-9a-f]*  \(node-v[0-9.]*-linux-$arch.tar.gz\)$/\1/p" sums)
+  curl -fsSL --retry 3 -O "$base/$file"
+  grep "  $file$" sums | sha256sum -c - >/dev/null
+  tar -xzf "$file" -C /usr/local --strip-components=1 --no-same-owner
+  cd /; rm -rf "$tmp"
+fi
+has_claude || npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
+# Antigravity: the official installer, which checks the download's SHA-512. Chats with the
+# other agents work without it.
+if ! has agy && has bash; then
+  tmp=$(mktemp -d)
+  {{ curl -fsSL --retry 3 --max-time 60 -o "$tmp/install.sh" https://antigravity.google/cli/install.sh &&
+    timeout 300 bash "$tmp/install.sh" --dir /usr/local/bin >/dev/null 2>&1; }} ||
+    echo "Antigravity could not be installed" >&2
+  rm -rf "$tmp"
+fi
+git config --file /root/.gitconfig user.name {name}
+git config --file /root/.gitconfig user.email {email}
+{start}"#,
+        name = q(&guest.git_name),
+        email = q(&guest.git_email),
+        start = match start {
+            GuestStart::Systemd =>
+                "systemctl daemon-reload\nsystemctl enable --now turnoutd.service\n",
+            GuestStart::Caller => "",
+        },
+    )
 }
 
 /// Lowercase `[a-z0-9-]`, collapsed dashes, trimmed.
@@ -450,14 +574,18 @@ mod tests {
     }
 
     #[test]
-    fn executor_ids_roundtrip() {
+    fn built_in_ids_roundtrip() {
         let n = NodeId::new();
-        let id = executor_id(n, SandboxBackendKind::Firecracker);
+        for kind in [SandboxBackendKind::Firecracker, SandboxBackendKind::Oci] {
+            let id = built_in_id(n, kind);
+            assert_eq!(parse_built_in_id(&id), Some((n, kind)));
+            assert_eq!(kind.family(), BackendFamily::BuiltIn);
+        }
+        assert_eq!(parse_built_in_id("0193abcd"), None);
         assert_eq!(
-            parse_executor_id(&id),
-            Some((n, SandboxBackendKind::Firecracker))
+            serde_json::to_value(BackendFamily::BuiltIn).unwrap(),
+            "built_in"
         );
-        assert_eq!(parse_executor_id("0193abcd"), None);
     }
 
     #[test]
@@ -467,12 +595,32 @@ mod tests {
             hub_endpoint_id: "f00d".into(),
             join_token: "tok_ABC-1".into(),
             name: "My Box".into(),
+            git_name: "O'Brien".into(),
+            git_email: "o@x".into(),
         };
         let env = g.env_file().unwrap();
         assert!(env.contains("TURNOUT_HUB_URL=http://10.0.0.1:7878\n"));
         assert!(env.contains("TURNOUT_NODE_NAME=my-box\n"));
         g.join_token = "abc\nExecStart=/bin/evil".into();
         assert!(g.env_file().is_err());
+    }
+
+    #[test]
+    fn script_quotes_the_identity_and_starts_as_asked() {
+        let g = GuestBootstrap {
+            hub_url: "http://h:1".into(),
+            hub_endpoint_id: "e".into(),
+            join_token: "t".into(),
+            name: "n".into(),
+            git_name: "O'Brien".into(),
+            git_email: "o@x".into(),
+        };
+        let s = bootstrap_script(&g, GuestStart::Systemd);
+        assert!(s.contains("user.name 'O'\\''Brien'"));
+        assert!(s.contains("api/v1/guest/turnoutd?arch=$(uname -m)"));
+        assert!(s.ends_with("systemctl enable --now turnoutd.service\n"));
+        assert!(!bootstrap_script(&g, GuestStart::Caller).contains("systemctl"));
+        assert!(systemd_unit().contains("--no-executor"));
     }
 
     #[test]

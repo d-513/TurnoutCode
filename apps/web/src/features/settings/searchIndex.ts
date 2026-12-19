@@ -62,7 +62,7 @@ export const SETTINGS: SettingEntry[] = [
   { id: "local.node", tab: "local", section: "Node on this computer", label: "Node status", text: "turnoutd daemon process socket pid build running connected background service join systemd launchd", desktop: true },
   { id: "local.app", tab: "local", section: "This app", label: "Which node this app uses", text: "turnoutd in app external off viewer background service join", desktop: true },
   { id: "local.tray", tab: "local", section: "This app", label: "Keep running in the tray", text: "close window quit autostart start at login hidden", at: "local.app", desktop: true },
-  { id: "local.roles", tab: "local", section: "What this computer does", label: "Run chats, run sandboxes", text: "runner executor firecracker microVM kvm role", desktop: true },
+  { id: "local.roles", tab: "local", section: "What this computer does", label: "Run chats, run sandboxes", text: "runner built-in sandboxes firecracker microVM kvm podman docker oci containers role", desktop: true },
   { id: "local.ports", tab: "local", section: "Ports", label: "A network per chat", text: "isolate network namespace bubblewrap pasta port block", desktop: true },
   { id: "local.folders", tab: "local", section: "Folders", label: "Projects folder and worktrees folder", text: "code root checkouts clone branch worktree directory path", desktop: true },
   { id: "local.name", tab: "local", section: "Node", label: "Node name", text: "this computer's name shown on the Nodes page", at: "local.identity", desktop: true },

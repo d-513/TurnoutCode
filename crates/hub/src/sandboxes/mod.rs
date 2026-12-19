@@ -1,12 +1,13 @@
 //! Sandbox backends (`turnout_protocol::sandboxes`): where sandboxes are made.
 //!
 //! * [`SandboxBackend`] is all the scheduler sees: create, destroy, status, probe.
-//! * API backends (Incus [`incus`], Proxmox [`proxmox`]) are driven from here, over a
+//! * Connected backends (Incus [`incus`], Proxmox [`proxmox`]) are driven from here, over a
 //!   [`route`]: directly, or through a computer that forwards the bytes.
-//! * Executors (Firecracker) run on a computer; `scheduler/sandboxes.rs` wraps them.
+//! * Built-in backends (Firecracker, OCI containers) run on a computer; `scheduler/sandboxes.rs`
+//!   wraps them.
 //! * Guests bootstrap the same way for every backend ([`guest`]).
 //!
-//! Configured backends live in `sandbox_backends` (`db::sandboxes`); their secrets are sealed
+//! Connected backends live in `sandbox_backends` (`db::sandboxes`); their secrets are sealed
 //! with `TURNOUT_SECRET_KEY` and never leave the Hub.
 
 pub mod guest;
@@ -122,7 +123,7 @@ pub fn normalize_settings(
         }
         k => {
             return Err(ApiErr::BadRequest(format!(
-                "{} runs on a computer: it comes from the node, it isn't configured here",
+                "{} is built in: it comes from the node, it isn't configured here",
                 k.label()
             )));
         }
@@ -205,7 +206,7 @@ pub fn guest_url(state: &AppState, backend_hub_url: Option<&str>) -> Result<Stri
     }
 }
 
-/// Open a configured (Hub-driven) backend.
+/// Open a connected (Hub-driven) backend.
 pub fn open_configured(
     state: &AppState,
     row: &BackendRow,

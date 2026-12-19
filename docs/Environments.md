@@ -115,6 +115,17 @@ So:
   `DATABASE_URL`, which can point another project's tools at Turnout's database.
 
 ### Sandboxes
+Sandboxes come from two families. **Built-in**: Turnout runs them itself on one of your computers: Firecracker microVMs
+(`executor/firecracker.rs`) and OCI containers with Podman or Docker (`executor/oci.rs`). **Connected**: Incus and Proxmox, which the
+Hub drives through their APIs. All of them run the same guest bootstrap (`turnout_protocol::sandboxes::bootstrap_script`), so the table
+below holds for each; the base image differs: Incus `images:debian/13`, containers `docker.io/library/debian:trixie`
+(`TURNOUT_OCI_IMAGE`), Firecracker your own rootfs, Proxmox your template.
+
+Containers share the computer's kernel. They get their own network, no host folders, no `--privileged`, `no-new-privileges` and CPU,
+memory and process limits, but a kernel bug is a way out that a microVM closes. Rootless Podman keeps such an escape inside an
+unprivileged user; rootful Docker does not, and the backend's detail says so. A container keeps its files across restarts (the
+bootstrap runs once) and loses them when the sandbox is destroyed.
+
 | Question | Today |
 |---|---|
 | Image | `images:debian/13`, or whatever you type (`provider/incus.rs:27`, `:421`) |

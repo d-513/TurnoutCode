@@ -17,7 +17,7 @@ const run = (over: Partial<AppRun> = {}): AppRun => ({
 });
 
 const node = (id: string, name: string, over: Partial<Node> = {}): Node =>
-  ({ id, name, status: "online", isolation_tier: "host", capabilities: { runner: { os: "linux" }, executors: [] }, ...over }) as unknown as Node;
+  ({ id, name, status: "online", isolation_tier: "host", capabilities: { runner: { os: "linux" }, built_in: [] }, ...over }) as unknown as Node;
 
 describe("mergeOutput", () => {
   it("appends, skips what it has, and refuses a gap", () => {
@@ -87,7 +87,7 @@ describe("which node", () => {
   const b = node("b", "beta");
   const sand = node("s", "sand", { isolation_tier: "sandboxed" });
   const off = node("o", "off", { status: "offline" });
-  const route = node("r", "route", { capabilities: { runner: null, executors: [] } } as Partial<Node>);
+  const route = node("r", "route", { capabilities: { runner: null, built_in: [] } } as Partial<Node>);
 
   it("lists computers that are up and run chats", () => {
     expect(runnableNodes([b, off, route, a]).map((n) => n.name)).toEqual(["alpha", "beta"]);

@@ -336,9 +336,14 @@ export type ArtifactViewUrl = {
 	expires_at: number,
 };
 
-export type BackendDriver = "hub" | "node";
+/**  Where sandboxes of a backend come from. */
+export type BackendFamily = 
+/**  Turnout runs them itself on one of your computers (Firecracker, OCI containers). */
+"built_in" | 
+/**  A system the Hub drives through its API (Incus, Proxmox). */
+"connected";
 
-/**  How the Hub reaches an API backend. */
+/**  How the Hub reaches a connected backend. */
 export type BackendRoute = 
 /**  The Hub connects itself (the URL in the settings, or Incus' local socket). */
 { kind: "direct" } | 
@@ -354,7 +359,7 @@ export type BackendStatus = "ok" |
 "unreachable" | 
 /**  Something is missing or invalid in the settings or secrets. */
 "misconfigured" | 
-/**  The node it goes through (or, for executors, the host) is not online. */
+/**  The node it goes through (or, for a built-in one, the computer it runs on) is not online. */
 "route_offline";
 
 export type BackendTestResult = {
@@ -706,6 +711,17 @@ export type BrowserViewMsg =
 /**  Size of the frames that follow, in CSS pixels of the page. */
 { type: "size"; width: number; height: number } | { type: "state"; state: BrowserState } | { type: "closed" };
 
+/**  A built-in sandbox type a computer knows (`NodeCapabilities.built_in`), available or not. */
+export type BuiltInCapability = {
+	kind: SandboxBackendKind,
+	available: boolean,
+	capabilities: SandboxCapabilities,
+	/**  Where it was found, or why it can't be used. */
+	detail: string,
+	/**  What to do about it. */
+	hint?: string | null,
+};
+
 /**
  *  Monotonic dirty-tree snapshot for `(project, branch)`. Stored as
  *  `cas_snapshots.manifest_json`. Paths are repo-relative, `/`-separated.
@@ -953,7 +969,7 @@ export type CreateBranchRequest = {
 
 export type CreateJoinTokenRequest = {
 	name: string,
-	/**  Set when minting for a sandbox made by an executor on that node (then tier = sandboxed). */
+	/**  Set when minting for a sandbox that node makes itself (built-in) (then tier = sandboxed). */
 	parent_node_id?: NodeId | null,
 };
 
@@ -966,7 +982,7 @@ export type CreateProjectRequest = {
 
 export type CreateSandboxBackendRequest = {
 	name: string,
-	/**  `incus` or `proxmox` (executors come from nodes). */
+	/**  `incus` or `proxmox` (built-in backends come from nodes). */
 	kind: SandboxBackendKind,
 	route: BackendRoute,
 	settings: unknown,
@@ -1136,20 +1152,6 @@ export type EnvConfig = {
 	nixpkgs?: string | null,
 	/**  `false`: never use Nix for this repo. */
 	nix?: boolean | null,
-};
-
-/**
- *  What a computer can run sandboxes with by itself (`NodeCapabilities.executors`): one entry per
- *  executor kind it knows, available or not.
- */
-export type ExecutorCapability = {
-	kind: SandboxBackendKind,
-	available: boolean,
-	capabilities: SandboxCapabilities,
-	/**  Where it was found, or why it can't be used. */
-	detail: string,
-	/**  What to do about it. */
-	hint?: string | null,
 };
 
 export type FieldInput = 
@@ -1689,10 +1691,10 @@ export type NodeCapabilities = {
 	/**  `None` when started with `--no-runner`. */
 	runner?: RunnerCapabilities | null,
 	/**
-	 *  Sandbox executors this computer knows, available or not. Empty when started with
-	 *  `--no-executor` and on sandboxes.
+	 *  Built-in sandbox types this computer knows (Firecracker, OCI), available or not. Empty
+	 *  when started with `--no-executor` and on sandboxes.
 	 */
-	executors: ExecutorCapability[],
+	built_in: BuiltInCapability[],
 	/**  The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page. */
 	build?: string | null,
 };
@@ -1871,7 +1873,8 @@ export type PromptRequest = {
 export type ProvisionSandboxRequest = {
 	name: string,
 	/**
-	 *  Backend-specific image / template (Incus image, Proxmox template VMID, rootfs path).
+	 *  Backend-specific image / template (Incus image, Proxmox template VMID, Firecracker rootfs
+	 *  path, OCI image reference).
 	 *  `None`: the backend's default.
 	 */
 	template?: string | null,
@@ -2130,20 +2133,22 @@ export type RunnerCapabilities = {
 };
 
 export type SandboxBackend = {
-	/**  A UUID for configured backends; [`executor_id`] for executors. */
+	/**  A UUID for connected backends; [`built_in_id`] for built-in ones. */
 	id: string,
 	name: string,
 	kind: SandboxBackendKind,
-	driver: BackendDriver,
-	/**  `None` for executors. */
+	family: BackendFamily,
+	/**  [`SandboxBackendKind::description`]. */
+	description: string,
+	/**  `None` for built-in backends. */
 	route?: BackendRoute | null,
-	/**  The computer an executor runs on; `None` for API backends. */
+	/**  The computer a built-in backend runs on; `None` for connected ones. */
 	host_node?: NodeId | null,
 	status: BackendStatus,
 	/**  Why it isn't `ok`, in words a user can act on. */
 	reason?: string | null,
 	capabilities: SandboxCapabilities,
-	/**  Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for executors). */
+	/**  Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for built-in ones). */
 	settings: unknown,
 	/**  Names of the secrets that are set, never values. */
 	secrets_set: string[],
@@ -2153,8 +2158,8 @@ export type SandboxBackend = {
 };
 
 export type SandboxBackendKind = "incus" | "proxmox" | "firecracker" | 
-/**  Rootless Podman / Docker on a computer. Not implemented yet. */
-"docker";
+/**  OCI containers through Podman (preferred, rootless) or Docker on a computer. */
+"oci";
 
 export type SandboxCapabilities = {
 	containers: boolean,
@@ -2234,7 +2239,7 @@ export type ServerEvent =
 { type: "sync_changed"; project_id: ProjectId; view: BranchSyncView } | { type: "node_upserted"; node: Node } | { type: "node_removed"; node_id: NodeId } | 
 /**
  *  Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
- *  (executors also change with `NodeUpserted`).
+ *  (built-in ones also change with `NodeUpserted`).
  */
 { type: "sandbox_backends_changed" } | 
 /**  What an agent offers as slash commands changed on a node: reload `GET /agent-commands`. */

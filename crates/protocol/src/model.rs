@@ -275,9 +275,9 @@ pub struct Project {
 pub struct NodeCapabilities {
     /// `None` when started with `--no-runner`.
     pub runner: Option<RunnerCapabilities>,
-    /// Sandbox executors this computer knows, available or not. Empty when started with
-    /// `--no-executor` and on sandboxes.
-    pub executors: Vec<crate::sandboxes::ExecutorCapability>,
+    /// Built-in sandbox types this computer knows (Firecracker, OCI), available or not. Empty
+    /// when started with `--no-executor` and on sandboxes.
+    pub built_in: Vec<crate::sandboxes::BuiltInCapability>,
     /// The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page.
     #[serde(default)]
     pub build: Option<String>,

@@ -46,12 +46,22 @@ pub struct Apps(Arc<Mutex<HashMap<RunId, Entry>>>);
 impl Apps {
     /// A node says how a run is. `None` in `Changed::run`: nothing new, or not accepted (it is
     /// another node's, or the node has too many).
-    pub fn upsert(&self, node: NodeId, mut run: AppRun) -> Changed {
+    pub fn upsert(&self, node: NodeId, run: AppRun) -> Changed {
+        self.put(node, run, false)
+    }
+
+    /// The node's answer to starting a run: its first state, so it never replaces what the node
+    /// has reported since (its events may arrive before the answer).
+    pub fn add(&self, node: NodeId, run: AppRun) -> Changed {
+        self.put(node, run, true)
+    }
+
+    fn put(&self, node: NodeId, mut run: AppRun, only_new: bool) -> Changed {
         let mut all = self.0.lock().unwrap();
         run.node_id = node;
         let mut changed = Changed::default();
         match all.get_mut(&run.id) {
-            Some(e) if e.node != node => return changed,
+            Some(e) if e.node != node || only_new => return changed,
             Some(e) => {
                 // What the node doesn't say is the Hub's.
                 run.ports = e.run.ports.clone();
@@ -433,6 +443,15 @@ mod tests {
             "the connection says which node"
         );
         assert!(apps.upsert(n1, first.clone()).run.is_none(), "nothing new");
+        let mut later = first.clone();
+        later.state = RunState::Exited;
+        assert!(apps.upsert(n1, later).run.is_some());
+        assert!(
+            apps.add(n1, first.clone()).run.is_none(),
+            "the answer to start never replaces a later report"
+        );
+        assert_eq!(apps.get(first.id).unwrap().state, RunState::Exited);
+        apps.upsert(n1, first.clone());
         // Another node can't take it over, or change or clear it.
         assert!(apps.upsert(n2, first.clone()).run.is_none());
         assert!(apps.output(n2, first.id, 0, "x").is_none());

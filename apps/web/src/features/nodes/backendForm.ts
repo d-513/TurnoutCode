@@ -19,7 +19,7 @@ export const BACKEND_LABEL: Record<SandboxBackendKind, string> = {
   incus: "Incus",
   proxmox: "Proxmox VE",
   firecracker: "Firecracker",
-  docker: "Containers",
+  oci: "Podman / Docker",
 };
 
 /** Any kind in words, also one this page doesn't know yet (a newer daemon's built-in type). */
@@ -234,7 +234,7 @@ export function updateBody(d: BackendDraft, b: SandboxBackend): UpdateSandboxBac
 
 /** What a route looks like in a sentence. */
 export function routeWords(b: SandboxBackend, nodes: Node[]): string {
-  if (b.driver === "node") {
+  if (b.family === "built_in") {
     const host = nodes.find((n) => n.id === b.host_node);
     return `Runs on ${host?.name ?? "a computer the Hub no longer knows"}`;
   }

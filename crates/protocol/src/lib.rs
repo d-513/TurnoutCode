@@ -241,7 +241,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::Page<model::Block>>();
     // sandboxes
     t.register_mut::<sandboxes::SandboxBackendKind>()
-        .register_mut::<sandboxes::BackendDriver>()
+        .register_mut::<sandboxes::BackendFamily>()
         .register_mut::<sandboxes::BackendRoute>()
         .register_mut::<sandboxes::BackendStatus>()
         .register_mut::<sandboxes::SandboxCapabilities>()
@@ -252,7 +252,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<sandboxes::ProvisionSandboxRequest>()
         .register_mut::<sandboxes::IncusSettings>()
         .register_mut::<sandboxes::ProxmoxSettings>()
-        .register_mut::<sandboxes::ExecutorCapability>();
+        .register_mut::<sandboxes::BuiltInCapability>();
     // voice
     t.register_mut::<voice::VoiceProvider>()
         .register_mut::<voice::VoiceProviderInfo>()

@@ -21,7 +21,7 @@ Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md). Loo
 ## 1. What it is
 
 A single-user, self-hosted control plane for coding agents that keeps **state** (chats, diffs, uncommitted files, branches, PRs) apart
-from **compute** (this PC, servers, Incus, Proxmox, Firecracker). Branch, agent, node and device (desktop or phone) can change
+from **compute** (this PC, servers, Incus, Proxmox, Firecracker, Podman/Docker). Branch, agent, node and device (desktop or phone) can change
 without losing state.
 
 ```
@@ -32,9 +32,9 @@ without losing state.
 ```
 
 * **Hub** (`crates/hub`, bin `turnout-hub`): SQLite state, bare Git mirrors (`<data_dir>/repos/<project>.git`), BLAKE3 vault
-  (`<data_dir>/vault`), git hosts, scheduler, HTTP/WS API, previews, sandbox backends (Incus, Proxmox).
+  (`<data_dir>/vault`), git hosts, scheduler, HTTP/WS API, previews, connected sandbox backends (Incus, Proxmox).
 * **Node** (`crates/daemon`, bin `turnoutd`): a *runner* (folders, Git/CAS sync, agents over ACP, terminals, ports), an *executor*
-  (Firecracker sandboxes) and/or a *route* the Hub reaches Incus/Proxmox through. Always dials out to the Hub.
+  (built-in sandboxes: Firecracker, Podman/Docker) and/or a *route* the Hub reaches Incus/Proxmox through. Always dials out to the Hub.
 * **Chat** = `Block` in code (UI says chat / session / branch / node, never block or machine). A message may carry a **step**
   (`plan | build | review | reconcile`).
 * **Two-layer sync**: commits via Git over iroh (`turnout` remote); uncommitted files via BLAKE3 CAS manifests.
@@ -232,7 +232,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 * **Repo setup** (`runner/mod.rs::run_prep`): `setup_cmd` (inside the Nix environment) runs once per workspace before the first prompt, again after a failure or a
   changed command; the agent starts even if it fails. Setup output, a broken `.turnout.toml` and crashes are Turnout **notes**
   (`ToolCall` with `raw.turnout`, `SessionEmitter::note`), never `AgentMsg` (the Hub reads `AgentMsg` as "prompt answered").
-* **Executor seam** (`executor/mod.rs`): trait `Executor`, `ProvisionSpec`, `detect()`.
+* **Executor seam** (`executor/mod.rs`): trait `Executor` (one per built-in sandbox type: `firecracker.rs`, `oci.rs`), `ProvisionSpec`, `detect()`.
 * **Desktop seam** (`daemon/src/attach.rs`): `look(cfg) -> Seen` (who answers on the socket, who holds `daemon.lock`), the pure rule
   `decide(NodeMode, &Seen, waited) -> Plan::{Attach, Wait, Stuck, RunInApp, Absent, Off}` (tested there), `start_in_process(cfg) ->
   DaemonHandle`. Never a second daemon while one holds the state dir; one holding it without answering is waited for 30 s, then "stuck".
@@ -514,15 +514,26 @@ files only to sandboxes. Instructions go with the session on computers, into the
 ### 5.13 Sandboxes
 
 `protocol/src/sandboxes.rs`, Hub `sandboxes/` + `scheduler|api|db/sandboxes.rs`, daemon `executor/`.
-* Every way to get one is a `SandboxBackend` (`GET /sandbox-backends`) behind one trait (probe, create, destroy, status).
-* **API backends** (Incus, Proxmox) are rows in `sandbox_backends` configured on the Hub; secrets sealed (AAD
+* Every way to get one is a `SandboxBackend` (`GET /sandbox-backends`) behind one trait (probe, create, destroy, status). Two families
+  (`BackendFamily`, `SandboxBackend.family`; copy says **Built-in** / **Connected**, never "executor"): built-in = Turnout runs them itself on
+  one of your computers; connected = a system the Hub drives through its API. `SandboxBackendKind::description()` is the honest one-liner
+  (isolation included) the UI shows.
+* **Connected** (Incus, Proxmox) are rows in `sandbox_backends` configured on the Hub; secrets sealed (AAD
   `turnout/sandbox_backend/v1/<id>`), only names returned; delete refused while sandboxes exist. Route `direct` or `via_node {node_id,
   target}` (`route.rs`: each connection becomes a `StreamHeader::Forward` that the node pipes to exactly that target; nodes refuse targets no
   backend names, `executor/forward.rs`; sandboxes refuse all).
-* **Executors** (Firecracker) run on a computer that advertises `NodeCapabilities.executors`; listed as backend `<node>/<kind>`, driven
-  with `HubRequest::{ExecutorProvision, ExecutorOp}`.
+* **Built-in** (`firecracker`, `oci`) run on a computer (the node's executor role) that advertises `NodeCapabilities.built_in`
+  (`BuiltInCapability`, available or not, with why); listed as backend `built_in_id` = `<node>/<kind>`, driven with
+  `HubRequest::{ExecutorProvision, ExecutorOp}`; never created or edited through the API.
+* **OCI containers** (`executor/oci.rs`, `TURNOUT_OCI_*`): Podman (preferred, rootless) else Docker. One long-lived container per sandbox
+  (`instance_name`), labelled `dev.turnout.sandbox=1` + `dev.turnout.node`; status/stop/destroy refuse containers without the label. Own
+  network (no `host`), no host mounts, no `--privileged`, `no-new-privileges`, CPU/memory/pids limits, `--init`, `--restart unless-stopped`.
+  Its command (`container_script`) writes the env file, runs the shared bootstrap once (`GuestStart::Caller`, marker
+  `/var/lib/turnout/.bootstrapped`) and `exec`s `turnoutd`. A Hub on the same computer is reached as `host.containers.internal` (Podman's
+  default network can't reach the computer's own address). Shares the host kernel: weaker than a microVM, and the UI says so.
 * `POST /sandbox-backends/{id}/provision` mints a join token, makes the node row and creates the guest. Guests get Hub URL, endpoint and
-  token in `/etc/turnout/turnoutd.env` and run `guest.rs::bootstrap_script`, which downloads `turnoutd` from `GET /api/v1/guest/turnoutd?arch=`.
+  token in `/etc/turnout/turnoutd.env` and run `turnout_protocol::sandboxes::bootstrap_script` (one script for every backend; the Hub
+  fills `GuestBootstrap.git_name/git_email`; `GuestStart::Systemd` for VMs and system containers), which downloads `turnoutd` from `GET /api/v1/guest/turnoutd?arch=`.
 * **Sandboxes are not trusted** (agents are root there and can speak as their node). The Hub enforces: `sandbox_only` chats are placed
   only in sandboxes; Git only for projects with a chat there, pushes only to branches it holds and its own side refs
   (`git_stream.rs::sandbox_may_push`); only allowed credentials; chats reach only their own family. **New node-facing requests need the same thought.**
@@ -707,8 +718,8 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   measure). Ctrl+Shift+C/V, Ctrl/Shift+Insert, right click = copy else paste, links open on Ctrl/Cmd+click (tap on touch). Never `lineHeight` ≠ 1
   or `allowTransparency` (blur, powerline gaps). The palette is tested for contrast on the page (`terminal.test.ts`).
 * **Artifacts** (`features/artifacts/`): one viewer per `ArtifactKind`; whiteboard is Excalidraw, loaded lazily, fonts self-hosted.
-* **Nodes** (`features/nodes/`, pure `nodeTree.ts::mapNodes`): **Computers** (every non-sandbox node once, with its built-in sandbox types =
-  executors, any kind, and the sandboxes they made; routes it carries) and **Connected** (Incus/Proxmox with their sandboxes). Copy says
+* **Nodes** (`features/nodes/`, pure `nodeTree.ts::mapNodes`): **Computers** (every non-sandbox node once, with its built-in sandbox types
+  (`BuiltInCapability`, any kind; `SandboxBackend.description` under each), and the sandboxes they made; routes it carries) and **Connected** (Incus/Proxmox with their sandboxes). Copy says
   "built-in" / "connected", never executor/backend. Drain/remove/destroy sit in each row's ⋯ menu behind a confirmation. `NodeCapabilities.build`
   (the daemon's `BUILD`) is shown; `oddBuilds` flags a node on another build than most. Join command only in `lib/join.ts::joinCommand`.
   `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).
@@ -757,7 +768,8 @@ and docs: `.env.example`. Regenerate with `rm .env && make env`.
 | `TURNOUT_HARNESS_CMD_<KIND>` | override an agent's ACP command |
 | `TURNOUT_LSP_CMD_<KIND>`, `TURNOUT_LSP_IDLE_SECS` | daemon: a language server's own command line (e.g. `rust`); idle stop (600) |
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (64 KiB / 2000 / 15 / 60) |
-| `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker executor (KERNEL + ROOTFS required) |
+| `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | built-in Firecracker sandboxes (KERNEL + ROOTFS required) |
+| `TURNOUT_OCI_{RUNTIME,IMAGE,CPUS,MEM_MIB,NETWORK}` | built-in container sandboxes: `podman`\|`docker`\|path\|`off` (default Podman, else Docker), image (Debian 13), limits (2 / 4096), network (not `host`) |
 | `TURNOUT_DESKTOP_URL` | desktop: load the UI from here (Vite) |
 | `TURNOUT_DESKTOP_NODE` | desktop: `auto` \| `external` \| `off`, default of the app setting `node` (`desktop.json` wins) |
 | `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |

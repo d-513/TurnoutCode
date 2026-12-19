@@ -211,7 +211,7 @@ async fn node_with(
             git_version: None,
             gui: false,
         }),
-        executors: vec![],
+        built_in: vec![],
     };
     let node_id = cache.node_id().await.unwrap();
     let join_token = match node_id {

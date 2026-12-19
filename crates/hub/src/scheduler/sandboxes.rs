@@ -1,6 +1,6 @@
 //! Sandbox backends as the scheduler sees them (`crate::sandboxes`): list, configure, test,
-//! provision and destroy. Executors (a node role) are wrapped in [`ExecutorBackend`], so the
-//! rest only ever talks to a [`SandboxBackend`].
+//! provision and destroy. Built-in backends (run by a node's executor role) are wrapped in
+//! [`BuiltInBackend`], so the rest only ever talks to a [`SandboxBackend`].
 
 use super::{Dispatch, Scheduler};
 use crate::{
@@ -16,14 +16,14 @@ use turnout_protocol::{
     now_ms,
     rpc::{DaemonResponse, HubRequest, InstanceOp},
     sandboxes::{
-        BackendDriver, BackendRoute, BackendStatus, BackendTestResult, CreateSandboxBackendRequest,
+        BackendFamily, BackendRoute, BackendStatus, BackendTestResult, CreateSandboxBackendRequest,
         GuestBootstrap, ProvisionSandboxRequest, SandboxBackend as BackendView, SandboxBackendKind,
-        SandboxCapabilities, UpdateSandboxBackendRequest, executor_id, parse_executor_id,
+        SandboxCapabilities, UpdateSandboxBackendRequest, built_in_id, parse_built_in_id,
     },
 };
 
-/// An executor on a computer, driven over the node's control stream.
-pub struct ExecutorBackend {
+/// A built-in backend on a computer, driven over the node's control stream.
+pub struct BuiltInBackend {
     host: NodeId,
     kind: SandboxBackendKind,
     caps: SandboxCapabilities,
@@ -32,7 +32,7 @@ pub struct ExecutorBackend {
 }
 
 #[async_trait::async_trait]
-impl SandboxBackend for ExecutorBackend {
+impl SandboxBackend for BuiltInBackend {
     fn kind(&self) -> SandboxBackendKind {
         self.kind
     }
@@ -75,7 +75,7 @@ impl SandboxBackend for ExecutorBackend {
     }
 }
 
-impl ExecutorBackend {
+impl BuiltInBackend {
     async fn op(&self, instance: &str, op: InstanceOp) -> anyhow::Result<DaemonResponse> {
         // The child id is only used for status events on the node's side.
         let req = HubRequest::ExecutorOp {
@@ -113,7 +113,8 @@ fn view_of_row(
         id: row.id.clone(),
         name: row.name.clone(),
         kind: row.kind,
-        driver: BackendDriver::Hub,
+        family: BackendFamily::Connected,
+        description: row.kind.description().into(),
         route: Some(row.route.clone()),
         host_node: None,
         status,
@@ -127,7 +128,7 @@ fn view_of_row(
 }
 
 impl Scheduler {
-    /// Every backend: the configured ones (probed, at most every 30 s) and the executors of
+    /// Every backend: the connected ones (probed, at most every 30 s) and the built-in ones of
     /// every computer.
     pub async fn sandbox_backends(&self) -> ApiResult<Vec<BackendView>> {
         let state = &self.state;
@@ -151,8 +152,8 @@ impl Scheduler {
             if node.isolation_tier == IsolationTier::Sandboxed {
                 continue;
             }
-            for e in &node.capabilities.executors {
-                let id = executor_id(node.id, e.kind);
+            for e in &node.capabilities.built_in {
+                let id = built_in_id(node.id, e.kind);
                 let online = matches!(node.status, NodeStatus::Online | NodeStatus::Draining);
                 let (status, reason) = if !e.available {
                     let mut r = e.detail.clone();
@@ -173,7 +174,8 @@ impl Scheduler {
                     id,
                     name: format!("{} on {}", e.kind.label(), node.name),
                     kind: e.kind,
-                    driver: BackendDriver::Node,
+                    family: BackendFamily::BuiltIn,
+                    description: e.kind.description().into(),
                     route: None,
                     host_node: Some(node.id),
                     status,
@@ -221,9 +223,9 @@ impl Scheduler {
         if name.is_empty() {
             return Err(ApiErr::BadRequest("name must not be empty".into()));
         }
-        if req.kind.driver() != BackendDriver::Hub {
+        if req.kind.family() != BackendFamily::Connected {
             return Err(ApiErr::BadRequest(format!(
-                "{} runs on a computer: it appears by itself once a node has it",
+                "{} is built in: it appears by itself once one of your computers can run it",
                 req.kind.label()
             )));
         }
@@ -338,9 +340,9 @@ impl Scheduler {
     }
 
     async fn configured(&self, id: &str) -> ApiResult<BackendRow> {
-        if parse_executor_id(id).is_some() {
+        if parse_built_in_id(id).is_some() {
             return Err(ApiErr::BadRequest(
-                "executors come from their computer and can't be changed here".into(),
+                "built-in backends come from their computer and can't be changed here".into(),
             ));
         }
         db::sandboxes::get(&self.state.db, id)
@@ -348,15 +350,15 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))
     }
 
-    /// The backend, the computer it runs on (executors) and the Hub URL for its guests.
+    /// The backend, and the computer it runs on (built-in ones).
     async fn open_backend(&self, id: &str) -> ApiResult<(Arc<dyn SandboxBackend>, Option<NodeId>)> {
-        if let Some((node_id, kind)) = parse_executor_id(id) {
+        if let Some((node_id, kind)) = parse_built_in_id(id) {
             let node = db::nodes::get(&self.state.db, node_id)
                 .await?
                 .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))?;
             let e = node
                 .capabilities
-                .executors
+                .built_in
                 .iter()
                 .find(|e| e.kind == kind)
                 .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))?;
@@ -365,7 +367,7 @@ impl Scheduler {
             }
             let online = matches!(node.status, NodeStatus::Online | NodeStatus::Draining);
             return Ok((
-                Arc::new(ExecutorBackend {
+                Arc::new(BuiltInBackend {
                     host: node_id,
                     kind,
                     caps: e.capabilities,
@@ -380,7 +382,7 @@ impl Scheduler {
     }
 
     async fn guest_url_for(&self, id: &str) -> ApiResult<String> {
-        let hub_url = match parse_executor_id(id) {
+        let hub_url = match parse_built_in_id(id) {
             Some(_) => None,
             None => sb::backend_hub_url(&self.configured(id).await?),
         };
@@ -421,11 +423,14 @@ impl Scheduler {
         }
         let hub_url = self.guest_url_for(backend_id).await?;
         let jt = self.mint_join_token(&name, host).await?;
+        let (git_name, git_email) = sb::guest::git_identity().await;
         let guest = GuestBootstrap {
             hub_url,
             hub_endpoint_id: jt.hub_endpoint_id.clone(),
             join_token: jt.token.clone(),
             name: name.clone(),
+            git_name,
+            git_email,
         };
         guest.env_vars().map_err(ApiErr::BadRequest)?;
         let child = Node {

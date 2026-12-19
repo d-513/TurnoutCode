@@ -197,6 +197,5 @@ const KIND_TEXT: Partial<Record<string, { label: string; placeholder: string; vm
   incus: { label: "Image", placeholder: "images:debian/12", vmPlaceholder: "images:debian/12/cloud" },
   proxmox: { label: "Template VM ID", placeholder: "9000", vmPlaceholder: "9000" },
   firecracker: { label: "Root disk image", placeholder: "/var/lib/turnout/rootfs.ext4", vmPlaceholder: "/var/lib/turnout/rootfs.ext4" },
-  docker: { label: "Image", placeholder: "debian:12", vmPlaceholder: "debian:12" },
-  oci: { label: "Image", placeholder: "docker.io/library/debian:12", vmPlaceholder: "docker.io/library/debian:12" },
+  oci: { label: "Image", placeholder: "docker.io/library/debian:trixie", vmPlaceholder: "docker.io/library/debian:trixie" },
 };

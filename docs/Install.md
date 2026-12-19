@@ -83,7 +83,7 @@ programs.turnout-desktop = {
     nodeName = "laptop";
     codeRoot = "~/code";
     runner = true;                   # run chats here
-    executor = false;                # no Firecracker sandboxes here
+    executor = false;                # no built-in sandboxes (Firecracker, containers) here
     isolateNetwork = false;          # a network per chat (bubblewrap + passt)
     extraPackages = [ pkgs.claude-code pkgs.nodejs ];   # agent CLIs and tools the chats use
     environmentFile = "%h/.config/turnout/daemon.env";  # TURNOUT_API_TOKEN=... (auto-enrol)

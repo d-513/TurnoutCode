@@ -9,10 +9,10 @@
 //!   `images:<alias>` (images.linuxcontainers.org), a local alias or a fingerprint. A `vm:`
 //!   prefix, or `vm: true`, makes a virtual machine.
 //! * Guest setup: once the instance answers, the env file, the unit and the bootstrap script
-//!   (`super::guest`) are pushed into it and the script runs.
+//!   (`turnout_protocol::sandboxes::bootstrap_script`) are pushed into it and the script runs.
 
 use super::{
-    CreateSpec, Problem, SandboxBackend, guest,
+    CreateSpec, Problem, SandboxBackend,
     route::{self, Endpoint, Http, Tls},
 };
 use crate::state::AppState;
@@ -26,8 +26,9 @@ use std::{
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        BackendRoute, ForwardTarget, GUEST_ENV_FILE, IncusSettings, SandboxBackendKind,
-        SandboxCapabilities, instance_name, parse_target, secrets,
+        BackendRoute, ForwardTarget, GUEST_ENV_FILE, GUEST_SCRIPT, GUEST_UNIT, GuestStart,
+        IncusSettings, SandboxBackendKind, SandboxCapabilities, bootstrap_script, instance_name,
+        parse_target, secrets, systemd_unit,
     },
 };
 
@@ -301,20 +302,19 @@ impl Conn {
         )
         .await?;
         let env = spec.guest.env_file().map_err(|e| anyhow!(e))?;
-        let (name, email) = guest::git_identity().await;
-        let script = guest::bootstrap_script(&name, &email);
-        let unit = guest::systemd_unit();
+        let script = bootstrap_script(&spec.guest, GuestStart::Systemd);
+        let unit = systemd_unit();
         for (path, mode, text) in [
             (GUEST_ENV_FILE, "0600", env.as_str()),
-            (guest::GUEST_UNIT, "0644", unit.as_str()),
-            (guest::GUEST_SCRIPT, "0700", script.as_str()),
+            (GUEST_UNIT, "0644", unit.as_str()),
+            (GUEST_SCRIPT, "0700", script.as_str()),
         ] {
             self.push(instance, path, mode, text.as_bytes()).await?;
         }
         self.sh(
             instance,
             "setting up the guest",
-            &format!("sh {}", guest::GUEST_SCRIPT),
+            &format!("sh {GUEST_SCRIPT}"),
         )
         .await
     }
@@ -557,6 +557,8 @@ mod tests {
                 hub_endpoint_id: "f00dbeef".into(),
                 join_token: "tok_ABC123-xyz".into(),
                 name: "x".into(),
+                git_name: "Turnout".into(),
+                git_email: "t@x".into(),
             },
         }
     }

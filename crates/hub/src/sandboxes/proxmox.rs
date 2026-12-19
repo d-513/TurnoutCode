@@ -7,7 +7,7 @@
 //! API can't upload cloud-init snippets, which is why the guest agent does the setup.
 
 use super::{
-    CreateSpec, Problem, SandboxBackend, guest,
+    CreateSpec, Problem, SandboxBackend,
     incus::urlencode,
     route::{self, Endpoint, Http, Tls},
 };
@@ -18,8 +18,9 @@ use std::{collections::BTreeMap, time::Duration};
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        BackendRoute, GUEST_ENV_FILE, ProxmoxSettings, SandboxBackendKind, SandboxCapabilities,
-        instance_name, secrets,
+        BackendRoute, GUEST_ENV_FILE, GUEST_SCRIPT, GUEST_UNIT, GuestStart, ProxmoxSettings,
+        SandboxBackendKind, SandboxCapabilities, bootstrap_script, instance_name, secrets,
+        systemd_unit,
     },
 };
 
@@ -222,11 +223,13 @@ impl Api {
             bail!("creating guest directories failed ({code}): {out}");
         }
         let env = spec.guest.env_file().map_err(|e| anyhow!(e))?;
-        let (name, email) = guest::git_identity().await;
         for (path, text) in [
             (GUEST_ENV_FILE, env),
-            (guest::GUEST_UNIT, guest::systemd_unit()),
-            (guest::GUEST_SCRIPT, guest::bootstrap_script(&name, &email)),
+            (GUEST_UNIT, systemd_unit()),
+            (
+                GUEST_SCRIPT,
+                bootstrap_script(&spec.guest, GuestStart::Systemd),
+            ),
         ] {
             self.call(
                 "POST",
@@ -236,7 +239,7 @@ impl Api {
             .await
             .with_context(|| format!("writing {path}"))?;
         }
-        let (code, out) = self.exec(vmid, &["sh", guest::GUEST_SCRIPT]).await?;
+        let (code, out) = self.exec(vmid, &["sh", GUEST_SCRIPT]).await?;
         if code != 0 {
             let tail: Vec<&str> = out.trim().lines().rev().take(8).collect();
             let tail: Vec<&str> = tail.into_iter().rev().collect();

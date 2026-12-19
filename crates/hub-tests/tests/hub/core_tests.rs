@@ -410,7 +410,7 @@ fn runner_caps() -> NodeCapabilities {
             git_version: Some("2.47".into()),
             gui: false,
         }),
-        executors: vec![],
+        built_in: vec![],
     }
 }
 
@@ -419,7 +419,7 @@ fn provider_caps() -> NodeCapabilities {
     NodeCapabilities {
         build: None,
         runner: None,
-        executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
+        built_in: vec![turnout_protocol::sandboxes::BuiltInCapability {
             kind: SandboxBackendKind::Firecracker,
             available: true,
             capabilities: turnout_protocol::sandboxes::SandboxCapabilities {
@@ -433,7 +433,7 @@ fn provider_caps() -> NodeCapabilities {
 }
 
 fn fc(host: NodeId) -> String {
-    turnout_protocol::sandboxes::executor_id(host, SandboxBackendKind::Firecracker)
+    turnout_protocol::sandboxes::built_in_id(host, SandboxBackendKind::Firecracker)
 }
 
 fn hello(
@@ -1433,8 +1433,8 @@ async fn nodes_join_tokens_provision_destroy_api() {
     let b = &list.as_array().unwrap()[0];
     assert_eq!(b["id"], fc(host));
     assert_eq!(
-        (b["driver"].as_str(), b["status"].as_str()),
-        (Some("node"), Some("ok"))
+        (b["family"].as_str(), b["status"].as_str()),
+        (Some("built_in"), Some("ok"))
     );
     assert_eq!(b["host_node"], host.to_string());
     let enc = fc(host).replace('/', "%2F");
@@ -1488,7 +1488,7 @@ async fn nodes_join_tokens_provision_destroy_api() {
     // A backend the computer doesn't have -> 404; offline host -> 503.
     let (st, _) = srv
         .post(
-            &format!("/sandbox-backends/{host}%2Fdocker/provision"),
+            &format!("/sandbox-backends/{host}%2Foci/provision"),
             json!({"name": "x"}),
         )
         .await;

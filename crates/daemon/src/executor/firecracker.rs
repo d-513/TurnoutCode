@@ -651,6 +651,8 @@ mod tests {
                 hub_endpoint_id: "hub".into(),
                 join_token: "tok_1".into(),
                 name: "vm".into(),
+                git_name: "Turnout".into(),
+                git_email: "t@x".into(),
             },
         };
         let m = mmds_document(&spec).unwrap();
@@ -717,6 +719,8 @@ mod tests {
                     hub_endpoint_id: "h".into(),
                     join_token: "t".into(),
                     name: "vm".into(),
+                    git_name: "Turnout".into(),
+                    git_email: "t@x".into(),
                 },
             };
             let err = p.provision(&spec).await.unwrap_err();

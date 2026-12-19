@@ -1,9 +1,11 @@
-//! `executor` role: sandboxes this computer runs itself (Firecracker; Docker/Podman later, see
-//! `SandboxBackendKind::Docker`). Incus and Proxmox are driven by the Hub (`hub/src/sandboxes/`);
-//! a node only forwards bytes to them when it is a route (`StreamHeader::Forward`, [`forward`]).
+//! `executor` role: the **built-in** sandbox backends this computer runs itself (Firecracker
+//! microVMs, OCI containers with Podman or Docker). The connected ones (Incus, Proxmox) are driven
+//! by the Hub (`hub/src/sandboxes/`); a node only forwards bytes to them when it is a route
+//! (`StreamHeader::Forward`, [`forward`]).
 
 pub mod firecracker;
 pub mod forward;
+pub mod oci;
 pub mod uds;
 
 use crate::config::DaemonConfig;
@@ -11,7 +13,7 @@ use std::sync::Arc;
 use turnout_protocol::{
     ids::NodeId,
     model::NodeStatus,
-    sandboxes::{ExecutorCapability, GuestBootstrap, SandboxBackendKind, SandboxCapabilities},
+    sandboxes::{BuiltInCapability, GuestBootstrap, SandboxBackendKind, SandboxCapabilities},
 };
 
 /// Input for [`Executor::provision`]. The guest's `turnoutd` joins with `guest`.
@@ -38,7 +40,7 @@ pub trait Executor: Send + Sync + 'static {
     async fn status(&self, instance: &str) -> anyhow::Result<NodeStatus>;
 }
 
-/// Why an executor can't be used on this node, in words a user can act on.
+/// Why a built-in backend can't be used on this node, in words a user can act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unavailable {
     pub reason: String,
@@ -68,10 +70,10 @@ impl Unavailable {
 pub struct Detected {
     pub executors: Vec<Arc<dyn Executor>>,
     /// One entry per executor kind, available or not (advertised in `NodeCapabilities`).
-    pub capabilities: Vec<ExecutorCapability>,
+    pub capabilities: Vec<BuiltInCapability>,
 }
 
-/// Detect the executors on this host. Probes nothing and finds nothing with `--no-executor`
+/// Detect the built-in backends on this host. Probes nothing and finds nothing with `--no-executor`
 /// (and on sandboxes, which never run sandboxes).
 pub async fn detect(cfg: &DaemonConfig) -> Detected {
     if cfg.no_executor {
@@ -82,6 +84,7 @@ pub async fn detect(cfg: &DaemonConfig) -> Detected {
         SandboxBackendKind::Firecracker,
         firecracker::FirecrackerProvider::detect(&cfg.state_dir()).await,
     );
+    out.record(SandboxBackendKind::Oci, oci::OciProvider::detect().await);
     out
 }
 
@@ -89,8 +92,8 @@ impl Detected {
     fn record<P: Executor>(&mut self, kind: SandboxBackendKind, found: Result<P, Unavailable>) {
         self.capabilities.push(match found {
             Ok(p) => {
-                tracing::info!(%kind, detail = %p.detail(), "sandbox executor detected");
-                let c = ExecutorCapability {
+                tracing::info!(%kind, detail = %p.detail(), "built-in sandboxes available");
+                let c = BuiltInCapability {
                     kind,
                     available: true,
                     capabilities: p.capabilities(),
@@ -102,11 +105,11 @@ impl Detected {
             }
             Err(u) => {
                 if u.broken {
-                    tracing::warn!(%kind, reason = %u.reason, "sandbox executor not usable");
+                    tracing::warn!(%kind, reason = %u.reason, "built-in sandboxes not usable");
                 } else {
-                    tracing::debug!(%kind, reason = %u.reason, "sandbox executor not present");
+                    tracing::debug!(%kind, reason = %u.reason, "built-in sandboxes not present");
                 }
-                ExecutorCapability {
+                BuiltInCapability {
                     kind,
                     available: false,
                     capabilities: SandboxCapabilities::default(),

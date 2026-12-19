@@ -102,7 +102,7 @@ async fn node_id(hub: &Hub, name: &str) -> NodeId {
 
 async fn backend(hub: &Hub, body: Value) -> Value {
     let b = hub.post("/sandbox-backends", body).await;
-    assert_eq!(b["driver"], "hub");
+    assert_eq!(b["family"], "connected");
     b
 }
 
@@ -351,7 +351,7 @@ fn secrets_never_come_back() {
                 ),
             )
             .await;
-        assert_eq!(st, 400, "executors aren't configured on the Hub");
+        assert_eq!(st, 400, "built-in backends aren't configured on the Hub");
 
         let (_, patched) = hub
             .call(

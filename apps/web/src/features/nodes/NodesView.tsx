@@ -494,7 +494,7 @@ function ComputerRow({ computer, local }: { computer: Computer; local: boolean }
   );
 }
 
-const builtinIcon = (kind: string) => (kind === "firecracker" ? <IconCpu size={15} /> : kind === "oci" || kind === "docker" || kind === "podman" ? <IconContainer size={15} /> : <IconSandbox size={15} />);
+const builtinIcon = (kind: string) => (kind === "firecracker" ? <IconCpu size={15} /> : kind === "oci" ? <IconContainer size={15} /> : <IconSandbox size={15} />);
 
 /** One built-in sandbox type on a computer, and the sandboxes it made. */
 function BuiltinBlock({ builtin, host }: { builtin: Builtin; host: Node }) {
@@ -534,6 +534,7 @@ function BuiltinBlock({ builtin, host }: { builtin: Builtin; host: Node }) {
               {c?.hint ? `. ${c.hint}` : null}
             </p>
           )}
+          {b?.description ? <p className="mt-0.5 text-xs text-muted">{b.description}</p> : null}
           {b?.reason ? <p className="mt-0.5 text-xs text-muted">{b.reason}</p> : null}
         </div>
       </div>

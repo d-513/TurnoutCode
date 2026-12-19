@@ -1,7 +1,8 @@
 //! Guest bootstrap, the same for every backend: the guest gets an env file (Hub URL, one-time
-//! join token, …), a systemd unit and [`bootstrap_script`], which installs git and an agent and
-//! fetches `turnoutd` from `GET /api/v1/guest/turnoutd?arch=` ([`daemon_tar`]), authorized by the
-//! join token it is about to use.
+//! join token, …) and `turnout_protocol::sandboxes::bootstrap_script` (shared with the built-in
+//! backends on nodes), which installs git and an agent and fetches `turnoutd` from
+//! `GET /api/v1/guest/turnoutd?arch=` ([`daemon_tar`]), authorized by the join token it is about
+//! to use.
 //!
 //! The download is a tar: `bin/turnoutd`, a launcher `turnoutd`, and, for a binary that isn't
 //! static (always on NixOS), its loader and libraries under `lib/`, so it runs on any distro.
@@ -12,91 +13,7 @@ use std::{
     sync::Mutex,
     time::SystemTime,
 };
-use turnout_protocol::sandboxes::{GUEST_ARCHES, GUEST_ENV_FILE};
-
-/// Where the guest unpacks the download.
-pub const GUEST_DIR: &str = "/opt/turnout";
-pub const GUEST_UNIT: &str = "/etc/systemd/system/turnoutd.service";
-pub const GUEST_SCRIPT: &str = "/etc/turnout/bootstrap.sh";
-
-pub fn systemd_unit() -> String {
-    format!(
-        "[Unit]\n\
-         Description=Turnout node daemon (sandbox)\n\
-         Wants=network-online.target\n\
-         After=network-online.target\n\
-         \n\
-         [Service]\n\
-         Environment=HOME=/root IS_SANDBOX=1\n\
-         EnvironmentFile={GUEST_ENV_FILE}\n\
-         ExecStart=/usr/local/bin/turnoutd --no-executor\n\
-         RuntimeDirectory=turnout\n\
-         RuntimeDirectoryMode=0700\n\
-         Restart=always\n\
-         RestartSec=3\n\
-         \n\
-         [Install]\n\
-         WantedBy=multi-user.target\n"
-    )
-}
-
-/// Run as root in the guest after the env file and the unit are in place. Skips whatever a
-/// pre-baked image already has.
-pub fn bootstrap_script(git_name: &str, git_email: &str) -> String {
-    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    format!(
-        r#"set -e
-export DEBIAN_FRONTEND=noninteractive HOME=/root
-set -a; . {GUEST_ENV_FILE}; set +a
-has() {{ command -v "$1" >/dev/null 2>&1; }}
-has_claude() {{ has claude-agent-acp || has claude-code-acp; }}
-for i in $(seq 60); do getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 1; done
-if ! has git || ! has curl || ! has tar || {{ ! has rg && ! has_claude; }}; then
-  has apt-get || {{ echo "no apt-get here: use a Debian/Ubuntu image, or bake in git, curl and an agent" >&2; exit 1; }}
-  apt-get update -qq
-  apt-get install -y -qq --no-install-recommends git ca-certificates curl tar ripgrep procps >/dev/null
-fi
-# The agent's browser (docs/Browser.md); best effort, the tools just aren't offered without it.
-if ! has chromium && ! has chrome-headless-shell && has apt-get; then
-  {{ apt-get update -qq && apt-get install -y -qq --no-install-recommends chromium; }} >/dev/null 2>&1 || echo "chromium not installed: no browser tools here" >&2
-fi
-# turnoutd from the Hub, with the join token this guest is about to use.
-rm -rf {GUEST_DIR}.new && mkdir -p {GUEST_DIR}.new
-curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
-  "$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)" | tar -x -C {GUEST_DIR}.new
-rm -rf {GUEST_DIR} && mv {GUEST_DIR}.new {GUEST_DIR}
-ln -sf {GUEST_DIR}/turnoutd /usr/local/bin/turnoutd
-major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-if [ "$major" -lt 22 ] && ! has_claude; then
-  case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) echo "no Node build for $(uname -m)" >&2; exit 1 ;; esac
-  base=https://nodejs.org/dist/latest-v24.x
-  tmp=$(mktemp -d); cd "$tmp"
-  curl -fsSL --retry 3 -o sums $base/SHASUMS256.txt
-  file=$(sed -n "s/^[0-9a-f]*  \(node-v[0-9.]*-linux-$arch.tar.gz\)$/\1/p" sums)
-  curl -fsSL --retry 3 -O "$base/$file"
-  grep "  $file$" sums | sha256sum -c - >/dev/null
-  tar -xzf "$file" -C /usr/local --strip-components=1 --no-same-owner
-  cd /; rm -rf "$tmp"
-fi
-has_claude || npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
-# Antigravity: the official installer, which checks the download's SHA-512. Chats with the
-# other agents work without it.
-if ! has agy && has bash; then
-  tmp=$(mktemp -d)
-  {{ curl -fsSL --retry 3 --max-time 60 -o "$tmp/install.sh" https://antigravity.google/cli/install.sh &&
-    timeout 300 bash "$tmp/install.sh" --dir /usr/local/bin >/dev/null 2>&1; }} ||
-    echo "Antigravity could not be installed" >&2
-  rm -rf "$tmp"
-fi
-git config --file /root/.gitconfig user.name {name}
-git config --file /root/.gitconfig user.email {email}
-systemctl daemon-reload
-systemctl enable --now turnoutd.service
-"#,
-        name = q(git_name),
-        email = q(git_email),
-    )
-}
+use turnout_protocol::sandboxes::{GUEST_ARCHES, GUEST_DIR};
 
 /// Commits made in sandboxes carry the Hub user's Git identity, else "Turnout".
 pub async fn git_identity() -> (String, String) {
@@ -302,14 +219,6 @@ mod tests {
         let sum: u32 = h.iter().map(|&b| b as u32).sum();
         assert_eq!(u32::from_str_radix(&stored, 8).unwrap(), sum);
         assert_eq!(&t[512..522], b"#!/bin/sh\n");
-    }
-
-    #[test]
-    fn script_quotes_the_identity() {
-        let s = bootstrap_script("O'Brien", "o@x");
-        assert!(s.contains("user.name 'O'\\''Brien'"));
-        assert!(s.contains("api/v1/guest/turnoutd?arch=$(uname -m)"));
-        assert!(systemd_unit().contains("--no-executor"));
     }
 
     #[test]

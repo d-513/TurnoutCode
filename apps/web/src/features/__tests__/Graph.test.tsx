@@ -161,10 +161,10 @@ describe("BranchGraph", () => {
     mockFetch({
       "GET /projects": () => [project()],
       "GET /nodes": () => [
-        node({ id: "srv", name: "server", capabilities: { runner: null, executors: fc } }),
+        node({ id: "srv", name: "server", capabilities: { runner: null, built_in: fc } }),
         node({ id: "box", name: "box", isolation_tier: "sandboxed", sandbox_backend: "srv/firecracker" }),
-        node({ id: "new", name: "starting", isolation_tier: "sandboxed", sandbox_backend: "lab", status: "provisioning", capabilities: { runner: null, executors: [] } }),
-        node({ id: "pc", name: "pc", capabilities: { runner, executors: fc } }),
+        node({ id: "new", name: "starting", isolation_tier: "sandboxed", sandbox_backend: "lab", status: "provisioning", capabilities: { runner: null, built_in: [] } }),
+        node({ id: "pc", name: "pc", capabilities: { runner, built_in: fc } }),
         node({ id: "old", name: "old", status: "offline" }),
       ],
       "GET /projects/p1/graph": () => g,

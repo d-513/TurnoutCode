@@ -2,6 +2,22 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Sandbox families and built-in containers.** Sandbox backends are now **Built-in** (Turnout runs them on one of your computers) or
+  **Connected** (the Hub drives an API): `BackendFamily` replaces `BackendDriver` (`SandboxBackend.family`, plus a `description` that is
+  honest about isolation), `BuiltInCapability` / `NodeCapabilities.built_in` / `built_in_id` replace the executor names in the API, and the
+  unbuilt `docker` kind became `oci`. New built-in type `executor/oci.rs`: Podman (preferred, rootless) or Docker, `TURNOUT_OCI_*` (also
+  Nix options `oci.*` in `nix/daemon-options.nix`), one labelled container per sandbox with its own network, limits, `no-new-privileges`,
+  `--init`, no host mounts; it runs the same guest bootstrap, now in `turnout_protocol::sandboxes` (`bootstrap_script(guest, GuestStart)`;
+  the Git identity travels in `GuestBootstrap`). A Hub on the same computer is reached as `host.containers.internal`. **Tested for real**
+  (rootless Podman 5.8 on NixOS): the unit test makes an image offline from the host's `sh`/`sleep`, runs, stops, starts and destroys a
+  container and refuses an unlabelled one; by hand, a Hub + `turnoutd` from a scratch folder provisioned a Debian 13 container through the API,
+  the guest bootstrapped, joined (relay, then direct), came back after `podman restart` without bootstrapping again, and was destroyed through
+  the API. **Not tested:** real Docker (rootful or rootless), Docker's `host.docker.internal`, `TURNOUT_OCI_NETWORK`, macOS (Podman machine),
+  a chat run inside a container sandbox, a LAN without internet (from a Podman container the Hub's own LAN address is unreachable, so iroh
+  needs the relay or the public address). The redesigned Nodes page shows each built-in type's `description` and labels `oci` "Containers".
+  Also fixed a flaky Application test: the node's answer to `StartApp` ("starting") could arrive after its own report that the run
+  had ended and overwrite it; the answer now only adds a run the Hub doesn't know yet (`Apps::add`).
+
 * **Nodes page redesigned.** Before: a computer showed up once per job (runner, executor host, route), so `sz-pc` was listed twice and a
   route-only computer sat among "sandbox backends"; a kind the page didn't know (`oci`) rendered as "can't be used:" with no name and would crash
   New sandbox; agent logos in brand colours; "Online" and Drain/Destroy text buttons on every row; a sandbox that never connected looked like one

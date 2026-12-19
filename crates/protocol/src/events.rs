@@ -124,7 +124,7 @@ pub enum ServerEvent {
         node_id: NodeId,
     },
     /// Sandbox backends were added, changed or removed: reload `GET /sandbox-backends`
-    /// (executors also change with `NodeUpserted`).
+    /// (built-in ones also change with `NodeUpserted`).
     SandboxBackendsChanged,
     /// What an agent offers as slash commands changed on a node: reload `GET /agent-commands`.
     AgentCommandsChanged {

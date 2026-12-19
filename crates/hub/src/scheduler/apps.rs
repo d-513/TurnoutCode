@@ -293,7 +293,7 @@ impl Scheduler {
         {
             tracing::warn!(error = %e, "remembering the node for applications failed");
         }
-        self.app_reported(node, run.clone()).await?;
+        self.app_put(node, run.clone(), true).await?;
         Ok(self.state.apps.get(run.id).unwrap_or(run))
     }
 
@@ -459,6 +459,11 @@ impl Scheduler {
     }
 
     pub(crate) async fn app_reported(&self, node: NodeId, run: AppRun) -> ApiResult<()> {
+        self.app_put(node, run, false).await
+    }
+
+    /// `first`: the node's answer to `StartApp`, which never replaces a later report.
+    async fn app_put(&self, node: NodeId, run: AppRun, first: bool) -> ApiResult<()> {
         if self.state.apps.get(run.id).is_none() {
             // A node may only start something on a branch it has.
             let holder = db::leases::holder(&self.state.db, run.project_id, &run.branch).await?;
@@ -467,7 +472,11 @@ impl Scheduler {
                 return Ok(());
             }
         }
-        let changed = self.state.apps.upsert(node, run);
+        let changed = if first {
+            self.state.apps.add(node, run)
+        } else {
+            self.state.apps.upsert(node, run)
+        };
         for r in changed.replaced {
             self.state.emit(ServerEvent::AppRemoved {
                 project_id: r.project_id,
@@ -506,7 +515,7 @@ mod tests {
             capabilities: NodeCapabilities {
                 build: None,
                 runner: runner.then(RunnerCapabilities::default),
-                executors: vec![],
+                built_in: vec![],
             },
             sandbox_backend: None,
             provider_instance: None,

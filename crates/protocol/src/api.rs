@@ -76,7 +76,7 @@
 //! | GET    | `/nodes/links`                         | –                    | `Vec<NodeLink>` (connected nodes: direct or relayed, rtt) |
 //! | POST   | `/nodes/{node_id}/destroy`             | –                    | `Node`                  |
 //! | POST   | `/nodes/{node_id}/drain`               | –                    | `Node` (status `draining`: no new placements) |
-//! | *      | `/sandbox-backends…`, `/guest/turnoutd` | see [`crate::sandboxes`] | sandbox backends (Incus, Proxmox, executors) |
+//! | *      | `/sandbox-backends…`, `/guest/turnoutd` | see [`crate::sandboxes`] | sandbox backends (built-in, connected)       |
 //! | GET    | `/nodes/{node_id}/agent-config`        | –                    | `Vec<AgentConfigItem>` (known config files on that node) |
 //! | POST   | `/nodes/{node_id}/agent-config/import` | `ImportAgentConfigRequest` | `AgentAccess`     |
 //! | GET    | `/agent-access`                        | –                    | `Vec<AgentAccess>` (names only, never values) |
@@ -551,7 +551,7 @@ pub struct RewindQuery {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CreateJoinTokenRequest {
     pub name: String,
-    /// Set when minting for a sandbox made by an executor on that node (then tier = sandboxed).
+    /// Set when minting for a sandbox that node makes itself (built-in) (then tier = sandboxed).
     pub parent_node_id: Option<NodeId>,
 }
 

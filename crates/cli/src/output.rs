@@ -231,7 +231,7 @@ pub fn nodes(ns: &[Node], now: i64) -> String {
     let mut push = |n: &Node, depth: usize| {
         let providers: Vec<_> = n
             .capabilities
-            .executors
+            .built_in
             .iter()
             .filter(|e| e.available)
             .map(|e| e.kind.as_str())
@@ -271,7 +271,7 @@ pub fn nodes(ns: &[Node], now: i64) -> String {
             "STATUS",
             "TIER",
             "RUNNER",
-            "PROVIDERS",
+            "SANDBOXES",
             "SEEN",
         ],
         &rows,
@@ -306,9 +306,9 @@ pub fn node(n: &Node, now: i64) -> String {
     if let Some(b) = &n.sandbox_backend {
         s.push_str(&format!("backend:   {b}\n"));
     }
-    for e in &n.capabilities.executors {
+    for e in &n.capabilities.built_in {
         s.push_str(&format!(
-            "executor:  {} {} {}\n",
+            "built-in:  {} {} {}\n",
             e.kind,
             if e.available {
                 "available"
@@ -714,7 +714,7 @@ mod tests {
             capabilities: NodeCapabilities {
                 build: None,
                 runner: Some(RunnerCapabilities::default()),
-                executors: vec![turnout_protocol::sandboxes::ExecutorCapability {
+                built_in: vec![turnout_protocol::sandboxes::BuiltInCapability {
                     kind: turnout_protocol::sandboxes::SandboxBackendKind::Firecracker,
                     available: true,
                     capabilities: Default::default(),

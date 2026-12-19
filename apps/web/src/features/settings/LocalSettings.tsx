@@ -293,7 +293,7 @@ export function LocalNodeSettings() {
         description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Proxmox: add those on the Nodes page."
       >
         {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
-        {role("host_sandboxes", "Run sandboxes", "Start Firecracker microVMs on this computer for agents to work in. Needs Firecracker and KVM.")}
+        {role("host_sandboxes", "Run sandboxes", "Start built-in sandboxes on this computer for agents to work in: Firecracker microVMs (needs KVM) or containers with Podman or Docker.")}
       </Group>
 
       {isMac() ? null : (

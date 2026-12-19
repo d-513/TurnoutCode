@@ -804,7 +804,7 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::NotFound(format!("no lease for branch {branch}")))
     }
 
-    /// Mint a one-time join token (optionally for a sandbox an executor on `parent_node_id` runs).
+    /// Mint a one-time join token (optionally for a built-in sandbox `parent_node_id` runs).
     pub async fn mint_join_token(
         &self,
         name: &str,

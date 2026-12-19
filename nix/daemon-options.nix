@@ -72,7 +72,40 @@ in
       executor = mkOption {
         type = types.bool;
         default = true;
-        description = "Host sandboxes (Firecracker) here. Off sets TURNOUT_NO_EXECUTOR=1.";
+        description = "Run built-in sandboxes here (Firecracker microVMs, Podman/Docker containers). Off sets TURNOUT_NO_EXECUTOR=1.";
+      };
+
+      oci = {
+        runtime = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "podman";
+          description = ''
+            TURNOUT_OCI_RUNTIME: `podman`, `docker`, a path to either, or `off`. Null: Podman, else Docker on
+            PATH. Rootless Podman needs `/run/wrappers/bin` (newuidmap) on PATH, which `extraPath` has.
+          '';
+        };
+        image = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "docker.io/library/debian:trixie";
+          description = "TURNOUT_OCI_IMAGE: image for new container sandboxes (null: Debian 13).";
+        };
+        cpus = mkOption {
+          type = types.nullOr types.ints.positive;
+          default = null;
+          description = "TURNOUT_OCI_CPUS: CPUs per container sandbox (null: 2).";
+        };
+        memMib = mkOption {
+          type = types.nullOr types.ints.positive;
+          default = null;
+          description = "TURNOUT_OCI_MEM_MIB: memory per container sandbox in MiB (null: 4096).";
+        };
+        network = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "TURNOUT_OCI_NETWORK: a network of the runtime to attach sandboxes to (null: the runtime's own per-container network; `host` is refused).";
+        };
       };
 
       isolateNetwork = mkOption {
@@ -168,6 +201,11 @@ in
       // lib.optionalAttrs (!cfg.runner) { TURNOUT_NO_RUNNER = "1"; }
       // lib.optionalAttrs (!cfg.executor) { TURNOUT_NO_EXECUTOR = "1"; }
       // lib.optionalAttrs cfg.isolateNetwork { TURNOUT_ISOLATE_NETWORK = "1"; }
+      // lib.optionalAttrs (cfg.oci.runtime != null) { TURNOUT_OCI_RUNTIME = cfg.oci.runtime; }
+      // lib.optionalAttrs (cfg.oci.image != null) { TURNOUT_OCI_IMAGE = cfg.oci.image; }
+      // lib.optionalAttrs (cfg.oci.cpus != null) { TURNOUT_OCI_CPUS = toString cfg.oci.cpus; }
+      // lib.optionalAttrs (cfg.oci.memMib != null) { TURNOUT_OCI_MEM_MIB = toString cfg.oci.memMib; }
+      // lib.optionalAttrs (cfg.oci.network != null) { TURNOUT_OCI_NETWORK = cfg.oci.network; }
       // lib.optionalAttrs (cfg.browser != null) { TURNOUT_BROWSER = lib.getExe cfg.browser; }
       // cfg.extraEnvironment;
       serviceConfig = {
