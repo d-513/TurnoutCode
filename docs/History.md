@@ -2,6 +2,10 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat marks, third try: a small grey dot for quiet chats.** The empty slot of the second try felt like something missing. Answered, stopped,
+  queued and not started chats now show a 6px round dot in `faint` (round, so it is never the amber needs-you square even without colour); the
+  collapsed sidebar shows it too instead of the agent's logo. Working, needs you and failed are unchanged. Checked by tests only, not by eye.
+
 * **Computer use planned (`docs/Computer_Use.md`), nothing built.** Research of 2026-12-19: computer-use tools across vendors and open agents,
   benchmarks, accessibility APIs; headless Wayland compositors run on this machine (sway, labwc, cage, Weston, KWin, Mutter: start time, memory,
   protocols), wayvnc, AT-SPI in a private session, bubblewrap isolation; a survey of Turnout's browser, VNC and per-chat pieces. Decision: a sway

@@ -662,7 +662,7 @@
       },
       {
         "name": "The Word or Shape Rule",
-        "body": "Every state can be read without colour. Only what deserves a look has a mark: moving bar = working, amber filled square = needs you, red cross = failed. Answered, stopped, queued and not started have none (the slot stays empty) and say which they are in words where there is room. Never a check (it says passed; the check belongs to CI), a dash (a minus or a button) or an open square (a checkbox).",
+        "body": "Every state can be read without colour. Moving bar = working, amber filled square = needs you, red cross = failed. Answered, stopped, queued and not started are a small grey dot (round, so never the needs-you square) and say which they are in words where there is room; an empty slot felt like something missing. Never a check (it says passed; the check belongs to CI), a dash (a minus or a button) or an open square (a checkbox).",
         "section": "colors"
       },
       {

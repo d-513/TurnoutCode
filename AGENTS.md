@@ -614,12 +614,12 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   raw Tailwind palette colours. `index.html`, `lib/tauri.ts::setPageBackdrop`, `lib/terminal.ts::terminalGround` and the preview page in `proxy.rs` repeat
   the page colours as hex.
 * Ink interface: colour only says needs you / uncommitted (amber), failed, passed, or which branch. Amber is never a rail colour.
-* No status dots, pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists; text buttons and tabs carry no icon.
-* Chat status (`status.tsx::StatusMark`): only moving bar = working, amber square = **Needs you**, red cross = failed (`marked()`);
-  answered, stopped, queued, not started = the empty slot, plus a word where there is room. Never a check (CI's), dash or open square.
+* No status dots (except the quiet chat dot), pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists; text buttons and tabs carry no icon.
+* Chat status (`status.tsx::StatusMark`): moving bar = working, amber square = **Needs you**, red cross = failed (`marked()`);
+  answered, stopped, queued, not started = a small grey dot, plus a word where there is room. Never a check (CI's), dash or open square.
   Titles of chats in lists/sheets are ink when `format.ts::inInk`, else grey. Uncommitted work always via `status.tsx::Uncommitted`.
 * **Pixels**: lines are `border`/`outline`, never `ring-*`, inset shadows or 1px boxes; place by layout, not `transform`; SVG lines via
-  `lib/pixels.ts`. Radii 3–12px from tokens (`rounded-full` only for switches). Fonts Atkinson Hyperlegible Next / Mono bundled.
+  `lib/pixels.ts`. Radii 3–12px from tokens (`rounded-full` only for switches and the quiet chat dot). Fonts Atkinson Hyperlegible Next / Mono bundled.
   **Nothing spins**: `Spinner` is a small shunting bar.
 * Copy says chat / session / branch / node, never block or machine (code and `#/blocks/…` keep protocol names).
 

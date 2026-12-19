@@ -25,7 +25,7 @@ import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagent
 import { isArchived } from "../lib/graph";
 import { Popover } from "./Popover";
 import { AgentLogo } from "./AgentLogo";
-import { marked, StatusMark, Uncommitted } from "./status";
+import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
 import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
@@ -688,13 +688,7 @@ function ChatRow({
   const needs = b.status === "needs_approval" || !!lifted || (b.family_paused && !depth);
   // Collapsed, the link says everything: a tooltip on the mark would hide which chat it is.
   const shown = needs ? "needs_approval" : b.status;
-  // Collapsed, a quiet chat (no mark) still needs something to point at: its agent, in the faintest ink.
-  const mark =
-    collapsed && !marked(shown) ? (
-      <AgentLogo agent={b.harness} size={12} mono className={cx("text-ghost", active && "text-faint")} />
-    ) : (
-      <StatusMark status={shown} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />
-    );
+  const mark = <StatusMark status={shown} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
 
   if (collapsed) {
     return (

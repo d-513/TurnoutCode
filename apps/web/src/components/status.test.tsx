@@ -10,7 +10,7 @@ function shape(status: BlockStatus) {
   const mark = container.firstElementChild!.firstElementChild;
   if (!mark) return "none";
   if (mark.tagName === "svg") return mark.querySelector("rect") ? "bar" : mark.querySelector("path")!.getAttribute("d")!.split("M").length > 2 ? "cross" : "check";
-  return mark.className.includes("bg-warn") ? "filled" : "other";
+  return mark.className.includes("bg-warn") ? "filled" : mark.className.includes("rounded-full") ? "dot" : "other";
 }
 
 describe("StatusMark", () => {
@@ -20,9 +20,9 @@ describe("StatusMark", () => {
     expect(shape("failed")).toBe("cross");
   });
 
-  it("draws nothing for the quiet states: no check, dash or open square", () => {
+  it("gives the quiet states a small grey dot: no check, dash, open square or empty slot", () => {
     for (const s of ["completed", "stopped", "planned", "blocked", "queued_for_lease"] as const) {
-      expect(shape(s)).toBe("none");
+      expect(shape(s)).toBe("dot");
       // Still named for screen readers and the hint.
       const { container } = render(<StatusMark status={s} />);
       expect(container.firstElementChild!.getAttribute("aria-label")).toBeTruthy();

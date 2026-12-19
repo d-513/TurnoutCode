@@ -33,10 +33,10 @@ export function EndMark({ kind, className }: { kind: "check" | "cross"; classNam
 export const marked = (s: BlockStatus) => s === "running" || s === "needs_approval" || s === "failed";
 
 /**
- * What a chat is doing, as a shape, only where it is worth a look: the moving bar (working), the amber square (waits
- * for you), the red cross (failed). Every other state (answered, stopped, queued, not started) is the empty slot, so
- * the calm majority of a list is just titles and the three marks are found at once; where there is room a word says
- * which quiet state it is. Never a check, dash or open square: they read as passed, minus or a checkbox.
+ * What a chat is doing, as a shape: the moving bar (working), the amber square (waits for you), the red cross
+ * (failed). Every other state (answered, stopped, queued, not started) is a small grey dot: at rest, round so it is
+ * never the needs-you square even without colour; where there is room a word says which quiet state it is.
+ * Never a check, dash or open square: they read as passed, minus or a checkbox. An empty slot felt like something missing.
  */
 export function StatusMark({ status, label = true, className }: { status: BlockStatus; label?: boolean; className?: string }) {
   const hint = useHint();
@@ -47,7 +47,9 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
       <span className="size-2 bg-warn" />
     ) : status === "failed" ? (
       <EndMark kind="cross" className="text-err" />
-    ) : null;
+    ) : (
+      <span className="size-1.5 rounded-full bg-faint" />
+    );
   return (
     <span
       role={label ? "img" : undefined}
