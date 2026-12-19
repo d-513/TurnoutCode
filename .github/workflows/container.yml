@@ -1,0 +1,104 @@
+# The Hub image (Containerfile), built with podman like `make container`.
+# Pull requests: built only. main: pushed to ghcr.io/<owner>/turnout-hub as `latest` and the short commit, for amd64 and arm64.
+name: Hub container
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*"]
+  pull_request:
+    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Names
+        id: names
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/${owner}/turnout-hub" >> "$GITHUB_OUTPUT"
+          echo "rev=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        if: env.PUSH == 'true'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # Layers of earlier main builds come from the registry, so a change to the web or one crate rebuilds only that part.
+      - name: Build
+        run: |
+          image="${{ steps.names.outputs.image }}"
+          cache=()
+          if [ "$PUSH" = true ]; then
+            cache=(--cache-from "${image}-cache" --cache-to "${image}-cache")
+          fi
+          podman build --format docker --layers "${cache[@]}" \
+            -f Containerfile \
+            --build-arg REVISION="${{ steps.names.outputs.rev }}" \
+            -t "${image}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}" .
+
+      # The image starts and answers /health; it needs only its three secrets.
+      - name: Smoke test
+        run: |
+          image="${{ steps.names.outputs.image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+          podman run -d --name hub -p 7878:7878 \
+            -e TURNOUT_ADMIN_PASSWORD="$(openssl rand -hex 16)" \
+            -e TURNOUT_API_TOKEN="$(openssl rand -hex 16)" \
+            -e TURNOUT_SECRET_KEY="$(openssl rand -hex 32)" \
+            "$image"
+          for _ in $(seq 60); do
+            if curl -fsS http://127.0.0.1:7878/api/v1/health 2>/dev/null; then echo; exit 0; fi
+            sleep 1
+          done
+          podman logs hub
+          exit 1
+
+      - name: Stop
+        if: always()
+        run: podman rm -f hub || true
+
+      - name: Push
+        if: env.PUSH == 'true'
+        run: podman push "${{ steps.names.outputs.image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+
+  # One name for both architectures: `latest` and the short commit.
+  manifest:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push the manifest
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/turnout-hub"
+          rev="$(git rev-parse --short HEAD)"
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          podman manifest create "turnout-hub:${rev}"
+          for arch in amd64 arm64; do
+            podman manifest add "turnout-hub:${rev}" "docker://${image}:${rev}-${arch}"
+          done
+          podman manifest push --all "turnout-hub:${rev}" "docker://${image}:${rev}"
+          podman manifest push --all "turnout-hub:${rev}" "docker://${image}:latest"

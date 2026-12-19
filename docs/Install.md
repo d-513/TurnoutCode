@@ -97,6 +97,10 @@ or `podman-compose up -d` with `compose.yaml`. The image runs as uid 10001 under
 `/var/lib/turnout` volume and has a health check. Rootless podman: the volume is owned by the container user automatically; for a bind
 mount use `:U`. Nodes reach the Hub's iroh UDP port directly on a LAN; with only the TCP port forwarded they go through a relay.
 
+Instead of building it: `.github/workflows/container.yml` builds the same image with podman for every push and pull request, starts it
+once and checks `/health`, and from `main` pushes it to `ghcr.io/<owner>/turnout-hub` (`latest` and the short commit, amd64 + arm64).
+Use that name in place of `localhost/turnout-hub:latest` (`podman login ghcr.io` first while the package is private).
+
 ## From source
 
 `make setup`, then `make dev` (Hub + web) and `make app` (Hub + desktop). See AGENTS.md section 4.

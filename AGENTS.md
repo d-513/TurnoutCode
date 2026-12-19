@@ -118,6 +118,7 @@ Always through `make` (`make help`).
   database made from `migrations/hub/*.sql`, so `.sqlx/` is not needed. A changed `apps/web/pnpm-lock.yaml` needs the `pnpmDeps` hash in
   `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
   `Containerfile` = multi-stage Hub image (non-root uid 10001, tini, `/var/lib/turnout`, healthcheck); `compose.yaml` runs it.
+  CI: `.github/workflows/container.yml` builds it with podman (amd64 + arm64), smoke-tests `/health`, pushes `ghcr.io/<owner>/turnout-hub` from `main`.
 * Smoke test: `make dev-hub`, then `curl localhost:7878/api/v1/health` or `make cli ARGS=status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).
 * Tools come from the host (Nix). Missing one: `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` is not installed.
