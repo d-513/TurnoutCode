@@ -7,6 +7,7 @@ import { copyText } from "../../lib/clipboard";
 import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Field, TextArea } from "../../components/form";
 import { notify } from "../../store/app";
+import { SectionHead } from "./parts";
 
 export function GitSshKey() {
   // undefined = loading, null = none.
@@ -49,14 +50,16 @@ export function GitSshKey() {
   const copy = (k: Key) => copyText(k.public_key).then((ok) => notify(ok ? "info" : "error", ok ? "Public key copied" : "This browser doesn't allow copying here"));
 
   return (
-    <section className="mb-8" aria-label="SSH key for Git">
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-fg">SSH key for Git</h2>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted">
-          The key the Hub uses to fetch from and push to origins over ssh (<span className="font-mono">git@…</span> addresses). Without one it uses the
-          ssh setup of the user it runs as. Agents never get it.
-        </p>
-      </div>
+    <section className="mb-12" aria-label="SSH key for Git" data-setting="hub.ssh_key">
+      <SectionHead
+        title="SSH key for Git"
+        description={
+          <>
+            The key the Hub uses to fetch from and push to origins over ssh (<span className="font-mono">git@…</span> addresses). Without one it uses the
+            ssh setup of the user it runs as. Agents never get it.
+          </>
+        }
+      />
       <ErrorLine error={error} />
       {key === undefined ? (
         <Skeleton className="h-4 w-64 rounded" />

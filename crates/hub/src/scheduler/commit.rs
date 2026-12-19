@@ -13,6 +13,7 @@ use crate::{
     db::{self, edits::EditRow},
     edit,
     error::{ApiErr, ApiResult},
+    settings,
 };
 use axum::{Json, extract::Path, extract::State};
 use std::time::Duration;
@@ -209,11 +210,15 @@ impl Scheduler {
         if let Some(n) = edit::holder(&self.state, p, branch).await?
             && edit::is_up(&n)
         {
-            let harness = self.writer(p, branch, &n).await?;
+            let chosen = settings::git_agent(&self.state).await;
+            let harness = self.writer(p, branch, &n, chosen.harness).await?;
+            // A model belongs to the agent it was chosen for.
+            let model = chosen.model.filter(|_| harness == chosen.harness);
             let req = HubRequest::SuggestCommitMessage {
                 project_id: p,
                 branch: branch.to_owned(),
                 harness,
+                model,
                 setup: match harness {
                     Some(h) => Some(turnout_protocol::rpc::Json(
                         self.agent_setup(&n, p, h).await?,
@@ -235,12 +240,22 @@ impl Scheduler {
         self.plain_message(p, branch).await
     }
 
-    /// The agent of the branch's latest chat, if `n` has it; else the first one `n` has.
-    async fn writer(&self, p: ProjectId, branch: &str, n: &Node) -> ApiResult<Option<HarnessKind>> {
+    /// The agent chosen in Settings, if `n` has it; else the agent of the branch's latest chat, if
+    /// `n` has it; else the first one `n` has.
+    async fn writer(
+        &self,
+        p: ProjectId,
+        branch: &str,
+        n: &Node,
+        chosen: Option<HarnessKind>,
+    ) -> ApiResult<Option<HarnessKind>> {
         let has: &[HarnessKind] = match &n.capabilities.runner {
             Some(r) => &r.harnesses,
             None => &[],
         };
+        if let Some(h) = chosen.filter(|h| has.contains(h)) {
+            return Ok(Some(h));
+        }
         let chats = db::blocks::list_for_branch(&self.state.db, p, branch).await?;
         let last = chats.iter().max_by_key(|b| b.created_at).map(|b| b.harness);
         Ok(last

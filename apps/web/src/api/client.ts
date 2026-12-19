@@ -13,6 +13,7 @@ import type {
   UndoPoint,
   AgentAccess,
   AgentCommands,
+  AgentModels,
   Artifact,
   ArtifactList,
   ArtifactViewUrl,
@@ -353,6 +354,9 @@ export const api = {
   /** What an agent offers as `/commands`: on this node, the chat's node, or wherever it was last reported. */
   agentCommands: (harness: HarnessKind, on: { nodeId?: NodeId | null; blockId?: BlockId | null } = {}) =>
     request<AgentCommands>("GET", `/agent-commands${query({ harness, node_id: on.nodeId ?? undefined, block_id: on.blockId ?? undefined })}`),
+  /** The models an agent offered when a chat of it last started: on this node, else wherever it was last reported. */
+  agentModels: (harness: HarnessKind, nodeId?: NodeId | null) =>
+    request<AgentModels>("GET", `/agent-models${query({ harness, node_id: nodeId ?? undefined })}`),
   /** `/clear`: the agent starts over with the next message. */
   clearBlock: (id: BlockId) => request<SessionEvent>("POST", `/blocks/${enc(id)}/clear`),
   /** Stop what of this chat listens on a port. */

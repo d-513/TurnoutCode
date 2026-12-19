@@ -391,6 +391,9 @@ impl Scheduler {
             DaemonEvent::Commands { harness, commands } => {
                 self.commands_reported(node_id, harness, commands).await?;
             }
+            DaemonEvent::Models { harness, models } => {
+                self.models_reported(node_id, harness, models).await?;
+            }
             DaemonEvent::Steering {
                 block_id,
                 supported,

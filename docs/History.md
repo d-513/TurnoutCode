@@ -2,6 +2,15 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Agent and model for git work, Settings search**: Settings → Hub chooses which agent and model write commit messages and split changes into
+  commits (`HubSettings.git_agent`, `PATCH /settings`, honoured in `suggest_commit` and passed to the daemon's one-shot as
+  `SuggestCommitMessage.model`). The model list per agent comes from the nodes (`DaemonEvent::Models` from `session/new`, table `agent_models`,
+  `GET /agent-models`); the field also takes any typed name. Settings got a sticky bar with underlined section tabs and a search over every
+  setting (static index, jumps to the setting and tints it), shared section/row primitives (`settings/parts.tsx`), a sticky Save bar while a
+  form is dirty, and the Hub/This computer code split into `HubSettings.tsx`/`LocalSettings.tsx`. Checked visually in headless Chromium against a
+  real Hub, light and dark, desktop and 390 px phone. **Not tested:** a commit message from a real agent with a chosen model (only the scripted
+  agent), the desktop app's "This computer" tab with the new layout (jsdom only), a real phone, the datalist suggestions on iOS Safari.
+
 * **One place for the branch** (`PageBranch`): the branch a page is about was in three different spots (the Code page's bottom status bar, and on a phone the explorer's top line; a chat's
   context row between status and node; the New chat page's message bar). It is now one component in one place: right after the project in the top bar, in the phone shell a row under the bar;
   a switcher where the page can change it, plain text with a reason where it can't (a reconciling chat). The version (Local/Origin) stays in the Code status bar. Timeline and Artifacts

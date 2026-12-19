@@ -15,6 +15,7 @@ use turnout_protocol::{
     events::ServerEvent,
     ids::{BlockId, NodeId, SessionEventId},
     model::{BlockStatus, HarnessKind, SessionEvent, SessionPayload},
+    models::{AgentModel, AgentModels},
     now_ms,
 };
 
@@ -111,6 +112,41 @@ impl Scheduler {
                 harness,
             });
         }
+        Ok(())
+    }
+
+    /// `GET /agent-models`: what `harness` offers on `node`, else where it was last reported.
+    /// Empty when nothing is known yet.
+    pub async fn agent_models(
+        &self,
+        harness: HarnessKind,
+        node: Option<NodeId>,
+    ) -> ApiResult<AgentModels> {
+        let db = &self.state.db;
+        if let Some(n) = node
+            && let Some(m) = db::models::get(db, n, harness).await?
+        {
+            return Ok(m);
+        }
+        Ok(db::models::latest(db, harness)
+            .await?
+            .unwrap_or(AgentModels {
+                harness,
+                node_id: None,
+                models: Vec::new(),
+                updated_at: 0,
+            }))
+    }
+
+    /// `DaemonEvent::Models`: whatever a node says its own agents offer.
+    pub(super) async fn models_reported(
+        &self,
+        node: NodeId,
+        harness: HarnessKind,
+        models: Vec<AgentModel>,
+    ) -> ApiResult<()> {
+        let mut c = self.state.db.acquire().await?;
+        db::models::set(&mut c, node, harness, &models, now_ms()).await?;
         Ok(())
     }
 }

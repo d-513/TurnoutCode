@@ -7,6 +7,7 @@ import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import type { AppSettings, DaemonStatus, LocalSettings, LocalSettingsPatch } from "../../lib/tauri";
 import { callBody, mockFetch, pick } from "../../test/fixtures";
+import { SETTINGS, searchSettings, TABS } from "../settings/searchIndex";
 
 type Win = { __TAURI_INTERNALS__?: unknown };
 
@@ -225,6 +226,7 @@ describe("SettingsView — Hub", () => {
     endpoint_id: "hubep123",
     sync_mode: "automatic",
     agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
+    git_agent: { harness: null, model: null },
   };
 
   it("updates global Hub settings with only the changed fields", async () => {
@@ -245,7 +247,7 @@ describe("SettingsView — Hub", () => {
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
-    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null });
+    expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null, git_agent: null });
     expect(save.disabled).toBe(true);
   });
 
@@ -274,7 +276,47 @@ describe("SettingsView — Hub", () => {
       origin_poll_secs: null,
       sync_mode: null,
       agent_limits: { max_depth: 5, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
+      git_agent: null,
     });
+  });
+
+  it("chooses the agent and model for git work; a model needs an agent and is suggested from what the agent offered", async () => {
+    let now = hub;
+    const fetch = mockFetch({
+      "GET /settings": () => now,
+      "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
+      "GET /agent-models": (_b, url) => ({
+        harness: url.searchParams.get("harness"),
+        node_id: "n1",
+        models: [
+          { id: "gpt-5", name: "GPT-5", description: null },
+          { id: "gpt-5-mini", name: "GPT-5 mini", description: null },
+        ],
+        updated_at: 1,
+      }),
+      "PATCH /settings": (b) => (now = { ...now, git_agent: (b as { git_agent: HubSettings["git_agent"] }).git_agent }),
+    });
+    render(<SettingsView tab="hub" />);
+    const model = (await screen.findByLabelText("Model for git work")) as HTMLInputElement;
+    expect(model.disabled).toBe(true);
+    expect(screen.getByText("Automatic: the agent of the branch's latest chat, else the first one the computer has.")).toBeTruthy();
+
+    await pick("Agent for git work", "Codex");
+    await waitFor(() => expect(model.disabled).toBe(false));
+    expect(await screen.findByText(/Pick from what it offered/)).toBeTruthy();
+    expect(Array.from(document.querySelectorAll("datalist option")).map((o) => o.getAttribute("value"))).toEqual(["gpt-5", "gpt-5-mini"]);
+    await userEvent.type(model, " gpt-5-mini ");
+    await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
+    expect(callBody(fetch, "PATCH /settings")).toMatchObject({ git_agent: { harness: "codex", model: "gpt-5-mini" } });
+
+    // Back to automatic: the model goes with the agent.
+    await pick("Agent for git work", "Automatic");
+    expect(model.disabled).toBe(true);
+    expect(model.value).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
+    await waitFor(() => expect(now.git_agent).toEqual({ harness: null, model: null }));
   });
 
   it("adds, checks and removes Git hosts; tokens are never shown", async () => {
@@ -359,5 +401,92 @@ describe("SettingsView — Hub", () => {
     await userEvent.click(within(section).getByRole("button", { name: "Remove" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
     expect(await within(section).findByText("No key yet.")).toBeTruthy();
+  });
+});
+
+describe("SettingsView — search", () => {
+  const hub: HubSettings = {
+    hub_data_dir: "/var/lib/turnout",
+    preview_domain: "preview.localhost",
+    origin_poll_secs: 60,
+    default_branch: "main",
+    endpoint_id: "hubep123",
+    sync_mode: "automatic",
+    agent_limits: { max_depth: 3, max_running_per_chat: 10, max_per_family: 40, max_agent_turns: 200 },
+    git_agent: { harness: null, model: null },
+  };
+  const hubRoutes = () => ({
+    "GET /settings": () => hub,
+    "GET /git-hosts": () => [],
+    "GET /git-ssh-key": () => null,
+    "GET /voice": () => ({ provider: null, model: "", language: null, key_set: false, providers: [] }),
+    "GET /credentials": () => [],
+    "GET /credentials/presets": () => [],
+  });
+
+  it("matches every word, label first, across all sections", () => {
+    const ids = (q: string) => searchSettings(q).map((e) => e.id);
+    expect(ids("commit message")[0]).toBe("hub.git_agent.harness");
+    expect(ids("commit model")).toContain("hub.git_agent.model");
+    expect(ids("whisper")).toEqual(expect.arrayContaining(["voice.local", "voice.model"]));
+    expect(ids("poll")[0]).toBe("hub.poll");
+    // Every word has to be there.
+    expect(ids("poll zebra")).toEqual([]);
+    expect(ids("   ")).toEqual([]);
+    // A label beats a mention.
+    expect(ids("sync")[0]).toBe("hub.sync");
+  });
+
+  it("every entry is unique and points to a section of its own tab", () => {
+    expect(new Set(SETTINGS.map((e) => e.id)).size).toBe(SETTINGS.length);
+    for (const e of SETTINGS) expect(TABS).toContain(e.tab);
+  });
+
+  it("finds a setting of another section, opens it and marks it", async () => {
+    mockFetch(hubRoutes());
+    window.location.hash = "#/settings/voice";
+    render(<SettingsView tab="voice" />);
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search settings" }), "preview domain");
+    const results = screen.getByRole("region", { name: "Search results" });
+    expect(within(results).getByRole("heading", { name: "Hub" })).toBeTruthy();
+    const link = within(results).getByRole("link", { name: /Preview domain/ });
+    expect(link.getAttribute("href")).toBe("#/settings/hub");
+    // The tabs show no current section while results are up.
+    expect(screen.getAllByRole("tab").every((t) => t.getAttribute("aria-selected") === "false")).toBe(true);
+    await userEvent.click(link);
+    expect((screen.getByRole("searchbox", { name: "Search settings" }) as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("region", { name: "Search results" })).toBeNull();
+  });
+
+  it("jumps to the setting once its section has loaded", async () => {
+    mockFetch(hubRoutes());
+    const view = render(<SettingsView tab="hub" />);
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search settings" }), "poll");
+    await userEvent.click(screen.getByRole("link", { name: /Origin poll interval/ }));
+    await waitFor(() => expect(document.querySelector('[data-setting="hub.poll"]')?.classList.contains("found")).toBe(true));
+    view.unmount();
+  });
+
+  it("says when nothing matches, and Escape brings the section back", async () => {
+    mockFetch(hubRoutes());
+    render(<SettingsView tab="hub" />);
+    const box = screen.getByRole("searchbox", { name: "Search settings" });
+    await userEvent.type(box, "zzzz");
+    expect(screen.getByText("No setting matches “zzzz”")).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByText(/No setting matches/)).toBeNull();
+    expect(await screen.findByLabelText("Origin poll interval")).toBeTruthy();
+  });
+
+  it("every anchor of the Hub, Voice and Credentials sections is on the page", async () => {
+    mockFetch(hubRoutes());
+    for (const tab of ["hub", "voice", "credentials"] as const) {
+      const view = render(<SettingsView tab={tab} />);
+      await screen.findByRole("tabpanel");
+      await waitFor(() => expect(view.container.querySelector("[aria-busy=true]")).toBeNull());
+      const missing = SETTINGS.filter((e) => e.tab === tab && !view.container.querySelector(`[data-setting="${e.at ?? e.id}"]`)).map((e) => e.id);
+      expect(missing).toEqual([]);
+      view.unmount();
+    }
   });
 });

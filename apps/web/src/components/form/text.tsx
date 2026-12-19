@@ -2,6 +2,7 @@
 // native input: the box draws border, hover, focus, invalid, read-only and disabled.
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,6 +50,8 @@ export type TextFieldProps = Omit<ComponentProps<"input">, "prefix" | "size"> & 
   invalid?: boolean;
   /** Classes for the input itself; `className` goes on the box. */
   inputClassName?: string;
+  /** Values the browser offers while typing; any other text is still fine. `label` is shown next to the value. */
+  suggestions?: { value: string; label?: string }[];
 };
 
 export function TextField({
@@ -62,12 +65,14 @@ export function TextField({
   invalid,
   className,
   inputClassName,
+  suggestions,
   id,
   "aria-describedby": describedBy,
   "aria-invalid": ariaInvalid,
   ...rest
 }: TextFieldProps) {
   const control = useControl({ id, invalid, "aria-describedby": describedBy, "aria-invalid": ariaInvalid });
+  const listId = `${useId()}-suggestions`;
   return (
     <div className={cx("field-box", mono && "font-mono text-xs", className)} onMouseDown={focusInner}>
       {icon ? <span className="pointer-events-none shrink-0 pl-2.5 text-faint">{icon}</span> : null}
@@ -76,6 +81,7 @@ export function TextField({
         {...(mono ? { spellCheck: false, autoCapitalize: "off", autoCorrect: "off", autoComplete: "off" } : {})}
         {...rest}
         {...control}
+        list={suggestions?.length ? listId : undefined}
         aria-busy={busy || undefined}
         onChange={(e) => {
           onChange?.(e);
@@ -83,6 +89,13 @@ export function TextField({
         }}
         className={cx("field-input", prefix ? "pl-0!" : !!icon && "pl-2!", inputClassName)}
       />
+      {suggestions?.length ? (
+        <datalist id={listId}>
+          {suggestions.map((s) => (
+            <option key={s.value} value={s.value} label={s.label} />
+          ))}
+        </datalist>
+      ) : null}
       {busy ? <Spinner className="mr-2.5 text-faint" /> : null}
       {suffix}
     </div>

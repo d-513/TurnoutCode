@@ -8,7 +8,7 @@ use real::{hub, node, run};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// Offers `compact` (with a hint) and `review` when a session starts; logs `NEW` for a session and
+/// Offers `compact` (with a hint) and `review` and two models when a session starts; logs `NEW` for a session and
 /// `PROMPT <the request>` for each prompt; "SLOW" takes two seconds.
 const AGENT: &str = r#"
 log=$1; sid=none
@@ -20,7 +20,7 @@ while IFS= read -r line; do
   *'"method":"initialize"'*) say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}" ;;
   *'"method":"session/new"'*)
     sid=s$$; printf 'NEW\n' >> "$log"
-    say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}"
+    say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"type\":\"select\",\"category\":\"model\",\"currentValue\":\"big\",\"options\":[{\"value\":\"big\",\"name\":\"Big\"},{\"value\":\"small\",\"name\":\"Small\",\"description\":\"Quick\"}]}]}"
     update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Free up context","input":{"hint":"<what to keep>"}},{"name":"review","description":"Review the changes"}]}' ;;
   *'"method":"session/prompt"'*)
     printf 'PROMPT %s\n' "$line" >> "$log"
@@ -94,6 +94,24 @@ async fn test(log: std::path::PathBuf) {
     // Another agent has offered nothing yet.
     let none = hub.get("/agent-commands?harness=claude_code").await;
     assert_eq!(none["commands"], json!([]));
+
+    // The models it offered, for the choice of the agent that does git work.
+    until("the models", async || {
+        hub.get("/agent-models?harness=codex").await["models"][0].is_object()
+    })
+    .await;
+    let m = hub.get("/agent-models?harness=codex").await;
+    assert_eq!(
+        m["models"],
+        json!([
+            {"id": "big", "name": "Big", "description": null},
+            {"id": "small", "name": "Small", "description": "Quick"},
+        ])
+    );
+    assert_eq!(
+        hub.get("/agent-models?harness=claude_code").await["models"],
+        json!([])
+    );
 
     // A command is the text of the prompt, whole and alone.
     hub.post(

@@ -150,7 +150,7 @@ Always through `make` (`make help`).
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `commit_message`: each topic's shared types, described below |
+| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `commit_message`, `models`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -168,7 +168,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   cookie). **`proxy::preview_routes()` owns the root fallback** (previews, else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
 * `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
-  branch, `sync_mode`, `agent_limits`).
+  branch, `sync_mode`, `agent_limits`, `git_agent`).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
 * `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch).
   `PATCH /projects/{id}` renames and changes origin. Delete is refused while a chat runs; it doesn't delete folders on nodes.
@@ -351,6 +351,13 @@ A tool call with an empty title is still being written. A WS client that falls b
   10 min, last 64 KiB); skipped when the last run passed and nothing changed. `Check` events → `BranchLane.check`.
 * Commit (`scheduler/commit.rs`): `POST …/code/commit` → committed, or queued in `pending_commits` while an agent works.
   `…/commit/suggest` asks the holder for a one-shot message (`runner/oneshot.rs`; keep one-shot code out of `acp.rs`), may name `groups` to split.
+  **Agent and model for git work** (`protocol/src/models.rs`, `HubSettings.git_agent {harness, model}`, `settings::git_agent`): `harness: null` =
+  automatic (the branch's latest chat's agent, else the node's first, and the quickest model); a chosen agent the node doesn't have falls back to
+  automatic, and a model only goes with the agent it was chosen for (`HubRequest::SuggestCommitMessage.model`). The daemon's one-shot sets it
+  through the config option of category `model` / `session/set_model` (`oneshot.rs::chosen_model`: the agent's own spelling, else sent as typed).
+  **Every new one-shot git helper uses the same choice.** Models are listed per (node, agent) from `session/new` of chats
+  (`DaemonEvent::Models` → `db/models.rs`, table `agent_models` → `GET /agent-models?harness&node_id`); empty until a chat of that agent has
+  started, so Settings also takes any typed name.
 
 **Tasks** (`protocol/src/tasks.rs`, `scheduler/tasks.rs`): `CreateBlockRequest.task {goal, review, limit}` = Build on a new branch kept at
 work round by round: red check → another round; green → commit "Round N: goal", then a hidden reviewer (`Block.reviewer`, another agent if
@@ -624,8 +631,12 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 * **Artifacts** (`features/artifacts/`): one viewer per `ArtifactKind`; whiteboard is Excalidraw, loaded lazily, fonts self-hosted.
 * **Nodes** (`features/nodes/`, `nodeTree.ts::groupNodes`): runners, sandbox backends with their sandboxes, executor hosts, routes.
   `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).
-* **Settings** (`#/settings/<agents|credentials|voice|local|hub>`): agents setup + compare (`features/settings/agents/`, pure `mcp.ts`,
-  `compare.ts`), This computer (desktop only), Hub (limits, sync mode, SSH key).
+* **Settings** (`#/settings/<agents|credentials|voice|local|hub>`, `features/settings/`): `SettingsView.tsx` = a sticky bar (section tabs with a 2px
+  underline, and the search over all sections) over the section; a result opens its section and scrolls to `data-setting="<id>"`, tinted (`.found`).
+  **A new setting needs an entry in `searchIndex.ts` and a `data-setting` on its row or section** (`parts.tsx`: `Group id`, `Setting`; a test
+  checks the Hub, Voice and Credentials anchors). Sections look alike through `parts.tsx` (`Group`, `SectionHead`, `InfoRow`); forms with a Save
+  button pin it to the bottom while there are unsaved changes. Agents setup + compare (`agents/`, pure `mcp.ts`, `compare.ts`), This computer
+  (`LocalSettings.tsx`, desktop only), Hub (`HubSettings.tsx`: limits, sync mode, agent and model for git work, Git hosts, SSH key).
 * **Voice** (`features/voice/`): `MicButton` is the whole hook-in for a bar. Engines (`select.ts`): Hub cloud → local Whisper → Web Speech.
   Live dictation: `segmenter.ts` → `live.ts` → `hallucination.ts`; all pure and tested on synthetic PCM. Whisper runs in a worker; its
   WASM is served by us at `/voice/ort/`, never a CDN, and the service worker must never delete Cache Storage `transformers-cache`.

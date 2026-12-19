@@ -27,6 +27,7 @@ pub mod harness;
 pub mod join_tokens;
 pub mod leases;
 pub mod merges;
+pub mod models;
 pub mod nodes;
 pub mod pins;
 pub mod projects;

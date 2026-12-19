@@ -139,6 +139,10 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK_PORT_STOP, post(blocks::stop_port))
         .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
         .route(cmd_routes::AGENT_COMMANDS, get(commands::list))
+        .route(
+            turnout_protocol::models::routes::AGENT_MODELS,
+            get(commands::models),
+        )
         .route(cmd_routes::BLOCK_CLEAR, post(commands::clear))
         .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
         .route(routes::TRIAL, get(tasks::get))

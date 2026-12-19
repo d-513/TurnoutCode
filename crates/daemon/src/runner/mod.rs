@@ -1282,6 +1282,7 @@ impl Runner {
                 project_id,
                 branch,
                 harness,
+                model,
                 setup,
             } => {
                 let wt = self
@@ -1323,6 +1324,7 @@ impl Runner {
                     asked = Some(oneshot::Asked {
                         harness,
                         profile,
+                        model,
                         command: None,
                     });
                 }

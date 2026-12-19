@@ -7,6 +7,7 @@ import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { FieldRow, FormActions, SecretInput, Select, TextField } from "../../components/form";
 import { FORGE_NAME } from "../../lib/forge";
 import { notify } from "../../store/app";
+import { SectionHead } from "./parts";
 
 const PUBLIC: Record<ForgeKind, string> = { github: "https://github.com", gitlab: "https://gitlab.com", gitea: "https://codeberg.org" };
 const KINDS: ForgeKind[] = ["github", "gitlab", "gitea"];
@@ -70,14 +71,11 @@ export function GitHosts() {
   };
 
   return (
-    <section className="mb-8" aria-label="Git hosts">
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-fg">Git hosts</h2>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted">
-          Accounts for pull requests, merge requests and CI, and for the Hub's pushes to origin over https. One per host. Agents never get these
-          tokens.
-        </p>
-      </div>
+    <section className="mb-12" aria-label="Git hosts" data-setting="hub.git_hosts">
+      <SectionHead
+        title="Git hosts"
+        description="Accounts for pull requests, merge requests and CI, and for the Hub's pushes to origin over https. One per host. Agents never get these tokens."
+      />
       <ErrorLine error={error} />
       <ul className="divide-y divide-line border-y border-line">
         {hosts === null ? (

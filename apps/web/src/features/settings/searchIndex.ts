@@ -1,0 +1,115 @@
+// What the search over all of Settings knows about: one entry per setting, with the words a person might use for it.
+// The text is written by hand, so `SettingsView.test.tsx` checks that every entry's anchor (`data-setting`) exists on
+// the page it points to.
+import type { HarnessKind } from "../../bindings";
+import { harnessLabel } from "../../lib/format";
+import type { SettingsTab } from "../../lib/router";
+import { AGENTS } from "./agents/catalog";
+
+export type SettingEntry = {
+  id: string;
+  tab: SettingsTab;
+  /** Section it belongs to, shown next to the result. */
+  section: string;
+  label: string;
+  /** What it does, and other words for it. */
+  text: string;
+  /** The `data-setting` to jump to; default `id`. */
+  at?: string;
+  /** An agent's own page (`#/settings/agents/<agent>`). */
+  agent?: HarnessKind;
+  /** Only the desktop app shows it. */
+  desktop?: boolean;
+};
+
+export const TAB_LABEL: Record<SettingsTab, string> = {
+  agents: "Agents",
+  credentials: "Credentials",
+  voice: "Voice",
+  local: "This computer",
+  hub: "Hub",
+};
+export const TABS: SettingsTab[] = ["agents", "credentials", "voice", "local", "hub"];
+
+const agentEntries: SettingEntry[] = AGENTS.map((h) => ({
+  id: `agents.${h}`,
+  tab: "agents",
+  section: "Agents",
+  label: harnessLabel(h),
+  text: "agent setup sign in login files mcp variables instructions",
+  agent: h,
+}));
+
+export const SETTINGS: SettingEntry[] = [
+  ...agentEntries,
+  { id: "agents.instructions", tab: "agents", section: "Agents", label: "Instructions", text: "rules every chat of an agent starts with CLAUDE.md AGENTS.md global prompt" },
+  { id: "agents.mcp", tab: "agents", section: "Agents", label: "MCP servers", text: "tools model context protocol servers an agent can use" },
+  { id: "agents.files", tab: "agents", section: "Agents", label: "Agent files", text: "dotfiles config settings.json written into the agent's home folder" },
+  { id: "agents.variables", tab: "agents", section: "Agents", label: "Agent variables", text: "environment env API key token an agent gets in every chat" },
+  { id: "agents.signin", tab: "agents", section: "Agents", label: "Agent sign-in", text: "login account subscription authenticate an agent" },
+
+  { id: "credentials.list", tab: "credentials", section: "Credentials", label: "Credentials", text: "logins tokens for tools agents run: GitHub gh Cloudflare wrangler Google gcloud npm deploy key ssh use my login" },
+  { id: "credentials.policy", tab: "credentials", section: "Credentials", label: "Ask before an agent gets a credential", text: "give it ask me policy allow sandboxes computers projects", at: "credentials.list" },
+
+  { id: "voice.provider", tab: "voice", section: "Cloud transcription", label: "Transcription provider", text: "voice speech to text OpenAI xAI OpenRouter cloud dictation microphone", at: "voice.hub" },
+  { id: "voice.key", tab: "voice", section: "Cloud transcription", label: "Transcription API key", text: "voice secret token provider", at: "voice.hub" },
+  { id: "voice.model", tab: "voice", section: "Cloud transcription", label: "Transcription model", text: "voice whisper provider model", at: "voice.hub" },
+  { id: "voice.language", tab: "voice", section: "Cloud transcription", label: "Dictation language", text: "voice speech recognition en de pt-br", at: "voice.hub" },
+  { id: "voice.dictation", tab: "voice", section: "This device", label: "Dictation on this device", text: "microphone voice cloud local model browser speech", at: "voice.device" },
+  { id: "voice.live", tab: "voice", section: "This device", label: "Insert while I talk", text: "live dictation pause text goes into the message", at: "voice.device" },
+  { id: "voice.local", tab: "voice", section: "This device", label: "Local speech model", text: "whisper download offline transcription nothing leaves this device", at: "voice.device" },
+
+  { id: "local.node", tab: "local", section: "Node on this computer", label: "Node status", text: "turnoutd daemon process socket pid build running connected", desktop: true },
+  { id: "local.app", tab: "local", section: "This app", label: "Which node this app uses", text: "turnoutd in app external off viewer", desktop: true },
+  { id: "local.tray", tab: "local", section: "This app", label: "Keep running in the tray", text: "close window quit autostart start at login hidden", at: "local.app", desktop: true },
+  { id: "local.roles", tab: "local", section: "What this computer does", label: "Run chats, run sandboxes", text: "runner executor firecracker microVM kvm role", desktop: true },
+  { id: "local.ports", tab: "local", section: "Ports", label: "A network per chat", text: "isolate network namespace bubblewrap pasta port block", desktop: true },
+  { id: "local.folders", tab: "local", section: "Folders", label: "Projects folder and worktrees folder", text: "code root checkouts clone branch worktree directory path", desktop: true },
+  { id: "local.name", tab: "local", section: "Node", label: "Node name", text: "this computer's name shown on the Nodes page", at: "local.identity", desktop: true },
+  { id: "local.hub_url", tab: "local", section: "Node", label: "Hub URL", text: "address server discovery enroll join", at: "local.identity", desktop: true },
+  { id: "local.sync_delay", tab: "local", section: "Node", label: "Sync delay", text: "debounce milliseconds uncommitted work copied to the Hub", at: "local.identity", desktop: true },
+  { id: "local.browser", tab: "local", section: "Browser for agents", label: "Browser for agents", text: "chrome chromium headless shell path browser tools", desktop: true },
+
+  { id: "hub.preview_domain", tab: "hub", section: "Previews, branches and origin", label: "Preview domain", text: "web preview host name subdomain branch project localhost" },
+  { id: "hub.default_branch", tab: "hub", section: "Previews, branches and origin", label: "Default branch", text: "main master new projects" },
+  { id: "hub.poll", tab: "hub", section: "Previews, branches and origin", label: "Origin poll interval", text: "how often origins pull requests CI are checked seconds fetch" },
+  { id: "hub.sync", tab: "hub", section: "Sync", label: "Sync", text: "automatic manual when I press sync nodes folders Hub uncommitted" },
+  { id: "hub.git_agent.harness", tab: "hub", section: "Agent for git work", label: "Agent for git work", text: "commit message commit grouping split changes one-shot which agent writes git" },
+  { id: "hub.git_agent.model", tab: "hub", section: "Agent for git work", label: "Model for git work", text: "commit message quickest model haiku mini flash" },
+  { id: "hub.limits.max_depth", tab: "hub", section: "Chats that agents start", label: "Depth of chats started by chats", text: "subagents levels limit" },
+  { id: "hub.limits.max_running_per_chat", tab: "hub", section: "Chats that agents start", label: "Subagents running at once per chat", text: "subagents limit parallel" },
+  { id: "hub.limits.max_per_family", tab: "hub", section: "Chats that agents start", label: "Chats per family", text: "subagents limit total" },
+  { id: "hub.limits.max_agent_turns", tab: "hub", section: "Chats that agents start", label: "Turns before it asks you", text: "subagents limit continue pause" },
+  { id: "hub.status", tab: "hub", section: "This Hub", label: "Version, data folder and endpoint ID", text: "about hub build iroh node id copy" },
+  { id: "hub.git_hosts", tab: "hub", section: "Git hosts", label: "Git hosts", text: "GitHub GitLab Gitea Forgejo Codeberg token pull requests merge requests CI accounts" },
+  { id: "hub.ssh_key", tab: "hub", section: "SSH key for Git", label: "SSH key for Git", text: "private key public key deploy key push fetch origin git@" },
+  { id: "hub.sign_out", tab: "hub", section: "This device", label: "Sign out", text: "log out token session" },
+];
+
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/**
+ * The entries every word of `query` is in (as the start of a word, else anywhere in the text), best first: a word in the
+ * label beats one in the section, which beats one in the rest; then the shorter label. Nothing for an empty query.
+ */
+export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS): SettingEntry[] {
+  const wanted = words(query);
+  if (!wanted.length) return [];
+  const ranked: { e: SettingEntry; rank: number; at: number }[] = [];
+  entries.forEach((e, at) => {
+    const label = words(e.label);
+    const section = words(e.section);
+    const text = e.text.toLowerCase();
+    let rank = 0;
+    for (const w of wanted) {
+      if (label.some((l) => l.startsWith(w))) rank += 0;
+      else if (e.label.toLowerCase().includes(w)) rank += 1;
+      else if (section.some((s) => s.startsWith(w))) rank += 2;
+      else if (words(text).some((t) => t.startsWith(w))) rank += 3;
+      else if (text.includes(w)) rank += 4;
+      else return;
+    }
+    ranked.push({ e, rank, at });
+  });
+  return ranked.sort((a, b) => a.rank - b.rank || a.e.label.length - b.e.label.length || a.at - b.at).map((r) => r.e);
+}

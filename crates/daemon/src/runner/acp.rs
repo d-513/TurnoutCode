@@ -137,6 +137,17 @@ impl SessionEmitter {
         self.link.emit(ev).await;
     }
 
+    /// The models the agent offered when its session started (never queued, like the commands).
+    async fn models(
+        &self,
+        harness: HarnessKind,
+        models: Vec<turnout_protocol::models::AgentModel>,
+    ) {
+        self.link
+            .emit(DaemonEvent::Models { harness, models })
+            .await;
+    }
+
     /// Whether the agent takes messages into the turn that starts now (Send now).
     async fn steering(&self, supported: bool) {
         let block_id = self.block_id;
@@ -1743,6 +1754,9 @@ async fn run_session(
                 _ => {}
             }
             let session = session?;
+            emitter
+                .models(harness, turnout_protocol::models::parse_session(&session))
+                .await;
             let mut effort = effort_option(&session["configOptions"]);
             let has_allow_all = harness == HarnessKind::Copilot
                 && session["configOptions"]

@@ -395,6 +395,10 @@
 }
 
 @layer components {
+  /* A setting the search jumped to: a little ink behind it until the next jump. */
+  .found {
+    background-color: color-mix(in oklab, var(--color-fg) 7%, transparent);
+  }
   .field {
     margin-bottom: 1rem;
   }

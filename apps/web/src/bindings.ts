@@ -88,6 +88,22 @@ export type AgentLimits = {
  */
 export type AgentMessageKind = "message" | "report" | "notice";
 
+export type AgentModel = {
+	/**  What is sent to the agent to choose it (`session/set_config_option` value or `modelId`). */
+	id: string,
+	name: string,
+	description?: string | null,
+};
+
+/**  What the agent offered, the last time a node reported it. */
+export type AgentModels = {
+	harness: HarnessKind,
+	/**  The node that reported it; `None`: nothing is known yet. */
+	node_id?: NodeId | null,
+	models: AgentModel[],
+	updated_at: number,
+};
+
 /**  One agent on one node. */
 export type AgentNodeSync = {
 	node_id: NodeId,
@@ -1092,6 +1108,17 @@ export type ForceUnlockRequest = {
  */
 export type ForgeKind = "github" | "gitlab" | "gitea";
 
+/**
+ *  Which agent and model make commit messages and split changes into commits.
+ *  `harness: None` is automatic: the agent of the branch's latest chat (else the first one the
+ *  node has) and the quickest model it offers. `model` is only for a chosen agent; `None` is that
+ *  agent's quickest model.
+ */
+export type GitAgent = {
+	harness?: HarnessKind | null,
+	model?: string | null,
+};
+
 /**  An account on a Git host. The token is never sent back, only whether there is one. */
 export type GitHost = {
 	/**  `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub. */
@@ -1229,6 +1256,8 @@ export type HubSettings = {
 	agent_limits: AgentLimits,
 	/**  When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]). */
 	sync_mode: SyncMode,
+	/**  Which agent and model do the Hub's git work ([`crate::models::GitAgent`]). */
+	git_agent: GitAgent,
 };
 
 export type ImportAgentConfigRequest = {
@@ -2527,6 +2556,8 @@ export type UpdateHubSettingsRequest = {
 	default_branch?: string | null,
 	agent_limits?: AgentLimits | null,
 	sync_mode?: SyncMode | null,
+	/**  Whole: `harness: null` makes it automatic again. */
+	git_agent?: GitAgent | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */

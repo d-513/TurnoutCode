@@ -9,6 +9,7 @@ import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Checkbox, FieldRow, FormActions, KeyValueList, RadioCards, Select, SwitchRow, TextArea, TextField, type KeyValue } from "../../components/form";
 import { loadNodes, loadProjects, notify, useApp } from "../../store/app";
 import { relativeTime } from "../../lib/format";
+import { SectionHead } from "./parts";
 
 type Source = "mine" | "typed";
 type FileRow = { path: string; text: string };
@@ -162,20 +163,16 @@ export function CredentialsSettings() {
   const tools = presets.filter((p) => p.agents.length === 0);
 
   return (
-    <section aria-label="Credentials">
-      <div className="mb-3 flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-fg">Credentials</h2>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted">
-            Logins for agents and the tools they run: the agents' own, GitHub, Cloudflare, Google, npm, a deploy key. Values stay encrypted on the
-            Hub and are never shown again. Agents ask for them by name; what they get is in a private folder of the chat, gone when the chat leaves the
-            node, and hidden in the chat's output.
-          </p>
-        </div>
-        <Button variant="primary" className="shrink-0" onClick={() => setDraft(fresh(null, computers))}>
-          Add credential
-        </Button>
-      </div>
+    <section aria-label="Credentials" data-setting="credentials.list">
+      <SectionHead
+        title="Credentials"
+        description="Logins for agents and the tools they run: the agents' own, GitHub, Cloudflare, Google, npm, a deploy key. Values stay encrypted on the Hub and are never shown again. Agents ask for them by name; what they get is in a private folder of the chat, gone when the chat leaves the node, and hidden in the chat's output."
+        actions={
+          <Button variant="primary" onClick={() => setDraft(fresh(null, computers))}>
+            Add credential
+          </Button>
+        }
+      />
       <ErrorLine error={error} />
       <ul className="divide-y divide-line border-y border-line">
         {list === null ? (

@@ -4,7 +4,7 @@
 //! instead of `state.config`.
 
 use crate::{db, state::AppState};
-use turnout_protocol::{agents::AgentLimits, api::HubSettings, sync::SyncMode};
+use turnout_protocol::{agents::AgentLimits, api::HubSettings, models::GitAgent, sync::SyncMode};
 
 pub const PREVIEW_DOMAIN: &str = "preview_domain";
 pub const ORIGIN_POLL_SECS: &str = "origin_poll_secs";
@@ -13,6 +13,9 @@ pub const DEFAULT_BRANCH: &str = "default_branch";
 pub const AGENT_LIMITS: &str = "agent_limits";
 /// [`SyncMode`] as text; missing = automatic.
 pub const SYNC_MODE: &str = "sync_mode";
+
+/// JSON of [`GitAgent`]; missing = automatic.
+pub const GIT_AGENT: &str = "git_agent";
 
 /// Built-in default branch when neither the request, the origin nor the settings say.
 pub const FALLBACK_DEFAULT_BRANCH: &str = "main";
@@ -45,6 +48,10 @@ pub async fn effective(state: &AppState) -> Result<HubSettings, sqlx::Error> {
         sync_mode: o
             .get(SYNC_MODE)
             .and_then(|v| v.parse().ok())
+            .unwrap_or_default(),
+        git_agent: o
+            .get(GIT_AGENT)
+            .and_then(|v| serde_json::from_str(v).ok())
             .unwrap_or_default(),
     })
 }
@@ -95,5 +102,15 @@ pub async fn sync_mode(state: &AppState) -> SyncMode {
         .ok()
         .flatten()
         .and_then(|v| v.parse().ok())
+        .unwrap_or_default()
+}
+
+/// Which agent and model do the git work.
+pub async fn git_agent(state: &AppState) -> GitAgent {
+    db::settings::get(&state.db, GIT_AGENT)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default()
 }

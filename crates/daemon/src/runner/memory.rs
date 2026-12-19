@@ -321,7 +321,7 @@ mod tests {
           case "$line" in
           *'"method":"initialize"'*)
             say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"sessionCapabilities\":$(cat "$dir/caps")}}" ;;
-          *'"method":"session/new"'*) sid=new$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}"
+          *'"method":"session/new"'*) sid=new$$; models=""; if [ -e "$dir/models" ]; then models=",\"models\":{\"currentModelId\":\"m1\",\"availableModels\":[{\"modelId\":\"m1\",\"name\":\"One\"},{\"modelId\":\"m2\",\"name\":\"Two\"}]}"; fi; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"$models}"
             if [ -e "$dir/commands" ]; then
               update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Free up context","input":{"hint":"<what to keep>"}},{"name":"init","description":"Set up"}]}'
             fi ;;
@@ -637,6 +637,28 @@ mod tests {
             .unwrap();
         d.until(BlockStatus::Completed).await;
         assert_eq!(d.asked(), ["prompt new /usr/bin/env is broken"]);
+    }
+
+    #[tokio::test]
+    async fn the_models_an_agent_offers_are_reported() {
+        let mut d = desk(false).await;
+        std::fs::write(d.file("models"), "").unwrap();
+        let seen = d.turn(message("hi")).await;
+        let offered: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                DaemonEvent::Models { harness, models } => Some((*harness, models)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].0, HarnessKind::ClaudeCode);
+        let ids: Vec<_> = offered[0]
+            .1
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(ids, [("m1", "One"), ("m2", "Two")]);
     }
 
     #[tokio::test]

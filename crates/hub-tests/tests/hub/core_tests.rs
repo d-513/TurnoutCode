@@ -871,6 +871,7 @@ async fn settings_get_and_patch() {
             "endpoint_id": "hub-test-endpoint",
             "agent_limits": {"max_depth": 3, "max_running_per_chat": 10, "max_per_family": 40, "max_agent_turns": 200},
             "sync_mode": "automatic",
+            "git_agent": {"harness": null, "model": null},
         })
     );
     let (st, _) = h
@@ -928,6 +929,34 @@ async fn settings_get_and_patch() {
     }
     let (_, s3) = srv.get("/settings").await;
     assert_eq!(s3, s2, "rejected patches change nothing");
+
+    // The agent for git work: a model goes with an agent and is tidied.
+    let (st, s) = srv
+        .patch(
+            "/settings",
+            json!({"git_agent": {"harness": "codex", "model": " gpt-5-mini "}}),
+        )
+        .await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(
+        s["git_agent"],
+        json!({"harness": "codex", "model": "gpt-5-mini"})
+    );
+    let (st, s) = srv
+        .patch(
+            "/settings",
+            json!({"git_agent": {"harness": null, "model": "x"}}),
+        )
+        .await;
+    assert_eq!(st, 200, "{s}");
+    assert_eq!(s["git_agent"], json!({"harness": null, "model": null}));
+    let (st, _) = srv
+        .patch(
+            "/settings",
+            json!({"git_agent": {"harness": "codex", "model": "a\nb"}}),
+        )
+        .await;
+    assert_eq!(st, 400);
 
     // New projects without origin / explicit branch use the settings default branch.
     let (st, p) = srv
@@ -6097,8 +6126,42 @@ async fn suggesting_a_commit_message() {
     chat.harness = HarnessKind::Antigravity;
     h.sched.create_block(chat).await.unwrap();
     h.mock.take();
-    let (_, m) = s.post(&url, req).await;
+    let (_, m) = s.post(&url, req.clone()).await;
     assert_eq!(m["agent"], "claude_code");
+
+    // The agent and model chosen in Settings win over the chat's agent.
+    let (st, _) = s
+        .patch(
+            "/settings",
+            json!({"git_agent": {"harness": "claude_code", "model": "haiku"}}),
+        )
+        .await;
+    assert_eq!(st, 200);
+    h.mock.take();
+    s.post(&url, req.clone()).await;
+    assert!(matches!(&h.mock.take()[..],
+        [(_, HubRequest::SuggestCommitMessage { harness: Some(HarnessKind::ClaudeCode), model: Some(m), .. })]
+            if m == "haiku"));
+
+    // One the node doesn't have: as if none were chosen, and the model with it.
+    s.patch(
+        "/settings",
+        json!({"git_agent": {"harness": "grok", "model": "grok-fast"}}),
+    )
+    .await;
+    h.mock.take();
+    s.post(&url, req).await;
+    assert!(matches!(
+        &h.mock.take()[..],
+        [(
+            _,
+            HubRequest::SuggestCommitMessage {
+                harness: Some(HarnessKind::ClaudeCode),
+                model: None,
+                ..
+            }
+        )]
+    ));
 }
 
 // ---------------------------------------------------------------------------

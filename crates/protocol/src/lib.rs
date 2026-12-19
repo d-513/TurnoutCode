@@ -35,6 +35,7 @@ pub mod ids;
 pub mod link;
 pub mod media;
 pub mod model;
+pub mod models;
 pub mod plans;
 pub mod ports;
 pub mod questions;
@@ -104,6 +105,10 @@ pub fn specta_types() -> specta::Types {
 
     t.register_mut::<commands::AgentCommand>()
         .register_mut::<commands::AgentCommands>();
+
+    t.register_mut::<models::AgentModel>()
+        .register_mut::<models::AgentModels>()
+        .register_mut::<models::GitAgent>();
 
     t.register_mut::<collab::BringIn>()
         .register_mut::<collab::Incoming>()

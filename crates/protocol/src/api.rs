@@ -1226,6 +1226,8 @@ pub struct HubSettings {
     pub agent_limits: crate::agents::AgentLimits,
     /// When nodes sync their folders to the Hub ([`crate::sync::SyncMode`]).
     pub sync_mode: crate::sync::SyncMode,
+    /// Which agent and model do the Hub's git work ([`crate::models::GitAgent`]).
+    pub git_agent: crate::models::GitAgent,
 }
 
 /// `PATCH /settings`: `None` fields are left unchanged.
@@ -1242,6 +1244,9 @@ pub struct UpdateHubSettingsRequest {
     pub agent_limits: Option<crate::agents::AgentLimits>,
     #[serde(default)]
     pub sync_mode: Option<crate::sync::SyncMode>,
+    /// Whole: `harness: null` makes it automatic again.
+    #[serde(default)]
+    pub git_agent: Option<crate::models::GitAgent>,
 }
 
 /// An account on a Git host. The token is never sent back, only whether there is one.

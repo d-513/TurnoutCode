@@ -88,7 +88,7 @@ export function AgentSettings() {
 
   return (
     <div className="grid gap-x-8 md:grid-cols-[14rem_minmax(0,1fr)]">
-      <nav aria-label="Agents" className={cx("md:sticky md:top-0 md:self-start", asked && "max-md:hidden")}>
+      <nav aria-label="Agents" className={cx("md:sticky md:top-[calc(var(--settings-bar)+1rem)] md:self-start", asked && "max-md:hidden")}>
         <AgentList agents={access} reports={reports} current={a?.harness} asked={asked} />
       </nav>
       {a && (asked || !narrow) ? (

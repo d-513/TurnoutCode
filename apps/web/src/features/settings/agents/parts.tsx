@@ -5,9 +5,9 @@ import { IconTrash } from "../../../components/icons";
 import { highlight } from "../../code/highlight";
 
 /** A titled group of rows. `empty` replaces the rows. */
-export function Section({ title, hint, actions, empty, children }: { title: string; hint?: ReactNode; actions?: ReactNode; empty?: ReactNode; children?: ReactNode }) {
+export function Section({ id, title, hint, actions, empty, children }: { id?: string; title: string; hint?: ReactNode; actions?: ReactNode; empty?: ReactNode; children?: ReactNode }) {
   return (
-    <section aria-label={title} className="mb-10">
+    <section aria-label={title} className="mb-10" data-setting={id}>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h3 className="text-base font-semibold text-fg">{title}</h3>

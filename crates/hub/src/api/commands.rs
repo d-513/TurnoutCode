@@ -1,4 +1,4 @@
-//! `GET /agent-commands` and `POST /blocks/{id}/clear`.
+//! `GET /agent-commands`, `GET /agent-models` and `POST /blocks/{id}/clear`.
 
 use super::parse_id;
 use crate::{
@@ -17,6 +17,7 @@ use turnout_protocol::{
     commands::AgentCommands,
     ids::{BlockId, NodeId},
     model::{HarnessKind, SessionEvent},
+    models::AgentModels,
 };
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +46,28 @@ pub async fn list(
         .map(|b| parse_id(b, "block"))
         .transpose()?;
     Ok(Json(sched.agent_commands(harness, node, block).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModelsQuery {
+    pub harness: String,
+    pub node_id: Option<String>,
+}
+
+pub async fn models(
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Query(q): Query<ModelsQuery>,
+) -> ApiResult<Json<AgentModels>> {
+    let harness: HarnessKind = q
+        .harness
+        .parse()
+        .map_err(|_| ApiErr::BadRequest(format!("unknown agent {}", q.harness)))?;
+    let node: Option<NodeId> = q
+        .node_id
+        .as_deref()
+        .map(|n| parse_id(n, "node"))
+        .transpose()?;
+    Ok(Json(sched.agent_models(harness, node).await?))
 }
 
 pub async fn clear(

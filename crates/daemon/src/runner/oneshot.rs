@@ -1,5 +1,5 @@
 //! One-shot agent sessions: one question, one answer. No tools, no MCP servers, the quickest model
-//! the agent offers and the least effort, an empty folder, and nothing remembered afterwards. Apart
+//! the agent offers (or the one Settings names) and the least effort, an empty folder, and nothing remembered afterwards. Apart
 //! from chats ([`super::acp`]) on purpose. Today: commit messages ([`suggest_commit`]).
 
 use super::{
@@ -43,6 +43,8 @@ const MAX_DIFF: usize = 16 * 1024;
 pub struct Asked {
     pub harness: HarnessKind,
     pub profile: Option<Arc<MaterializedProfile>>,
+    /// The model to use (its id or name, as the agent offers it) instead of the quickest one.
+    pub model: Option<String>,
     /// Instead of the harness's own command (tests).
     pub command: Option<String>,
 }
@@ -300,6 +302,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
     };
     let agent = acp::build_agent(&start)?;
     let harness = a.harness;
+    let model = a.model.clone();
     let text = Arc::new(Mutex::new(String::new()));
     let said = text.clone();
     let (tx, rx) = oneshot::channel::<Result<String, agent_client_protocol::Error>>();
@@ -330,7 +333,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
-                let answer = converse(&cx, harness, &cwd, prompt).await;
+                let answer = converse(&cx, harness, &cwd, prompt, model.as_deref()).await;
                 let answer = answer.map(|()| std::mem::take(&mut *text.lock().unwrap()));
                 let _ = tx.send(answer);
                 Ok(())
@@ -367,6 +370,7 @@ async fn converse(
     harness: HarnessKind,
     cwd: &Path,
     prompt: String,
+    model: Option<&str>,
 ) -> Result<(), agent_client_protocol::Error> {
     let init = serde_json::to_value(InitializeRequest::new(ProtocolVersion::V1))
         .map_err(agent_client_protocol::Error::into_internal_error)?;
@@ -380,7 +384,25 @@ async fn converse(
     let sid = session["sessionId"].clone();
     // Each is only a wish: an agent that refuses still answers.
     let mut options = session["configOptions"].clone();
-    if let Some((id, value)) = quick_choice(&options, "model", QUICK_MODELS) {
+    if let Some(wanted) = model {
+        match chosen_model(&session, wanted) {
+            Some(Model::Option { id, value }) => {
+                let set = json!({"sessionId": sid, "configId": id, "value": value});
+                match request(cx, "session/set_config_option", set).await {
+                    Ok(r) if r["configOptions"].is_array() => options = r["configOptions"].clone(),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(%wanted, error = %e, "the agent refused the model"),
+                }
+            }
+            Some(Model::Legacy(model)) => {
+                let set = json!({"sessionId": sid, "modelId": model});
+                if let Err(e) = request(cx, "session/set_model", set).await {
+                    tracing::warn!(%wanted, error = %e, "the agent refused the model");
+                }
+            }
+            None => {}
+        }
+    } else if let Some((id, value)) = quick_choice(&options, "model", QUICK_MODELS) {
         let set = json!({"sessionId": sid, "configId": id, "value": value});
         if let Ok(r) = request(cx, "session/set_config_option", set).await
             && r["configOptions"].is_array()
@@ -457,6 +479,78 @@ fn quick_model(models: &Value) -> Option<String> {
         })
     })?;
     (models["currentModelId"].as_str() != Some(id)).then(|| id.to_owned())
+}
+
+/// How to switch a session to a model.
+#[derive(Debug, PartialEq)]
+enum Model {
+    /// `session/set_config_option` of the option of category `model`.
+    Option { id: String, value: String },
+    /// `session/set_model`, for agents that only have the older `models`.
+    Legacy(String),
+}
+
+/// What to send to use `wanted` (an id or a name, any case): the agent's own spelling when it
+/// lists it. A model it doesn't list is sent as it is: agents accept ids they don't advertise, and
+/// one that doesn't just keeps its own. `None`: it is the model already, or the agent has no way to
+/// choose one.
+fn chosen_model(session: &Value, wanted: &str) -> Option<Model> {
+    let wanted = wanted.trim();
+    let same = |a: &str| a.eq_ignore_ascii_case(wanted);
+    let option = session["configOptions"].as_array().and_then(|o| {
+        o.iter()
+            .find(|o| o["category"] == "model" && o["options"].is_array())
+    });
+    if let Some(o) = option {
+        let values: Vec<&Value> = o["options"]
+            .as_array()?
+            .iter()
+            .flat_map(|v| match v["options"].as_array() {
+                Some(group) => group.iter().collect(),
+                None => vec![v],
+            })
+            .collect();
+        let value = values
+            .iter()
+            .find_map(|v| v["value"].as_str().filter(|x| *x == wanted))
+            .or_else(|| {
+                values
+                    .iter()
+                    .find_map(|v| v["value"].as_str().filter(|x| same(x)))
+            })
+            .or_else(|| {
+                values.iter().find_map(|v| {
+                    v["name"]
+                        .as_str()
+                        .filter(|x| same(x))
+                        .and(v["value"].as_str())
+                })
+            })
+            .unwrap_or(wanted);
+        return (o["currentValue"].as_str() != Some(value)).then(|| Model::Option {
+            id: o["id"].as_str().unwrap_or("model").to_owned(),
+            value: value.to_owned(),
+        });
+    }
+    let models = &session["models"];
+    let all = models["availableModels"].as_array()?;
+    let id = all
+        .iter()
+        .find_map(|m| m["modelId"].as_str().filter(|x| *x == wanted))
+        .or_else(|| {
+            all.iter()
+                .find_map(|m| m["modelId"].as_str().filter(|x| same(x)))
+        })
+        .or_else(|| {
+            all.iter().find_map(|m| {
+                m["name"]
+                    .as_str()
+                    .filter(|x| same(x))
+                    .and(m["modelId"].as_str())
+            })
+        })
+        .unwrap_or(wanted);
+    (models["currentModelId"].as_str() != Some(id)).then(|| Model::Legacy(id.to_owned()))
 }
 
 /// A mode in which the agent asks before it does anything, if it is in another one.
@@ -664,6 +758,7 @@ mod tests {
         let asked = Asked {
             harness: HarnessKind::ClaudeCode,
             profile: None,
+            model: None,
             command: Some(command),
         };
         (dir, asked)
@@ -685,6 +780,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uses_the_model_that_was_chosen() {
+        let r = repo(&["Add one"]);
+        std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
+        let sent = async |model: &str| {
+            let (agent, mut asked) = scripted("Change the first file");
+            asked.model = Some(model.into());
+            let s = suggest_commit(r.path(), Some(asked)).await.unwrap();
+            assert_eq!(s.agent, Some(HarnessKind::ClaudeCode));
+            std::fs::read_to_string(agent.path().join("log")).unwrap()
+        };
+        // By name, in any case, instead of the quickest (which here is the same one: tell apart
+        // through an id the agent doesn't list).
+        let log = sent("SMALL").await;
+        assert!(log.contains(r#""value":"small""#), "{log}");
+        // Not listed: sent as it is, and the quick model is not tried.
+        let log = sent("claude-9").await;
+        assert!(log.contains(r#""value":"claude-9""#), "{log}");
+        assert!(!log.contains(r#""value":"small""#), "{log}");
+        // Already the model: nothing to switch.
+        let log = sent("big").await;
+        assert!(
+            !log.contains("set_config_option") || !log.contains(r#""configId":"model""#),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_chosen_model_is_matched_the_way_the_agent_spells_it() {
+        let session = json!({"configOptions": [
+            {"id": "m", "category": "model", "currentValue": "gpt-5", "options": [
+                {"value": "gpt-5", "name": "GPT-5"},
+                {"group": "g", "name": "Small", "options": [{"value": "gpt-5-mini", "name": "GPT-5 mini"}]},
+            ]},
+        ]});
+        let set = |v: &str| {
+            Some(Model::Option {
+                id: "m".into(),
+                value: v.into(),
+            })
+        };
+        assert_eq!(chosen_model(&session, "gpt-5-mini"), set("gpt-5-mini"));
+        assert_eq!(chosen_model(&session, " GPT-5 Mini "), set("gpt-5-mini"));
+        assert_eq!(chosen_model(&session, "gpt-6"), set("gpt-6"));
+        assert_eq!(chosen_model(&session, "GPT-5"), None);
+        let legacy = json!({"models": {"currentModelId": "a", "availableModels": [
+            {"modelId": "a", "name": "A"}, {"modelId": "b-1", "name": "Bee"}]}});
+        assert_eq!(
+            chosen_model(&legacy, "bee"),
+            Some(Model::Legacy("b-1".into()))
+        );
+        assert_eq!(chosen_model(&legacy, "a"), None);
+        assert_eq!(chosen_model(&json!({}), "a"), None);
+    }
+
+    #[tokio::test]
     async fn falls_back_when_the_agent_fails_or_says_nothing() {
         let r = repo(&["Add one"]);
         std::fs::write(r.path().join("f0.txt"), "changed\n").unwrap();
@@ -694,6 +844,7 @@ mod tests {
         let broken = Asked {
             harness: HarnessKind::Codex,
             profile: None,
+            model: None,
             command: Some("sh -c 'exit 1'".into()),
         };
         let got = suggest_commit(r.path(), Some(broken)).await.unwrap();

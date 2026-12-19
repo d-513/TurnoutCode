@@ -56,6 +56,7 @@ export function SetupTab({
       <SignIn access={a} report={report} />
 
       <Section
+        id="agents.mcp"
         title="MCP servers"
         actions={
           <Button size="sm" onClick={() => setDialog({ kind: "mcp" })}>
@@ -87,6 +88,7 @@ export function SetupTab({
       <Instructions key={`${a.harness}:${a.updated_at ?? 0}`} value={a.instructions ?? ""} name={name} onSave={(instructions) => save({ instructions })} />
 
       <Section
+        id="agents.files"
         title="Files"
         hint="Go into sandboxes. On your own computers, agents use the files already there."
         actions={
@@ -107,6 +109,7 @@ export function SetupTab({
       </Section>
 
       <Section
+        id="agents.variables"
         title="Variables"
         actions={
           <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "variable" })}>
@@ -156,6 +159,7 @@ function SignIn({ access: a, report }: { access: AgentAccess; report: AgentSyncR
   const nodes = (report?.nodes ?? []).filter((n) => n.reachable && n.installed);
   return (
     <Section
+      id="agents.signin"
       title="Sign-in"
       hint="Logins are credentials: one covers every node it is allowed on. A computer can also use its own."
       actions={
@@ -290,7 +294,7 @@ function Instructions({ value, name, onSave }: { value: string; name: string; on
     }
   };
   return (
-    <section aria-label="Instructions" className="mb-10">
+    <section aria-label="Instructions" className="mb-10" data-setting="agents.instructions">
       <h3 className="text-base font-semibold text-fg">Instructions</h3>
       <p className="mt-0.5 mb-2.5 text-sm text-muted">Told to {name} in every chat, on every project.</p>
       <ErrorLine error={error} />

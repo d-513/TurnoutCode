@@ -1,0 +1,399 @@
+// Settings → This computer (`#/settings/local`, desktop app): which node the app uses and the app's own settings
+// (`AppAndNode`), then the local node's `settings.json`; both over the desktop app's IPC (`lib/tauri.ts`). A plain
+// browser explains where they live.
+import { useCallback, useEffect, useState } from "react";
+import { errorMessage } from "../../api/client";
+import { relocateHub } from "../../api/hub";
+import { Button, cx, EmptyState, ErrorLine } from "../../components/ui";
+import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextField } from "../../components/form";
+import {
+  getAppSettings,
+  getDaemonStatus,
+  getLocalSettings,
+  isMac,
+  isTauri,
+  pickFolder,
+  updateAppSettings,
+  updateLocalSettings,
+  type AppSettings,
+  type AppSettingsPatch,
+  type DaemonStatus,
+  type LocalSettings,
+  type LocalSettingsPatch,
+  type NodeMode,
+} from "../../lib/tauri";
+import { notify } from "../../store/app";
+import { Group, InfoRow, LoadingGroup, Notice } from "./parts";
+
+const NODE_MODES: { value: NodeMode; label: string }[] = [
+  { value: "auto", label: "Use turnoutd if it runs, else run the node in this app" },
+  { value: "external", label: "Only use turnoutd started separately (systemd, launchd)" },
+  { value: "off", label: "Run no node from this app (viewer only)" },
+];
+
+function nodeLine(s: DaemonStatus): string {
+  switch (s.mode) {
+    case "in_app":
+      return "Runs inside this app";
+    case "external":
+      return "turnoutd, a separate program";
+    case "waiting":
+      return s.pid ? `turnoutd (pid ${s.pid}) is starting…` : "Waiting for turnoutd to start…";
+    case "stuck":
+      return "turnoutd doesn't answer";
+    case "absent":
+      return "No turnoutd is running";
+    case "off":
+      return "None: this app only shows what the Hub and this computer's folders have";
+    case "failed":
+      return "The node in this app stopped";
+    case "stopped":
+      return "Stopping";
+    default:
+      return "Looking…";
+  }
+}
+
+const isStatus = (v: unknown): v is DaemonStatus => typeof (v as DaemonStatus | null)?.mode === "string";
+const isAppSettings = (v: unknown): v is AppSettings => typeof (v as AppSettings | null)?.close_to_tray === "boolean";
+
+/** Which node the desktop app uses, and the app's own settings (each applies as it changes, except the node mode). */
+export function AppAndNode() {
+  const [status, setStatus] = useState<DaemonStatus | null>(null);
+  const [app, setApp] = useState<AppSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      getDaemonStatus().then(
+        (s) => live && setStatus(isStatus(s) ? s : null),
+        () => live && setStatus(null),
+      );
+    void load();
+    const timer = setInterval(load, 3000);
+    getAppSettings().then(
+      (s) => live && setApp(isAppSettings(s) ? s : null),
+      (e) => live && setError(errorMessage(e)),
+    );
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const change = async (patch: AppSettingsPatch) => {
+    setSaving(true);
+    setError(null);
+    try {
+      setApp(await updateAppSettings(patch));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const differs = status?.build && status.build !== status.app_build;
+  return (
+    <>
+      <Group id="local.node" title="Node on this computer" description="The program that runs chats here and keeps this computer's folders in sync with the Hub.">
+        {status ? (
+          <>
+            <InfoRow label="Node" value={nodeLine(status)} mono={false} />
+            {status.pid !== null ? <InfoRow label="Process" value={`pid ${status.pid}`} /> : null}
+            {status.state_dir ? <InfoRow label="Data folder" value={status.state_dir} copy={status.state_dir} /> : null}
+            {status.socket ? <InfoRow label="Socket" value={status.socket} copy={status.socket} /> : null}
+            {status.build ? <InfoRow label="Built from" value={differs ? `${status.build} (this app: ${status.app_build})` : status.build} /> : null}
+            {status.mode === "in_app" || status.mode === "external" ? (
+              <InfoRow label="Hub" value={status.hub_online === null ? "Unknown" : status.hub_online ? "Connected" : "Not connected"} mono={false} />
+            ) : null}
+          </>
+        ) : (
+          <InfoRow label="Node" value="Looking…" mono={false} />
+        )}
+      </Group>
+      {status?.problem ? <Notice>{status.problem}</Notice> : null}
+      {status?.warnings.map((w) => (
+        <Notice key={w}>{w}</Notice>
+      ))}
+
+      {app ? (
+        <Group id="local.app" title="This app" description={<>Stored in <span className="font-mono text-fg">{app.settings_path}</span>.</>}>
+          <FieldRow label="Node" hint="Applies the next time the app starts.">
+            {(id) => (
+              <Select<NodeMode> id={id} label="Node" value={app.node} options={NODE_MODES} disabled={saving} onChange={(node) => void change({ node })} />
+            )}
+          </FieldRow>
+          <SwitchRow
+            className="py-3.5"
+            title="Keep running in the tray when the window closes"
+            description="Off: closing the window quits the app, and stops the node if it runs in the app."
+            checked={app.close_to_tray}
+            disabled={saving}
+            onChange={(v) => void change({ close_to_tray: v })}
+          />
+          <SwitchRow
+            className="py-3.5"
+            title="Start at login"
+            description={app.autostart_note ?? "The app opens when you log in, and with it the node."}
+            checked={app.autostart}
+            disabled={saving || app.autostart_note !== null}
+            onChange={(v) => void change({ autostart: v })}
+          />
+          <SwitchRow
+            className="py-3.5"
+            title="Start in the tray at login"
+            description="Started at login, the app stays in the tray instead of opening its window."
+            checked={app.start_hidden}
+            disabled={saving}
+            onChange={(v) => void change({ start_hidden: v })}
+          />
+        </Group>
+      ) : null}
+      {app?.restart_required ? <Notice>The node setting applies after you quit Turnout from its tray icon and open it again.</Notice> : null}
+      <ErrorLine error={error} />
+    </>
+  );
+}
+
+type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null; browser_path: string };
+type LocalDraft = ValueDraft & { run_chats: boolean; host_sandboxes: boolean; isolate_network: boolean };
+
+const draftOf = (s: LocalSettings): LocalDraft => ({
+  node_name: s.node_name,
+  code_root: s.code_root,
+  worktree_root: s.worktree_root ?? "",
+  hub_url: s.hub_url ?? "",
+  cas_debounce_ms: s.cas_debounce_ms,
+  browser_path: s.browser_path ?? "",
+  run_chats: s.run_chats,
+  host_sandboxes: s.host_sandboxes,
+  isolate_network: s.isolate_network,
+});
+
+/** Only the fields the user changed. Empty string / `0` clears an override (daemon contract). */
+function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
+  const base = draftOf(s);
+  const p: LocalSettingsPatch = {};
+  if (d.node_name.trim() !== base.node_name) p.node_name = d.node_name.trim();
+  if (d.code_root.trim() !== base.code_root) p.code_root = d.code_root.trim();
+  if (d.worktree_root.trim() !== base.worktree_root) p.worktree_root = d.worktree_root.trim();
+  if (d.hub_url.trim() !== base.hub_url) p.hub_url = d.hub_url.trim();
+  if (d.cas_debounce_ms !== base.cas_debounce_ms) p.cas_debounce_ms = d.cas_debounce_ms ?? 0;
+  if (d.browser_path.trim() !== base.browser_path) p.browser_path = d.browser_path.trim();
+  if (d.run_chats !== base.run_chats) p.run_chats = d.run_chats;
+  if (d.host_sandboxes !== base.host_sandboxes) p.host_sandboxes = d.host_sandboxes;
+  if (d.isolate_network !== base.isolate_network) p.isolate_network = d.isolate_network;
+  return p;
+}
+
+/** Mirrors the daemon's `worktree_pattern` so the preview updates while typing. */
+function worktreePreview(d: LocalDraft): string {
+  const trim = (p: string) => p.trim().replace(/\/+$/, "");
+  const wt = trim(d.worktree_root);
+  return wt ? `${wt}/<repo>/<branch>` : `${trim(d.code_root) || "<code_root>"}/<repo>-turnout/<branch>`;
+}
+
+export function LocalNodeSettings() {
+  const desktop = isTauri();
+  const [settings, setSettings] = useState<LocalSettings | null>(null);
+  const [draft, setDraft] = useState<LocalDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const apply = useCallback((s: LocalSettings) => {
+    setSettings(s);
+    setDraft(draftOf(s));
+  }, []);
+
+  useEffect(() => {
+    if (!desktop) return;
+    getLocalSettings().then(apply, (e) => setError(errorMessage(e)));
+  }, [desktop, apply]);
+
+  if (!desktop) return <BrowserLocalCard />;
+  if (!settings || !draft) {
+    return error ? <ErrorLine error={`Couldn't load local settings: ${error}`} /> : <LoadingGroup />;
+  }
+
+  const patch = diffPatch(settings, draft);
+  const dirty = Object.keys(patch).length > 0;
+  const debounceBad = draft.cas_debounce_ms !== null && (!Number.isInteger(draft.cas_debounce_ms) || draft.cas_debounce_ms < 0);
+  const set = <K extends keyof ValueDraft>(k: K) => (v: ValueDraft[K]) => setDraft((d) => (d ? { ...d, [k]: v } : d));
+
+  const save = async (p: LocalSettingsPatch, msg: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      apply(await updateLocalSettings(p));
+      // The app talks to the Hub this computer is set up for.
+      if (p.hub_url !== undefined) void relocateHub();
+      notify("info", msg);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const browse = async (k: "code_root" | "worktree_root", title: string) => {
+    try {
+      const path = await pickFolder(title);
+      if (path) set(k)(path);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const role = (k: "run_chats" | "host_sandboxes" | "isolate_network", label: string, hint: string, blocked = false) => (
+    <SwitchRow
+      className="py-3.5"
+      title={label}
+      description={hint}
+      checked={draft[k]}
+      disabled={saving || blocked}
+      onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
+    />
+  );
+  const noNetwork = settings.isolate_network_unavailable;
+
+  const reset = (k: keyof ValueDraft) =>
+    settings.saved[k] !== undefined ? (
+      <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save({ [k]: k === "cas_debounce_ms" ? 0 : "" }, "Reset to default")}>
+        Reset
+      </Button>
+    ) : null;
+
+  return (
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (dirty && !debounceBad && !saving) void save(patch, "Local settings saved");
+      }}
+    >
+      <p className="mb-5 text-xs leading-relaxed text-muted">
+        Stored locally on this computer (<span className="font-mono text-fg">{settings.settings_path}</span>) and used by your local turnoutd daemon.
+      </p>
+
+      {settings.restart_required ? (
+        <Notice>
+          Some changes take effect after restarting the daemon: quit Turnout from its tray icon and open it again, or restart turnoutd if you run it
+          yourself.
+        </Notice>
+      ) : null}
+
+      <ErrorLine error={error} />
+
+      <Group
+        id="local.roles"
+        title="What this computer does"
+        description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Proxmox: add those on the Nodes page."
+      >
+        {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
+        {role("host_sandboxes", "Run sandboxes", "Start Firecracker microVMs on this computer for agents to work in. Needs Firecracker and KVM.")}
+      </Group>
+
+      {isMac() ? null : (
+        <Group id="local.ports" title="Ports" description="Every chat gets its own block of ports ($PORT and the nine after it).">
+          {role(
+            "isolate_network",
+            "A network of its own for each chat",
+            noNetwork
+              ? `Not available here: ${noNetwork} It needs bubblewrap, pasta (passt) and nsenter.`
+              : "Each chat gets its own localhost, so servers on hard-coded ports (3000, 5173) don't collide; one outside the block is reachable on a free port of it. Chats can't reach what you run on this computer's localhost. Applies to chats that start after the change.",
+            noNetwork !== null && !draft.isolate_network,
+          )}
+        </Group>
+      )}
+
+      <Group id="local.folders" title="Folders" description="Where project checkouts and branch worktrees live on this device.">
+        <FieldRow label="Projects folder" hint="Each project is cloned to <folder>/<repo>." action={reset("code_root")}>
+          <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
+        </FieldRow>
+        <FieldRow label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." action={reset("worktree_root")}>
+          {(id) => (
+            <>
+              <PathInput
+                id={id}
+                value={draft.worktree_root}
+                placeholder={`${draft.code_root.replace(/\/+$/, "") || "<code_root>"}/<repo>-turnout/`}
+                onValue={set("worktree_root")}
+                onBrowse={() => void browse("worktree_root", "Choose worktrees folder")}
+              />
+              <p className="mt-2 truncate font-mono text-2xs text-faint" data-testid="worktree-preview" title={worktreePreview(draft)}>
+                {worktreePreview(draft)}
+              </p>
+            </>
+          )}
+        </FieldRow>
+      </Group>
+
+      <Group id="local.identity" title="Node" description="How this device identifies itself and reaches the Hub.">
+        <FieldRow label="Node name" hint="Shown on the Nodes page." action={reset("node_name")}>
+          <TextField value={draft.node_name} onValue={set("node_name")} maxLength={64} autoComplete="off" spellCheck={false} />
+        </FieldRow>
+        <FieldRow label="Hub URL" hint="Used for discovery and auto-enrollment." action={reset("hub_url")}>
+          <TextField mono inputMode="url" value={draft.hub_url} placeholder="http://localhost:7878" onValue={set("hub_url")} />
+        </FieldRow>
+        <FieldRow
+          label="Sync delay"
+          hint="How long after a file change uncommitted work is copied to the Hub."
+          error={debounceBad ? "A whole number, 0 or more" : null}
+          action={reset("cas_debounce_ms")}
+        >
+          <NumberInput label="sync delay" className="sm:max-w-40" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
+        </FieldRow>
+      </Group>
+
+      <Group id="local.browser" title="Browser for agents" description="Agents use it to open and try the app they work on. Chrome, Chromium or chrome-headless-shell.">
+        <FieldRow
+          label="Browser"
+          hint={
+            settings.browser
+              ? `Found: ${settings.browser}`
+              : settings.browser_path
+                ? `Not a file: ${settings.browser_path}. Agents have no browser tools here.`
+                : "None found on this computer, so agents have no browser tools here. Install one or set its path."
+          }
+          action={reset("browser_path")}
+        >
+          <TextField mono value={draft.browser_path} placeholder="Look for one on PATH" onValue={set("browser_path")} autoComplete="off" spellCheck={false} />
+        </FieldRow>
+      </Group>
+
+      <FormActions className={cx("mb-12", dirty && "sticky bottom-0 z-10 border-t border-line bg-bg py-3")} status={dirty ? "Unsaved changes" : null}>
+        {dirty ? (
+          <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
+            Discard
+          </Button>
+        ) : null}
+        <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
+          Save local settings
+        </Button>
+      </FormActions>
+
+      <Group id="local.files" title="Where it lives">
+        <InfoRow label="Data folder" value={settings.state_dir} />
+        <InfoRow label="Settings file" value={settings.settings_path} />
+      </Group>
+    </form>
+  );
+}
+
+function BrowserLocalCard() {
+  return (
+    <EmptyState
+      title="These settings live on each computer"
+      description={
+        <>
+          Projects folder, worktrees folder, node name and Hub URL are stored on every device running the Turnout desktop
+          app or <span className="font-mono text-fg">turnoutd</span>, in <span className="font-mono text-fg">~/.config/turnout/settings.json</span>.
+          Open the desktop app to edit them.
+        </>
+      }
+    />
+  );
+}

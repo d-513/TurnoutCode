@@ -261,6 +261,12 @@ pub enum DaemonEvent {
         block_id: BlockId,
         ports: Option<crate::ports::ChatPorts>,
     },
+    /// The models the chat's agent offered in `session/new` ([`crate::models`]), whole, whenever a
+    /// session starts. Never queued: the next session sends it again.
+    Models {
+        harness: HarnessKind,
+        models: Vec<crate::models::AgentModel>,
+    },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
         chunk: LiveChunk,
@@ -619,11 +625,14 @@ pub enum HubRequest {
         message: String,
     },
     /// A commit message for what is uncommitted in the branch's folder, from a one-shot session of
-    /// `harness` (no tools, small model), else made from the changed files. Answers within ~20 s.
+    /// `harness` (no tools; `model`, else its quickest), else made from the changed files. Answers
+    /// within ~20 s.
     SuggestCommitMessage {
         project_id: ProjectId,
         branch: String,
         harness: Option<HarnessKind>,
+        /// Only with `harness`; `None`: the quickest the agent offers.
+        model: Option<String>,
         /// The agent's setup and login, as for a chat in this project here.
         setup: Option<Json<ChatSetup>>,
     },

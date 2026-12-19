@@ -1,11 +1,12 @@
 // Settings → Voice (`#/settings/voice`): the Hub's cloud provider for every device, and this device's own choice with
 // the local model.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type { VoiceProvider, VoiceSettings as HubVoice } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { Button, ErrorLine, Skeleton } from "../../components/ui";
 import { FieldRow, FormActions, RadioCards, SecretInput, Select, SwitchRow, TextField } from "../../components/form";
 import { notify } from "../../store/app";
+import { Group } from "../settings/parts";
 import { megabytes } from "../blocks/attach";
 import { loadHubVoice, setHubVoice, useHubVoice } from "./hub";
 import { checkModel, downloadModel, localSupported, removeModel, useModelState } from "./local";
@@ -24,18 +25,6 @@ export function VoiceSettings() {
   );
 }
 
-function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return (
-    <section className="mb-8" aria-label={title}>
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-fg">{title}</h2>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted">{description}</p>
-      </div>
-      <div className="divide-y divide-line border-y border-line">{children}</div>
-    </section>
-  );
-}
-
 type Draft = { provider: VoiceProvider | "off"; model: string; language: string; key: string };
 
 const draftOf = (v: HubVoice): Draft => ({ provider: v.provider ?? "off", model: v.model, language: v.language ?? "", key: "" });
@@ -51,7 +40,7 @@ function HubVoiceSettings() {
   }, []);
 
   if (!hub || !draft) {
-    return error ? <ErrorLine error={error} /> : <Skeleton className="mb-8 h-40 rounded-xl" />;
+    return error ? <ErrorLine error={error} /> : <Skeleton className="mb-12 h-40 rounded-xl" />;
   }
 
   const provider = draft.provider === "off" ? null : draft.provider;
@@ -91,7 +80,8 @@ function HubVoiceSettings() {
       }}
     >
       <ErrorLine error={error} />
-      <Section
+      <Group
+        id="voice.hub"
         title="Cloud transcription on the Hub"
         description="One provider for every device. Recordings go through the Hub, so the key never leaves it. Without one, devices use their local model."
       >
@@ -147,7 +137,7 @@ function HubVoiceSettings() {
             Save
           </Button>
         </FormActions>
-      </Section>
+      </Group>
     </form>
   );
 }
@@ -166,7 +156,7 @@ function DeviceVoiceSettings() {
           ? "Dictation uses the browser's own speech recognition."
           : `${"why" in choice ? choice.why : ""}.`;
   return (
-    <Section title="This device" description={`Kept in this browser or app only. Dictate with the mic in a message bar, or ${DICTATE_SHORTCUT}; hold to talk.`}>
+    <Group id="voice.device" title="This device" description={`Kept in this browser or app only. Dictate with the mic in a message bar, or ${DICTATE_SHORTCUT}; hold to talk.`}>
       <FieldRow label="Dictation" hint={now}>
         <RadioCards<VoiceMode>
           label="Dictation"
@@ -187,7 +177,7 @@ function DeviceVoiceSettings() {
         onChange={(live) => setVoicePrefs({ live })}
       />
       <LocalModel model={prefs.model} />
-    </Section>
+    </Group>
   );
 }
 
