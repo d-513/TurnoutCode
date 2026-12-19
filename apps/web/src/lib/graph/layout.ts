@@ -3,7 +3,7 @@
 // pointer or on the scroll position.
 import type { BranchLane, BranchMerge } from "../../bindings";
 import { placeCommits, type CommitMark, type CommitMerge } from "./commits";
-import { NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
+import { bendR, bundleRadii, curveW, NOW_COLUMN, ROOM, shrink, TERMINUS_W, walk, type Model, type ModelChat, type ModelLane } from "./model";
 import { placeAt, xOf, ZOOM_START, type Place, type Scale } from "./scale";
 
 export const RULER_H = 32;
@@ -15,8 +15,19 @@ export const SHEET_MIN = 44;
 /** A settled chat, at any zoom that shows sheets. */
 export const SETTLED_W = 14;
 
+/**
+ * Where a line leaves its parent's: at `x` on the parent's rail (the middle of the mark of the commit it was made
+ * from, when that is known), a quarter circle of radius `outer` turns it toward its row, it runs straight up or
+ * down, and a quarter circle of `inner` turns it into its row, where its rail begins (`spanStart`).
+ */
+export interface ForkLayout {
+  x: number;
+  outer: number;
+  inner: number;
+}
+
 export interface LaneLayout extends ModelLane {
-  /** The line, from its fork to its last sign of life (or the last merge in or out of it), or Now. */
+  /** Its rail, from the end of its fork to its last sign of life (or the last merge in or out of it), or Now. */
   spanStart: number;
   spanEnd: number;
   /** Where committed work ends. Up to `spanEnd` the line is idle. */
@@ -31,8 +42,10 @@ export interface LaneLayout extends ModelLane {
   /** Height of the band below the rail where its commits are (0: none loaded), and its middle. */
   band: number;
   commitY: number;
-  /** How many other lines its fork curve passes over on its way. Far ones are drawn quieter, so that with
-   *  many branches they don't cross out everything between. */
+  /** Null for the spine. */
+  fork: ForkLayout | null;
+  /** How many other rails its fork passes over on its way. Far ones are drawn quieter, so that with many
+   *  branches they don't cross out everything between. */
   forkCrosses: number;
   /** Its passing loops. They leave and join the nearest row above that is in use there. `open`: goes on until Now. */
   tracks: { row: number; from: number; to: number; y: number; fromY: number; toY: number; open: boolean }[];
@@ -52,7 +65,7 @@ export interface MergeLayout {
   /** Lanes: the branch that went in, and the one that received it. */
   from: number;
   to: number;
-  /** Where the curve leaves the line, and where it arrives. */
+  /** Where the curve leaves the line, and where it arrives (`forkW` later). */
   x: number;
   toX: number;
   fromY: number;
@@ -80,6 +93,8 @@ export interface TimelineLayout {
   nowX: number;
   width: number;
   bottom: number;
+  /** Radius of every bend; a curve from one rail to another (merges, loops) is two of them wide. */
+  bend: number;
   forkW: number;
   loopW: number;
   nameH: number;
@@ -145,10 +160,15 @@ export function placeIn(was: TimelineLayout, next: TimelineLayout, p: Place): Pl
 
 /** The zoom at which the whole project fits into the view. */
 export function fitZoom(m: Model, width: number): number {
-  const column = nowColumn(0, width);
-  // Up to the starting zoom all distances shrink alike, so one look is enough.
-  const full = walk(m, ZOOM_START).nowX - ROOM.left;
-  return Math.max(0.05, Math.min(ZOOM_START, (ZOOM_START * (width - column - ROOM.left)) / full));
+  const room = width - nowColumn(0, width) - ROOM.left;
+  // Up to the starting zoom nearly all distances shrink alike; bends keep a smallest size, so look again a few times.
+  let zoom = ZOOM_START;
+  for (let i = 0; i < 8; i++) {
+    const next = Math.max(0.05, Math.min(ZOOM_START, (zoom * room) / (walk(m, zoom).nowX - ROOM.left)));
+    if (Math.abs(next - zoom) < 1e-4 * zoom) return next;
+    zoom = next;
+  }
+  return zoom;
 }
 
 export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
@@ -198,22 +218,43 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
   for (const l of m.lanes) (byTrack[l.track] ??= []).push(l);
   for (const ls of byTrack) {
     ls?.sort((a, b) => w.startX[a.index] - w.startX[b.index]);
-    ls?.forEach((l, i) => i && (free[ls[i - 1].index] = w.startX[l.index] + spare - (ROOM.fork + 8) * k));
+    ls?.forEach((l, i) => i && (free[ls[i - 1].index] = w.startX[l.index] + spare - 8 * k));
+  }
+
+  // --- forks: branches that leave one commit together turn off one by one, the nearest row first -------------
+  const bend = bendR(k);
+  const railYs = m.lanes.map((l) => tops[l.index] + noteH[l.index] + nameH + chatH / 2);
+  const forks: (ForkLayout | null)[] = m.lanes.map(() => null);
+  const bundles = new Map<string, ModelLane[]>();
+  for (const l of m.lanes) {
+    if (l.parent === null) continue;
+    const side = Math.sign(railYs[l.index] - railYs[l.parent]);
+    const key = l.base ? `${l.parent} ${l.base.sha} ${side}` : `#${l.index}`;
+    bundles.set(key, [...(bundles.get(key) ?? []), l]);
+  }
+  for (const ls of bundles.values()) {
+    const away = (l: ModelLane) => Math.abs(railYs[l.index] - railYs[l.parent!]);
+    ls.sort((a, b) => away(a) - away(b));
+    const radii = bundleRadii(ls[0].bundle, k).slice(-ls.length);
+    // Rows too close for the bends: the whole bundle turns tighter, alike.
+    const f = Math.min(1, away(ls[0]) / (radii[0] + bend));
+    ls.forEach((l, i) => (forks[l.index] = { x: w.startX[l.index] + spare, outer: radii[i] * f, inner: bend * f }));
   }
 
   const lanes = m.lanes.map((l): LaneLayout => {
     const i = l.index;
     const open = l.state === "current" || l.state === "spine";
-    const spanStart = l.state === "spine" ? ROOM.left : w.startX[i] + spare;
+    const fork = forks[i];
+    const spanStart = fork ? fork.x + fork.outer + fork.inner : ROOM.left;
     const sheetsEnd = w.sheetsEnd[i] ? w.sheetsEnd[i] + spare : 0;
     // A line that a branch left or came into reaches the end of that curve.
-    const curves = m.merges.flatMap((g, j) => (g.lane === i || g.to === i ? [w.mergeX[j] + spare + Math.max(3, ROOM.fork * k)] : []));
+    const curves = m.merges.flatMap((g, j) => (g.lane === i || g.to === i ? [w.mergeX[j] + spare + curveW(k)] : []));
     const spanEnd = open ? nowX : Math.min(nowX - 2, Math.max(spanStart + 24 * k, at(l.to), sheetsEnd + 8 * k, ...curves));
     let lastChat = spanStart;
     for (const c of l.chats) lastChat = Math.max(lastChat, m.chats[c].live ? nowX : (w.endX[c] ?? w.chatX[c]) + spare);
     const done = Math.max(lastChat, at(l.lane.tip?.committed_at ?? 0));
     const y = tops[i];
-    const railY = y + noteH[i] + nameH + chatH / 2;
+    const railY = railYs[i];
     const low = y + noteH[i] + heightOf(l.rows, i);
     return {
       ...l,
@@ -227,22 +268,27 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
       railY,
       band: band[i],
       commitY: railY + chatH / 2 + band[i] / 2,
+      fork,
       forkCrosses: 0,
       tracks: [],
     };
   });
 
+  // A sheet is drawn longer than its chat took, to be read; that never covers the commit a branch leaves from.
+  const leaves: number[][] = m.lanes.map(() => []);
+  for (const l of lanes) if (l.parent !== null && l.fork) leaves[l.parent].push(l.fork.x);
   const chats = m.chats.map((c, index): ChatLayout => {
     const l = lanes[c.lane];
     const x = w.chatX[index] + spare;
     const limit = l.state === "idle" ? l.spanEnd - 6 * k : c.live ? nowX : nowX - 8 * k;
+    const fork = leaves[c.lane].reduce((a, f) => (f > x + 1 ? Math.min(a, f - 6 * k) : a), Infinity);
     const room = (c.next === null ? limit : w.chatX[c.next] + spare - 8 * k) - x;
     const long = (c.live ? nowX : (w.endX[index] ?? w.chatX[index]) + spare) - x;
-    const sheet = chatH >= 20 && room >= SHEET_MIN;
-    const width = c.compact ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? ROOM.sheet * k : 0));
+    const sheet = chatH >= 20 && Math.min(room, Math.max(long, fork - x)) >= SHEET_MIN;
+    const width = c.compact ? SETTLED_W * k : Math.min(room, Math.max(long, sheet ? Math.min(ROOM.sheet * k, fork - x) : 0));
     return { ...c, index, x, w: Math.max(3, width), y: l.railY + c.row * (chatH + rowGap) + (c.row ? l.band : 0), sheet };
   });
-  const loopW = Math.max(2, ROOM.loop * k);
+  const loopW = curveW(k);
   for (const l of lanes) {
     /** Height of the row above `row` that has a chat at `x`; the rail always goes on. */
     const above = (row: number, x: number) => {
@@ -271,20 +317,92 @@ export function layout(m: Model, o: LayoutOptions = {}): TimelineLayout {
     } else marks.push({ x, lanes: [...g.lanes], from: g.from, to: g.to });
   }
 
-  const forkW = Math.max(3, ROOM.fork * k);
-  /** Lines between heights `a` and `b` that are there at `x`. */
-  const crossed = (a: number, b: number, x: number) =>
-    lanes.filter((o) => o.railY > Math.min(a, b) && o.railY < Math.max(a, b) && o.spanStart - forkW <= x && o.spanEnd + forkW >= x).length;
-  for (const l of lanes) {
-    if (l.parent !== null) l.forkCrosses = crossed(lanes[l.parent].railY, l.railY, l.spanStart);
-  }
+  const forkW = curveW(k);
   const merges = m.merges.map((g, j): MergeLayout => {
     const x = w.mergeX[j] + spare;
     const [from, to] = [lanes[g.lane], lanes[g.to]];
-    return { from: g.lane, to: g.to, x, toX: x + forkW, fromY: from.railY, toY: to.railY, crosses: crossed(to.railY, from.railY, x), merge: g.merge };
+    return { from: g.lane, to: g.to, x, toX: x + forkW, fromY: from.railY, toY: to.railY, crosses: 0, merge: g.merge };
   });
   const placed = placeCommits(m, lanes, at, nowX, forkW, merges);
-  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, forkW, loopW, nameH, chatH, merges, ...placed };
+
+  // A branch leaves exactly at the mark of the commit it was made from. The walk put both at the same time, so
+  // this only moves it where marks were clamped or gathered.
+  const markOf = new Map<string, { lane: number; x: number }>();
+  for (const c of placed.commits) for (const x of c.commits) markOf.set(`${c.lane} ${x.sha}`, { lane: c.lane, x: c.x + c.w / 2 });
+  for (const l of lanes) {
+    const mark = l.fork && l.base && markOf.get(`${l.parent} ${l.base.sha}`);
+    if (!mark || !l.fork) continue;
+    const d = mark.x - l.fork.x;
+    l.fork = { ...l.fork, x: mark.x };
+    l.spanStart += d;
+    if (l.state === "idle") l.spanEnd = Math.max(l.spanEnd, l.spanStart + 24 * k);
+    l.workEnd = Math.max(l.workEnd, l.spanStart);
+  }
+
+  /** Rails strictly between heights `a` and `b` that a line straight up or down at `x` passes over. */
+  const crossed = (a: number, b: number, x: number) => lanes.filter((o) => o.railY > Math.min(a, b) && o.railY < Math.max(a, b) && o.spanStart <= x && o.spanEnd >= x).length;
+  for (const l of lanes) {
+    if (l.parent !== null && l.fork) l.forkCrosses = crossed(lanes[l.parent].railY, l.railY, l.fork.x + l.fork.outer);
+  }
+  for (const g of merges) g.crosses = crossed(g.toY, g.fromY, g.x + bend);
+  return { model: m, zoom, scale: w.scale, lanes, chats, marks, nowX, width: nowX + column, bottom, bend, forkW, loopW, nameH, chatH, merges, ...placed };
+}
+
+/** A line from one rail to another (see `ForkLayout`): it leaves `(x0, y0)` level, turns with radius `vx - x0`
+ *  to run straight up or down at `vx`, turns with `r2` into `y1` and goes on level to `x1`. */
+export interface Elbow {
+  x0: number;
+  y0: number;
+  vx: number;
+  y1: number;
+  r2: number;
+  x1: number;
+}
+
+/** The bends of an elbow, made smaller alike where the two heights are closer than they need. */
+function fitted(e: Elbow): { r1: number; r2: number; s: number } {
+  const dy = e.y1 - e.y0;
+  const r1 = Math.max(0, e.vx - e.x0);
+  const f = r1 + e.r2 > 0 ? Math.min(1, Math.abs(dy) / (r1 + e.r2)) : 1;
+  return { r1: r1 * f, r2: e.r2 * f, s: Math.sign(dy) };
+}
+
+/** An elbow as an SVG path: two quarter circles and straight lines. */
+export function elbow(e: Elbow): string {
+  const { r1, r2, s } = fitted(e);
+  if (!s) return `M${e.x0},${e.y0} H${Math.max(e.x1, e.x0)}`;
+  const v = e.x0 + r1;
+  const down = s > 0 ? 1 : 0;
+  const end = e.x1 > v + r2 ? ` H${e.x1}` : "";
+  return `M${e.x0},${e.y0} A${r1},${r1} 0 0 ${down} ${v},${e.y0 + s * r1} V${e.y1 - s * r2} A${r2},${r2} 0 0 ${1 - down} ${v + r2},${e.y1}${end}`;
+}
+
+/** The same elbow as points every `step` pixels or closer (tests, hit checks). */
+export function elbowPoints(e: Elbow, step = 1): [number, number][] {
+  const { r1, r2, s } = fitted(e);
+  const out: [number, number][] = [[e.x0, e.y0]];
+  if (!s) return [...out, [Math.max(e.x1, e.x0), e.y0]];
+  const arc = (cx: number, cy: number, r: number, from: number, to: number) => {
+    const n = Math.max(2, Math.ceil((r * Math.abs(to - from)) / step));
+    for (let i = 1; i <= n; i++) {
+      const a = from + ((to - from) * i) / n;
+      out.push([cx + r * Math.cos(a), cy + r * Math.sin(a) * s]);
+    }
+  };
+  const v = e.x0 + r1;
+  // Angles measured downwards when the elbow goes down (mirrored by `s` otherwise).
+  arc(e.x0, e.y0 + s * r1, r1, -Math.PI / 2, 0);
+  out.push([v, e.y1 - s * r2]);
+  arc(v + r2, e.y1 - s * r2, r2, Math.PI, Math.PI / 2);
+  if (e.x1 > v + r2) out.push([e.x1, e.y1]);
+  return out;
+}
+
+/** The fork of a lane as an elbow, unsnapped; null for the spine. */
+export function forkElbow(l: TimelineLayout, lane: LaneLayout): Elbow | null {
+  if (lane.parent === null || !lane.fork) return null;
+  const f = lane.fork;
+  return { x0: f.x, y0: l.lanes[lane.parent].railY, vx: f.x + f.outer, y1: lane.railY, r2: f.inner, x1: lane.spanStart };
 }
 
 /** Smooth horizontal S-curve between two points (level at both ends). */

@@ -2,6 +2,19 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Timeline forks like a transit map.** Branches made from one commit didn't leave from it: a fork was placed by the branch's own start
+  (creation, first chat), which the walk pushed right by each earlier sibling's chat room, and its S-curve began a fixed 40 px before that, so
+  five branches from one commit left main at five places around the commit; their curves, all one width whatever the drop, crossed each other
+  and the rows between, and the far ones turned into hairlines (`forkCrosses` counted the siblings' rails). Now the model finds the commit a
+  branch was made from in the loaded commits (`ModelLane.base`), starts the line there, and the layout leaves from the middle of that commit's
+  mark; siblings run as parallel tracks round one corner (concentric quarter circles, evenly apart) and turn into their rows nearest first with
+  one radius; merges, passing loops, twigs and the composer stub use the same elbow. Rows follow the branch tree, newest child nearest its
+  parent, so forks don't cross lines (the 55-branch test now has no crossing at all); a parent's sheet stops before a fork; `fitZoom` iterates
+  because bends keep a smallest size. Checked in the browser on the dev Hub's five `app/*` branches (saved and replayed) plus a made-up mix
+  (two branches from an older commit, one off a branch) in light and dark, desktop and phone, two zooms. **Not tested in a browser:** zooms far
+  out (only unit tests, as the test project fits at the starting zoom), branches above their parent, merges back with real data, and a base
+  commit gathered into a counted mark (the fork leaves the mark's middle).
+
 * **Chat page without its second bar.** The user's call: the Chat/Terminal tab bar and the context row under the top bar are gone.
   Chat, Terminal and Code are the first entries of the branch dropdown (`BranchSwitcher`); the chat's facts (status, browser, ports,
   uncommitted, Commit, PR, "6 files +411 −0", all in words as before) moved into the top bar before Settle/⋯ (phone: the row under the bar,

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import type { BranchGraph as Graph, Node, Project } from "../../bindings";
 import {
   buildModel,
+  trackKey,
   dayLabel,
   dayTicks,
   hitMerge,
@@ -119,7 +120,7 @@ export function BranchGraph({
     [graph, project.default_branch, settled, hideSettled, pinned, composing, now, commits],
   );
   useEffect(() => {
-    tracks.current = new Map(model.lanes.map((l) => [l.lane.branch, l.track]));
+    tracks.current = new Map(model.lanes.map((l) => [trackKey(l), l.track]));
   }, [model]);
 
   const onTap = (x: number, y: number, e: { ctrlKey: boolean; metaKey: boolean }) => {
@@ -400,7 +401,7 @@ export function BranchGraph({
     () =>
       layout.lanes.filter((l) => {
         const ends = [l.parent, ...layout.merges.flatMap((g) => (g.from === l.index ? [g.to] : g.to === l.index ? [g.from] : []))].flatMap((i) => (i === null ? [] : [layout.lanes[i].railY]));
-        return inView({ left: l.spanStart - layout.forkW, right: Math.max(l.spanEnd + layout.forkW, Math.min(l.free, l.spanStart + 240)) }, view) && nearY(Math.min(l.top, ...ends), Math.max(l.bottom, ...ends));
+        return inView({ left: l.fork?.x ?? l.spanStart, right: Math.max(l.spanEnd + layout.forkW, Math.min(l.free, l.spanStart + 240)) }, view) && nearY(Math.min(l.top, ...ends), Math.max(l.bottom, ...ends));
       }),
     [layout, view, nearY],
   );

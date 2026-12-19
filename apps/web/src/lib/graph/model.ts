@@ -18,8 +18,12 @@ const HOUR = 3_600_000;
 /** Room for things at the starting zoom and closer, in pixels. Further out it shrinks with everything else. */
 export const ROOM = {
   left: 28,
-  /** Horizontal run of a fork / merge curve. */
-  fork: 40,
+  /** Radius of every bend of a line: into and out of a row, a merge, a passing loop, the inside of a fork. */
+  bend: 12,
+  /** Between the parallel tracks of branches that leave one commit together. */
+  spread: 5,
+  /** Widest such a bundle gets, however many branches it has. */
+  bundle: 40,
   /** From where a branch starts to its first chat. */
   lead: 18,
   /** A chat's sheet, when it is not longer by itself and nothing follows. */
@@ -29,8 +33,6 @@ export const ROOM = {
   settled: 44,
   /** A chat that runs now, at least. */
   live: 190,
-  /** In and out of a passing loop. */
-  loop: 18,
   /** A branch that was just created still needs room for its name. */
   fresh: 140,
   between: 24,
@@ -85,7 +87,14 @@ export interface ModelLane {
   rail: number;
   /** Lane the rail forks from (null for the spine). */
   parent: number | null;
+  /** The parent's commit it was made from, when that commit is on the parent's line and older than anything on
+   *  this one: its line leaves exactly there. Null: it leaves where it began. */
+  base: { sha: string; at: number } | null;
+  /** How many branches leave that same commit of the parent together (1: only this one). */
+  bundle: number;
   from: number;
+  /** Its own first sign of life (`from` without the commit it was made from): siblings keep this order. */
+  began: number;
   /** End of an idle branch: its last sign of life, or when the last branch left it. */
   to: number;
   /** Indices into `Model.chats`, oldest first. */
@@ -147,7 +156,7 @@ export interface ModelOptions {
   pinned?: ReadonlySet<string>;
   /** Branch that must reach Now, because a chat is about to start on it. */
   composing?: string | null;
-  /** Tracks of the previous model: a branch keeps its place when others come and go. */
+  /** Tracks of the previous model by `trackKey`: a branch keeps its place when others come and go. */
   previous?: ReadonlyMap<string, number>;
   now?: number;
   /** Commits per branch, newest first (`api.graphCommits`). A line starts no later than its oldest one. */
@@ -265,13 +274,38 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
     track: 0,
     rail: 0,
     parent: null,
+    base: null,
+    bundle: 1,
     from: Math.min(startOf(lane) || now, opts.commits?.get(lane.branch)?.at(-1)?.at || Infinity),
+    began: 0,
     to: 0,
     chats: [],
     loops: [],
     rows: 1,
     above: [],
   }));
+
+  // The commit a branch was made from: the parent of its oldest own commit, or its tip if it has none of its own
+  // (then the tip is on another line). Only a commit on a line that is drawn and older than anything on the branch
+  // counts: then the branch leaves that line exactly there, and siblings made from it leave together.
+  const onLine = new Map<string, { lane: number; at: number }>();
+  source.forEach((l, i) => {
+    for (const c of opts.commits?.get(l.branch) ?? []) if (!onLine.has(c.sha)) onLine.set(c.sha, { lane: i, at: c.at });
+  });
+  lanes.forEach((l, i) => {
+    l.began = l.from;
+    if (!i) return;
+    const own = opts.commits?.get(l.lane.branch);
+    const sha = own?.length ? own.at(-1)!.parents[0] : l.lane.tip?.sha;
+    const on = sha ? onLine.get(sha) : undefined;
+    if (!sha || !on || on.lane === i || on.at > l.from) return;
+    l.base = { sha, at: on.at };
+    l.from = on.at;
+    parents[i] = on.lane;
+  });
+  const together = new Map<string, number>();
+  for (const l of lanes) if (l.base) together.set(`${parents[l.index]} ${l.base.sha}`, (together.get(`${parents[l.index]} ${l.base.sha}`) ?? 0) + 1);
+  for (const l of lanes) if (l.base) l.bundle = together.get(`${parents[l.index]} ${l.base.sha}`)!;
 
   // A parent exists at least since its first child forked.
   const depth: number[] = [];
@@ -394,35 +428,54 @@ export function buildModel(graph: BranchGraph, opts: ModelOptions = {}): Model {
   return model;
 }
 
+/** What a branch keeps its row by: its name, and the commit it was made from once that is known (it usually comes a
+ *  moment after the branches), so that its row is found again with the commit and not left where it was without. */
+export const trackKey = (l: ModelLane) => (l.base ? `${l.lane.branch}@${l.base.sha}` : l.lane.branch);
+
 /**
- * Branches that reach Now first, oldest on top: whatever moment you look at, the lines that existed then are at
- * the top without gaps, and a new branch never pushes the others away.
+ * Rows like a transit map's lines: every branch right below the one it left, the newest nearest, and what left it
+ * below it in turn. A branch's fork then only passes rows that begin later, so no fork crosses another line; the
+ * branches made from one commit stay together, in the order they were made. A row is used again once its branch is
+ * over, and a branch keeps its row when others come and go (`previous`).
  */
 function assignTracks(m: Model, previous?: ReadonlyMap<string, number>) {
   const w = walk(m, ZOOM_START);
   const box = m.lanes.map((l) => {
-    const left = w.startX[l.index] - ROOM.fork;
+    const left = w.startX[l.index];
     if (l.state === "spine") return { left: -Infinity, right: Infinity };
     if (l.state === "current") return { left, right: Infinity };
     // A curve out of or into the line needs its room too.
-    const curves = m.merges.flatMap((g, k) => (g.lane === l.index || g.to === l.index ? [w.mergeX[k] + ROOM.fork] : []));
+    const curves = m.merges.flatMap((g, k) => (g.lane === l.index || g.to === l.index ? [w.mergeX[k] + curveW(1)] : []));
     const end = Math.max(Math.max(w.scale.at(l.to), w.sheetsEnd[l.index]) + 14, ...curves);
-    return { left, right: Math.max(end, w.startX[l.index] + nameWidth(l.lane.branch)) + ROOM.between };
+    return { left, right: Math.max(end, left + forkRoom(l.bundle, 1) + nameWidth(l.lane.branch)) + ROOM.between };
   });
-  const order = m.lanes
-    .slice(1)
-    .sort((a, b) => Number(b.state === "current") - Number(a.state === "current") || a.from - b.from || a.lane.branch.localeCompare(b.lane.branch));
-  const tracks = packTracks(order.map((l) => ({ key: l.lane.branch, ...box[l.index] })), previous);
+  const kids = new Map<number, ModelLane[]>();
+  for (const l of m.lanes.slice(1)) kids.set(l.parent ?? 0, [...(kids.get(l.parent ?? 0) ?? []), l]);
+  const newest = (a: ModelLane, b: ModelLane) => b.from - a.from || a.began - b.began || a.lane.branch.localeCompare(b.lane.branch);
+  const order: ModelLane[] = [];
+  const seen = new Set<number>([0]);
+  const visit = (i: number) => {
+    for (const l of (kids.get(i) ?? []).sort(newest)) {
+      if (seen.has(l.index)) continue;
+      seen.add(l.index);
+      order.push(l);
+      visit(l.index);
+    }
+  };
+  visit(0);
+  // Parents that lead in a circle: after the rest.
+  order.push(...m.lanes.slice(1).filter((l) => !seen.has(l.index)).sort(newest));
+  const tracks = packTracks(order.map((l) => ({ key: trackKey(l), ...box[l.index] })), previous);
   for (const l of order) {
-    l.track = tracks.get(l.lane.branch)!;
+    l.track = tracks.get(trackKey(l))!;
     l.rail = railFor(l.track);
     m.tracks = Math.max(m.tracks, l.track + 1);
   }
   const loopBox = m.lanes.map((l) =>
     l.loops.map((p) => ({
       row: p.row,
-      left: w.chatX[p.first] - ROOM.loop,
-      right: m.chats[p.last].live ? Infinity : Math.max(w.endX[p.last], w.chatX[p.last] + ROOM.sheet) + ROOM.loop,
+      left: w.chatX[p.first] - curveW(1),
+      right: m.chats[p.last].live ? Infinity : Math.max(w.endX[p.last], w.chatX[p.last] + ROOM.sheet) + curveW(1),
     })),
   );
   for (const l of order) {
@@ -440,8 +493,9 @@ function assignTracks(m: Model, previous?: ReadonlyMap<string, number>) {
 
 export interface Walk {
   scale: Scale;
+  /** Where each line leaves its parent's (the spine: where it begins). Its rail begins `forkRoom` later. */
   startX: number[];
-  /** Where each merge (`Model.merges`) leaves its line; it arrives `ROOM.fork` later. */
+  /** Where each merge (`Model.merges`) leaves its line; it arrives `curveW` later. */
   mergeX: number[];
   /** Right end of the sheets on each lane, so an idle line reaches past them. */
   sheetsEnd: number[];
@@ -453,6 +507,26 @@ export interface Walk {
 /** How far out: 1 at the starting zoom and closer, less when room has to shrink. */
 export const shrink = (zoom: number) => Math.min(1, zoom / ZOOM_START);
 
+/** Radius of a bend at `k = shrink(zoom)`: every line turns with it (see `elbow` in layout.ts). */
+export const bendR = (k: number) => Math.max(3, ROOM.bend * k);
+/** Width of a curve from one line to another: two bends. */
+export const curveW = (k: number) => 2 * bendR(k);
+
+/**
+ * Radii of the first bend of `n` branches that leave one commit together, the one that turns off first (nearest
+ * row) first. They leave the commit on the same point and turn round one centre line like parallel tracks round
+ * a corner, so they run side by side, evenly apart, and none crosses another; the last one turns with `bendR`.
+ */
+export function bundleRadii(n: number, k: number): number[] {
+  const r = bendR(k);
+  // Far out the tracks stay apart by more than a line's width.
+  const gap = n > 1 ? Math.max(2.5, Math.min(ROOM.spread, ROOM.bundle / (n - 1)) * k) : 0;
+  return Array.from({ length: n }, (_, i) => r + (n - 1 - i) * gap);
+}
+
+/** From where a branch leaves its parent to where its rail begins, for a bundle of `n`. */
+export const forkRoom = (n: number, k: number) => bundleRadii(n, k)[0] + bendR(k);
+
 /** Put every event on the x axis. A stretch is widened where something in it would have no room to be read. */
 export function walk(m: Model, zoom: number): Walk {
   const k = shrink(zoom);
@@ -463,7 +537,8 @@ export function walk(m: Model, zoom: number): Walk {
   const chatX: number[] = [];
   const endX: number[] = [];
   const rowX = new Map<number, number>();
-  let x = ROOM.left + ROOM.fork * k;
+  const room = (i: number) => (m.lanes[i].state === "spine" ? 0 : forkRoom(m.lanes[i].bundle, k));
+  let x = ROOM.left + curveW(k);
   let alive = 0;
   let prev = m.events[0]?.t ?? m.now;
   let need = 0;
@@ -476,14 +551,14 @@ export function walk(m: Model, zoom: number): Walk {
     advance(e.t);
     const l = m.lanes[e.lane];
     if (e.kind === "start") {
-      // Room for the curve to leave the parent's rail after that one began.
-      if (l.parent) x = Math.max(x, startX[l.parent] + (ROOM.fork + 12) * k);
+      // It leaves the parent's rail after that one began.
+      if (l.parent) x = Math.max(x, startX[l.parent] + room(l.parent) + 12 * k);
       startX[e.lane] = x;
       if (l.state === "current") need = Math.max(need, x + ROOM.fresh * k);
     } else if (e.kind === "chat") {
       const c = m.chats[e.chat];
       const key = e.lane * 1000 + c.row;
-      x = Math.max(x, startX[e.lane] + ROOM.lead * k, rowX.get(key) ?? 0);
+      x = Math.max(x, startX[e.lane] + room(e.lane) + ROOM.lead * k, rowX.get(key) ?? 0);
       chatX[e.chat] = x;
       if (c.to > c.from) alive++;
       rowX.set(key, x + (c.compact ? ROOM.settled : ROOM.next) * k);
@@ -494,10 +569,10 @@ export function walk(m: Model, zoom: number): Walk {
       alive--;
     } else if (e.kind === "merge") {
       // After the chats that began before it (the later ones are not placed yet).
-      for (const i of l.chats) if (chatX[i] !== undefined) x = Math.max(x, chatX[i] + ((m.chats[i].compact ? ROOM.settled : ROOM.next) + (m.chats[i].row ? ROOM.loop : 0)) * k);
-      x = Math.max(x, startX[e.lane] + ROOM.lead * k);
+      for (const i of l.chats) if (chatX[i] !== undefined) x = Math.max(x, chatX[i] + (m.chats[i].compact ? ROOM.settled : ROOM.next) * k + (m.chats[i].row ? curveW(k) : 0));
+      x = Math.max(x, startX[e.lane] + room(e.lane) + ROOM.lead * k);
       mergeX[e.merge!] = x;
-      need = Math.max(need, x + ROOM.fork * k);
+      need = Math.max(need, x + curveW(k));
     }
     points.push([e.t, x]);
   }

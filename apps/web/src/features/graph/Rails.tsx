@@ -2,7 +2,7 @@
 // chats that are too small to be sheets. One SVG that ignores the pointer (lib/graph `hitTest` does that).
 import { memo, useId, useMemo } from "react";
 import type { BlockDependency } from "../../bindings";
-import { MARK_BAND, railCurve, SETTLED_W, TOP_PAD, type ChatLayout, type LaneLayout, type TickLayout, type TimelineLayout } from "../../lib/graph";
+import { elbow, forkElbow, MARK_BAND, railCurve, SETTLED_W, TOP_PAD, type ChatLayout, type LaneLayout, type TickLayout, type TimelineLayout } from "../../lib/graph";
 import { isQuarantineBranch } from "../../lib/format";
 import { railVar } from "../../components/ui";
 import { lineAt, snap, strokeWidth, usePixelRatio } from "../../lib/pixels";
@@ -66,7 +66,14 @@ export function Rails({
       {/* Twigs: branches without a line of their own, at the time of their last commit */}
       {layout.marks.map((m) =>
         inView({ left: m.x, right: m.x }, view) ? (
-          <path key={m.x} data-testid="twig" d={railCurve(m.x - 22, railY(spine), m.x, TOP_PAD + MARK_BAND - 14)} fill="none" stroke="var(--color-ghost)" strokeOpacity={0.6} />
+          <path
+            key={m.x}
+            data-testid="twig"
+            d={elbow({ x0: m.x - 22, y0: railY(spine), vx: lineAt(m.x - 11, 1, r), y1: TOP_PAD + MARK_BAND - 14, r2: 11, x1: m.x })}
+            fill="none"
+            stroke="var(--color-ghost)"
+            strokeOpacity={0.6}
+          />
         ) : null,
       )}
 
@@ -107,7 +114,7 @@ export function Rails({
         const far = g.crosses > FAR && !on;
         return (
           <g key={`${g.merge.base}-${g.merge.commit}-${g.from}-${i}`} data-testid="merge-edge" opacity={dim ? 0.25 : on ? 1 : 0.85}>
-            <path d={railCurve(g.x, lineAt(g.fromY, w, r), g.toX, lineAt(g.toY, w, r))} fill="none" stroke={lit === g.from ? laneColor(from) : color} strokeWidth={far ? strokeWidth(1, r) : strokeWidth(w, r)} strokeOpacity={far ? 0.5 : 1} />
+            <path d={between(g.x, g.fromY, g.toX, g.toY, layout.bend, w, r)} fill="none" stroke={lit === g.from ? laneColor(from) : color} strokeWidth={far ? strokeWidth(1, r) : strokeWidth(w, r)} strokeOpacity={far ? 0.5 : 1} />
             <rect x={snap(g.toX - stop / 2, r)} y={snap(lineAt(g.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
           </g>
         );
@@ -123,7 +130,7 @@ export function Rails({
         const dim = !!family && !family.has(m.from) && !family.has(m.to);
         return (
           <g key={`${m.sha}-${m.from}`} data-testid="commit-merge" opacity={dim ? 0.25 : lit === m.from || lit === m.to ? 1 : 0.85}>
-            <path d={railCurve(m.fromX, lineAt(m.fromY, w, r), m.toX, lineAt(m.toY, w, r))} fill="none" stroke={lit === m.from ? laneColor(from) : color} strokeWidth={strokeWidth(w, r)} />
+            <path d={between(m.fromX, m.fromY, m.toX, m.toY, layout.bend, w, r)} fill="none" stroke={lit === m.from ? laneColor(from) : color} strokeWidth={strokeWidth(w, r)} />
             <rect x={snap(m.toX - stop / 2, r)} y={snap(lineAt(m.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
           </g>
         );
@@ -141,7 +148,7 @@ export function Rails({
         <path
           data-testid="fork-preview"
           className="animate-fade-in"
-          d={railCurve(nowX + TIP_X - 8, railY(composer.lane), nowX + TIP_X + 32, railY(composer.lane) + 22)}
+          d={elbow({ x0: nowX + TIP_X - 8, y0: railY(composer.lane), vx: lineAt(nowX + TIP_X + 3, 2, r), y1: railY(composer.lane) + 22, r2: 11, x1: nowX + TIP_X + 32 })}
           stroke={laneColor(composer.lane)}
           strokeOpacity={0.5}
           strokeWidth={strokeWidth(2, r)}
@@ -154,12 +161,18 @@ export function Rails({
 
 type MarkKind = "plain" | "warn" | "err" | "settled";
 
+/** From one rail to another, leaving at `x0` and arriving at `x1`: two bends of `bend`, the straight part on screen pixels. */
+function between(x0: number, y0: number, x1: number, y1: number, bend: number, width: number, r: number): string {
+  const vx = lineAt(x0 + Math.min(bend, (x1 - x0) / 2), width, r);
+  return elbow({ x0, y0: lineAt(y0, width, r), vx, y1: lineAt(y1, width, r), r2: Math.max(0, Math.min(bend, x1 - vx)), x1 });
+}
+
 const railWidth = (layout: TimelineLayout) => (layout.chatH < 14 ? 1.5 : 2);
 
 /** A branch as plain values, so that its line is drawn again only when it looks different. Straight lines and
  *  the edges of marks are on screen pixels (`r` per CSS pixel); curves end where the lines are. */
 function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
-  const { lanes, forkW, loopW, nowX, chatH } = layout;
+  const { forkW, loopW, nowX, chatH, bend } = layout;
   const width = railWidth(layout);
   const Y = (v: number) => lineAt(v, width, r);
   const y = Y(l.railY);
@@ -202,14 +215,16 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
     /** Where uncommitted work starts, as far as it is shown. */
     loose: dirty && open ? Math.min(nowX, Math.max(l.workEnd, nowX - LOOSE)) : l.spanEnd,
     looseTo: open ? nowX : l.spanEnd + forkW / 2,
-    fork: l.parent === null ? "" : railCurve(l.spanStart - forkW, Y(lanes[l.parent].railY), l.spanStart, y),
+    fork: forkPath(layout, l, width, r),
     forkFar: l.forkCrosses > FAR,
     hair: strokeWidth(1, r),
     loops: l.tracks
       .map((t) => {
         const end = t.open ? nowX : t.to;
         const [from, at, to] = [Y(t.fromY), Y(t.y), Y(t.toY)];
-        return `${railCurve(t.from - loopW, from, t.from, at)} L${end},${at} ${railCurve(end, at, t.open ? tip : t.to + loopW, to).replace("M", "L")}`;
+        const out = elbow({ x0: t.from - loopW, y0: from, vx: lineAt(t.from - loopW + bend, width, r), y1: at, r2: bend, x1: t.from });
+        const back = elbow({ x0: end, y0: at, vx: lineAt(end + bend, width, r), y1: to, r2: bend, x1: t.open ? tip : t.to + loopW });
+        return `${out} L${end},${at} ${back.replace("M", "L")}`;
       })
       .join(" "),
     ...marks,
@@ -222,6 +237,14 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
      *  pixel and under the fill, so one pixel of it shows. */
     edge: layout.zoom > 6 ? 2 / r : 0,
   };
+}
+
+/** A branch leaving its parent: from the commit it was made from, the straight part on screen pixels. */
+function forkPath(layout: TimelineLayout, l: LaneLayout, width: number, r: number): string {
+  const e = forkElbow(layout, l);
+  if (!e) return "";
+  const x0 = lineAt(e.x0, 1, r);
+  return elbow({ ...e, x0, y0: lineAt(e.y0, width, r), y1: lineAt(e.y1, width, r), vx: lineAt(e.vx, width, r) });
 }
 
 const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean; dim: boolean }) {

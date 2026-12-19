@@ -22,6 +22,7 @@ import {
   stripLines,
   timeTicks,
   topoBlocks,
+  trackKey,
   xOf,
   ZOOM_MAX,
   ZOOM_START,
@@ -161,7 +162,7 @@ describe("branches and time", () => {
 
   it("stays still when new work arrives", () => {
     const before = lay(history);
-    const previous = new Map(before.lanes.map((l) => [l.lane.branch, l.track]));
+    const previous = new Map(before.lanes.map((l) => [trackKey(l), l.track]));
     const after = lay([...history, lane({ branch: "feat/new", parent_branch: "main", created_at: NOW, last_activity_at: NOW })], { previous });
     for (const l of before.lanes) {
       expect(of(after, l.lane.branch).track).toBe(l.track);
@@ -461,12 +462,12 @@ describe("many branches", () => {
     }),
   ];
 
-  it("draws forks that pass over many lines quieter, the near ones as before", () => {
+  it("puts the newest nearest its parent, so no fork passes over another line", () => {
     const l = lay(many, { zoom: 1 });
     expect(l.model.tracks).toBe(56);
-    expect(of(l, "feat/b1").forkCrosses).toBe(0);
-    expect(of(l, "feat/b2").forkCrosses).toBe(1);
-    expect(of(l, "feat/b55").forkCrosses).toBe(54);
+    expect(of(l, "feat/b55").track).toBe(1);
+    expect(of(l, "feat/b1").track).toBe(55);
+    for (const x of l.lanes.slice(1)) expect(x.forkCrosses).toBe(0);
   });
 
   it("keeps the overview strip to a few rows of lines", () => {
