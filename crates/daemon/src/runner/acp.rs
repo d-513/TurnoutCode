@@ -1190,6 +1190,37 @@ async fn deliver(emitter: &SessionEmitter, out: Vec<Out>) {
     }
 }
 
+/// Reads on in the output files of the commands that run in the background. `only`: just that
+/// command's (before its end is told). One reader at a time, so nothing is read twice.
+async fn read_background(
+    state: &Mutex<Stream>,
+    reading: &tokio::sync::Mutex<()>,
+    only: Option<&str>,
+) -> Vec<Out> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    const MOST: u64 = 1024 * 1024;
+    let _one = reading.lock().await;
+    let files = state.lock().unwrap().background_files();
+    let mut out = Vec::new();
+    for (id, path, at) in files {
+        if only.is_some_and(|o| o != id) {
+            continue;
+        }
+        let Ok(mut f) = tokio::fs::File::open(&path).await else {
+            continue;
+        };
+        if f.seek(std::io::SeekFrom::Start(at)).await.is_err() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if f.take(MOST).read_to_end(&mut bytes).await.is_err() || bytes.is_empty() {
+            continue;
+        }
+        out.extend(state.lock().unwrap().background_output(&id, &bytes));
+    }
+    out
+}
+
 /// `session/cancel` for a subagent that the agent announced: its work stops, the chat's goes on.
 fn cancel_subagent(cx: &ConnectionTo<Agent>, state: &Mutex<Stream>, id: String) {
     if !state.lock().unwrap().is_subagent(&id) {
@@ -1351,6 +1382,24 @@ async fn run_session(
     let p_kept = kept_planning.clone();
     let p_artifacts = start.artifacts.clone();
 
+    // Commands the agent sent to the background print to files: followed while they run.
+    let reading = Arc::new(tokio::sync::Mutex::new(()));
+    let follow = {
+        let (state, reading, emitter) = (state.clone(), reading.clone(), emitter.clone());
+        AbortOnDrop(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                let out = read_background(&state, &reading, None).await;
+                deliver(&emitter, out).await;
+            }
+        }))
+    };
+    let n_reading = reading.clone();
+    let n_busy = busy.clone();
+    let end_state = state.clone();
+    let end_emitter = emitter.clone();
+
     let n_state = state.clone();
     let n_harness = harness;
     let n_emitter = emitter.clone();
@@ -1360,7 +1409,7 @@ async fn run_session(
     let q_emitter = emitter.clone();
     let q_state = state.clone();
 
-    Client
+    let ended = Client
         .v1()
         .name("turnoutd")
         // As plain JSON: these types don't have everything agents send.
@@ -1389,7 +1438,26 @@ async fn run_session(
                         if ended && let Some(f) = &tool_done {
                             f(n_emitter.block_id);
                         }
-                        n_state.lock().unwrap().update_from(session_id, u)
+                        // A command in the background ends: what it printed last comes first.
+                        let mut out = Vec::new();
+                        if let Some(id) = u["toolCallId"].as_str()
+                            && !u["_meta"]["terminal_exit"].is_null()
+                            && n_state.lock().unwrap().in_background(id)
+                        {
+                            out = read_background(&n_state, &n_reading, Some(id)).await;
+                        }
+                        out.extend(n_state.lock().unwrap().update_from(session_id, u));
+                        // Claude starts a turn by itself when a command in the background ends.
+                        // Its result (`usage_update` with a cost) is the only sign that turn is
+                        // over: what it said is stored now, not with the next prompt's.
+                        if own
+                            && u["sessionUpdate"] == "usage_update"
+                            && !u["cost"].is_null()
+                            && !n_busy.load(Ordering::SeqCst)
+                        {
+                            out.extend(n_state.lock().unwrap().flush());
+                        }
+                        out
                     }
                     "_claude/sdkMessage" => n_state.lock().unwrap().raw_message(&p["message"]),
                     _ => return Ok(()),
@@ -1969,8 +2037,24 @@ async fn run_session(
             }
             Ok(None)
         })
-        .await
-        .map_err(|e| anyhow::anyhow!("ACP ({}): {e}", harness.as_str()))
+        .await;
+    // The agent's process is gone, and the commands it left running in the background with it.
+    drop(follow);
+    let out = end_state
+        .lock()
+        .unwrap()
+        .end_background("The agent's session ended: Turnout no longer follows the command.");
+    deliver(&end_emitter, out).await;
+    ended.map_err(|e| anyhow::anyhow!("ACP ({}): {e}", harness.as_str()))
+}
+
+/// A task that stops when this is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]

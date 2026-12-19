@@ -48,13 +48,28 @@ export function ToolCall({
   const own = typeof note?.turnout === "string";
   const failed = p.status === "failed";
   const unfinished = p.status === "pending" || p.status === "in_progress";
+  // A command the agent sent to the background runs on after its turn, as long as its node follows it (the Hub keeps
+  // its live output, empty until it prints).
+  const background = p.status === "background";
+  const followed = background && it.live?.output !== undefined;
   // Some agents never move a call past `pending`, so whether it runs depends on the chat.
-  const active = unfinished && running;
+  const active = (unfinished && running) || followed;
   const [toggled, setOpen] = useState<boolean | null>(null);
   // A failure is open until the agent has gone on: then it is a red line with its exit code, and a press away.
   const open = toggled ?? (failed && !wentOn);
   const line = useMemo(() => describeTool(it, active), [it, active]);
-  const state = failed ? "Failed" : unfinished && !running ? "No result" : null;
+  const ended = typeof (p.raw as { backgroundEnded?: unknown } | null)?.backgroundEnded === "string";
+  const state = failed
+    ? "Failed"
+    : unfinished && !running
+      ? "No result"
+      : followed
+        ? "In background"
+        : background
+          ? "Not followed"
+          : ended
+            ? "Session ended"
+            : null;
   const exit = line.exit !== undefined && line.exit !== 0 ? line.exit : undefined;
   const live = active ? it.live?.output : undefined;
 
@@ -103,7 +118,9 @@ export function ToolCall({
         {exit !== undefined ? <span className="shrink-0 text-xs text-err">exit {exit}</span> : null}
         <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
         {state ? (
-          <span className={cx("ml-auto shrink-0 pl-2 text-xs", failed ? "text-err" : "text-faint")}>{state}</span>
+          <span className={cx("ml-auto shrink-0 pl-2 text-xs", failed ? "text-err" : "text-faint")} title={ended ? String((p.raw as { backgroundEnded: string }).backgroundEnded) : undefined}>
+            {state}
+          </span>
         ) : ending && since ? (
           // Hidden from the live region, which would read every second aloud.
           <span aria-hidden className="ml-auto shrink-0 pl-2 text-xs text-faint tabular-nums">

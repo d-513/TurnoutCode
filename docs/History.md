@@ -2,6 +2,14 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Commands in the background**: Claude's adapter tells only JetBrains AIR clients about background tasks, so a `run_in_background` command was one
+  finished line while it ran on. The daemon now spots it (a completed terminal call without `terminal_exit`, `run_in_background` or the "running in
+  background" text; `stream.rs::backgrounded`), keeps the call at status `background`, follows Claude's output file every second as `LivePart::Background`
+  (kept by Hub and web after the turn, like a check) and ends the call at the adapter's later `terminal_exit`, or when the session closes. The chat line
+  shows "In background" with live output. Claude's own turn after such a command ends (no prompt) is stored at its result (`usage_update` with a cost)
+  instead of with the next prompt. Checked against claude-agent-acp 0.117.1 directly. **Not tested:** a real chat in the app, subagents' background
+  commands (not followed), Monitor and other task kinds, stopping a background command from Turnout (no way without the AIR extension).
+
 * **Flaky tests under load**: Send now put what the agent said before taking the message into the new message (or everything into the old one): the
   split is now made in the answer's ordered callback (`acp.rs::steer`). Tests that listen on chat ports take their own port blocks (`real::BROWSER_BLOCK`,
   `NETNS_BLOCK`); daemon git retries a locked config (in English messages) and `ensure_origin` writes it only on change. **Not tested:** the full suite under load after the last change.

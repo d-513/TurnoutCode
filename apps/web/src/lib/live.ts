@@ -20,6 +20,11 @@ export function applyChunk(items: LiveItem[], c: LiveChunk): LiveItem[] | null {
 /** Drop what a stored event makes obsolete. */
 export function settle(items: LiveItem[], e: SessionEvent): LiveItem[] {
   const p = e.payload;
+  // A command went to the background: from now on it prints as `background`.
+  if (p.type === "tool_call" && p.status === "background") {
+    const next = items.filter((x) => (x.id !== p.tool_call_id || x.part === "background") && x.part !== "thought");
+    return next.length === items.length ? items : next;
+  }
   const done =
     (p.type === "tool_call" || p.type === "subagent_tool") && (p.status === "completed" || p.status === "failed")
       ? p.tool_call_id

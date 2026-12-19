@@ -20,6 +20,12 @@ use turnout_protocol::{
 /// A live text longer than this is not followed any further (UTF-16 units).
 const LIVE_MAX: u32 = 200_000;
 
+/// How much of a background command's output its finished call keeps (bytes, the end).
+const BACKGROUND_KEEP: usize = 64 * 1024;
+
+/// What a call with this status is: it went on in the background after its result.
+pub const BACKGROUND: &str = "background";
+
 #[derive(Debug, PartialEq)]
 pub enum Out {
     Live {
@@ -106,6 +112,24 @@ struct Track {
     tools: HashMap<String, Tool>,
     /// The task lists as the chat was last told, by the agent's id for them.
     plans: HashMap<String, Vec<PlanEntry>>,
+    /// Commands that went on in the background after their call returned, by `tool_call_id`.
+    background: HashMap<String, Background>,
+}
+
+/// A command that runs in the background. Claude writes what it prints to a file; its call ends
+/// when the adapter sends the terminal's exit.
+struct Background {
+    tool: Tool,
+    /// Claude's output file, if the result named one.
+    file: Option<std::path::PathBuf>,
+    /// Bytes of the file read so far.
+    read: u64,
+    /// The start of a character the last read cut in two.
+    partial: Vec<u8>,
+    /// Live text sent (UTF-16 units).
+    sent: u32,
+    /// The end of the output.
+    tail: String,
 }
 
 /// Whose words and calls a [`Track`] holds, and what it needs to turn them into events.
@@ -206,6 +230,31 @@ impl Stream {
         let tools = std::iter::once(&self.root).chain(self.children.values().map(|c| &c.track));
         let t = tools.into_iter().find_map(|t| t.tools.get(tool_call_id))?;
         (!t.title.is_empty()).then(|| t.title.clone())
+    }
+
+    /// The output files of the commands in the background, with how much of each was read.
+    pub fn background_files(&self) -> Vec<(String, std::path::PathBuf, u64)> {
+        let all = self.root.background.iter();
+        all.filter_map(|(id, b)| Some((id.clone(), b.file.clone()?, b.read)))
+            .collect()
+    }
+
+    /// Whether this call is a command that runs in the background.
+    pub fn in_background(&self, tool_call_id: &str) -> bool {
+        self.root.background.contains_key(tool_call_id)
+    }
+
+    /// The next bytes of a background command's output file.
+    pub fn background_output(&mut self, tool_call_id: &str, bytes: &[u8]) -> Vec<Out> {
+        self.root.background_output(tool_call_id, bytes)
+    }
+
+    /// The agent's session is over, and with it the commands it left in the background.
+    pub fn end_background(&mut self, why: &str) -> Vec<Out> {
+        let ids: Vec<String> = self.root.background.keys().cloned().collect();
+        ids.iter()
+            .flat_map(|id| self.root.end_background(id, false, Some(why)))
+            .collect()
     }
 
     /// Updates for this session come from one of the chat's subagents, not from its agent.
@@ -500,6 +549,13 @@ impl Track {
             }
             Some(kind @ ("tool_call" | "tool_call_update")) => {
                 let id = v["toolCallId"].as_str().unwrap_or_default().to_owned();
+                if self.background.contains_key(&id) {
+                    if !v["_meta"]["terminal_exit"].is_null() || v["status"] == "failed" {
+                        let failed = v["status"] == "failed";
+                        out.extend(self.end_background(&id, failed, None));
+                    }
+                    return out;
+                }
                 let over = matches!(v["status"].as_str(), Some("completed" | "failed"));
                 let first = !self.tools.contains_key(&id);
                 // News about a call that is over.
@@ -660,11 +716,140 @@ impl Track {
                 raw.remove("rawInput");
             }
         }
+        // A command sent to the background returns at once and runs on: its call is not over
+        // until the terminal exits.
+        if over && who.sub.is_none() && backgrounded(who.harness, &raw, v, &t.output.text) {
+            let mut tool = self.tools.remove(&id).unwrap_or_default();
+            tool.status = BACKGROUND.into();
+            let file = output_file(&tool.output.text).or_else(|| {
+                raw.get("rawOutput")
+                    .and_then(Value::as_str)
+                    .and_then(output_file)
+            });
+            out.push(tool.event(&id, raw, None));
+            // An empty piece: the Hub knows it runs before it prints anything.
+            out.push(Out::Live {
+                id: id.clone(),
+                part: LivePart::Background,
+                at: 0,
+                text: String::new(),
+                sub: None,
+            });
+            self.background.insert(
+                id,
+                Background {
+                    tool,
+                    file,
+                    read: 0,
+                    partial: Vec::new(),
+                    sent: 0,
+                    tail: String::new(),
+                },
+            );
+            return;
+        }
         out.push(t.event(&id, raw, who.sub));
         if over {
             self.tools.remove(&id);
         }
     }
+
+    /// A command in the background printed `bytes` (the next ones of its file).
+    fn background_output(&mut self, id: &str, bytes: &[u8]) -> Vec<Out> {
+        let mut out = Vec::new();
+        let Some(b) = self.background.get_mut(id) else {
+            return out;
+        };
+        b.read += bytes.len() as u64;
+        b.partial.extend_from_slice(bytes);
+        let n = match std::str::from_utf8(&b.partial) {
+            // Cut inside a character: the rest comes with the next read.
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => b.partial.len(),
+        };
+        let text = String::from_utf8_lossy(&b.partial[..n]).into_owned();
+        b.partial.drain(..n);
+        if text.is_empty() {
+            return out;
+        }
+        if b.sent < LIVE_MAX {
+            out.push(Out::Live {
+                id: id.to_owned(),
+                part: LivePart::Background,
+                at: b.sent,
+                text: text.clone(),
+                sub: None,
+            });
+            b.sent += utf16_len(&text);
+        }
+        b.tail.push_str(&text);
+        if b.tail.len() > 2 * BACKGROUND_KEEP {
+            let mut cut = b.tail.len() - BACKGROUND_KEEP;
+            while !b.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            b.tail.drain(..cut);
+        }
+        out
+    }
+
+    /// The command in the background ended: its call is over. `why`: Turnout's reason, when it
+    /// was not the command that ended (the agent's session closed).
+    fn end_background(&mut self, id: &str, failed: bool, why: Option<&str>) -> Vec<Out> {
+        let Some(mut b) = self.background.remove(id) else {
+            return Vec::new();
+        };
+        let mut raw = b.tool.raw.clone();
+        let mut output = b.tool.output.text.clone();
+        if !b.tail.is_empty() {
+            let mut cut = b.tail.len().saturating_sub(BACKGROUND_KEEP);
+            while !b.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&b.tail[cut..]);
+        }
+        raw.insert("rawOutput".into(), output.into());
+        raw.insert("background".into(), true.into());
+        if let Some(why) = why {
+            raw.insert("backgroundEnded".into(), why.into());
+        }
+        b.tool.status = if failed { "failed" } else { "completed" }.into();
+        vec![b.tool.event(id, raw, None)]
+    }
+}
+
+/// Whether a finished call is a command that went on in the background (Claude's Bash with
+/// `run_in_background`, or one it sent there itself). The adapter keeps such a command's
+/// terminal open: its result has no `terminal_exit`.
+fn backgrounded(harness: HarnessKind, raw: &Map<String, Value>, v: &Value, output: &str) -> bool {
+    if harness != HarnessKind::ClaudeCode
+        || v["status"] != "completed"
+        || !is_terminal(raw)
+        || !v["_meta"]["terminal_exit"].is_null()
+    {
+        return false;
+    }
+    let said = |t: &str| t.contains("running in background") || output_file(t).is_some();
+    raw.get("rawInput")
+        .is_some_and(|i| i["run_in_background"] == true)
+        || said(output)
+        || raw
+            .get("rawOutput")
+            .and_then(Value::as_str)
+            .is_some_and(said)
+        || !v["_meta"]["claudeCode"]["toolResponse"]["backgroundTaskId"].is_null()
+}
+
+/// The file Claude writes a background command's output to: "Output is being written to:
+/// /tmp/claude-…/tasks/<id>.output".
+fn output_file(text: &str) -> Option<std::path::PathBuf> {
+    let (_, rest) = text.split_once("Output is being written to: ")?;
+    let line = rest.lines().next()?.trim();
+    let path = line.strip_suffix('.').unwrap_or(line);
+    (path.starts_with('/') && path.ends_with(".output")).then(|| path.into())
 }
 
 impl Tool {
@@ -1155,6 +1340,91 @@ mod tests {
                 (LivePart::Thought, "hm".into()),
                 (LivePart::Text, "Hi there".into())
             ]
+        );
+    }
+
+    #[test]
+    fn a_command_in_the_background_runs_on_until_its_terminal_exits() {
+        let mut s = stream();
+        let up = |v: Value| {
+            let mut u = json!({"sessionUpdate": "tool_call_update", "toolCallId": "b"});
+            u.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            u
+        };
+        s.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "npm run dev",
+            "kind": "execute", "content": [{"type": "terminal", "terminalId": "b"}],
+            "rawInput": {"command": "npm run dev", "run_in_background": true}}),
+        );
+        let said = "Command running in background with ID: x1. Output is being written to: \
+                    /tmp/claude-1000/tasks/x1.output";
+        // The adapter keeps the terminal open: no `terminal_exit`.
+        let (live, events) = collect(s.update(&up(json!({"status": "completed",
+            "_meta": {"terminal_output_delta": {"data": said}}}))));
+        assert!(
+            live.contains(&(LivePart::Background, String::new())),
+            "{live:?}"
+        );
+        assert!(
+            matches!(&events[..], [SessionPayload::ToolCall { status, .. }] if status == BACKGROUND),
+            "{events:?}"
+        );
+        assert!(s.in_background("b"));
+        assert_eq!(
+            s.background_files(),
+            [("b".to_owned(), "/tmp/claude-1000/tasks/x1.output".into(), 0)]
+        );
+        // "ready ✓" cut inside the check mark.
+        let bytes = "ready ✓\n".as_bytes();
+        let mut out = s.background_output("b", &bytes[..8]);
+        out.extend(s.background_output("b", &bytes[8..]));
+        let (live, events) = collect(out);
+        assert_eq!(live, [(LivePart::Background, "ready ✓\n".into())]);
+        assert!(events.is_empty());
+        assert_eq!(s.background_files()[0].2, bytes.len() as u64);
+        // A turn ends meanwhile: the command is not part of what is flushed.
+        assert!(collect(s.flush()).1.is_empty());
+        let (_, events) = collect(s.update(&up(
+            json!({"_meta": {"terminal_exit": {"exit_code": null, "signal": null}}}),
+        )));
+        let [SessionPayload::ToolCall { status, raw, .. }] = &events[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(status, "completed");
+        assert_eq!(raw["rawOutput"], json!(format!("{said}\nready ✓\n")));
+        assert!(!s.in_background("b"));
+    }
+
+    #[test]
+    fn commands_left_in_the_background_end_with_the_session() {
+        let mut s = stream();
+        s.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "b", "title": "sleep 100",
+            "kind": "execute", "content": [{"type": "terminal", "terminalId": "b"}],
+            "rawInput": {"command": "sleep 100", "run_in_background": true}}),
+        );
+        s.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}),
+        );
+        // A plain command that finished is not one.
+        s.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "f", "title": "ls",
+            "kind": "execute", "content": [{"type": "terminal", "terminalId": "f"}]}),
+        );
+        s.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "f", "status": "completed",
+            "_meta": {"terminal_exit": {"exit_code": 0}}}),
+        );
+        assert!(s.in_background("b") && !s.in_background("f"));
+        let (_, events) = collect(s.end_background("gone"));
+        let [SessionPayload::ToolCall { status, raw, .. }] = &events[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            (status.as_str(), &raw["backgroundEnded"]),
+            ("completed", &json!("gone"))
         );
     }
 

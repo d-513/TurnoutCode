@@ -1389,7 +1389,12 @@ export type LivePart =
  *  What the repo's check prints while it runs; `id` is the `check_id`. It runs after the
  *  turn, so it outlives the agent's work, until its `check` event ends it.
  */
-"check";
+"check" | 
+/**
+ *  What a command the agent sent to the background prints; `id` is its `tool_call_id`. It
+ *  outlives the turn, until the call's `completed` event ends it.
+ */
+"background";
 
 /**  `GET /credentials/presets/{tool}/login?node_id=&path=`: what *Use my login* would copy, masked. */
 export type LoginPreview = {

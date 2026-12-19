@@ -274,10 +274,15 @@ export function withLive(
   events: SessionEvent[],
   work: Work | null,
 ): { items: TimelineItem[]; thought: string; waiting: number } {
-  // A check runs after the turn, while nobody is at work.
+  // A check and commands in the background run after the turn, while nobody is at work.
   const output = new Map(live.filter((l) => l.part === "check").map((l) => [l.id, l.text]));
-  if (output.size) {
+  const background = new Map(live.filter((l) => l.part === "background").map((l) => [l.id, l.text]));
+  if (output.size || background.size) {
     stored = stored.map((it) => {
+      if (it.kind === "tool" && it.payload.status === "background") {
+        const text = background.get(it.payload.tool_call_id);
+        return text === undefined ? it : { ...it, live: { ...it.live, output: text } };
+      }
       if (it.kind !== "check" || it.payload.state !== "running") return it;
       const text = output.get(it.payload.check_id);
       return text === undefined ? it : { ...it, live: text };
@@ -292,7 +297,7 @@ export function withLive(
   for (const l of live) {
     if (l.subagent) out = liveOfSubagent(out, l, events);
     else if (l.part === "thought") thought = l.text;
-    else if (l.part === "check") continue;
+    else if (l.part === "check" || l.part === "background") continue;
     else if (l.part === "text") {
       // Stored in the meantime?
       if (events.some((e) => e.id === l.id)) continue;
@@ -307,7 +312,7 @@ export function withLive(
     } else {
       const i = out.findIndex((t) => t.kind === "tool" && t.payload.tool_call_id === l.id);
       const t = out[i];
-      if (t?.kind !== "tool" || t.payload.status === "completed" || t.payload.status === "failed") continue;
+      if (t?.kind !== "tool" || t.payload.status === "completed" || t.payload.status === "failed" || t.payload.status === "background") continue;
       out[i] = { ...t, live: { ...t.live, [l.part === "tool_input" ? "input" : "output"]: l.text } };
     }
   }

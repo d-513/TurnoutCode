@@ -39,6 +39,23 @@ impl Live {
 
     /// `e` has been stored: forget what it makes obsolete.
     pub fn settle(&self, e: &SessionEvent) {
+        // A command went to the background: what it printed in the turn is in the call, what it
+        // prints from now on comes as `Background`.
+        if let SessionPayload::ToolCall {
+            tool_call_id,
+            status,
+            ..
+        } = &e.payload
+            && status == "background"
+        {
+            if let Some(items) = self.0.lock().unwrap().get_mut(&e.block_id) {
+                items.retain(|i| {
+                    (i.id != *tool_call_id || i.part == LivePart::Background)
+                        && i.part != LivePart::Thought
+                });
+            }
+            return;
+        }
         let done = match &e.payload {
             SessionPayload::ToolCall {
                 tool_call_id,
@@ -60,11 +77,12 @@ impl Live {
         }
     }
 
-    /// The agent has stopped working. A check that runs after its turn goes on.
+    /// The agent has stopped working. A check that runs after its turn goes on, and so do
+    /// commands it left in the background.
     pub fn clear(&self, id: BlockId) {
         let mut all = self.0.lock().unwrap();
         if let Some(items) = all.get_mut(&id) {
-            items.retain(|i| i.part == LivePart::Check);
+            items.retain(|i| matches!(i.part, LivePart::Check | LivePart::Background));
             if items.is_empty() {
                 all.remove(&id);
             }
@@ -125,6 +143,51 @@ mod tests {
         live.settle(&event(CheckState::Running));
         assert_eq!(live.of(block_id).len(), 1);
         live.settle(&event(CheckState::Passed));
+        assert!(live.of(block_id).is_empty());
+    }
+
+    #[test]
+    fn a_command_in_the_background_outlives_the_turn_until_its_call_ends() {
+        let live = Live::default();
+        let block_id = BlockId::new();
+        let chunk = |part, at, text: &str| LiveChunk {
+            block_id,
+            id: "b".into(),
+            part,
+            at,
+            text: text.into(),
+            subagent: None,
+        };
+        let call = |status: &str| SessionEvent {
+            id: SessionEventId::new(),
+            block_id,
+            seq: 1,
+            event_type: turnout_protocol::model::SessionEventType::ToolCall,
+            payload: SessionPayload::ToolCall {
+                tool_call_id: "b".into(),
+                title: "npm run dev".into(),
+                status: status.into(),
+                raw: serde_json::Value::Null,
+            },
+            turn: None,
+            created_at: 0,
+        };
+        assert!(live.append(&chunk(
+            LivePart::ToolOutput,
+            0,
+            "Command running in background"
+        )));
+        assert!(live.append(&chunk(LivePart::Background, 0, "")));
+        // Its turn's output is in the call now.
+        live.settle(&call("background"));
+        assert!(live.append(&chunk(LivePart::Background, 0, "ready")));
+        live.clear(block_id);
+        let left = live.of(block_id);
+        assert_eq!(
+            (left.len(), left[0].part, left[0].text.as_str()),
+            (1, LivePart::Background, "ready")
+        );
+        live.settle(&call("completed"));
         assert!(live.of(block_id).is_empty());
     }
 }

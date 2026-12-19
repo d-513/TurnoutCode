@@ -38,6 +38,20 @@ describe("live text", () => {
     ]);
   });
 
+  it("follows a command in the background after the turn, until its call ends", () => {
+    const call = (status: string) => event("b", 1, { type: "tool_call", tool_call_id: "t", title: "npm run dev", status, raw: { kind: "execute" } });
+    let live = applyChunk([], chunk("t", "tool_output", 0, "Command running in background"))!;
+    live = applyChunk(live, chunk("t", "background", 0, ""))!;
+    live = settle(live, call("background"));
+    expect(live.map((l) => l.part)).toEqual(["background"]);
+    live = applyChunk(live, chunk("t", "background", 0, "ready"))!;
+    // Nobody is at work any more.
+    const events = [call("background")];
+    const { items } = withLive(buildTimeline(events), live, events, null);
+    expect(items).toMatchObject([{ kind: "tool", live: { output: "ready" } }]);
+    expect(settle(live, call("completed"))).toEqual([]);
+  });
+
   it("stays above the messages that wait for the agent", () => {
     const say = (seq: number, text: string) => event("b", seq, { type: "user_prompt", text, attachments: [] });
     const told = (w: ReturnType<typeof work> | null, events = [say(1, "FIVE"), say(2, "SIX"), say(3, "SEVEN")]) => {

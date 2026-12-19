@@ -330,6 +330,10 @@ with a note (`local_cache::take_interrupted`). Stopped by the user = `stopped`, 
 A tool call with an empty title is still being written. A WS client that falls behind is dropped and reloads.
 
 **Other things a chat carries**:
+* Commands in the background (Claude, `stream.rs::backgrounded`): a call that returned while its command runs on gets status `background`; the
+  daemon follows Claude's output file (`acp.rs::read_background`, 1 s) as `LivePart::Background`, which Hub (`live.rs`) and web (`lib/live.ts`,
+  `withLive`) keep after the turn like a check; the adapter's later `terminal_exit` (or the session's end) makes it `completed`. Claude's turns
+  without a prompt (after such a command) are flushed at their `usage_update` with a cost.
 * Approvals: `ApprovalReq.options` are the agent's own `ApprovalOption {id, name, kind}`; CLI approve/reject pick the fitting kind (`ops.rs::resolve`).
 * Effort (`Block.effort`): set through the ACP config option of category `thought_level` (nearest step, with a note).
   `AgentConfig` (access, step, effort) is applied before each turn; `ConfigureBlock` changes effort mid-turn.

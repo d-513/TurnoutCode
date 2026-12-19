@@ -336,9 +336,12 @@ impl Scheduler {
                 }
             }
             DaemonEvent::Live { chunk, turn } => {
-                // The check runs after the turn, when the chat no longer holds its branch.
+                // The check and commands in the background run after the turn, when the chat no
+                // longer holds its branch.
                 let reports = match chunk.part {
-                    LivePart::Check => self.owns_block(node_id, chunk.block_id).await?,
+                    LivePart::Check | LivePart::Background => {
+                        self.owns_block(node_id, chunk.block_id).await?
+                    }
                     _ => db::leases::get_hold(db, chunk.block_id)
                         .await?
                         .is_some_and(|h| h.node_id == node_id),
