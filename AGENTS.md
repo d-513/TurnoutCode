@@ -591,6 +591,8 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Daemon restart**: a node never restarts a command. Each running one has a file `<state_dir>/apps/<run>` with its process group; at start
   `Apps::leftovers` + `stop_leftovers` stop what a dead daemon left (only groups whose `TURNOUT_RUN_ID` still matches).
 * **Offline**: page shows the last answer with controls disabled (`NEEDS_HUB`); nodes keep running theirs and agents' tools work.
+* **Page** (`AppsView.tsx`, `RunOutput.tsx`): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
+  `lib/apps.ts` (`runMark`, `runWords`, `runWhen`, `branchSummary`, `errorLine` for red output lines); the output pane uses the terminal's font (`font-code`).
 
 ### Offline
 

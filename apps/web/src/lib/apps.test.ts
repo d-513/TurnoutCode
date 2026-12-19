@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppRun, BranchApps, Node } from "../bindings";
-import { commandRows, defaultNode, lastLines, mainPort, mergeOutput, OUTPUT_CAP, runFailed, runnableNodes, runWords } from "./apps";
+import { branchSummary, commandRows, defaultNode, errorLine, lastLines, mainPort, mergeOutput, OUTPUT_CAP, runFailed, runMark, runnableNodes, runWhen, runWords } from "./apps";
 
 const run = (over: Partial<AppRun> = {}): AppRun => ({
   id: "r1",
@@ -103,5 +103,40 @@ describe("which node", () => {
     expect(defaultNode({ node_id: null, preferred_node_id: "o" }, [a, b, off], { node: "BETA" })?.node.id).toBe("b");
     expect(defaultNode({ node_id: null, preferred_node_id: null }, [sand, b, a])?.node.id).toBe("a");
     expect(defaultNode({ node_id: null, preferred_node_id: null }, [sand, off])).toBeNull();
+  });
+});
+
+describe("how a command's state reads", () => {
+  it("marks busy, failed, a passed task, and everything else quietly", () => {
+    expect(runMark(null)).toBe("quiet");
+    expect(runMark(run({ state: "starting" }))).toBe("busy");
+    expect(runMark(run({ state: "running" }))).toBe("busy");
+    expect(runMark(run({ state: "exited", exit_code: 1 }))).toBe("failed");
+    expect(runMark(run({ state: "failed" }))).toBe("failed");
+    expect(runMark(run({ state: "exited", exit_code: 0, kind: "task" }))).toBe("passed");
+    expect(runMark(run({ state: "exited", exit_code: 0, kind: "service" }))).toBe("quiet");
+    expect(runMark(run({ state: "stopped" }))).toBe("quiet");
+  });
+
+  it("says how long it has been up, or when it ended", () => {
+    expect(runWhen(run({ state: "running", started_at: 0 }), 3_725_000)).toBe("for 1h 2m");
+    expect(runWhen(run({ state: "starting", started_at: 0 }), 4_000)).toBe("for 4s");
+    expect(runWhen(run({ state: "exited", started_at: 0, ended_at: 60_000 }), 600_000)).toBe("9m ago");
+  });
+
+  it("sums up a branch only when something runs or failed", () => {
+    expect(branchSummary({ runs: [] })).toBeNull();
+    expect(branchSummary({ runs: [run({ state: "stopped" })] })).toBeNull();
+    expect(branchSummary({ runs: [run(), run({ state: "starting" }), run({ state: "exited", exit_code: 2 })] })).toEqual({ running: 2, failed: 1 });
+  });
+
+  it("finds lines that report a failure, not ones that report none", () => {
+    expect(errorLine("error: Cannot find module './missing'")).toBe(true);
+    expect(errorLine("thread 'main' panicked at src/main.rs:3")).toBe(true);
+    expect(errorLine("Tests: 3 failed, 12 passed")).toBe(true);
+    expect(errorLine("Found 0 errors.")).toBe(false);
+    expect(errorLine("no failures")).toBe(false);
+    expect(errorLine("12:04:11 [vite] hmr update /src/App.tsx")).toBe(false);
+    expect(errorLine("src/errorsPage.tsx")).toBe(false);
   });
 });

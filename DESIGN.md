@@ -221,10 +221,18 @@ Edges are softened, never round: 5px on controls, 6px on chats on the timeline, 
 ## Components
 
 ### Buttons
-Plain and text only. Primary is ink, secondary has a 1px line, quiet has neither until hovered. One primary per view. 32px high, 28px in bars, 44px to hit on touch (40px to see in bars). Focus is a 2px ink ring with a 2px gap; disabled is grey text on a grey fill. Stopping something is a secondary button; red is for deleting.
+Plain and text only (the Application page adds icons, see Icons). Primary is ink, secondary has a 1px line, quiet has neither until hovered. One primary per view. 32px high, 28px in bars, 44px to hit on touch (40px to see in bars). Focus is a 2px ink ring with a 2px gap; disabled is grey text on a grey fill. Stopping something is a secondary button; red is for deleting.
 
 ### Lists
 The default container. A line above, between and below; hover tints the row with 4% ink. Identity on the left, facts in the middle, state and actions on the right.
+
+### Icons
+Stroke icons from `components/icons.tsx` (24px grid, 1.6 stroke, `currentColor`), never in a tile and never in colour except a state's own (red cross, green check). Most of the interface is words; icons sit in icon-only controls, menus, the sidebar and the phone navigation.
+
+**The Run Panel Exception.** The Application page is a run panel like a dev tool's (VS Code's Run and Debug, Docker Desktop), used by glancing down a list of commands, so there icons carry meaning words would only slow down: Start, Stop and Run again are buttons with an icon and a word (play, stop square), Restart and Remove are icon-only, each command shows its kind (service: a window with a pulse; task: an arrow to a stop), ports show a globe (a page) or a plug (anything else), the node picker a server, the output pane a terminal. It is the user's call (2026-12-19) and stays on that page; elsewhere text buttons carry no icon.
+
+### Run panel (Application)
+One section per branch: branch icon and name, "default", what runs in words ("2 running, 1 failed", only the failed part red), and on the right "Runs on" with the node picker. Then one line per command: chevron, kind icon, name in mono with its description, the state in a column of its own, actions on the right. The state reads like a chat's: the moving bar and "Running for 1h 2m" (counts up), "Starting for 4s", the red cross and "Failed, exit 1 5m ago", the green check and "Done" for a task that passed (the only check, as for CI), the grey dot and "Stopped", "Ended" or "Not running". Under the name, the page it serves as "Open :20010" with its title, other ports by number and process. A line opens into a pane that reads like a terminal: margin ground, 8px corners, the command line on top with a copy button, JetBrains Mono, lines that report a failure in red, following the end with a "Latest" button when scrolled up. A branch without commands teaches: what a service and a task are, the `.turnout.toml` snippet with a Copy button, and "Ask an agent to add them". On a phone the state goes under the name and the actions stay beside it.
 
 ### Inputs
 White (light) or near-black (dark) field with a 1px line that turns to ink on focus; an error shows a red line and a sentence. All of them come from `components/form`.
@@ -266,7 +274,7 @@ What you write while the agent works stands below the open end of the track, wit
 - **Do** use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.
 - **Do** put "Needs you" first, in those words, wherever a chat waits.
 - **Do** divide lists with 1px lines (`line`) and group with space.
-- **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation.
+- **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, and the Application page (The Run Panel Exception).
 - **Do** give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.
 - **Do** show an action where it applies, and the rest in its menu.
 

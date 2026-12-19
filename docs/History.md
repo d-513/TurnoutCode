@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Application tab redesigned as a run panel, with icons.** Before: a loose list where every command looked alike, the state sat far right as "Running 1h
+  ago", ports read ":20010 node" (the process, easily taken for a Turnout node), the output was a grey box under a faint `$` line, all actions were
+  text, the empty state was a bare snippet, on a phone the actions fell to a line of their own. Now (`features/apps/`, user's call to allow icons on
+  this page, DESIGN.md "The Run Panel Exception"): per branch a header with what runs ("2 running, 1 failed") and "Runs on" with a server icon; each
+  command is a line with chevron, kind icon (service / task), name and description, a state column like the chat marks (busy bar "Running for 1h 2m"
+  counting up, red cross "Failed, exit 1", green check "Done" for a passed task, grey dot otherwise) and Start / Stop / Run again with icons, Restart and
+  Remove icon-only; "Open :20010" with the page's title and a globe, other ports with a plug; the output opens in a terminal-like pane (JetBrains Mono,
+  command line and copy on top, failure lines red, "Latest" when scrolled up); the empty state explains services and tasks, has the snippet with Copy and
+  "Ask an agent to add them". New icons `IconService`, `IconTask`, `IconPlug`, `IconRestart`; pure `runMark`, `runWhen`, `branchSummary`, `errorLine`
+  (tested); dead `chatPorts`, `cliLine`, `branchBusy` removed. Checked by eye with mocked API data (Playwright, light/dark, 1360px and 390px@2x, zero,
+  one and several commands). **Not tested:** against a real Hub and node (live output, starting and moving), offline by eye, the desktop app's WebKitGTK.
+
 * **Chat marks, third try: a small grey dot for quiet chats.** The empty slot of the second try felt like something missing. Answered, stopped,
   queued and not started chats now show a 6px round dot in `faint` (round, so it is never the amber needs-you square even without colour); the
   collapsed sidebar shows it too instead of the agent's logo. Working, needs you and failed are unchanged. Checked by tests only, not by eye.

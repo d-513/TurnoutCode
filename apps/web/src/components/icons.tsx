@@ -422,6 +422,31 @@ export const IconCommand = (p: P) => (
     <path d="M9 9V6.5A2.5 2.5 0 1 0 6.5 9H9zm0 0h6m-6 0v6m6-6V6.5A2.5 2.5 0 1 1 17.5 9H15zm0 0v6m0 0h-6m6 0v2.5a2.5 2.5 0 1 0 2.5-2.5H15zm-6 0v2.5A2.5 2.5 0 1 1 6.5 15H9z" />
   </Svg>
 );
+/** A command that keeps running until stopped (an app's server): a pulse that goes on. */
+export const IconService = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="M6.5 12h3l1.5-3 2 6 1.5-3h3" />
+  </Svg>
+);
+/** A command that ends by itself (tests, a build): runs up to a stop. */
+export const IconTask = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 12h11M11 8l4 4-4 4M19.5 6v12" />
+  </Svg>
+);
+/** A port something listens on. */
+export const IconPlug = (p: P) => (
+  <Svg {...p}>
+    <path d="M9 3.5V7M15 3.5V7M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0zM12 16v4.5" />
+  </Svg>
+);
+/** Stop and start again: one arrow round. */
+export const IconRestart = (p: P) => (
+  <Svg {...p}>
+    <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M17.3 2.7v4h-4" />
+  </Svg>
+);
 
 /** Turnout brand mark: a rail diverging at a switch (a "turnout"). Monochrome; inherits color. */
 export function TurnoutMark({ size = 20, className, title }: { size?: number; className?: string; title?: string }) {

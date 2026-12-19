@@ -1,6 +1,7 @@
 // The Application page's logic (`crates/protocol/src/apps.rs`): output kept as the Hub keeps it, how a run is
 // said in words, which commands and runs a branch shows, where its page opens, which nodes can take it. Pure.
 import type { AppCommand, AppOutput, AppRun, BranchApps, Node, NodeId, OpenPort, RunState } from "../bindings";
+import { elapsed, relativeTime } from "./format";
 
 /** The most output kept per run, in UTF-16 units: as the Hub (`OUTPUT_CAP`). */
 export const OUTPUT_CAP = 128 * 1024;
@@ -53,6 +54,42 @@ export const runFailed = (r: Pick<AppRun, "state" | "exit_code">): boolean => r.
 
 export const runOver = (state: RunState): boolean => state === "exited" || state === "stopped" || state === "failed";
 
+/**
+ * The mark before a command: the busy bar while it starts or runs, the red cross when it failed, the green check for a task
+ * that passed (exit 0: the one place a check belongs, like CI), and the quiet dot for the rest (never ran, stopped, a
+ * service that ended).
+ */
+export type RunMark = "busy" | "failed" | "passed" | "quiet";
+
+export function runMark(r: Pick<AppRun, "state" | "exit_code" | "kind"> | null): RunMark {
+  if (!r) return "quiet";
+  if (!runOver(r.state)) return "busy";
+  if (runFailed(r)) return "failed";
+  return r.state === "exited" && r.exit_code === 0 && r.kind === "task" ? "passed" : "quiet";
+}
+
+/** When, next to the state's words: how long it has been up ("for 1h 2m"), else when it ended ("9m ago"). */
+export function runWhen(r: Pick<AppRun, "state" | "started_at" | "ended_at">, now = Date.now()): string {
+  if (!runOver(r.state)) return `for ${elapsed(now - r.started_at)}`;
+  return relativeTime(r.ended_at ?? r.started_at, now);
+}
+
+/** A branch's header in a few words: what runs and what failed ("2 running, 1 failed"); `null` when nothing does. */
+export function branchSummary(b: Pick<BranchApps, "runs">): { running: number; failed: number } | null {
+  const running = b.runs.filter((r) => !runOver(r.state)).length;
+  const failed = b.runs.filter(runFailed).length;
+  return running || failed ? { running, failed } : null;
+}
+
+/**
+ * A line of output that reports a failure, set in red as a terminal would show it (escapes are stripped on the node, so
+ * this is a guess by words). "0 errors" and "no failures" are not one.
+ */
+export function errorLine(line: string): boolean {
+  for (const m of line.matchAll(/(\b(?:0|no)\s+)?\b(?:errors?|failed|failures?|panic(?:ked)?|fatal|exception|traceback)\b/gi)) if (!m[1]) return true;
+  return false;
+}
+
 /** One row of a branch: a command and its run, if it has one. A run of a command the file no longer has keeps a row. */
 export type CommandRow = { name: string; command: AppCommand | null; run: AppRun | null };
 
@@ -71,13 +108,6 @@ export function mainPort(run: Pick<AppRun, "ports">, command?: Pick<AppCommand, 
   }
   return open.find((p) => p.web) ?? open[0] ?? null;
 }
-
-/** Whether a branch shows anything but its name: commands, runs or ports of chats. */
-export const branchBusy = (b: Pick<BranchApps, "runs" | "chats">): boolean => b.runs.some((r) => !runOver(r.state)) || b.chats.some((c) => c.ports.open.length > 0);
-
-/** The ports of all of a branch's chats and runs that listen, for "also open on this branch". */
-export const chatPorts = (b: Pick<BranchApps, "chats">): { chat: string; title: string; port: OpenPort }[] =>
-  b.chats.flatMap((c) => c.ports.open.map((port) => ({ chat: c.block_id, title: c.title, port })));
 
 /** Nodes a command can be sent to: up, running chats, not winding down (unless the branch is there already). */
 export function runnableNodes(nodes: Node[], holder?: NodeId | null): Node[] {
@@ -105,9 +135,6 @@ export function defaultNode(b: Pick<BranchApps, "node_id" | "preferred_node_id">
 
 /** The Hub's answer to a start on another node than the branch's, which needs the user's yes. */
 export const ELSEWHERE = "branch_elsewhere";
-
-/** The command a chat or the CLI would type to start it. */
-export const cliLine = (project: string, branch: string, command: string) => `turnout apps run ${project} ${branch} ${command}`;
 
 /** A starter for the empty page: what to put in `.turnout.toml`. */
 export const EXAMPLE = `[[commands]]

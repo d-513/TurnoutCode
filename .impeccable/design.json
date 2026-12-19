@@ -674,13 +674,18 @@
         "name": "The Floating Rule",
         "body": "Only what floats above the page casts a shadow: menus, dialogs and labels on the timeline. Everything on the page is flat.",
         "section": "elevation"
+      },
+      {
+        "name": "The Run Panel Exception",
+        "body": "The Application page is a run panel like a dev tool's, read by glancing down a list of commands, so it may use icons from components/icons.tsx: Start, Stop and Run again carry an icon and a word, Restart and Remove are icon-only, each command shows its kind (service or task), ports a globe or a plug, the node picker a server, the output pane a terminal. Never in tiles, never coloured except a state's own. Elsewhere text buttons carry no icon.",
+        "section": "components"
       }
     ],
     "dos": [
       "Do use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.",
       "Do put \"Needs you\" first, in those words, wherever a chat waits.",
       "Do divide lists with 1px lines (`line`) and group with space.",
-      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation.",
+      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, and the Application page (The Run Panel Exception).",
       "Do give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.",
       "Do show an action where it applies, and the rest in its menu."
     ],
