@@ -41,9 +41,8 @@ export function CheckRun({ blockId, it }: { blockId: BlockId; it: ItemOf<"check"
   const p = it.payload;
   const running = p.state === "running";
   const bad = p.state === "failed" || p.state === "timed_out";
-  // While it runs, what it prints is shown; afterwards only on request.
-  const [toggled, setOpen] = useState<boolean | null>(null);
-  const open = toggled ?? running;
+  // What it prints is shown on request, also while it runs.
+  const [open, setOpen] = useState(false);
   const live = running ? (it.live ?? "") : "";
 
   return (

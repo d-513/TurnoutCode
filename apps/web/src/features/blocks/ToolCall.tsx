@@ -1,8 +1,8 @@
 // Tool calls on the chat's track: one quiet line each ("Read src/a.rs", "Ran `cargo test`", "Edited a.ts +12 −3"),
-// closed until pressed. A run of finished calls folds into one line ("Read 5 files, ran 2 commands"). What failed stays
-// in view; what runs now has ink passing along its line. Opened: real diffs, the file that was read, what a command
+// closed until pressed, also while they run or are being written. A run of finished calls folds into one line ("Read 5
+// files, ran 2 commands"). A failure that ended the turn stays in view; what runs now has ink passing along its line. Opened: real diffs, the file that was read, what a command
 // printed, each coloured and cut short with a way to see all.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { cx, Spinner } from "../../components/ui";
 import { IconChevron } from "../../components/icons";
 import { toolOutput, type ItemOf } from "../../lib/timeline";
@@ -55,8 +55,9 @@ export function ToolCall({
   // Some agents never move a call past `pending`, so whether it runs depends on the chat.
   const active = (unfinished && running) || followed;
   const [toggled, setOpen] = useState<boolean | null>(null);
-  // A failure is open until the agent has gone on: then it is a red line with its exit code, and a press away.
-  const open = toggled ?? (failed && !wentOn);
+  // A failure that ended the turn is open. While the agent works it is closed like everything else (it would open and
+  // close again as soon as the agent went on): a red line with its exit code, a press away.
+  const open = toggled ?? (failed && !wentOn && !running);
   const line = useMemo(() => describeTool(it, active), [it, active]);
   const ended = typeof (p.raw as { backgroundEnded?: unknown } | null)?.backgroundEnded === "string";
   const state = failed
@@ -71,8 +72,6 @@ export function ToolCall({
             ? "Session ended"
             : null;
   const exit = line.exit !== undefined && line.exit !== 0 ? line.exit : undefined;
-  const live = active ? it.live?.output : undefined;
-
   // No title yet: the agent is still writing what it wants to do.
   const nothing = !line.target && !line.verb;
   const label = own ? (
@@ -130,11 +129,7 @@ export function ToolCall({
           <span className="sr-only">{active ? "Running" : "Done"}</span>
         )}
       </button>
-      {open ? (
-        <ToolBody it={it} line={line} own={own} active={active} />
-      ) : live ? (
-        <LiveTail text={live} />
-      ) : null}
+      {open ? <ToolBody it={it} line={line} own={own} active={active} /> : null}
     </>
   );
 }
@@ -334,19 +329,3 @@ function Output({
   return <div className={BOX}>{body}</div>;
 }
 
-/** What a running call prints, a few lines high: its end stays in view and the chat below does not jump. */
-function LiveTail({ text }: { text: string }) {
-  const ref = useRef<HTMLPreElement>(null);
-  useLayoutEffect(() => {
-    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [text]);
-  const spans = useMemo(() => ansi(text.length > 20_000 ? text.slice(-20_000) : text), [text]);
-  return (
-    <pre
-      ref={ref}
-      className="scrollbar-none mt-0.5 mb-2 max-h-[6.6rem] overflow-hidden rounded-xl border border-line bg-surface px-3 py-1.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-faint"
-    >
-      <Spans spans={spans} />
-    </pre>
-  );
-}

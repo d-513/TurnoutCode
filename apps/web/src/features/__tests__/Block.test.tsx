@@ -172,7 +172,7 @@ describe("BlockView", () => {
     expect([elapsed(-5), elapsed(59_000), elapsed(84_000), elapsed(3_720_000)]).toEqual(["0s", "59s", "1m 24s", "1h 2m"]);
   });
 
-  it("shows a command and its output while they are being written", async () => {
+  it("shows a command while it is being written, and its output when opened", async () => {
     setup();
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
@@ -184,9 +184,23 @@ describe("BlockView", () => {
     live("tool_input", 6, "atus");
     live("tool_output", 0, "On branch main");
     expect(await screen.findByText("git status")).toBeTruthy();
+    expect(screen.queryByText("On branch main")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /git status/ }));
     expect(screen.getByText("On branch main")).toBeTruthy();
     live("text", 0, "Nothing to", "m1");
     expect(await screen.findByText("Nothing to")).toBeTruthy();
+  });
+
+  it("keeps what the agent thinks folded away until opened", async () => {
+    setup();
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    handleServerEvent({ type: "live", chunk: { block_id: "b1", id: "x1", part: "thought", at: 0, text: "Maybe the session cookie" } });
+    const thinking = await screen.findByRole("button", { name: /Thinking/ });
+    expect(thinking.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Maybe the session cookie")).toBeNull();
+    await userEvent.click(thinking);
+    expect(screen.getByText("Maybe the session cookie")).toBeTruthy();
   });
 
   it("settles and reopens the chat from the session header", async () => {

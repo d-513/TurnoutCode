@@ -72,11 +72,15 @@ describe("the check after a turn", () => {
     expect(within(stop).queryByRole("button", { name: "Send to agent" })).toBeNull();
   });
 
-  it("streams what a running check prints", async () => {
+  it("streams what a running check prints, folded away until opened", async () => {
     setup([check("running")]);
     render(<BlockView blockId="b1" tab="session" />);
     const stop = await screen.findByRole("group", { name: "Checking: make test" });
     act(() => handleServerEvent({ type: "live", chunk: { block_id: "b1", id: "c1", part: "check", at: 0, text: "compiling" } }));
+    const line = within(stop).getByRole("button", { name: /Checking/ });
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(within(stop).queryByText("compiling")).toBeNull();
+    await userEvent.click(line);
     expect(await within(stop).findByText("compiling")).toBeTruthy();
     act(() => handleServerEvent({ type: "session_event_appended", event: event("b1", 4, check("failed")) }));
     expect(await screen.findByRole("group", { name: "Check failed: make test" })).toBeTruthy();

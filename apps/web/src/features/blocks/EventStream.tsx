@@ -7,7 +7,7 @@ import { blockAction } from "../../store/app";
 import { harnessLabel, relativeTime } from "../../lib/format";
 import { splitInlineCode, splitMessage, type ItemOf, type TimelineItem } from "../../lib/timeline";
 import { foldable } from "../../lib/tools";
-import { Elapsed, ToolCall, ToolGroup } from "./ToolCall";
+import { CHEVRON, Elapsed, ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
 import { Question } from "./Question";
@@ -561,19 +561,32 @@ function Verdict({ it }: { it: ItemOf<"verdict"> }) {
   );
 }
 
-/** The open end of the track, and how long this turn has taken. */
+/** The open end of the track, and how long this turn has taken. What the agent thinks is a press away, like a tool call. */
 function Working({ since, thought }: { since: number | undefined; thought: string }) {
+  const [open, setOpen] = useState(false);
+  const word = <span className="shimmer">{thought ? "Thinking" : "Working"}</span>;
+  // Hidden from the live region, which would read every second aloud.
+  const time = since ? (
+    <span aria-hidden className="text-faint tabular-nums">
+      <Elapsed since={since} />
+    </span>
+  ) : null;
   return (
     <div className="pb-4 text-sm leading-6 text-muted">
       <span aria-hidden className="track-end" />
-      <span className="shimmer">{thought ? "Thinking" : "Working"}</span>
-      {/* Hidden from the live region, which would read every second aloud. */}
-      {since ? (
-        <span aria-hidden className="ml-2 text-faint tabular-nums">
-          <Elapsed since={since} />
+      {thought ? (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="group/tool inline-flex items-center gap-2 hover:text-fg">
+          {word}
+          {time}
+          <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
+        </button>
+      ) : (
+        <span className="inline-flex items-center gap-2">
+          {word}
+          {time}
         </span>
-      ) : null}
-      {thought ? <Tail className="mt-1 max-h-24 text-faint">{thought}</Tail> : null}
+      )}
+      {thought && open ? <Tail className="mt-1 max-h-24 text-faint">{thought}</Tail> : null}
     </div>
   );
 }

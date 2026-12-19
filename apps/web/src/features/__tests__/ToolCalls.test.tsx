@@ -135,13 +135,22 @@ describe("one tool call", () => {
     expect(screen.getByText("1m 24s")).toBeTruthy();
   });
 
-  it("runs with ink passing along its line and its output's end in view", () => {
+  it("runs with ink passing along its line, closed until pressed, then with what it prints so far", async () => {
     const it0 = { ...item("cargo test", { kind: "execute" }, "in_progress"), live: { output: "running 3 tests" } };
     const { container } = render(<ToolCall it={it0} running />);
-    expect(screen.getByRole("button", { name: /Running cargo test/ })).toBeTruthy();
+    const line = screen.getByRole("button", { name: /Running cargo test/ });
     expect(container.querySelector(".shimmer")).toBeTruthy();
     expect(container.querySelector(".animate-shunt")).toBeTruthy();
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("running 3 tests")).toBeNull();
+    await userEvent.click(line);
     expect(screen.getByText("running 3 tests")).toBeTruthy();
+  });
+
+  it("that failed stays closed while the agent still works", () => {
+    render(<ToolCall it={item("make", { kind: "execute", exitCode: 2, rawOutput: "no rule" }, "failed")} running wentOn={false} />);
+    expect(screen.getByRole("button", { name: /Ran make/ }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("no rule")).toBeNull();
   });
 });
 
