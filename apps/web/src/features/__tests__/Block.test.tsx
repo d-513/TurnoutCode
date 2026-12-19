@@ -9,7 +9,7 @@ import { elapsed } from "../../lib/format";
 import { setToken } from "../../api/client";
 import { appStore, handleServerEvent, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, callBody, event, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
+import { block, callBody, event, graph, handoff, lane, mockFetch, node, pick, project, work, chooseRun } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -359,6 +359,52 @@ describe("BlockView", () => {
     expect(await screen.findByRole("group", { name: "Needs you" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve and merge/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Reject/ })).toBeTruthy();
+  });
+});
+
+describe("context bar", () => {
+  const open = async (overrides = {}, dirty: number | null = null) => {
+    setup(overrides);
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    if (dirty) act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph([lane({ dirty: { files: dirty, node_name: "laptop", node_online: true, synced_at: 5, unfinished: null } })]) } })));
+    return within(screen.getByTestId("context-bar"));
+  };
+
+  it("says nothing about an answered chat, and the state of any other", async () => {
+    let bar = await open({ status: "completed", work: null });
+    expect(bar.queryByText("Answered")).toBeNull();
+    cleanup();
+    resetAppStore();
+    bar = await open({ status: "stopped", work: null });
+    expect(bar.getByText("Stopped")).toBeTruthy();
+    cleanup();
+    resetAppStore();
+    bar = await open();
+    expect(bar.getByText("Running")).toBeTruthy();
+  });
+
+  it("shows what the chat changed as numbers, the files in the hint", async () => {
+    let bar = await open({ files_changed: 6, lines_added: 411, lines_deleted: 0 });
+    const stat = bar.getByRole("link", { name: /^6 files changed, 411 lines added, 0 removed/ });
+    expect(stat.textContent).toBe("+411");
+    expect(stat.getAttribute("href")).toContain("changes");
+    cleanup();
+    resetAppStore();
+    bar = await open({ files_changed: 0, lines_added: 0, lines_deleted: 0 });
+    expect(bar.getByRole("link", { name: "Code" })).toBeTruthy();
+  });
+
+  it("puts the uncommitted count beside Commit, first on a phone", async () => {
+    const bar = await open({ status: "completed", work: null }, 3);
+    expect(bar.getByTestId("uncommitted").textContent).toBe("3");
+    expect(bar.getByTestId("uncommitted").getAttribute("aria-label")).toMatch(/^3 uncommitted files on laptop/);
+    expect(bar.getByRole("button", { name: "Commit" })).toBeTruthy();
+    expect(bar.queryByText(/uncommitted/)).toBeNull();
+    // Where it runs comes before what changed on a desk; on a phone, what changed comes first.
+    const groups = [...screen.getByTestId("context-bar").querySelectorAll("[data-group]")];
+    expect(groups.map((g) => g.getAttribute("data-group"))).toEqual(["runs-on", "changes"]);
+    expect(groups[1].className).toMatch(/\border-1\b.*desk:order-3/);
   });
 });
 

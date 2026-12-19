@@ -1,4 +1,4 @@
-// Session workspace: context bar (branch, status, node), Chat / Terminal switcher, in-flow approval + plan
+// Session workspace: Chat / Terminal switcher and the context bar (`ContextBar.tsx`), in-flow approval + plan
 // gates, and the docked message bar, which also starts, stops and retries.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
@@ -14,8 +14,7 @@ import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
 import { Button, EmptyState, ErrorLine, Menu, Skeleton, Spinner, TabBar, type MenuItem } from "../../components/ui";
 import { PageHeader } from "../../components/Layout";
-import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
-import { SyncNote } from "../../components/SyncNote";
+import { StatusMark } from "../../components/status";
 import {
   IconCamera,
   IconCheck,
@@ -25,7 +24,6 @@ import {
 } from "../../components/icons";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
-import { MoveControls } from "./MoveControls";
 import { StartedBy, StartedChats } from "./ChatFamily";
 import { PlanPanel } from "./Plan";
 import type { Revising } from "./MessageActions";
@@ -33,14 +31,11 @@ import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { attach as attachTo, quote } from "./drafts";
-import { CommitButton, useLane } from "../commit/Commit";
+import { useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
 import { BrowserPanel } from "./BrowserPanel";
-import { browserLine } from "./browserView";
-import { ChatPorts } from "./ChatPorts";
-import { Rounds } from "../tasks/Rounds";
-import { taskState } from "../../lib/tasks";
+import { ContextBar } from "./ContextBar";
 
 // xterm.js is heavy; load it only when the Terminal tab opens.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
@@ -53,7 +48,6 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
   const family = useFamily(detail?.block.project_id);
   const chats = useProjectChats(detail?.block.project_id);
-  const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
@@ -102,9 +96,9 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2 in-data-[cramped]:hidden">
+      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 desk:min-h-11 desk:px-2 in-data-[cramped]:hidden">
         <TabBar
-          className="-mb-px shrink-0 self-end border-transparent! [&>a]:h-11 max-md:[&>a]:h-10"
+          className="-mb-px shrink-0 self-end border-transparent! [&>a]:h-10 desk:[&>a]:h-11"
           tabs={[
             {
               label: "Chat",
@@ -115,55 +109,15 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
             { label: "Terminal", active: tab === "terminal", href: href({ name: "block", blockId, tab: "terminal" }) },
           ]}
         />
-        {/* Most important first: on a phone the end of this line is what you scroll to. */}
-        <div className="scrollbar-none flex min-h-10 min-w-0 flex-1 items-center gap-4 overflow-x-auto overscroll-x-contain px-2 text-xs text-muted md:flex-none md:ml-auto">
-          <span className="shrink-0">
-            <StatusDot status={b.status} showLabel />
-          </span>
-          {b.task ? (
-            <span className="inline-flex shrink-0 items-center gap-2 text-fg">
-              <Rounds task={b.task} />
-              {b.task.state !== "needs_you" ? taskState(b.task) : null}
-            </span>
-          ) : null}
-          {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
-          {detail.browser ? (
-            <button
-              type="button"
-              disabled={hubOffline}
-              title={hubOffline ? NEEDS_HUB : "Watch the agent's browser"}
-              aria-expanded={showBrowser}
-              onClick={() => setShowBrowser((v) => !v)}
-              className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
-            >
-              Browser: {browserLine(detail.browser)}
-            </button>
-          ) : null}
-          <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
-          <MoveControls block={b} node={node} />
-          <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
-          <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
-          <CommitButton project={project} lane={lane} />
-          {detail.pr ? <PrBadge pr={detail.pr} /> : null}
-          {b.files_changed > 0 ? (
-            <a
-              href={href({ name: "code", projectId: b.project_id, branch: b.branch, view: "changes" })}
-              className="shrink-0 tabular-nums underline-offset-2 transition-colors hover:text-fg hover:underline"
-              title={`See the changes on ${b.branch}`}
-            >
-              {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}
-              <span className="text-err">−{b.lines_deleted}</span>
-            </a>
-          ) : (
-            <a
-              href={href({ name: "code", projectId: b.project_id, branch: b.branch })}
-              className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline"
-              title={`Browse the code on ${b.branch}`}
-            >
-              Code
-            </a>
-          )}
-        </div>
+        <ContextBar
+          detail={detail}
+          project={project}
+          lane={lane}
+          node={node}
+          browserOpen={showBrowser}
+          onBrowser={() => setShowBrowser((v) => !v)}
+          hubOffline={hubOffline}
+        />
       </header>
 
       {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}

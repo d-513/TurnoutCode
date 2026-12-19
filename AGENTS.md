@@ -487,7 +487,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
   gate for tunnels**: `/blocks/{id}/tcp/{port}` and previews reach only a reported open port or one inside the chat's block.
 * **Previews** (`proxy.rs::resolve_preview`): `<port>-<branch>.<project>.<domain>` → that port; `<branch>.<project>.<domain>` → lowest open
   web port of the branch's chats. Always also `.localhost:<hub port>`. WebSockets pass through; nothing listening → a retrying page.
-* Chat header (`blocks/ChatPorts.tsx`): "Ports" is shown whenever the chat has a block (`:20010–20019` when nothing listens); its panel lists the block, `PORT`/`API_PORT`/… and what listens.
+* Chat header (`blocks/ContextBar.tsx` + `ChatPorts.tsx`): a plug whenever the chat has a block, then what listens (two at most, "+N"); the plug's panel lists the block, `PORT`/`API_PORT`/… and every port.
 * CLI `turnout ports <chat>`, `turnout forward <chat> <port>`. Web `lib/ports.ts::portUrl` decides how a port opens (localhost when this
   app's daemon runs the chat, else the preview URL).
 * **A network per chat** (opt-in `isolate_network`, Linux; `runner/netns.rs`): bubblewrap user + network namespace held by a helper (this
