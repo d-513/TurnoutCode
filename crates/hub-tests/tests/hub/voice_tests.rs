@@ -74,7 +74,7 @@ async fn hub(base: String) -> (SocketAddr, tempfile::TempDir) {
     let config = HubConfig {
         http_addr: "127.0.0.1:0".into(),
         data_dir: dir.path().to_path_buf(),
-        database_url: "sqlite::memory:".into(),
+        database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: "pw".into(),
         api_token: Some(TOKEN.into()),

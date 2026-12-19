@@ -173,7 +173,7 @@ async fn harness() -> H {
     let config = HubConfig {
         http_addr: "127.0.0.1:0".into(),
         data_dir: dir.path().to_path_buf(),
-        database_url: "sqlite::memory:".into(),
+        database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: ADMIN_PW.into(),
         api_token: Some(STATIC_TOKEN.into()),
@@ -2168,7 +2168,17 @@ async fn cross_node_fifo_lease_queue_with_flush_and_restore() {
 
     // a finishes: n1 is asked to flush, then the lease moves to n2 with the snapshot.
     h.status(n1, a.id, BlockStatus::Completed).await;
-    let sent = h.mock.take();
+    // A scheduling pass already under way (each join starts one) may be the one to hand it over;
+    // then b starts a moment after this returns.
+    let sent = std::sync::Mutex::new(vec![]);
+    h.until("start on n2", async || {
+        let mut sent = sent.lock().unwrap();
+        sent.extend(h.mock.take());
+        sent.iter()
+            .any(|(n, r)| *n == n2 && matches!(r, HubRequest::StartBlock(s) if s.block.id == b.id))
+    })
+    .await;
+    let sent = sent.into_inner().unwrap();
     let flush_idx = sent
         .iter()
         .position(|(n, r)| {

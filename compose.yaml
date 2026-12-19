@@ -1,0 +1,23 @@
+# Turnout Hub with podman-compose / docker compose. Secrets: copy .env.example to hub.env and fill in the three
+# TURNOUT_* secrets (`openssl rand -hex 32` for the key); the file is read at run time and never baked in.
+services:
+  hub:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/turnout-hub:latest
+    env_file: hub.env
+    environment:
+      TURNOUT_PREVIEW_DOMAIN: turnout.local
+      # Nodes and sandboxes reach the Hub at this address; set it to the host's LAN name or IP.
+      # TURNOUT_HUB_GUEST_URL: http://10.0.0.1:7878
+    ports:
+      - "7878:7878/tcp"   # HTTP API + web UI (put TLS in front for anything but a LAN)
+      - "7879:7879/udp"   # iroh/QUIC: nodes dial the Hub here
+    volumes:
+      - turnout-data:/var/lib/turnout
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+volumes:
+  turnout-data:

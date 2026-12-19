@@ -9,6 +9,8 @@ fn main() {
         "daemon_status",
         "get_local_settings",
         "update_local_settings",
+        "get_app_settings",
+        "update_app_settings",
         "inspect_local_dir",
         "pick_folder",
         "window_buttons",

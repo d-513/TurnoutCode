@@ -472,7 +472,8 @@ impl Runner {
         let (tx, rx) = mpsc::unbounded_channel();
         let live = tokio::spawn(stream_live(told.clone(), id.to_owned(), rx));
         // The ports of the chat it checks for (of the first, when several waited).
-        let mut env = ws.env();
+        let mut env = self.nix.vars(&ws.path);
+        env.extend(ws.env());
         if let Some(c) = chats.first() {
             env.extend(self.ports.env(*c));
         }

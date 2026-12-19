@@ -7,7 +7,7 @@
 //!
 //! | op         | result                                                   |
 //! |------------|----------------------------------------------------------|
-//! | `ping`     | `{ pid, version, state_dir }`                            |
+//! | `ping`     | `{ pid, version, state_dir, socket }` (`version` = [`crate::BUILD`]) |
 //! | `status`   | [`IpcHandler::status`] JSON (node id, hub link, host)    |
 //! | `shutdown` | `null`; the daemon then stops (same as SIGTERM)          |
 //! | `get_settings` | [`LocalSettings`] (effective in-app Local Daemon settings) |
@@ -151,11 +151,14 @@ pub struct IpcResponse {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PingInfo {
     pub pid: u32,
+    /// [`crate::BUILD`]: version and commit.
     pub version: String,
     pub state_dir: String,
+    /// Where it answers.
+    pub socket: String,
 }
 
 /// Daemon-side callbacks for the IPC server.
@@ -276,8 +279,9 @@ impl IpcServer {
                         let shutdown = shutdown.clone();
                         let state_dir = state_dir.clone();
                         let settings = self.settings.clone();
+                        let socket = self.path.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = serve_conn(stream, handler, settings, state_dir, shutdown).await {
+                            if let Err(e) = serve_conn(stream, handler, settings, (state_dir, socket), shutdown).await {
                                 tracing::debug!(error = %e, "ipc connection ended");
                             }
                         });
@@ -302,7 +306,7 @@ async fn serve_conn(
     stream: UnixStream,
     handler: Arc<dyn IpcHandler>,
     settings: Option<Arc<SettingsStore>>,
-    state_dir: PathBuf,
+    (state_dir, socket): (PathBuf, PathBuf),
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let (r, mut w) = stream.into_split();
@@ -315,8 +319,9 @@ async fn serve_conn(
         let resp = match serde_json::from_str::<IpcRequest>(&line) {
             Ok(IpcRequest::Ping) => ok(serde_json::to_value(PingInfo {
                 pid: std::process::id(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
+                version: crate::BUILD.to_owned(),
                 state_dir: state_dir.display().to_string(),
+                socket: socket.display().to_string(),
             })?),
             Ok(IpcRequest::Status) => ok(handler.status().await),
             Ok(IpcRequest::Shutdown) => {

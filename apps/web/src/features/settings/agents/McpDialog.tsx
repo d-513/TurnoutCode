@@ -363,7 +363,7 @@ function AgentChooser({ agents, to, onChange }: { agents: AgentAccess[]; to: Set
         {agents.map((a) => (
           <label
             key={a.harness}
-            className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 outline outline-line-strong transition-colors -outline-offset-1 hover:bg-fg/[0.03] has-checked:bg-fg/[0.05] pointer-coarse:min-h-10"
+            className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-2.5 outline outline-line-strong transition-colors -outline-offset-1 hover:bg-fg/[0.03] has-checked:bg-fg/[0.05] pointer-coarse:min-h-11"
           >
             <Checkbox
               aria-label={harnessLabel(a.harness)}

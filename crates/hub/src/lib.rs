@@ -74,7 +74,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     let cfg = Arc::new(cfg);
     tokio::fs::create_dir_all(&cfg.data_dir).await?;
 
-    let db = db::connect(&cfg.database_url).await?;
+    let db = db::connect(&cfg.database_url()).await?;
     db::migrate(&db).await?;
 
     let vault = turnout_cas::BlobStore::open(cfg.data_dir.join("vault")).await?;

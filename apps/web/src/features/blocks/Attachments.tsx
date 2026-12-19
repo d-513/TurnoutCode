@@ -77,7 +77,7 @@ export function useAttach(projectId: ProjectId, key: DraftKey, disabled = false)
         label="Attach"
         align="start"
         trigger={
-          <span className="flex size-7 items-center justify-center pointer-coarse:size-10">
+          <span className="flex size-7 items-center justify-center pointer-coarse:size-11">
             <IconPaperclip size={14} />
           </span>
         }
@@ -180,7 +180,7 @@ export function Chips({
   );
 }
 
-const CHIP = "inline-flex h-7 max-w-full min-w-0 items-center rounded-md text-xs outline outline-line-strong -outline-offset-1 pointer-coarse:h-10";
+const CHIP = "inline-flex h-7 max-w-full min-w-0 items-center rounded-md text-xs outline outline-line-strong -outline-offset-1 pointer-coarse:h-11";
 
 function Chip({ path, kind, gone, onOpen, onRemove }: { path: string; kind: ArtifactKind; gone: boolean; onOpen?: (path: string) => void; onRemove?: () => void }) {
   const name = fileName(path);

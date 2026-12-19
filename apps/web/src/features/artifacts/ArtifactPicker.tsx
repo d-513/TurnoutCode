@@ -109,7 +109,7 @@ function Picker({ projectId, onClose, onPick }: { projectId: ProjectId; onClose(
                       aria-expanded={r.open}
                       onClick={() => setToggled((t) => new Set(t.has(r.path) ? [...t].filter((x) => x !== r.path) : [...t, r.path]))}
                       style={{ paddingLeft: `${r.depth * 1.25 + 0.5}rem` }}
-                      className="flex h-9 w-full items-center gap-2 rounded-md pr-2 text-left text-sm text-fg hover:bg-fg/[0.04] pointer-coarse:h-10"
+                      className="flex h-9 w-full items-center gap-2 rounded-md pr-2 text-left text-sm text-fg hover:bg-fg/[0.04] pointer-coarse:h-11"
                     >
                       <IconChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", r.open && "rotate-90")} />
                       <IconFolder size={14} className="shrink-0 text-faint" />
@@ -145,7 +145,7 @@ function FileRow({ file: f, depth, picked, onToggle, onChoose }: { file: Artifac
           onChoose();
         }}
         style={{ paddingLeft: `${depth * 1.25 + 0.5}rem` }}
-        className={cx("flex h-9 cursor-pointer items-center gap-2.5 rounded-md pr-2 hover:bg-fg/[0.04] pointer-coarse:h-10", picked && "bg-fg/[0.04]")}
+        className={cx("flex h-9 cursor-pointer items-center gap-2.5 rounded-md pr-2 hover:bg-fg/[0.04] pointer-coarse:h-11", picked && "bg-fg/[0.04]")}
       >
         <Checkbox checked={picked} onValue={onToggle} aria-label={f.path} />
         <span className="flex min-w-0 flex-1 items-baseline gap-2">

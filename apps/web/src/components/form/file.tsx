@@ -95,11 +95,11 @@ export function FileInput({
       {files.length ? (
         <ul className="mt-2 grid gap-1">
           {files.map((f, i) => (
-            <li key={`${f.name}-${i}`} className="flex min-h-9 items-center pointer-coarse:min-h-10 gap-2 rounded-md bg-fg/[0.025] pr-1 pl-2.5 text-xs outline -outline-offset-1 outline-line">
+            <li key={`${f.name}-${i}`} className="flex min-h-9 items-center pointer-coarse:min-h-11 gap-2 rounded-md bg-fg/[0.025] pr-1 pl-2.5 text-xs outline -outline-offset-1 outline-line">
               <IconFile size={13} className="shrink-0 text-faint" />
               <span className="min-w-0 flex-1 truncate font-mono">{f.name}</span>
               <span className="shrink-0 text-2xs text-faint">{size(f.size)}</span>
-              <IconButton label={`Remove ${f.name}`} tooltip={false} size="sm" className="pointer-coarse:size-10" disabled={off} onClick={() => onFiles(files.filter((_, j) => j !== i))}>
+              <IconButton label={`Remove ${f.name}`} tooltip={false} size="sm" className="pointer-coarse:size-11" disabled={off} onClick={() => onFiles(files.filter((_, j) => j !== i))}>
                 <IconX size={12} />
               </IconButton>
             </li>

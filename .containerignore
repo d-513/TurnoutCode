@@ -1,0 +1,23 @@
+# Only what the image build reads: Cargo.*, crates, migrations, apps/web.
+.git
+.dev
+.env
+.env.*
+!.env.example
+target
+**/target
+node_modules
+**/node_modules
+apps/web/dist
+.claude
+.tools
+.bin
+.direnv
+result
+result-*
+docs
+brand
+nix
+flake.*
+*.db
+*.db-*

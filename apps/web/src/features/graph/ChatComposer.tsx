@@ -447,7 +447,7 @@ export function ChatComposer({
       {menu.menu}
       {files.dialogs}
       {viewing ? (
-        <aside className="fixed inset-y-0 right-0 z-40 flex w-full flex-col bg-bg shadow-modal md:w-[min(46rem,60vw)] md:border-l md:border-line">
+        <aside className="fixed top-[var(--app-top,0px)] right-0 z-40 flex h-[var(--app-h,100dvh)] w-full flex-col bg-bg shadow-modal max-md:px-safe md:w-[min(46rem,60vw)] md:border-l md:border-line">
           <ArtifactPane projectId={project.id} path={viewing} onClose={() => setViewing(null)} />
         </aside>
       ) : null}

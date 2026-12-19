@@ -2,6 +2,34 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Flaky tests under load**: Send now put what the agent said before taking the message into the new message (or everything into the old one): the
+  split is now made in the answer's ordered callback (`acp.rs::steer`). Tests that listen on chat ports take their own port blocks (`real::BROWSER_BLOCK`,
+  `NETNS_BLOCK`); daemon git retries a locked config (in English messages) and `ensure_origin` writes it only on change. **Not tested:** the full suite under load after the last change.
+
+* **Packaging**: the flake exports `turnout-hub` (web UI inside), `turnoutd`, `turnout`, `turnout-desktop` built from its own source (rolling, no
+  releases; `TURNOUT_COMMIT` from the flake rev), `nixosModules.{hub,desktop}` and `homeManagerModules.desktop` (hardened Hub service with an
+  `environmentFile`; `turnoutd` as a systemd user service, which sets the app to `TURNOUT_DESKTOP_NODE=external`). `Containerfile` (non-root, tini,
+  digest-pinned) + `compose.yaml`; `docs/Install.md`. The Hub's database defaults to `<data dir>/hub.db`; the unused `.sqlx/` target is gone (builds make a
+  DB from the migrations). Tested: four Nix builds, `nix flake check`, a NixOS VM test of the Hub, podman build + run + graceful stop. **Not tested:** the
+  desktop app from Nix on a real display, `turnoutd` as a user service, aarch64, the Nix-built `turnoutd` in non-Nix guests (glibc from Nix).
+
+* **Desktop and its node**: the app decides every 5 s which node to use (`daemon/src/attach.rs`, pure `decide`): modes `auto` / `external` / `off`
+  (`desktop.json`, `TURNOUT_DESKTOP_NODE`); finds a starting or relocated `turnoutd` through `daemon.lock` (pid, socket, build), takes over when it dies,
+  never starts a second; says which node it uses (pid, folder, build, problems) in the tray and Settings → This computer. App settings `close_to_tray`,
+  `start_hidden`, `autostart` (a login item it writes); one app per runtime dir; SIGTERM/SIGHUP quit cleanly. Checked: 11 scenarios under Xvfb. **Not
+  tested:** macOS/launchd, the real tray and logout, a systemd user service.
+
+* **Phone and PWA**: the shell follows the visual viewport (`lib/viewport.ts`), only `main` scrolls, no horizontal overflow at 320 px, safe areas, the tab
+  bar hides behind the keyboard, landscape gets the phone shell; menus and dialogs are bottom sheets, 44 px targets, long press opens the timeline's chat
+  menu (iOS too), Return makes a new line on phones. PWA: PNG + maskable icons, Apple meta, light/dark theme-color, a service worker that drops old builds;
+  an open app reloads onto a new build (`lib/freshness.ts`). Checked in Chromium and WebKit (Playwright) at four sizes, light and dark. **Not tested:** a
+  real phone and keyboard, home-screen install, Safari itself.
+
+* **Nix environment on computers**: `.turnout.toml` `[env]` (`flake`, `packages`, `nixpkgs`, `nix = false`; automatic with `flake.nix` or `.envrc` `use
+  flake`). The runner makes `nix print-dev-env` in the background before the first prompt (a note with progress), caches it by the defining files, and
+  gives it to the agent, terminals, setup, check and processes; never installs anything; on failure says why and uses the plain environment
+  (`runner/nixenv.rs`). **Not tested:** `packages` in a Hub test, macOS, sandboxes, a flake changing mid-chat, pruning old profiles.
+
 * **Browser for agents, context and fidelity**: actions return a diff (`+`/`-`/`~` under their element) instead of a whole snapshot, a snapshot only for a new
   page; snapshots are 12 KB by default with `ref`/`find`/`interactive`/`full`, stable short refs, no stray or repeated text, links inline in prose (`[text](eN)`).
   Iframes (also cross-site) with working refs; clickable divs get refs; `dialog` on actions (accept, dismiss, prompt text); full phone emulation (UA + client

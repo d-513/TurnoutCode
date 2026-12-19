@@ -241,8 +241,8 @@ export function ContextMenu({ at, label, actions, onClose }: { at: { x: number; 
                   a.onSelect();
                 }}
                 className={cx(
-                  "flex h-7 w-full items-center gap-6 rounded-sm px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:text-faint pointer-coarse:h-10",
-                  a.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-fg/[0.07] focus:bg-fg/[0.07]",
+                  "flex h-7 w-full items-center gap-6 rounded-sm px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:text-faint pointer-coarse:h-11",
+                  a.danger ? "text-err hover:bg-err/10 focus-visible:bg-err/10" : "text-fg hover:bg-fg/[0.07] focus-visible:bg-fg/[0.07]",
                 )}
               >
                 <span className="flex-1 truncate">{a.label}</span>

@@ -3,7 +3,7 @@
 
 use crate::real;
 
-use real::{hub, node, run};
+use real::{BROWSER_BLOCK, hub, node_from_block, run};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -84,7 +84,8 @@ fn an_agent_opens_the_app_clicks_and_shows_a_screenshot() {
     let cmd = format!("sh {}", script.display());
     run(Some(&cmd), async {
         let hub = hub().await;
-        let _laptop = node(&hub, "laptop").await;
+        // The test listens on the chat's port on this computer: a block no other test takes.
+        let _laptop = node_from_block(&hub, "laptop", BROWSER_BLOCK).await;
         let p = hub.post("/projects", json!({"name": "app"})).await;
         let p = p["id"].as_str().unwrap().to_owned();
         let req = json!({

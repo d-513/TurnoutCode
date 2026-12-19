@@ -29,7 +29,7 @@ export function Recent({ projectId, files, query }: { projectId: ProjectId; file
               aria-pressed={group === g.id || (g.id === "all" && !kinds)}
               onClick={() => setGroup(g.id)}
               className={cx(
-                "relative inline-flex h-8 shrink-0 items-center px-1.5 text-sm font-medium transition-colors pointer-coarse:h-10",
+                "relative inline-flex h-8 shrink-0 items-center px-1.5 text-sm font-medium transition-colors pointer-coarse:h-11",
                 group === g.id || (g.id === "all" && !kinds) ? "text-fg" : "text-muted hover:text-fg",
               )}
             >

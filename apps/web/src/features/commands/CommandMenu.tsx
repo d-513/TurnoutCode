@@ -95,7 +95,7 @@ function CommandList({
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
   return (
-    <Popover anchor={anchor} onClose={onClose} className="w-[min(34rem,calc(100vw-1rem))]">
+    <Popover anchor={anchor} anchored onClose={onClose} className="w-[min(34rem,calc(100vw-1rem))]">
       <div ref={list} role="listbox" aria-label="Commands">
         {matches.map((c, i) => (
           <div key={`${c.source}:${c.name}`}>

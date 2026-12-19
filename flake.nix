@@ -1,18 +1,53 @@
 {
-  description = "Turnout Code dev shell: native libraries for the Tauri desktop app on Linux";
+  description = "Turnout Code: packages, NixOS and home-manager modules, and the Linux dev shell for the desktop app";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  # Rust, Node, pnpm and sqlx still come from the host (`make doctor`).
+  # Packages build from this flake's own source (rolling, no releases). The dev shell is only the desktop's native
+  # libraries: Rust, Node, pnpm and sqlx still come from the host (`make doctor`).
   outputs =
-    { nixpkgs, ... }:
+    { self, nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
+      forEach = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      packages = forEach (
+        pkgs:
+        let
+          all = import ./nix/packages.nix { inherit pkgs self; };
+        in
+        all // { default = all.turnout-hub; }
+      );
+
+      overlays.default = final: _prev: import ./nix/packages.nix { pkgs = final; inherit self; };
+
+      nixosModules = {
+        hub = import ./nix/hub-module.nix self;
+        desktop = import ./nix/desktop-module.nix self;
+        default = {
+          imports = [
+            self.nixosModules.hub
+            self.nixosModules.desktop
+          ];
+        };
+      };
+
+      homeManagerModules = {
+        desktop = import ./nix/home-module.nix self;
+        default = self.homeManagerModules.desktop;
+      };
+
+      checks = forEach (
+        pkgs:
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          hub-service = import ./nix/test-hub.nix { inherit pkgs self; };
+        }
+      );
+
       devShells = nixpkgs.lib.genAttrs systems (
         system:
         let

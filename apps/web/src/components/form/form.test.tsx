@@ -125,6 +125,20 @@ describe("text controls", () => {
     await userEvent.keyboard("{Enter}");
     expect(send).toHaveBeenCalledOnce();
   });
+
+  it("PromptArea: on a phone Return starts a new line and the button sends", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((q: string) => ({ matches: q.includes("hover: none"), media: q }) as MediaQueryList);
+    const send = vi.fn();
+    function Demo() {
+      const [v, setV] = useState("");
+      return <PromptArea value={v} onValue={setV} onSubmit={send} />;
+    }
+    render(<Demo />);
+    expect(input("Prompt").getAttribute("enterkeyhint")).toBe("enter");
+    await userEvent.type(input("Prompt"), "a{Enter}b");
+    expect(send).not.toHaveBeenCalled();
+    expect(input("Prompt").value).toBe("a\nb");
+  });
 });
 
 describe("choices", () => {

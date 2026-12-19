@@ -1,6 +1,7 @@
 // Floating layer (portal, fixed position, flips and stays on screen) and `Picker`, the
 // in-app replacement for <select>. Native select popups are drawn by the OS toolkit, which
-// looks out of place in the desktop window.
+// looks out of place in the desktop window. On a phone the layer is a sheet from the bottom over
+// a scrim, as phones do it: the whole width, above the keyboard, and a tap beside it only closes it.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { IconCheck, IconChevronDown, IconPlus } from "./icons";
@@ -13,20 +14,30 @@ const EDGE = 8;
 /** Open layers, the one on top last: a layer opened from inside another (a picker in a panel) is not "outside" it. */
 const layers: HTMLElement[] = [];
 
+/** Narrow, or a phone on its side: menus come up from the bottom edge, as a phone's own do. */
+const SHEET_QUERY = "(max-width: 639.98px), (pointer: coarse) and (max-height: 479.98px)";
+export const sheetsHere = () => typeof window.matchMedia === "function" && window.matchMedia(SHEET_QUERY).matches;
+
 export function Popover({
   anchor,
   align = "start",
+  anchored = false,
   onClose,
   className,
   children,
 }: {
   anchor: RefObject<HTMLElement | null>;
   align?: "start" | "end";
+  /** Stays next to its anchor on a phone too: a list that goes with what is being typed (the / menu). */
+  anchored?: boolean;
   onClose: () => void;
   className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  /** The layer as a whole: the sheet's scrim, else the panel. */
+  const root = useRef<HTMLDivElement>(null);
+  const [sheet] = useState(() => !anchored && sheetsHere());
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   const close = useRef(onClose);
   useEffect(() => {
@@ -34,14 +45,19 @@ export function Popover({
   });
 
   useLayoutEffect(() => {
+    if (sheet) return;
     const place = () => {
       const a = anchor.current?.getBoundingClientRect();
       const el = ref.current;
       if (!a || !el) return;
       const w = el.offsetWidth;
       const h = el.scrollHeight;
-      const below = window.innerHeight - a.bottom - GAP - EDGE;
-      const above = a.top - GAP - EDGE;
+      // What can be seen: on an iPhone the keyboard covers the bottom and the page may be panned (lib/viewport.ts).
+      const vv = window.visualViewport;
+      const top0 = vv && vv.scale <= 1.01 ? vv.offsetTop : 0;
+      const bottom0 = vv && vv.scale <= 1.01 ? vv.offsetTop + vv.height : window.innerHeight;
+      const below = bottom0 - a.bottom - GAP - EDGE;
+      const above = a.top - top0 - GAP - EDGE;
       const up = h > below && above > below;
       const maxHeight = Math.max(120, Math.min(420, up ? above : below));
       const left = align === "end" ? a.right - w : a.left;
@@ -56,20 +72,25 @@ export function Popover({
     if (ref.current) ro?.observe(ref.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
+    window.visualViewport?.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("scroll", place);
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
+      window.visualViewport?.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("scroll", place);
     };
-  }, [anchor, align]);
+  }, [anchor, align, sheet]);
 
   useEffect(() => {
-    const me = ref.current;
+    const me = root.current;
     if (me) layers.push(me);
     const above = () => layers.slice(layers.indexOf(me!) + 1);
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const t = e.target as Node;
-      if (!ref.current?.contains(t) && !anchor.current?.contains(t) && !above().some((l) => l.contains(t))) close.current();
+      // A sheet closes on the click on its scrim: closed now, the rest of the tap would land on what is under it.
+      if (!me?.contains(t) && !anchor.current?.contains(t) && !above().some((l) => l.contains(t))) close.current();
     };
     // Capture: Escape closes the top layer only, not the one it came from or the dialog underneath.
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -79,23 +100,55 @@ export function Popover({
       close.current();
       anchor.current?.focus();
     };
-    document.addEventListener("mousedown", onDown, true);
+    // Pointer, not mouse: iOS sends no mousedown for a touch on something that isn't clickable.
+    document.addEventListener("pointerdown", onDown, true);
     window.addEventListener("keydown", onKey, true);
     return () => {
       if (me) layers.splice(layers.indexOf(me), 1);
-      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
     };
   }, [anchor]);
 
+  if (sheet)
+    return createPortal(
+      <div
+        ref={root}
+        data-no-pan
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) close.current();
+        }}
+        className="inset-view px-safe z-[90] flex animate-fade-in flex-col justify-end bg-scrim"
+      >
+        <div
+          ref={ref}
+          className={cx(
+            "max-h-[85%] animate-slide-up overflow-y-auto overscroll-contain rounded-t-2xl bg-overlay p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-modal",
+            className,
+            // Whatever width it has next to an anchor, a sheet is the screen's.
+            "w-full! max-w-none! min-w-0!",
+          )}
+        >
+          {children}
+        </div>
+      </div>,
+      document.body,
+    );
+
   return createPortal(
     <div
-      ref={ref}
+      ref={(el) => {
+        ref.current = el;
+        root.current = el;
+      }}
       data-no-pan
       // React events bubble through portals: keep clicks from reaching the dialog backdrop etc.
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={cx("fixed z-[90] overflow-y-auto rounded-lg bg-overlay p-1 shadow-pop", pos && "animate-fade-in", className)}
+      // Never wider than the screen; its list scrolls without taking the page along at its ends.
+      className={cx("fixed z-[90] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-lg bg-overlay p-1 shadow-pop", pos && "animate-fade-in", className)}
       // Unplaced: transparent, not hidden. Hidden elements refuse the focus their children ask for.
       style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { left: 0, top: 0, opacity: 0 }}
     >
@@ -241,7 +294,7 @@ export function Picker<T extends string>({
         className={cx(
           "inline-flex items-center text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
           variant === "pill"
-            ? "h-7 pointer-coarse:h-10 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
+            ? "h-7 pointer-coarse:h-11 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
             : "field-box field-select",
           variant === "pill" && open && "bg-fg/[0.06] text-fg",
           mono && "font-mono text-2xs",
@@ -253,7 +306,7 @@ export function Picker<T extends string>({
         {busy ? <Spinner className="text-faint" /> : <IconChevronDown size={12} className="shrink-0 text-faint" />}
       </button>
       {open ? (
-        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-max max-w-80 min-w-52">
+        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-max max-w-[min(20rem,calc(100vw-1rem))] min-w-52">
           <div onKeyDown={onKey}>
             {search ? (
               <SearchInput

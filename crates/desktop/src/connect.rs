@@ -11,7 +11,7 @@ use reqwest::Url;
 use tauri::{AppHandle, Manager, ipc::CapabilityBuilder};
 use turnout_daemon::config::DaemonConfig;
 
-use crate::daemon::{self, DesktopConfig};
+use crate::daemon::{self, DaemonState, DesktopConfig};
 
 const DEFAULT_HUB: &str = "http://127.0.0.1:7878";
 
@@ -29,6 +29,8 @@ const UI_PERMISSIONS: &[&str] = &[
     "allow-daemon-status",
     "allow-get-local-settings",
     "allow-update-local-settings",
+    "allow-get-app-settings",
+    "allow-update-app-settings",
     "allow-inspect-local-dir",
     "allow-pick-folder",
     "allow-window-buttons",
@@ -37,17 +39,21 @@ const UI_PERMISSIONS: &[&str] = &[
 /// The Hub this computer is set up for (Settings → This computer, `TURNOUT_HUB_URL`), as a
 /// base URL without a trailing slash.
 #[tauri::command]
-pub async fn hub_address(cfg: tauri::State<'_, DesktopConfig>) -> Result<String, String> {
-    Ok(configured(&cfg.0).await)
+pub async fn hub_address(
+    cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
+) -> Result<String, String> {
+    Ok(configured(&cfg.0, state.socket().as_deref()).await)
 }
 
 /// Read what this computer has (`turnout_daemon::local_view`). Read-only.
 #[tauri::command]
 pub async fn local_view(
     cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
     query: turnout_daemon::local_view::LocalQuery,
 ) -> Result<serde_json::Value, String> {
-    daemon::local_view(&cfg.0, query).await
+    daemon::local_view(&cfg.0, state.socket().as_deref(), query).await
 }
 
 /// `TURNOUT_DESKTOP_URL`: show the UI from there (development) instead of the bundled one.
@@ -73,8 +79,8 @@ pub fn use_dev_ui(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-async fn configured(cfg: &DaemonConfig) -> String {
-    daemon::get_local_settings(cfg)
+async fn configured(cfg: &DaemonConfig, socket: Option<&std::path::Path>) -> String {
+    daemon::get_local_settings(cfg, socket)
         .await
         .ok()
         .and_then(|s| s["hub_url"].as_str().map(str::to_owned))

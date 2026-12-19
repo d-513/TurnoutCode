@@ -2,8 +2,9 @@
 //  * Agents: dotfiles, MCP servers, variables and instructions per agent (`AgentSettings`).
 //  * Credentials: logins for agents and their tools (`CredentialsSettings`).
 //  * Voice: the Hub's cloud transcription and this device's choice (`features/voice/VoiceSettings`).
-//  * This computer: the local node's `settings.json`, edited over the desktop app's
-//    IPC (`lib/tauri.ts`); a plain browser explains where they live.
+//  * This computer: which node the desktop app uses and the app's own settings (`AppAndNode`),
+//    then the local node's `settings.json`, both over the desktop app's IPC (`lib/tauri.ts`);
+//    a plain browser explains where they live.
 //  * Hub: global settings (`/settings`), accounts on Git hosts (`GitHosts`) and the SSH key for Git (`GitSshKey`).
 import { relocateHub } from "../../api/hub";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -25,13 +26,20 @@ import {
 import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextField } from "../../components/form";
 import { navigate, type SettingsTab } from "../../lib/router";
 import {
+  getAppSettings,
+  getDaemonStatus,
   getLocalSettings,
   isMac,
   isTauri,
   pickFolder,
+  updateAppSettings,
   updateLocalSettings,
+  type AppSettings,
+  type AppSettingsPatch,
+  type DaemonStatus,
   type LocalSettings,
   type LocalSettingsPatch,
+  type NodeMode,
 } from "../../lib/tauri";
 import { appStore, logout, notify, useApp } from "../../store/app";
 import { AgentSettings } from "./agents/AgentSettings";
@@ -58,7 +66,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
         ]}
       />
       <div className={cx("mt-6", tab !== "agents" && "max-w-3xl")} role="tabpanel">
-        {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "voice" ? <VoiceSettings /> : tab === "local" ? <LocalNodeSettings /> : <>
+        {tab === "agents" ? <AgentSettings /> : tab === "credentials" ? <CredentialsSettings /> : tab === "voice" ? <VoiceSettings /> : tab === "local" ? <>{isTauri() ? <AppAndNode /> : null}<LocalNodeSettings /></> : <>
             <HubGlobalSettings />
             <GitHosts />
             <GitSshKey />
@@ -125,6 +133,139 @@ function LoadingGroup() {
 }
 
 // --- this computer ---------------------------------------------------------------------
+
+const NODE_MODES: { value: NodeMode; label: string }[] = [
+  { value: "auto", label: "Use turnoutd if it runs, else run the node in this app" },
+  { value: "external", label: "Only use turnoutd started separately (systemd, launchd)" },
+  { value: "off", label: "Run no node from this app (viewer only)" },
+];
+
+function nodeLine(s: DaemonStatus): string {
+  switch (s.mode) {
+    case "in_app":
+      return "Runs inside this app";
+    case "external":
+      return "turnoutd, a separate program";
+    case "waiting":
+      return s.pid ? `turnoutd (pid ${s.pid}) is starting…` : "Waiting for turnoutd to start…";
+    case "stuck":
+      return "turnoutd doesn't answer";
+    case "absent":
+      return "No turnoutd is running";
+    case "off":
+      return "None: this app only shows what the Hub and this computer's folders have";
+    case "failed":
+      return "The node in this app stopped";
+    case "stopped":
+      return "Stopping";
+    default:
+      return "Looking…";
+  }
+}
+
+const isStatus = (v: unknown): v is DaemonStatus => typeof (v as DaemonStatus | null)?.mode === "string";
+const isAppSettings = (v: unknown): v is AppSettings => typeof (v as AppSettings | null)?.close_to_tray === "boolean";
+
+/** Which node the desktop app uses, and the app's own settings (each applies as it changes, except the node mode). */
+function AppAndNode() {
+  const [status, setStatus] = useState<DaemonStatus | null>(null);
+  const [app, setApp] = useState<AppSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      getDaemonStatus().then(
+        (s) => live && setStatus(isStatus(s) ? s : null),
+        () => live && setStatus(null),
+      );
+    void load();
+    const timer = setInterval(load, 3000);
+    getAppSettings().then(
+      (s) => live && setApp(isAppSettings(s) ? s : null),
+      (e) => live && setError(errorMessage(e)),
+    );
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const change = async (patch: AppSettingsPatch) => {
+    setSaving(true);
+    setError(null);
+    try {
+      setApp(await updateAppSettings(patch));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const differs = status?.build && status.build !== status.app_build;
+  return (
+    <>
+      <Group title="Node on this computer" description="The program that runs chats here and keeps this computer's folders in sync with the Hub.">
+        {status ? (
+          <>
+            <InfoRow label="Node" value={nodeLine(status)} mono={false} />
+            {status.pid !== null ? <InfoRow label="Process" value={`pid ${status.pid}`} /> : null}
+            {status.state_dir ? <InfoRow label="Data folder" value={status.state_dir} copy={status.state_dir} /> : null}
+            {status.socket ? <InfoRow label="Socket" value={status.socket} copy={status.socket} /> : null}
+            {status.build ? <InfoRow label="Built from" value={differs ? `${status.build} (this app: ${status.app_build})` : status.build} /> : null}
+            {status.mode === "in_app" || status.mode === "external" ? (
+              <InfoRow label="Hub" value={status.hub_online === null ? "Unknown" : status.hub_online ? "Connected" : "Not connected"} mono={false} />
+            ) : null}
+          </>
+        ) : (
+          <InfoRow label="Node" value="Looking…" mono={false} />
+        )}
+      </Group>
+      {status?.problem ? <Notice>{status.problem}</Notice> : null}
+      {status?.warnings.map((w) => (
+        <Notice key={w}>{w}</Notice>
+      ))}
+
+      {app ? (
+        <Group title="This app" description={<>Stored in <span className="font-mono text-fg">{app.settings_path}</span>.</>}>
+          <FieldRow label="Node" hint="Applies the next time the app starts.">
+            {(id) => (
+              <Select<NodeMode> id={id} label="Node" value={app.node} options={NODE_MODES} disabled={saving} onChange={(node) => void change({ node })} />
+            )}
+          </FieldRow>
+          <SwitchRow
+            className="py-3.5"
+            title="Keep running in the tray when the window closes"
+            description="Off: closing the window quits the app, and stops the node if it runs in the app."
+            checked={app.close_to_tray}
+            disabled={saving}
+            onChange={(v) => void change({ close_to_tray: v })}
+          />
+          <SwitchRow
+            className="py-3.5"
+            title="Start at login"
+            description={app.autostart_note ?? "The app opens when you log in, and with it the node."}
+            checked={app.autostart}
+            disabled={saving || app.autostart_note !== null}
+            onChange={(v) => void change({ autostart: v })}
+          />
+          <SwitchRow
+            className="py-3.5"
+            title="Start in the tray at login"
+            description="Started at login, the app stays in the tray instead of opening its window."
+            checked={app.start_hidden}
+            disabled={saving}
+            onChange={(v) => void change({ start_hidden: v })}
+          />
+        </Group>
+      ) : null}
+      {app?.restart_required ? <Notice>The node setting applies after you quit Turnout from its tray icon and open it again.</Notice> : null}
+      <ErrorLine error={error} />
+    </>
+  );
+}
 
 type ValueDraft = { node_name: string; code_root: string; worktree_root: string; hub_url: string; cas_debounce_ms: number | null; browser_path: string };
 type LocalDraft = ValueDraft & { run_chats: boolean; host_sandboxes: boolean; isolate_network: boolean };

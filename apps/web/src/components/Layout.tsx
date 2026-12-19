@@ -4,9 +4,10 @@
 //  first, settle on hover) and a collapsed "Settled (N)" group. Outside a project that is the last one
 //  you were in (`useShownProject`). Chats of other projects only show up when they need you.
 //  The Hub is only mentioned while it is not connected. Its version and signing out are in Settings > Hub.
-//  ≥md: collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and in
-//  the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
-//  <md: top bar (menu + breadcrumb) + bottom tab bar; the menu opens a drawer with the same sidebar.
+//  `desk:` (wide): collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and
+//  in the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
+//  Otherwise (narrow, or a phone on its side): top bar (menu + breadcrumb) + bottom tab bar; the menu opens a
+//  drawer with the same sidebar. Only `main` scrolls, never the page (see lib/viewport.ts).
 import { OfflineNote } from "./Offline";
 import { useHubLink } from "../api/hub";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -196,10 +197,12 @@ export function Layout({
   const { left, right, leftWidth } = useWindowButtons();
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-bg">
+    // Fixed to what can be seen (above an iPhone's keyboard), clear of a notch on the side. Only `main` and the
+    // lists inside it scroll; the bars never move.
+    <div className="inset-view px-safe flex overflow-hidden bg-bg">
       <aside
         className={cx(
-          "hidden shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-snappy md:flex",
+          "hidden shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-snappy desk:flex",
           collapsed ? "w-[var(--sidebar-w-collapsed)]" : "w-[var(--sidebar-w)]",
         )}
       >
@@ -207,18 +210,19 @@ export function Layout({
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none">
+        {/* A phone on its side with the keyboard up has room for the page and its message bar only. */}
+        <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none in-data-[cramped]:hidden">
           <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-4">
             {/* Narrow windows have no sidebar, so what sits in its corner sits here. */}
-            {left.length ? <WindowControls buttons={left} className="-ml-3 md:hidden" /> : leftWidth ? <span className="shrink-0 md:hidden" style={{ width: leftWidth - 12 }} /> : null}
-            <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="md:hidden">
+            {left.length ? <WindowControls buttons={left} className="-ml-3 desk:hidden" /> : leftWidth ? <span className="shrink-0 desk:hidden" style={{ width: leftWidth - 12 }} /> : null}
+            <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="-ml-1.5 desk:hidden">
               <IconMenu size={17} />
             </IconButton>
-            <a href="#/projects" aria-label="Turnout home" className="mr-1 flex shrink-0 rounded-md md:hidden">
+            <a href="#/projects" aria-label="Turnout home" className="relative mr-1 flex shrink-0 rounded-md desk:hidden pointer-coarse:after:absolute pointer-coarse:after:-inset-[11px]">
               <TurnoutLogo size={22} />
             </a>
             {collapsed ? (
-              <span className="hidden md:inline-flex" style={{ paddingLeft: Math.max(0, leftWidth - COLLAPSED_W - 8) }}>
+              <span className="hidden desk:inline-flex" style={{ paddingLeft: Math.max(0, leftWidth - COLLAPSED_W - 8) }}>
                 <IconButton label="Expand sidebar" onClick={toggleCollapsed}>
                   <IconSidebar size={16} />
                 </IconButton>
@@ -234,7 +238,7 @@ export function Layout({
           </div>
         </header>
 
-        <main className="relative min-h-0 flex-1 overflow-y-auto">
+        <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           <HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider>
         </main>
 
@@ -242,9 +246,9 @@ export function Layout({
       </div>
 
       {drawer ? (
-        <div className="fixed inset-0 z-40 animate-fade-in bg-scrim md:hidden" onClick={() => setDrawer(false)}>
+        <div className="inset-view z-40 animate-fade-in bg-scrim desk:hidden" onClick={() => setDrawer(false)}>
           <div
-            className="pt-safe pb-safe flex h-full w-[min(18rem,85vw)] animate-slide-in-left flex-col border-r border-line bg-surface shadow-modal"
+            className="pt-safe pb-safe flex h-full w-[min(calc(18rem+env(safe-area-inset-left)),85vw)] animate-slide-in-left flex-col overscroll-contain border-r border-line bg-surface pl-[env(safe-area-inset-left)] shadow-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <SidebarContent route={route} project={shown} collapsed={false} onClose={() => setDrawer(false)} />
@@ -333,7 +337,7 @@ function SidebarContent({ route, project, collapsed, onToggle, onClose }: Sideba
         ) : project ? (
           <div role="group" aria-label={project.name} className={cx("mt-2 flex min-h-0 flex-1 flex-col border-t border-line pt-2", collapsed ? "px-2" : "px-2.5")}>
             <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
-            <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto px-1 pt-1 pb-3">
+            <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pt-1 pb-3">
               {/* Keyed: an open Settled group belongs to one project. */}
               <ProjectContents key={project.id} route={route} project={project} collapsed={collapsed} onClose={onClose} />
             </div>
@@ -392,7 +396,7 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
         title={collapsed ? project.name : undefined}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10",
+          "mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11",
           collapsed ? "justify-center" : "pr-2 pl-1.5",
           open && "bg-fg/[0.05]",
         )}
@@ -418,7 +422,7 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
                   setOpen(false);
                   onPick?.();
                 }}
-                className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-10"
+                className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11"
               >
                 <ProjectLogo name={p.name} size={20} />
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
@@ -455,7 +459,7 @@ function WaitingElsewhere({ shownId, collapsed, onOpen }: { shownId?: string; co
         onClick={onOpen}
         aria-label={`${name}: ${need}`}
         title={collapsed ? `${name}: ${need}` : many ? undefined : chats[0].title}
-        className={cx("flex h-8 items-center gap-2.5 rounded-md bg-warn/10 text-sm transition-colors hover:bg-warn/15 pointer-coarse:h-10", collapsed ? "justify-center" : "px-2")}
+        className={cx("flex h-8 items-center gap-2.5 rounded-md bg-warn/10 text-sm transition-colors hover:bg-warn/15 pointer-coarse:h-11", collapsed ? "justify-center" : "px-2")}
       >
         <StatusMark status="needs_approval" label={false} className="w-4!" />
         {collapsed ? null : (
@@ -799,7 +803,7 @@ function NavItem({
       aria-label={collapsed ? children : undefined}
       title={collapsed ? (title ?? children) : undefined}
       className={cx(
-        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium transition-colors pointer-coarse:h-10",
+        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium transition-colors pointer-coarse:h-11",
         collapsed ? "justify-center" : "px-2",
         active ? "bg-fg/[0.09] text-fg" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
       )}
@@ -808,7 +812,7 @@ function NavItem({
         {icon}
       </span>
       {collapsed ? null : children}
-      {!collapsed && (shortcut || note) ? <span className="ml-auto inline-flex text-2xs font-normal">{shortcut ? <span aria-hidden><Kbd>{shortcut}</Kbd></span> : note}</span> : null}
+      {!collapsed && (shortcut || note) ? <span className="ml-auto inline-flex text-2xs font-normal">{shortcut ? <span aria-hidden className="pointer-coarse:hidden"><Kbd>{shortcut}</Kbd></span> : note}</span> : null}
     </a>
   );
 }
@@ -866,7 +870,8 @@ function useWaiting(projectId?: string): number {
 function BottomNav({ route, onOpenChats }: { route: Route; onOpenChats: () => void }) {
   const waiting = useWaiting();
   return (
-    <nav aria-label="Tabs" className="pb-safe bg-surface z-30 grid shrink-0 grid-cols-4 border-t border-line md:hidden">
+    // Under the keyboard while typing, as in a phone's own apps (lib/viewport.ts), not riding on top of it.
+    <nav aria-label="Tabs" className="pb-safe bg-surface z-30 grid shrink-0 grid-cols-4 border-t border-line desk:hidden in-data-[keyboard]:hidden">
       <TabLink to="#/projects" active={!["block", "nodes", "settings"].includes(route.name)} icon={<IconProjects size={19} />} label="Projects" />
       <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" waiting={waiting} />
       <TabLink to="#/nodes" active={route.name === "nodes"} icon={<IconNodes size={19} />} label="Nodes" />
@@ -877,7 +882,8 @@ function BottomNav({ route, onOpenChats }: { route: Route; onOpenChats: () => vo
 
 const tabCls = (active: boolean) =>
   cx(
-    "relative flex h-14 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors",
+    // A phone on its side has no height to spare: icon and word side by side, as iOS does.
+    "relative flex h-14 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-2",
     active ? "text-fg" : "text-muted",
   );
 
@@ -885,7 +891,7 @@ const tabCls = (active: boolean) =>
 function WaitingCount({ n }: { n: number }) {
   if (!n) return null;
   return (
-    <span role="img" aria-label={`${n} need${n === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg">
+    <span role="img" aria-label={`${n} need${n === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
       {n}
     </span>
   );

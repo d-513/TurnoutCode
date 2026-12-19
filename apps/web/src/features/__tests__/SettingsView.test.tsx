@@ -5,7 +5,7 @@ import type { GitHost, HubSettings } from "../../bindings";
 import { SettingsView } from "../settings/SettingsView";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
-import type { LocalSettings, LocalSettingsPatch } from "../../lib/tauri";
+import type { AppSettings, DaemonStatus, LocalSettings, LocalSettingsPatch } from "../../lib/tauri";
 import { callBody, mockFetch, pick } from "../../test/fixtures";
 
 type Win = { __TAURI_INTERNALS__?: unknown };
@@ -113,6 +113,82 @@ describe("SettingsView — This computer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { run_chats: false } }));
     expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
+  });
+});
+
+describe("SettingsView — the node and the app", () => {
+  const status = (o: Partial<DaemonStatus> = {}): DaemonStatus => ({
+    mode: "external",
+    node_mode: "auto",
+    pid: 4242,
+    socket: "/run/user/1000/turnout/daemon.sock",
+    state_dir: "/home/me/.local/state/turnout",
+    build: "0.1.0+abc",
+    app_build: "0.1.0+abc",
+    problem: null,
+    warnings: [],
+    hub_online: true,
+    node_id: "n1",
+    ...o,
+  });
+  const appSettings = (o: Partial<AppSettings> = {}): AppSettings => ({
+    node: "auto",
+    close_to_tray: true,
+    start_hidden: false,
+    autostart: false,
+    autostart_note: null,
+    settings_path: "/home/me/.config/turnout/desktop.json",
+    restart_required: false,
+    ...o,
+  });
+
+  it("says which node it uses, with its process, folder and build", async () => {
+    let app = appSettings();
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "daemon_status") return status({ build: "0.1.0+old", warnings: ["turnoutd was built from other sources"] });
+      if (cmd === "get_app_settings") return app;
+      if (cmd === "update_app_settings") {
+        const patch = args?.patch as Partial<AppSettings>;
+        app = appSettings({ ...app, ...patch, restart_required: patch.node !== undefined && patch.node !== "auto" });
+        return app;
+      }
+      return local();
+    });
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    render(<SettingsView tab="local" />);
+
+    expect(await screen.findByText("turnoutd, a separate program")).toBeTruthy();
+    expect(screen.getByText("pid 4242")).toBeTruthy();
+    expect(screen.getByText("0.1.0+old (this app: 0.1.0+abc)")).toBeTruthy();
+    expect(screen.getByText("turnoutd was built from other sources")).toBeTruthy();
+    expect(screen.getByText("Connected")).toBeTruthy();
+
+    await userEvent.click(await screen.findByRole("switch", { name: /Start at login/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { autostart: true } }));
+    await userEvent.click(screen.getByRole("switch", { name: /Keep running in the tray/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { close_to_tray: false } }));
+    await pick("Node", "Only use turnoutd started separately (systemd, launchd)");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { node: "external" } }));
+    expect(await screen.findByText(/The node setting applies after you quit Turnout/)).toBeTruthy();
+  });
+
+  it("says plainly why there is no node, and that a login item set up elsewhere isn't the app's to change", async () => {
+    const problem = "No turnoutd is running for /s. Start it (for example `systemctl --user start turnoutd`), or let the app run the node.";
+    (window as Win).__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async (cmd: string) =>
+        cmd === "daemon_status"
+          ? status({ mode: "absent", pid: null, socket: null, state_dir: null, build: null, hub_online: null, problem })
+          : cmd === "get_app_settings"
+            ? appSettings({ node: "external", autostart: true, autostart_note: "Set up outside the app (/x); change it there." })
+            : local(),
+      ),
+    };
+    render(<SettingsView tab="local" />);
+    expect(await screen.findByText("No turnoutd is running")).toBeTruthy();
+    expect(screen.getByText(problem)).toBeTruthy();
+    const login = (await screen.findByRole("switch", { name: /Start at login/ })) as HTMLInputElement;
+    expect(login.disabled).toBe(true);
+    expect(screen.getByText("Set up outside the app (/x); change it there.")).toBeTruthy();
   });
 });
 

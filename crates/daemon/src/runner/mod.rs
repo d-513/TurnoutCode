@@ -20,6 +20,7 @@ pub mod git_proxy;
 mod media;
 pub mod memory;
 pub mod netns;
+pub mod nixenv;
 mod oneshot;
 mod open;
 pub mod ports;
@@ -99,6 +100,8 @@ pub struct Runner {
     /// Chats can share a folder. One at a time gets it ready, and one runs its `setup_cmd`.
     preparing: OnePer<(ProjectId, String)>,
     setting_up: OnePer<PathBuf>,
+    /// The Nix environments of the folders ([`nixenv`]).
+    nix: nixenv::NixEnvs,
     /// Turnout's own tools, for the agents.
     tools: tools::ToolServer,
     /// One change of branch at a time ([`switch`]).
@@ -117,6 +120,15 @@ pub struct Runner {
     pub browsers: Arc<browser::Browsers>,
     /// The chats' ports and processes ([`ports`]).
     pub ports: Arc<ports::Ports>,
+}
+
+/// What a chat's folder needs before its agent starts ([`Runner::prepare_env`]).
+#[derive(Default)]
+struct Prep {
+    /// The Nix environment to make: where it comes from and its cache key.
+    nix: Option<(nixenv::Choice, String)>,
+    /// The `setup_cmd` to run and the key to remember it under.
+    setup: Option<(String, String)>,
 }
 
 /// A lock for each key.
@@ -217,6 +229,7 @@ impl Runner {
             setups: Default::default(),
             preparing: Default::default(),
             setting_up: Default::default(),
+            nix: nixenv::NixEnvs::new(cfg.state_dir().join("nixenv")),
             tools,
             switching: Default::default(),
             opened: Default::default(),
@@ -531,7 +544,9 @@ impl Runner {
 
     /// Variables of a chat's processes: its folder's, its ports, and its credentials.
     fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
-        let mut env = ws.env();
+        // The folder's own tools first: what a chat gets by name wins.
+        let mut env = self.nix.vars(&ws.path);
+        env.extend(ws.env());
         env.extend(self.ports.env(id));
         env.extend(self.credentials.env(id));
         env
@@ -763,8 +778,9 @@ impl Runner {
                 reviewer: block.reviewer,
             },
         );
-        if let Some((cmd, key)) = self.pending_setup(&acp_start.cwd, &emitter).await? {
-            self.run_setup(cmd, key, acp_start, emitter);
+        let prep = self.prepare_env(&acp_start.cwd, &emitter).await?;
+        if prep.setup.is_some() || prep.nix.is_some() {
+            self.run_prep(prep, acp_start, emitter);
             return Ok(());
         }
         if let Err(e) = self.acp.start(acp_start).await {
@@ -854,23 +870,34 @@ impl Runner {
         Ok(())
     }
 
-    /// The branch's `setup_cmd` unless this very command already succeeded in this checkout,
-    /// and the key to remember that under.
-    async fn pending_setup(
+    /// What has to happen before the agent starts in `cwd`: the folder's Nix environment
+    /// ([`nixenv`]) and its `setup_cmd` (unless this very command already succeeded in this
+    /// checkout; the key remembers that). An environment that is already made is only said.
+    async fn prepare_env(
         &self,
         cwd: &std::path::Path,
         emitter: &SessionEmitter,
-    ) -> anyhow::Result<Option<(String, String)>> {
+    ) -> anyhow::Result<Prep> {
         let cfg = match workspace::load_repo_config(cwd).await {
             Ok(c) => c,
             Err(e) => {
                 let title = ".turnout.toml has a mistake, so it was ignored";
                 emitter.note("config", title, false, e).await;
-                return Ok(None);
+                return Ok(Prep::default());
             }
         };
+        let mut prep = Prep::default();
+        if let Some(choice) = nixenv::choose(&cfg.env, cwd) {
+            let key = nixenv::key(&choice, &cfg.env, cwd);
+            if self.nix.is_ready(cwd, &key) {
+                let title = format!("Using {}", choice.describe());
+                emitter.note("env", &title, true, String::new()).await;
+            } else {
+                prep.nix = Some((choice, key));
+            }
+        }
         let Some(cmd) = cfg.setup_cmd.filter(|c| !c.trim().is_empty()) else {
-            return Ok(None);
+            return Ok(prep);
         };
         // The inode tells a checkout from a later one at the same path.
         let inode = {
@@ -883,40 +910,79 @@ impl Runner {
         };
         let key = format!("setup:{}:{inode}", cwd.display());
         let done = self.cache.meta_get(&key).await?;
-        Ok((done.as_deref() != Some(cmd.as_str())).then_some((cmd, key)))
+        prep.setup = (done.as_deref() != Some(cmd.as_str())).then_some((cmd, key));
+        Ok(prep)
     }
 
-    /// Run `setup_cmd`, then start the agent. In the background: installs can take far longer
-    /// than the Hub waits for `StartBlock`. The agent starts even if setup fails, since it can
-    /// often fix that; the chat shows what happened and the next one tries again.
-    fn run_setup(&self, cmd: String, key: String, start: AcpStart, emitter: SessionEmitter) {
+    /// Make the environment and run `setup_cmd` (inside it), then start the agent. In the
+    /// background: installs and a first Nix build can take far longer than the Hub waits for
+    /// `StartBlock`. The agent starts even if either fails, since it can often fix that; the
+    /// chat shows what happened and the next one tries again.
+    fn run_prep(&self, prep: Prep, mut start: AcpStart, emitter: SessionEmitter) {
         let id = start.block_id;
         let cancel = CancellationToken::new();
         self.setups.lock().unwrap().insert(id, cancel.clone());
         let (setups, acp, cache) = (self.setups.clone(), self.acp.clone(), self.cache.clone());
         let folders = self.setting_up.clone();
         let ports = self.ports.clone();
+        let nix = self.nix.clone();
         tokio::spawn(async move {
             use turnout_protocol::model::BlockStatus;
-            let title = format!("Setup: {cmd}");
             emitter.status(BlockStatus::Running, None).await;
-            let begin = async || {
-                let out = String::new();
+            if let Some((choice, key)) = prep.nix {
+                let before = nix.vars(&start.cwd);
+                let what = choice.describe();
+                let working = format!("Preparing {what}");
                 emitter
-                    .note_status("setup", &title, "in_progress", out)
-                    .await
-            };
-            let folder = (start.cwd.as_path(), start.env.as_slice());
-            let result = tokio::select! {
-                r = run_setup_once(&folders, &cache, (&cmd, &key), folder, begin, |g| {
-                    ports.groups.add(id, g as i32)
-                }) => r,
-                () = cancel.cancelled() => return,
-            };
-            match result {
-                Some(Ok(out)) => emitter.note("setup", &title, true, out).await,
-                Some(Err(out)) => emitter.note("setup", &title, false, out).await,
-                None => {}
+                    .note_status("env", &working, "in_progress", String::new())
+                    .await;
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let said = async {
+                    while let Some(t) = rx.recv().await {
+                        emitter.note_status("env", &working, "in_progress", t).await;
+                    }
+                };
+                let made = nix.resolve(&start.cwd, &choice, &key, tx);
+                let result = tokio::select! {
+                    (r, ()) = async { tokio::join!(made, said) } => r,
+                    () = cancel.cancelled() => return,
+                };
+                match result {
+                    Ok(vars) => {
+                        start.env = nixenv::swap(start.env, &before, &vars);
+                        emitter
+                            .note("env", &format!("Using {what}"), true, String::new())
+                            .await;
+                    }
+                    Err(e) => {
+                        // A new start tries again; nothing of an old environment is left.
+                        start.env = nixenv::swap(start.env, &before, &[]);
+                        emitter
+                            .note("env", &e.title(&what), false, e.detail())
+                            .await;
+                    }
+                }
+            }
+            if let Some((cmd, key)) = prep.setup {
+                let title = format!("Setup: {cmd}");
+                let begin = async || {
+                    let out = String::new();
+                    emitter
+                        .note_status("setup", &title, "in_progress", out)
+                        .await
+                };
+                let folder = (start.cwd.as_path(), start.env.as_slice());
+                let result = tokio::select! {
+                    r = run_setup_once(&folders, &cache, (&cmd, &key), folder, begin, |g| {
+                        ports.groups.add(id, g as i32)
+                    }) => r,
+                    () = cancel.cancelled() => return,
+                };
+                match result {
+                    Some(Ok(out)) => emitter.note("setup", &title, true, out).await,
+                    Some(Err(out)) => emitter.note("setup", &title, false, out).await,
+                    None => {}
+                }
             }
             if cancel.is_cancelled() {
                 return;
@@ -1434,7 +1500,8 @@ impl Runner {
                             )?;
                             // Its terminal makes it a chat of this node again.
                             self.ports.acquire(block_id, project_id).await?;
-                            let mut env = ws.env();
+                            let mut env = self.nix.vars(&ws.path);
+                            env.extend(ws.env());
                             env.extend(self.ports.env(block_id));
                             (ws.path.clone(), env)
                         }

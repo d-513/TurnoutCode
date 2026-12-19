@@ -69,17 +69,19 @@ const VARIANT: Record<ButtonVariant, string> = {
   danger: "text-err outline -outline-offset-1 outline-err/30 hover:bg-err/10 hover:outline-err/45",
 };
 // On touch screens everything can be hit at 40px: sm and md grow, xs only grows its target (it sits in dense rows).
-const XS_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:-inset-2";
+const XS_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5";
+const TALL_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-0.5";
 const SIZE: Record<ButtonSize, string> = {
   xs: `h-6 px-2 text-2xs gap-1 rounded-sm ${XS_TARGET}`,
-  sm: "h-7 px-2.5 text-xs gap-1.5 rounded-md pointer-coarse:h-10 pointer-coarse:px-3.5",
-  md: "h-8 px-3 text-sm gap-1.5 rounded-md pointer-coarse:h-10",
+  // Touch: 40px to see, 44px to hit (the top bar is 44px high).
+  sm: `h-7 px-2.5 text-xs gap-1.5 rounded-md pointer-coarse:h-10 pointer-coarse:px-3.5 ${TALL_TARGET}`,
+  md: `h-8 px-3 text-sm gap-1.5 rounded-md pointer-coarse:h-10 ${TALL_TARGET}`,
   lg: "h-10 px-4 text-base gap-2 rounded-lg",
 };
 const ICON_SIZE: Record<ButtonSize, string> = {
   xs: `size-6 rounded-sm ${XS_TARGET}`,
-  sm: "size-7 rounded-md pointer-coarse:size-10",
-  md: "size-8 rounded-md pointer-coarse:size-10",
+  sm: "size-7 rounded-md pointer-coarse:size-11",
+  md: "size-8 rounded-md pointer-coarse:size-11",
   lg: "size-10 rounded-lg",
 };
 const buttonBase =
@@ -302,7 +304,8 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex animate-fade-in items-end justify-center bg-scrim sm:items-center sm:p-6"
+      // On a phone a sheet from the bottom, above the keyboard (`inset-view`), clear of a notch on the side.
+      className="inset-view px-safe z-50 flex animate-fade-in items-end justify-center bg-scrim sm:items-center sm:p-6"
       onMouseDown={onClose}
     >
       <div
@@ -313,7 +316,7 @@ export function Modal({
         tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
         className={cx(
-          "pb-safe flex max-h-[92dvh] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:animate-pop-in sm:rounded-xl",
+          "pb-safe flex max-h-[92%] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:max-h-full sm:animate-pop-in sm:rounded-xl",
           MODAL_W[size ?? (wide ? "lg" : "md")],
         )}
       >
@@ -328,7 +331,7 @@ export function Modal({
             <IconX size={14} />
           </IconButton>
         </header>
-        <div className="overflow-y-auto px-5 pb-4">{children}</div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">{children}</div>
         {footer ? (
           <footer className="form-actions rounded-b-xl border-t border-line px-5 py-3">
             {footer}
@@ -373,13 +376,15 @@ export function Tooltip({
   return (
     <span className={cx("group/tip relative inline-flex", className)}>
       {trigger}
-      <span className={cx("pointer-events-none absolute z-[70] flex", TIP_POS[side])}>
+      {/* Not laid out until shown: a hidden tip near an edge would still widen the page (a phone then scrolls
+          sideways). Tailwind's hover only applies where there is a pointer that hovers, so a tap shows none. */}
+      <span className={cx("pointer-events-none absolute z-[70] hidden group-hover/tip:flex group-has-[:focus-visible]/tip:flex", TIP_POS[side])}>
         <span
           role="tooltip"
           id={id}
           className={cx(
-            "flex h-max items-center gap-1.5 rounded-md bg-overlay px-2 py-1 text-2xs font-medium whitespace-nowrap text-fg opacity-0 shadow-pop transition-opacity duration-100",
-            "group-hover/tip:opacity-100 group-hover/tip:delay-[350ms] group-has-[:focus-visible]/tip:opacity-100",
+            "flex h-max animate-fade-in items-center gap-1.5 rounded-md bg-overlay px-2 py-1 text-2xs font-medium whitespace-nowrap text-fg shadow-pop",
+            "group-hover/tip:[animation-delay:350ms] group-has-[:focus-visible]/tip:[animation-delay:0ms]",
           )}
         >
           {content}
@@ -476,13 +481,13 @@ export function Menu({
                     it.onSelect();
                   }}
                   className={cx(
-                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40",
-                    it.danger ? "text-err hover:bg-err/10 focus:bg-err/10" : "text-fg hover:bg-fg/[0.06] focus:bg-fg/[0.06]",
+                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11",
+                    it.danger ? "text-err hover:bg-err/10 focus-visible:bg-err/10" : "text-fg hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]",
                   )}
                 >
                   {it.icon ? <span className={it.danger ? "" : "text-muted"}>{it.icon}</span> : null}
                   <span className="flex-1 truncate">{it.label}</span>
-                  {it.shortcut ? <span className="text-2xs text-faint">{it.shortcut}</span> : null}
+                  {it.shortcut ? <span className="text-2xs text-faint pointer-coarse:hidden">{it.shortcut}</span> : null}
                 </button>
               ),
             )}
@@ -527,7 +532,8 @@ export function Segmented<T extends string>({
     <div
       role="tablist"
       aria-label={label}
-      className={cx("inline-flex items-center gap-0.5 rounded-lg bg-fg/[0.06] p-0.5", className)}
+      // Too many for a phone: it scrolls sideways on its own, the page doesn't.
+      className={cx("scrollbar-none inline-flex max-w-full items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-fg/[0.06] p-0.5", className)}
     >
       {options.map((o) => {
         const on = o.value === value;
@@ -542,7 +548,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             className={cx(
               "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
-              size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-10" : "h-7 px-3 text-sm pointer-coarse:h-10",
+              size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-11" : "h-7 px-3 text-sm pointer-coarse:h-11 max-sm:px-2.5",
               on ? "bg-bg text-fg" : o.disabled ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
             )}
           >

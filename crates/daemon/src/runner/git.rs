@@ -16,14 +16,30 @@ pub async fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> anyhow:
     // Never block on credential / editor prompts in a daemon.
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true");
+    // Messages in English: the retry below reads one.
+    cmd.env("LC_MESSAGES", "C").env_remove("LANGUAGE");
     for (k, v) in env {
         cmd.env(k, v);
     }
     cmd.stdin(std::process::Stdio::null());
-    let out = cmd
-        .output()
-        .await
-        .with_context(|| format!("spawning git {}", args.join(" ")))?;
+    let mut tries = 0;
+    let out = loop {
+        let out = cmd
+            .output()
+            .await
+            .with_context(|| format!("spawning git {}", args.join(" ")))?;
+        // Two writers of one repository's config (a chat starting while its branch's upstream is
+        // set, say): git doesn't wait for the other, so do it here.
+        if !out.status.success()
+            && tries < 20
+            && String::from_utf8_lossy(&out.stderr).contains("could not lock config file")
+        {
+            tries += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            continue;
+        }
+        break out;
+    };
     if !out.status.success() {
         anyhow::bail!(
             "git {} (in {}) failed: {}",

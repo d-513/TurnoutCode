@@ -38,7 +38,7 @@ function Name({ path, deleted, onOpen }: { path: string; deleted: boolean; onOpe
     <button
       type="button"
       onClick={() => onOpen(path)}
-      className="min-w-0 truncate text-left font-mono text-[13px] text-fg underline-offset-2 hover:underline pointer-coarse:min-h-10"
+      className="min-w-0 truncate text-left font-mono text-[13px] text-fg underline-offset-2 hover:underline pointer-coarse:min-h-11"
     >
       {path}
     </button>

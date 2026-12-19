@@ -1236,7 +1236,9 @@ struct Run {
 
 /// `_session/steering`: the message joins the running turn (Claude takes it at its next tool
 /// boundary). The agent must not start a turn of its own for it: that is Turnout's to do, when
-/// this one ends.
+/// this one ends. `taken` runs once the agent says it took it, before anything the agent wrote
+/// after that answer is handled (the answer holds the dispatch loop while it runs), so it can
+/// split what the agent says between the two messages.
 async fn steer(
     cx: &ConnectionTo<Agent>,
     sid: &SessionId,
@@ -1244,6 +1246,7 @@ async fn steer(
     input: &Input,
     artifacts: Option<&std::path::Path>,
     caps: &serde_json::Value,
+    taken: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     if !supported {
         return Err("This agent can't take a message while it works.".into());
@@ -1269,20 +1272,49 @@ async fn steer(
         }),
     )
     .map_err(|e| e.to_string())?;
-    let sent = cx.send_request(req).block_task();
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), sent).await;
-    match answer {
+    // Taken by whoever comes first: the answer, or giving up on it (then a late answer changes
+    // nothing here).
+    let (tx, rx) = oneshot::channel();
+    let slot = Arc::new(Mutex::new(Some(tx)));
+    cx.prepare_request(req)
+        .on_receiving_result({
+            let slot = slot.clone();
+            async move |r: Result<serde_json::Value, agent_client_protocol::Error>| {
+                let outcome = match r {
+                    Err(e) => Err(format!("The agent refused it: {e}")),
+                    Ok(r) => match r["outcome"].as_str() {
+                        Some("injected") => Ok(()),
+                        Some("promptRequired") => {
+                            Err("The agent's turn is over. It gets it next.".into())
+                        }
+                        Some("startedNewTurn") => {
+                            Err("The agent started a turn of its own for it.".into())
+                        }
+                        other => Err(format!(
+                            "The agent answered {}.",
+                            other.unwrap_or("nothing")
+                        )),
+                    },
+                };
+                let Some(tx) = slot.lock().unwrap().take() else {
+                    return Ok(());
+                };
+                if outcome.is_ok() {
+                    taken.await;
+                }
+                let _ = tx.send(outcome);
+                Ok(())
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let mut rx = rx;
+    match tokio::time::timeout(std::time::Duration::from_secs(10), &mut rx).await {
+        Ok(answer) => answer.unwrap_or_else(|_| Err("The agent went away.".into())),
+        // Its answer came just now and is being handled: wait for that.
+        Err(_) if slot.lock().unwrap().take().is_none() => rx
+            .await
+            .unwrap_or_else(|_| Err("The agent went away.".into())),
         Err(_) => Err("The agent did not answer in time.".into()),
-        Ok(Err(e)) => Err(format!("The agent refused it: {e}")),
-        Ok(Ok(r)) => match r["outcome"].as_str() {
-            Some("injected") => Ok(()),
-            Some("promptRequired") => Err("The agent's turn is over. It gets it next.".into()),
-            Some("startedNewTurn") => Err("The agent started a turn of its own for it.".into()),
-            other => Err(format!(
-                "The agent answered {}.",
-                other.unwrap_or("nothing")
-            )),
-        },
     }
 }
 
@@ -1867,17 +1899,25 @@ async fn run_session(
                                 // Inline: until the agent has said it took the message, the turn's
                                 // end must not be reported, or the Hub would see it before the
                                 // message it now belongs to.
-                                if can_steer {
-                                    // What it has said so far is about the message before.
-                                    let out = state.lock().unwrap().flush();
-                                    deliver(&emitter, out).await;
-                                }
+                                // What the agent said before its answer is about the message
+                                // before, all after it about this one: `taken` runs between the
+                                // two (see `steer`).
+                                let taken = {
+                                    let (state, emitter, turn) = (state.clone(), emitter.clone(), input.turn);
+                                    async move {
+                                        let out = state.lock().unwrap().flush();
+                                        deliver(&emitter, out).await;
+                                        if let Err(e) = emitter.begin_turn(turn).await {
+                                            tracing::warn!(error = %e, "keeping the turn failed");
+                                        }
+                                    }
+                                };
                                 let taken = steer(
                                     &cx, &sid, can_steer, &input, start.artifacts.as_deref(), &prompt_caps,
+                                    taken,
                                 ).await;
                                 if taken.is_ok() {
-                                    let said = emitter.begin_turn(input.turn).await;
-                                    let _ = said.and(memory.steered(&input).await);
+                                    let _ = memory.steered(&input).await;
                                 }
                                 let _ = reply.send(taken);
                             }

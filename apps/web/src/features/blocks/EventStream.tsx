@@ -79,14 +79,21 @@ export function EventStream({
 }) {
   const view = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
-  const end = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [detached, setDetached] = useState(false);
 
+  /** To the end of the conversation. Only this list scrolls: `scrollIntoView` would move the page with it, and on a
+   *  phone with its keyboard up that is the whole screen jumping. */
+  const toBottom = (smooth = false) => {
+    const el = view.current;
+    if (!el) return;
+    if (smooth && el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else el.scrollTop = el.scrollHeight;
+  };
   const changed = useRef(0);
   useEffect(() => {
     changed.current = Date.now();
-    if (stick.current) end.current?.scrollIntoView?.({ block: "end" });
+    if (stick.current) toBottom();
   }, [items, running, thought]);
 
   // A growing composer or a smaller window must not push the last thing said (or asked) out of sight. Text is drawn
@@ -95,7 +102,7 @@ export function EventStream({
     if (!view.current || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((sizes) => {
       const ours = sizes.some((s) => s.target === view.current) || Date.now() - changed.current < 2000;
-      if (stick.current && ours) end.current?.scrollIntoView({ block: "end" });
+      if (stick.current && ours) toBottom();
     });
     ro.observe(view.current);
     ro.observe(view.current.firstElementChild!);
@@ -105,7 +112,7 @@ export function EventStream({
   const toEnd = () => {
     stick.current = true;
     setDetached(false);
-    end.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
+    toBottom(true);
   };
 
   const rows = useMemo(() => layout(items, blockId), [items, blockId]);
@@ -225,7 +232,6 @@ export function EventStream({
             </ol>
           )}
         </div>
-        <div ref={end} />
       </div>
       <SelectionQuote within={list} onQuote={onQuote} />
       {detached ? (
@@ -623,7 +629,7 @@ export function Quoted({ text }: { text: string }) {
         <Markdown text={text} />
       </div>
       {long ? (
-        <button type="button" onClick={() => setWhole((w) => !w)} className="mt-0.5 text-xs text-faint select-none hover:text-fg pointer-coarse:min-h-10">
+        <button type="button" onClick={() => setWhole((w) => !w)} className="mt-0.5 text-xs text-faint select-none hover:text-fg pointer-coarse:min-h-11">
           {whole ? "Show less" : "Show all"}
         </button>
       ) : null}
@@ -714,7 +720,7 @@ export function Gate({ label, title, children, actions }: { label: string; title
 }
 
 /** The agent writes these labels, and they can be long: wrap them. */
-const ANSWER = "h-auto! min-h-8 max-w-full py-1 text-left whitespace-normal! pointer-coarse:min-h-10";
+const ANSWER = "h-auto! min-h-8 max-w-full py-1 text-left whitespace-normal! pointer-coarse:min-h-11";
 
 function Approval({ blockId, it }: { blockId: BlockId; it: ItemOf<"approval"> }) {
   const [busy, setBusy] = useState<string | null>(null);

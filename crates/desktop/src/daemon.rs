@@ -1,33 +1,104 @@
-//! Smart Attach state held by the desktop app for its whole lifetime.
+//! Which node the desktop app uses, kept current for its whole lifetime.
 //!
-//! The in-process [`DaemonHandle`] (if any) lives here so it keeps running while the window
-//! is hidden to the tray, and is stopped exactly once on real quit.
+//! [`DaemonState::tick`] runs every few seconds: it looks for a running `turnoutd`
+//! (`turnout_daemon::attach::look`), lets the pure rule `attach::decide` pick, and carries it out:
+//! use that daemon, wait for one that is starting, start the node inside the app, or say why
+//! there is none. So a `turnoutd` that stops is taken over (mode `auto`) or waited for
+//! (`external`), and one that restarts is used again. The in-process [`DaemonHandle`] lives here
+//! so it keeps running while the window is hidden to the tray, and is stopped exactly once on quit.
 
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
-use turnout_daemon::{Attach, DaemonHandle};
+use turnout_daemon::attach::{self, DaemonHandle, LockInfo, NodeMode, Plan};
+use turnout_daemon::ipc::PingInfo;
 
 /// How long quit waits for the in-process daemon to flush and stop.
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+/// Between looks while all is well, and while something is changing.
+pub const SLOW: Duration = Duration::from_secs(5);
+pub const FAST: Duration = Duration::from_secs(1);
 
 enum Inner {
     Starting,
-    External { socket: PathBuf },
-    InProcess(DaemonHandle),
+    External {
+        socket: PathBuf,
+        ping: PingInfo,
+        warnings: Vec<String>,
+    },
+    InProcess {
+        handle: DaemonHandle,
+        socket: PathBuf,
+    },
+    Waiting {
+        since: Instant,
+        holder: Option<LockInfo>,
+    },
+    Stuck(String),
+    Absent(String),
+    Off,
     Failed(String),
     Stopped,
 }
 
-/// Snapshot for the tray label and the `daemon_status` IPC command.
-#[derive(Clone, Debug, Serialize)]
+/// What the tray and Settings → This computer show (`daemon_status`).
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct DaemonStatusView {
-    #[serde(flatten)]
-    pub status: DaemonStatus,
-    /// Daemon's Hub link (from its IPC `status`); `None` = unknown / daemon not answering.
+    /// `starting`, `in_app` (the node runs inside this app), `external` (a separate `turnoutd`),
+    /// `waiting` (one holds the data folder and is starting), `stuck`, `absent` (mode `external`
+    /// and none runs), `off` (viewer only), `failed` (the in-app node stopped), `stopped` (quitting).
+    pub mode: &'static str,
+    /// The app's setting this run started with.
+    pub node_mode: NodeMode,
+    pub pid: Option<u32>,
+    pub socket: Option<String>,
+    pub state_dir: Option<String>,
+    /// What the node was built from, and this app.
+    pub build: Option<String>,
+    pub app_build: &'static str,
+    /// Why there is no working node, if so.
+    pub problem: Option<String>,
+    /// A node is used, but something about it is off (other build, other data folder).
+    pub warnings: Vec<String>,
+    /// The node's Hub link (its IPC `status`); `None` = unknown / it didn't answer.
     pub hub_online: Option<bool>,
-    /// This computer's node on the Hub; `None` until the daemon has joined.
+    /// This computer's node on the Hub; `None` until it has joined.
     pub node_id: Option<String>,
+}
+
+impl DaemonStatusView {
+    /// One line for the tray.
+    pub fn label(&self) -> String {
+        let base = match self.mode {
+            "" | "starting" => "Node: starting…".to_owned(),
+            "in_app" => "Node: runs in this app".to_owned(),
+            "external" => format!("Node: turnoutd (pid {})", self.pid.unwrap_or_default()),
+            "waiting" => match self.pid {
+                Some(pid) => format!("Node: turnoutd (pid {pid}) is starting…"),
+                None => "Node: waiting for turnoutd…".to_owned(),
+            },
+            "stuck" => "Node: turnoutd doesn't answer".to_owned(),
+            "absent" => "Node: no turnoutd running".to_owned(),
+            "off" => "Node: off (viewer only)".to_owned(),
+            "failed" => "Node: failed".to_owned(),
+            _ => "Node: stopped".to_owned(),
+        };
+        let hub = match (self.mode, self.hub_online) {
+            ("in_app" | "external", Some(true)) => " · Hub connected",
+            ("in_app" | "external", Some(false)) => " · Hub not connected",
+            _ => "",
+        };
+        let warn = if self.warnings.is_empty() {
+            ""
+        } else {
+            " · see Settings"
+        };
+        format!("{base}{hub}{warn}")
+    }
 }
 
 /// Last answer of the daemon's IPC `status`.
@@ -37,87 +108,213 @@ struct Polled {
     node_id: Option<String>,
 }
 
-impl DaemonStatusView {
-    pub fn label(&self) -> String {
-        let base = self.status.label();
-        match (&self.status, self.hub_online) {
-            (
-                DaemonStatus::External { .. } | DaemonStatus::InProcess { running: true },
-                Some(true),
-            ) => {
-                format!("{base} · Hub connected")
-            }
-            (
-                DaemonStatus::External { .. } | DaemonStatus::InProcess { running: true },
-                Some(false),
-            ) => {
-                format!("{base} · not connected to Hub")
-            }
-            _ => base,
-        }
+/// In-app starts that failed in a row, and when the last one was.
+#[derive(Default)]
+struct Backoff {
+    failures: u32,
+    last: Option<Instant>,
+}
+
+impl Backoff {
+    /// 10 s after the first failure, doubling, at most 5 min.
+    fn ready(&self) -> bool {
+        let wait =
+            Duration::from_secs(10 * 2u64.pow(self.failures.min(5))).min(Duration::from_secs(300));
+        self.failures == 0 || self.last.is_none_or(|l| l.elapsed() >= wait)
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum DaemonStatus {
-    Starting,
-    External { socket: String },
-    InProcess { running: bool },
-    Failed { error: String },
+pub struct DaemonState {
+    inner: Mutex<Inner>,
+    polled: Mutex<Polled>,
+    backoff: Mutex<Backoff>,
+    mode: NodeMode,
+    /// Where this app looks (`DaemonConfig::state_dir`), for the in-app node's view.
+    state_dir: PathBuf,
+}
+
+enum Now {
+    Poll(PathBuf),
+    Finished(DaemonHandle),
+    Look(Option<Instant>),
     Stopped,
 }
 
-impl DaemonStatus {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Starting => "Daemon: starting…".into(),
-            Self::External { .. } => "Daemon: attached to turnoutd".into(),
-            Self::InProcess { running: true } => "Daemon: running in-app".into(),
-            Self::InProcess { running: false } => "Daemon: in-app (exited)".into(),
-            Self::Failed { .. } => "Daemon: failed to start".into(),
-            Self::Stopped => "Daemon: stopped".into(),
+impl DaemonState {
+    pub fn new(mode: NodeMode, state_dir: PathBuf) -> Self {
+        Self {
+            inner: Mutex::new(Inner::Starting),
+            polled: Mutex::default(),
+            backoff: Mutex::default(),
+            mode,
+            state_dir,
         }
     }
-}
 
-pub struct DaemonState(Mutex<Inner>, Mutex<Polled>);
-
-impl Default for DaemonState {
-    fn default() -> Self {
-        Self(Mutex::new(Inner::Starting), Mutex::default())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
-}
 
-impl DaemonState {
-    pub fn set_attached(&self, result: anyhow::Result<Attach>) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    /// Replace the state, unless quitting has begun (a late in-process daemon is then stopped).
+    fn set(&self, next: Inner) {
+        let mut g = self.lock();
         if matches!(*g, Inner::Stopped) {
-            // Quit raced ahead of attach: don't leave a late in-process daemon running.
-            if let Ok(Attach::InProcess(handle)) = result {
+            if let Inner::InProcess { handle, .. } = next {
                 handle.shutdown.cancel();
             }
             return;
         }
-        *g = match result {
-            Ok(Attach::External { socket }) => {
-                tracing::info!(socket = %socket.display(), "attached to running turnoutd");
-                Inner::External { socket }
-            }
-            Ok(Attach::InProcess(handle)) => {
-                tracing::info!("started in-process turnoutd");
-                Inner::InProcess(handle)
-            }
-            Err(e) => {
-                tracing::error!(error = ?e, "smart attach failed");
-                Inner::Failed(format!("{e:#}"))
+        *g = next;
+    }
+
+    /// One look; returns when to look again.
+    pub async fn tick(&self, cfg: &turnout_daemon::config::DaemonConfig) -> Duration {
+        let now = {
+            let mut g = self.lock();
+            match &*g {
+                Inner::Stopped => Now::Stopped,
+                Inner::InProcess { handle, .. } if handle.join.is_finished() => {
+                    match std::mem::replace(&mut *g, Inner::Starting) {
+                        Inner::InProcess { handle, .. } => Now::Finished(handle),
+                        _ => unreachable!(),
+                    }
+                }
+                Inner::InProcess { socket, .. } => Now::Poll(socket.clone()),
+                Inner::Waiting { since, .. } => Now::Look(Some(*since)),
+                _ => Now::Look(None),
             }
         };
+        let since = match now {
+            Now::Stopped => return SLOW,
+            Now::Poll(socket) => {
+                self.poll(&socket).await;
+                return SLOW;
+            }
+            Now::Finished(handle) => {
+                let why = match handle.join.await {
+                    Ok(Ok(())) => "the node stopped by itself".to_owned(),
+                    Ok(Err(e)) => format!("{e:#}"),
+                    Err(e) => format!("the node crashed: {e}"),
+                };
+                tracing::error!(error = %why, "in-app turnoutd stopped");
+                self.failed(why);
+                return FAST;
+            }
+            Now::Look(since) => since,
+        };
+        let seen = attach::look(cfg).await;
+        let waited = since.map(|s| s.elapsed()).unwrap_or_default();
+        match attach::decide(self.mode, &seen, waited) {
+            Plan::Attach {
+                socket,
+                ping,
+                warnings,
+            } => {
+                let changed =
+                    !matches!(&*self.lock(), Inner::External { ping: p, .. } if p.pid == ping.pid);
+                if changed {
+                    tracing::info!(socket = %socket.display(), pid = ping.pid, build = %ping.version,
+                        ?warnings, "using turnoutd");
+                }
+                self.backoff
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .failures = 0;
+                self.set(Inner::External {
+                    socket: socket.clone(),
+                    ping,
+                    warnings,
+                });
+                self.poll(&socket).await;
+                SLOW
+            }
+            Plan::Wait { holder } => {
+                self.set(Inner::Waiting {
+                    since: since.unwrap_or_else(Instant::now),
+                    holder,
+                });
+                self.forget_poll();
+                FAST
+            }
+            Plan::Stuck { problem } => {
+                self.set(Inner::Stuck(problem));
+                self.forget_poll();
+                SLOW
+            }
+            Plan::Absent { problem } => {
+                self.set(Inner::Absent(problem));
+                self.forget_poll();
+                SLOW
+            }
+            Plan::Off => {
+                self.set(Inner::Off);
+                self.forget_poll();
+                SLOW
+            }
+            Plan::RunInApp => {
+                self.forget_poll();
+                if !self
+                    .backoff
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .ready()
+                {
+                    return SLOW;
+                }
+                self.backoff.lock().unwrap_or_else(|e| e.into_inner()).last = Some(Instant::now());
+                match attach::start_in_process(cfg.clone()).await {
+                    Ok(handle) => {
+                        tracing::info!("running the node in this app");
+                        self.set(Inner::InProcess {
+                            handle,
+                            socket: cfg.socket_path(),
+                        });
+                        self.poll(&cfg.socket_path()).await;
+                        SLOW
+                    }
+                    Err(e) => {
+                        let why = format!("{e:#}");
+                        tracing::error!(error = %why, "could not run the node in this app");
+                        // Lost a race to a turnoutd starting now: the next look finds it.
+                        if why.contains("already using") || why.contains("already running") {
+                            self.set(Inner::Starting);
+                        } else {
+                            self.failed(why);
+                        }
+                        FAST
+                    }
+                }
+            }
+        }
+    }
+
+    fn failed(&self, why: String) {
+        let mut b = self.backoff.lock().unwrap_or_else(|e| e.into_inner());
+        b.failures += 1;
+        b.last = Some(Instant::now());
+        drop(b);
+        self.set(Inner::Failed(why));
+        self.forget_poll();
+    }
+
+    async fn poll(&self, socket: &std::path::Path) {
+        let status = turnout_daemon::ipc::request(socket, &turnout_daemon::ipc::IpcRequest::Status)
+            .await
+            .ok()
+            .filter(|r| r.ok);
+        self.set_polled(status.as_ref().map(|r| &r.result));
+    }
+
+    fn forget_poll(&self) {
+        self.polled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hub_online = None;
     }
 
     /// Record the daemon's IPC `status` (`None` = it didn't answer).
     pub fn set_polled(&self, status: Option<&serde_json::Value>) {
-        let mut p = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = self.polled.lock().unwrap_or_else(|e| e.into_inner());
         p.hub_online = status.and_then(|s| s["hub_online"].as_bool());
         // Who we are doesn't change because one poll failed.
         if let Some(s) = status {
@@ -125,43 +322,90 @@ impl DaemonState {
         }
     }
 
+    /// The socket of the node in use, if any.
+    pub fn socket(&self) -> Option<PathBuf> {
+        match &*self.lock() {
+            Inner::External { socket, .. } | Inner::InProcess { socket, .. } => {
+                Some(socket.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub fn view(&self) -> DaemonStatusView {
-        let polled = self.1.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        DaemonStatusView {
-            status: self.status(),
+        let polled = self
+            .polled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut v = DaemonStatusView {
+            node_mode: self.mode,
+            app_build: turnout_daemon::BUILD,
             hub_online: polled.hub_online,
             node_id: polled.node_id,
-        }
-    }
-
-    pub fn status(&self) -> DaemonStatus {
-        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match &*g {
-            Inner::Starting => DaemonStatus::Starting,
-            Inner::External { socket } => DaemonStatus::External {
-                socket: socket.display().to_string(),
-            },
-            Inner::InProcess(h) => DaemonStatus::InProcess {
-                running: !h.join.is_finished(),
-            },
-            Inner::Failed(e) => DaemonStatus::Failed { error: e.clone() },
-            Inner::Stopped => DaemonStatus::Stopped,
-        }
-    }
-
-    /// Stop the in-process daemon (no-op when attached externally). Idempotent.
-    pub async fn shutdown(&self) {
-        let prev = {
-            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *g, Inner::Stopped)
+            ..Default::default()
         };
-        if let Inner::InProcess(handle) = prev {
-            tracing::info!("stopping in-process turnoutd");
+        let g = self.lock();
+        v.mode = match &*g {
+            Inner::Starting => "starting",
+            Inner::External {
+                socket,
+                ping,
+                warnings,
+            } => {
+                v.pid = Some(ping.pid);
+                v.socket = Some(socket.display().to_string());
+                v.state_dir = Some(ping.state_dir.clone());
+                v.build = Some(ping.version.clone());
+                v.warnings = warnings.clone();
+                "external"
+            }
+            Inner::InProcess { socket, .. } => {
+                v.pid = Some(std::process::id());
+                v.socket = Some(socket.display().to_string());
+                v.state_dir = Some(self.state_dir.display().to_string());
+                v.build = Some(turnout_daemon::BUILD.into());
+                "in_app"
+            }
+            Inner::Waiting { holder, .. } => {
+                if let Some(h) = holder {
+                    v.pid = Some(h.pid);
+                    v.socket = Some(h.socket.display().to_string());
+                    v.build = Some(h.build.clone());
+                }
+                v.state_dir = Some(self.state_dir.display().to_string());
+                "waiting"
+            }
+            Inner::Stuck(p) => {
+                v.problem = Some(p.clone());
+                "stuck"
+            }
+            Inner::Absent(p) => {
+                v.problem = Some(p.clone());
+                "absent"
+            }
+            Inner::Off => "off",
+            Inner::Failed(e) => {
+                v.problem = Some(format!("The node in this app stopped: {e}"));
+                "failed"
+            }
+            Inner::Stopped => "stopped",
+        };
+        v
+    }
+
+    /// Stop the in-process daemon (an external one keeps running). Idempotent.
+    pub async fn shutdown(&self) {
+        let prev = std::mem::replace(&mut *self.lock(), Inner::Stopped);
+        if let Inner::InProcess { handle, .. } = prev {
+            tracing::info!("stopping the node in this app");
             match tokio::time::timeout(STOP_TIMEOUT, handle.stop()).await {
-                Ok(Ok(())) => tracing::info!("in-process turnoutd stopped"),
-                Ok(Err(e)) => tracing::warn!(error = ?e, "in-process turnoutd exited with error"),
+                Ok(Ok(())) => tracing::info!("the node in this app stopped"),
+                Ok(Err(e)) => {
+                    tracing::warn!(error = ?e, "the node in this app stopped with an error")
+                }
                 Err(_) => {
-                    tracing::warn!("in-process turnoutd did not stop within {STOP_TIMEOUT:?}")
+                    tracing::warn!("the node in this app did not stop within {STOP_TIMEOUT:?}")
                 }
             }
         }
@@ -179,16 +423,16 @@ use turnout_daemon::ipc::{self, IpcRequest};
 /// `daemon.sock` and as the fallback when no daemon answers.
 pub struct DesktopConfig(pub DaemonConfig);
 
-/// Send `req` to the daemon; `Ok(None)` when no daemon answers (caller falls back).
+/// Send `req` to the node in use (`socket`, from [`DaemonState::socket`]); `Ok(None)` when there
+/// is none or it doesn't answer (caller falls back).
 async fn via_daemon(
-    cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
     req: &IpcRequest,
 ) -> Result<Option<serde_json::Value>, String> {
-    let socket = cfg.socket_path();
-    if !ipc::probe(&socket).await {
+    let Some(socket) = socket else {
         return Ok(None);
-    }
-    match ipc::request(&socket, req).await {
+    };
+    match ipc::request(socket, req).await {
         Ok(r) if r.ok => Ok(Some(r.result)),
         Ok(r) => Err(r.error.unwrap_or_else(|| "daemon error".into())),
         // Daemon vanished between probe and request: use the fallback.
@@ -197,8 +441,11 @@ async fn via_daemon(
 }
 
 /// Effective settings from the running daemon, else straight from `settings.json`.
-pub async fn get_local_settings(cfg: &DaemonConfig) -> Result<serde_json::Value, String> {
-    if let Some(v) = via_daemon(cfg, &IpcRequest::GetSettings).await? {
+pub async fn get_local_settings(
+    cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
+) -> Result<serde_json::Value, String> {
+    if let Some(v) = via_daemon(socket, &IpcRequest::GetSettings).await? {
         return Ok(v);
     }
     let cfg = cfg.clone();
@@ -212,12 +459,13 @@ pub async fn get_local_settings(cfg: &DaemonConfig) -> Result<serde_json::Value,
 /// (picked up when the daemon next starts).
 pub async fn update_local_settings(
     cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
     patch: LocalSettingsPatch,
 ) -> Result<serde_json::Value, String> {
     let req = IpcRequest::UpdateSettings {
         patch: patch.clone(),
     };
-    if let Some(v) = via_daemon(cfg, &req).await? {
+    if let Some(v) = via_daemon(socket, &req).await? {
         return Ok(v);
     }
     let cfg = cfg.clone();
@@ -232,12 +480,13 @@ pub async fn update_local_settings(
 /// from its cache and folders here.
 pub async fn local_view(
     cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
     query: turnout_daemon::local_view::LocalQuery,
 ) -> Result<serde_json::Value, String> {
     let req = IpcRequest::Local {
         query: query.clone(),
     };
-    if let Some(v) = via_daemon(cfg, &req).await? {
+    if let Some(v) = via_daemon(socket, &req).await? {
         return Ok(v);
     }
     let path = cfg.local_cache_path();
@@ -331,6 +580,74 @@ fn trim_picked_path(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn quiet_cfg(home: &std::path::Path) -> DaemonConfig {
+        let mut cfg = DaemonConfig::for_home(home);
+        cfg.hub = None;
+        cfg.hub_endpoint_file = None;
+        cfg.hub_url = None;
+        cfg.api_token = None;
+        cfg.no_executor = true;
+        cfg.code_root = home.join("code");
+        cfg
+    }
+
+    /// Two apps on one data folder, the first runs the node; when it quits the second takes
+    /// over (auto) and a third that only uses turnoutd says it's missing (external).
+    #[tokio::test]
+    async fn in_app_external_takeover_and_absent() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = quiet_cfg(home.path());
+        let a = DaemonState::new(NodeMode::Auto, cfg.state_dir());
+        a.tick(&cfg).await;
+        let v = a.view();
+        assert_eq!(v.mode, "in_app", "{v:?}");
+        assert_eq!(v.pid, Some(std::process::id()));
+        assert_eq!(v.socket, Some(cfg.socket_path().display().to_string()));
+        assert_eq!(v.hub_online, Some(false));
+        assert!(
+            v.label()
+                .starts_with("Node: runs in this app · Hub not connected"),
+            "{}",
+            v.label()
+        );
+        assert_eq!(a.socket(), Some(cfg.socket_path()));
+
+        let b = DaemonState::new(NodeMode::Auto, cfg.state_dir());
+        b.tick(&cfg).await;
+        let v = b.view();
+        assert_eq!(v.mode, "external", "{v:?}");
+        assert_eq!(v.state_dir, Some(cfg.state_dir().display().to_string()));
+        assert_eq!(v.build.as_deref(), Some(turnout_daemon::BUILD));
+        assert!(v.warnings.is_empty() && v.problem.is_none());
+
+        let c = DaemonState::new(NodeMode::External, cfg.state_dir());
+        c.tick(&cfg).await;
+        assert_eq!(c.view().mode, "external");
+
+        a.shutdown().await;
+        assert_eq!(a.view().mode, "stopped");
+        // Quitting: nothing starts again.
+        a.tick(&cfg).await;
+        assert_eq!(a.view().mode, "stopped");
+
+        c.tick(&cfg).await;
+        let v = c.view();
+        assert_eq!(v.mode, "absent", "{v:?}");
+        assert!(v.problem.unwrap().contains("No turnoutd is running"));
+        assert_eq!(c.socket(), None);
+
+        b.tick(&cfg).await;
+        assert_eq!(b.view().mode, "in_app", "{:?}", b.view());
+        c.tick(&cfg).await;
+        assert_eq!(c.view().mode, "external");
+        b.shutdown().await;
+
+        let off = DaemonState::new(NodeMode::Off, cfg.state_dir());
+        off.tick(&cfg).await;
+        assert_eq!(off.view().mode, "off");
+        assert_eq!(off.view().label(), "Node: off (viewer only)");
+    }
+
     #[test]
     fn applescript_quoting() {
         assert_eq!(applescript_string("Pick"), "\"Pick\"");
@@ -340,7 +657,9 @@ mod tests {
 
     #[test]
     fn node_id_survives_a_failed_poll() {
-        let state = DaemonState::default();
+        let state = DaemonState::new(NodeMode::Auto, "/s".into());
+        assert_eq!(state.view().label(), "Node: starting…");
+        assert_eq!(DaemonStatusView::default().label(), "Node: starting…");
         assert_eq!(state.view().node_id, None);
         state.set_polled(Some(
             &serde_json::json!({"hub_online": true, "node_id": "n1"}),
@@ -367,12 +686,13 @@ mod tests {
         let mut cfg = DaemonConfig::for_home(tmp.join("home"));
         cfg.code_root = tmp.join("code");
         cfg.worktree_root = None;
-        let s = get_local_settings(&cfg).await.unwrap();
+        let s = get_local_settings(&cfg, None).await.unwrap();
         assert_eq!(s["worktree_root"], serde_json::Value::Null);
         assert_eq!(s["restart_required"], false);
         let wt = tmp.join("trees");
         let s = update_local_settings(
             &cfg,
+            None,
             LocalSettingsPatch {
                 worktree_root: Some(wt.display().to_string()),
                 ..Default::default()
@@ -381,11 +701,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(s["worktree_root"], wt.display().to_string());
-        let again = get_local_settings(&cfg).await.unwrap();
+        let again = get_local_settings(&cfg, None).await.unwrap();
         assert_eq!(again["worktree_root"], wt.display().to_string());
         assert!(
             update_local_settings(
                 &cfg,
+                None,
                 LocalSettingsPatch {
                     hub_url: Some("nope".into()),
                     ..Default::default()

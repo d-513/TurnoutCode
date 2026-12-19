@@ -17,6 +17,8 @@
     "allow-daemon-status",
     "allow-get-local-settings",
     "allow-update-local-settings",
+    "allow-get-app-settings",
+    "allow-update-app-settings",
     "allow-inspect-local-dir",
     "allow-pick-folder",
     "allow-window-buttons"

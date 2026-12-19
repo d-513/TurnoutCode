@@ -224,7 +224,7 @@ function Section({ title, description, children }: { title: string; description:
 
 function TextButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="rounded-sm pointer-coarse:min-h-10 text-left text-muted underline decoration-line-strong underline-offset-2 hover:text-fg">
+    <button type="button" onClick={onClick} className="rounded-sm pointer-coarse:min-h-11 text-left text-muted underline decoration-line-strong underline-offset-2 hover:text-fg">
       {children}
     </button>
   );
@@ -343,7 +343,7 @@ function RunnerCard({
           <ul className="mt-2.5 -mb-1" aria-label={`Running chats on ${node.name}`}>
             {chats.map((b) => (
               <li key={b.id}>
-                <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10">
+                <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11">
                   <StatusMark status={b.status} />
                   <span className="min-w-0 truncate text-fg">{b.title}</span>
                   <span className="ml-auto hidden max-w-[40%] truncate font-mono text-2xs text-faint sm:inline">{b.branch}</span>

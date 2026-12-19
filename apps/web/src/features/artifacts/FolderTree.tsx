@@ -144,7 +144,7 @@ function TreeRow({
     },
     style: indent,
     className: cx(
-      "flex h-7 min-w-0 flex-1 items-center gap-1.5 pr-1 text-sm outline-none pointer-coarse:h-10 focus-visible:shadow-[inset_0_0_0_2px_var(--color-fg)]",
+      "flex h-7 min-w-0 flex-1 items-center gap-1.5 pr-1 text-sm outline-none pointer-coarse:h-11 focus-visible:shadow-[inset_0_0_0_2px_var(--color-fg)]",
       selected ? "text-fg" : "text-muted hover:text-fg",
     ),
   };

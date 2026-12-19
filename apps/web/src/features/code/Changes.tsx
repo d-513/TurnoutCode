@@ -95,7 +95,7 @@ export function ChangesPage({
           <ul>
             {conflicts.map((path) => (
               <li key={path}>
-                <button type="button" title={path} onClick={() => onOpen(path, "file")} className="flex h-7 w-full items-center gap-1.5 px-4 text-left text-sm hover:bg-fg/[0.05] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-10">
+                <button type="button" title={path} onClick={() => onOpen(path, "file")} className="flex h-7 w-full items-center gap-1.5 px-4 text-left text-sm hover:bg-fg/[0.05] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-11">
                   <FileIcon path={path} />
                   <span className="shrink-0 text-warn">{baseName(path)}</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-faint">{dirName(path)}</span>

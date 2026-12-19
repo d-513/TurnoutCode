@@ -79,7 +79,7 @@ export function QuickOpen({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-[60]" onMouseDown={close}>
+    <div className="inset-view z-[60]" onMouseDown={close}>
       <div
         role="dialog"
         aria-label="Go to file"

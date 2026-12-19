@@ -38,6 +38,9 @@ gtk = "0.19.0"
 # Microphone for dictation (MediaStream is off by default); the version Tauri uses.
 webkit2gtk = "3.1"
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 # Release builds: serve the bundled UI (apps/web/dist) over Tauri's own protocol.
 custom-protocol = ["tauri/custom-protocol"]

@@ -43,7 +43,7 @@ export function Toasts() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-3 top-[calc(var(--header-h)+env(safe-area-inset-top)+0.5rem)] z-[80] flex flex-col items-end gap-2 md:right-4 md:left-auto md:w-[22rem]"
+      className="pointer-events-none fixed inset-x-3 top-[calc(var(--app-top,0px)+var(--header-h)+env(safe-area-inset-top)+0.5rem)] z-[80] flex flex-col items-end gap-2 md:right-4 md:left-auto md:w-[22rem]"
     >
       {notices.map((n) => (
         <div key={n.id} className="pointer-events-auto w-full">

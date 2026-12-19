@@ -117,7 +117,7 @@ function answerKey(e: KeyboardEvent, root: HTMLElement | null, { q, draft, send,
 
 /** The key that picks a choice. */
 const Key = ({ n }: { n: number }) => (
-  <span aria-hidden className="mr-2 inline-flex">
+  <span aria-hidden className="mr-2 inline-flex pointer-coarse:hidden">
     <Kbd>{n}</Kbd>
   </span>
 );

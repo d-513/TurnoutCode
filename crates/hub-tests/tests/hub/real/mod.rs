@@ -17,6 +17,7 @@ use turnout_hub::{
 };
 use turnout_protocol::{
     PROTOCOL_VERSION,
+    ids::BlockId,
     model::{HarnessKind, IsolationTier, NodeCapabilities, RunnerCapabilities},
     rpc::{ALPN, Hello},
 };
@@ -46,7 +47,7 @@ pub async fn hub() -> Hub {
     let config = HubConfig {
         http_addr: "127.0.0.1:0".into(),
         data_dir: dir.path().to_path_buf(),
-        database_url: "sqlite::memory:".into(),
+        database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: "pw".into(),
         api_token: Some(TOKEN.into()),
@@ -145,16 +146,33 @@ impl Node {
 }
 
 pub async fn node(hub: &Hub, name: &str) -> Node {
-    node_with(hub, name, None).await
+    node_with(hub, name, None, 0).await
+}
+
+/// Port blocks of nodes whose chats listen on this computer: tests run at once, in processes of
+/// their own, and each fresh node gives its first chat the pool's first block. So such a test
+/// starts its node's chats at a block nobody else takes first (block n = port 20000 + 10n):
+/// daemon `ports` tests 10 and 60, daemon `netns` test 30, [`NETNS_BLOCK`], [`BROWSER_BLOCK`].
+pub const NETNS_BLOCK: usize = 40;
+pub const BROWSER_BLOCK: usize = 50;
+
+/// A node whose chats get port blocks from block `first` on (see [`BROWSER_BLOCK`]).
+pub async fn node_from_block(hub: &Hub, name: &str, first: usize) -> Node {
+    node_with(hub, name, None, first).await
 }
 
 /// A node whose chats get a network of their own (`isolate_network`), with `helper` as the
 /// network helper's command line (this test binary can't be `turnoutd`).
 pub async fn isolated_node(hub: &Hub, name: &str, helper: Vec<String>) -> Node {
-    node_with(hub, name, Some(helper)).await
+    node_with(hub, name, Some(helper), NETNS_BLOCK).await
 }
 
-async fn node_with(hub: &Hub, name: &str, net_helper: Option<Vec<String>>) -> Node {
+async fn node_with(
+    hub: &Hub,
+    name: &str,
+    net_helper: Option<Vec<String>>,
+    first_block: usize,
+) -> Node {
     let home = hub.dir.path().join(name).join("home");
     let mut cfg = DaemonConfig::for_home(&home);
     cfg.code_root = hub.dir.path().join(name).join("code");
@@ -162,6 +180,9 @@ async fn node_with(hub: &Hub, name: &str, net_helper: Option<Vec<String>>) -> No
     cfg.isolate_network = net_helper.is_some();
     tokio::fs::create_dir_all(&home).await.unwrap();
     let cache = LocalCache::open(&cfg.local_cache_path()).await.unwrap();
+    for start in turnout_protocol::ports::starts().take(first_block) {
+        cache.hold_port_block(BlockId::new(), start).await.unwrap();
+    }
     let link = hub_client::HubLink::new(cache.clone());
     let stop = CancellationToken::new();
     let runner = Runner::start(&cfg, link.clone(), cache.clone(), stop.clone())

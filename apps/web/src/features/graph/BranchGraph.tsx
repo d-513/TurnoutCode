@@ -279,6 +279,20 @@ export function BranchGraph({
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
   });
 
+  /** The menu of the chat at this point, if there is one there. */
+  const menuAt = (e: { clientX: number; clientY: number; target: EventTarget | null }) => {
+    const [x, y] = toCanvas(e);
+    const drawnChat = (e.target as Element | null)?.closest?.("[data-chat]")?.getAttribute("data-chat");
+    const i = drawnChat != null ? Number(drawnChat) : hitTest(layout, x, y)?.chat;
+    if (i == null || !layout.chats[i]) return false;
+    setChatMenu({ chat: layout.chats[i].block.id, x, y });
+    return true;
+  };
+  // iOS has no right click for a finger (Android's long press is one): holding a chat still opens its menu there too.
+  const hold = useLongPress((at) => {
+    if (menuAt(at)) navigator.vibrate?.(10);
+  });
+
   // --- keyboard -----------------------------------------------------------------------------
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
   useEffect(() => {
@@ -413,13 +427,27 @@ export function BranchGraph({
           aria-label="Branch timeline"
           tabIndex={0}
           className={cx(
-            "min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain focus-visible:shadow-none",
+            // Touch: holding a chat opens its menu, not iOS's link preview or a text selection.
+            "min-h-0 flex-1 touch-pan-x touch-pan-y overflow-auto overscroll-contain focus-visible:shadow-none pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
             dragging ? "cursor-grabbing select-none" : hover ? "cursor-pointer" : "cursor-grab",
           )}
           {...panHandlers}
+          onPointerDown={(e) => {
+            panHandlers.onPointerDown(e);
+            hold.onPointerDown(e);
+          }}
           onPointerMove={(e) => {
             panHandlers.onPointerMove(e);
+            hold.onPointerMove(e);
             onHover(e);
+          }}
+          onPointerUp={(e) => {
+            panHandlers.onPointerUp(e);
+            hold.cancel();
+          }}
+          onPointerCancel={(e) => {
+            panHandlers.onPointerCancel(e);
+            hold.cancel();
           }}
           onPointerLeave={() => {
             setHover(null);
@@ -430,13 +458,11 @@ export function BranchGraph({
           onBlur={() => setFocused(null)}
           onDoubleClick={onDouble}
           onContextMenu={(e) => {
-            const [x, y] = toCanvas(e);
-            const drawnChat = (e.target as Element).closest?.("[data-chat]")?.getAttribute("data-chat");
-            const i = drawnChat != null ? Number(drawnChat) : hitTest(layout, x, y)?.chat;
-            if (i == null || !layout.chats[i]) return;
-            e.preventDefault();
-            setChatMenu({ chat: layout.chats[i].block.id, x, y });
+            hold.cancel();
+            if (hold.held.current) return e.preventDefault(); // the long press has opened it already
+            if (menuAt(e)) e.preventDefault();
           }}
+          onClickCapture={hold.onClickCapture}
           onKeyDown={onKeyDown}
         >
           {/* Clipped: a name at the end of its line may not make the canvas wider than the layout says */}
@@ -611,7 +637,7 @@ export function BranchGraph({
           <button
             type="button"
             onClick={toNow}
-            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-md bg-overlay px-3 text-xs font-medium text-fg shadow-pop transition-colors hover:bg-hover pointer-coarse:h-10"
+            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-md bg-overlay px-3 text-xs font-medium text-fg shadow-pop transition-colors hover:bg-hover pointer-coarse:h-11"
           >
             Now
             <IconArrowRight size={13} />
@@ -729,7 +755,7 @@ function Tip({
         aria-expanded={active || open}
         onClick={() => (active ? onClose() : setOpen((o) => !o))}
         {...drag}
-        className={cx("grid shrink-0 touch-none place-items-center rounded-md select-none", coarse ? "size-10" : "size-7")}
+        className={cx("grid shrink-0 touch-none place-items-center rounded-md select-none", coarse ? "size-11" : "size-7")}
         style={{ color }}
       >
         <span
@@ -796,6 +822,46 @@ type Carry = { from: number; x0: number; x: number; y: number; over: number | nu
 /** Pointer handlers that carry a branch's end onto another branch. */
 type EndDrag = Partial<Pick<React.DOMAttributes<HTMLElement>, "onPointerDown" | "onPointerMove" | "onPointerUp" | "onPointerCancel" | "onClickCapture" | "onContextMenu">>;
 const LONG_PRESS_MS = 400;
+
+/**
+ * A finger held still on the canvas (not on an end being dragged or another control that takes the pointer).
+ * `held` stays set until the click that ends the press, which then doesn't count.
+ */
+function useLongPress(fire: (at: { clientX: number; clientY: number; target: EventTarget | null }) => void) {
+  const timer = useRef<number | undefined>(undefined);
+  const start = useRef({ x: 0, y: 0 });
+  const held = useRef(false);
+  const run = useRef(fire);
+  useEffect(() => {
+    run.current = fire;
+  });
+  const cancel = () => window.clearTimeout(timer.current);
+  useEffect(() => cancel, []);
+  return {
+    held,
+    cancel,
+    onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+      held.current = false;
+      cancel();
+      if (e.pointerType !== "touch" || (e.target as Element).closest("[data-no-pan]")) return;
+      start.current = { x: e.clientX, y: e.clientY };
+      const target = e.target;
+      timer.current = window.setTimeout(() => {
+        held.current = true;
+        run.current({ clientX: start.current.x, clientY: start.current.y, target });
+      }, LONG_PRESS_MS + 100);
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+      if (Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
+    },
+    onClickCapture: (e: React.MouseEvent) => {
+      if (!held.current) return;
+      held.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+  };
+}
 
 /** The end of a branch that isn't worked on now: drag it onto another branch, or click to bring it into `target`. */
 function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse: boolean; drag: EndDrag; onOpen: () => void }) {
@@ -865,11 +931,11 @@ function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HT
               role="menuitem"
               disabled={it.disabled}
               onClick={() => pick(it)}
-              className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06] focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-10"
+              className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11"
             >
               {it.icon ? <span className="text-muted">{it.icon}</span> : null}
               <span className="flex-1 truncate">{it.label}</span>
-              {it.shortcut ? <span className="text-2xs text-faint">{it.shortcut}</span> : null}
+              {it.shortcut ? <span className="text-2xs text-faint pointer-coarse:hidden">{it.shortcut}</span> : null}
             </button>
           ),
         )}

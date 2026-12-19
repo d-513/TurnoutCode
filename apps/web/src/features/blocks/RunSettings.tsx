@@ -77,7 +77,7 @@ export function RunSettings({
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "inline-flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-10",
+          "inline-flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-11",
           open && "bg-fg/[0.06] text-fg",
         )}
       >
@@ -86,7 +86,8 @@ export function RunSettings({
         </span>
         <span className="min-w-0 truncate">
           {/* Too narrow for both: the logo says which agent, and what differs is worth more than its name. */}
-          <span className={facts ? "@max-[11rem]:hidden" : undefined}>{agent}</span>
+          {/* Alone it goes too when cut short: "C…" says less than the logo. */}
+          <span className={facts ? "@max-[11rem]:hidden" : "@max-[8rem]:hidden"}>{agent}</span>
           {facts ? (
             <span className="text-faint">
               <span className="@max-[11rem]:hidden">, </span>
@@ -222,7 +223,7 @@ function Choice({ on, dim, busy, center, onPick, children }: { on: boolean; dim?
       tabIndex={on ? 0 : -1}
       onClick={onPick}
       className={cx(
-        "flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm whitespace-nowrap transition-colors pointer-coarse:h-10",
+        "flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm whitespace-nowrap transition-colors pointer-coarse:h-11",
         center ? "flex-1 justify-center px-1 text-xs" : "",
         on ? "bg-overlay text-fg outline outline-fg -outline-offset-1" : dim ? "text-faint hover:bg-fg/[0.06]" : "text-muted hover:bg-fg/[0.06] hover:text-fg",
       )}

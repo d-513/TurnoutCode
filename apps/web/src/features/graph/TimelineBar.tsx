@@ -11,8 +11,6 @@ import { laneColor } from "./Rails";
 import { BranchCheckMark } from "./BranchCheck";
 import type { TimelineView } from "./useTimeline";
 
-export const BAR_H = 40;
-
 export function TimelineBar({
   layout: l,
   view,
@@ -36,9 +34,13 @@ export function TimelineBar({
 }) {
   const all = l.zoom <= fit * 1.01;
   return (
-    <div className="flex shrink-0 items-center gap-3 border-t border-line bg-bg pr-2 pl-4 max-md:pl-2" style={{ height: BAR_H }}>
+    // Touch: as high as its 44px buttons and the line above them.
+    <div className="flex h-10 shrink-0 items-center gap-3 border-t border-line bg-bg pr-2 pl-4 max-md:pl-2 pointer-coarse:h-[calc(2.75rem+1px)]">
       <div aria-live="polite" data-testid="readout" className="flex h-full w-[min(30rem,42%)] min-w-0 shrink-0 items-center gap-2 text-2xs whitespace-nowrap text-muted max-md:hidden">
-        {hit ? <Readout layout={l} hit={hit} nodes={nodes} /> : <span className="truncate text-faint">Drag to move through time, Ctrl + wheel or pinch to zoom, End for Now</span>}
+        {hit ? <Readout layout={l} hit={hit} nodes={nodes} /> : <span className="truncate text-faint">
+            <span className="pointer-coarse:hidden">Drag to move through time, Ctrl + wheel or pinch to zoom, End for Now</span>
+            <span className="hidden pointer-coarse:inline">Swipe through time, pinch to zoom, hold a chat for more</span>
+          </span>}
       </div>
       <Strip layout={l} view={view} onJump={onJump} />
       <div role="group" aria-label="Zoom" className="flex shrink-0 items-center gap-0.5">

@@ -102,7 +102,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2">
+      <header className="flex shrink-0 items-center gap-x-5 border-b border-line px-1 md:min-h-11 md:px-2 in-data-[cramped]:hidden">
         <TabBar
           className="-mb-px shrink-0 self-end border-transparent! [&>a]:h-11 max-md:[&>a]:h-10"
           tabs={[
@@ -116,7 +116,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
           ]}
         />
         {/* Most important first: on a phone the end of this line is what you scroll to. */}
-        <div className="scrollbar-none flex min-h-10 min-w-0 flex-1 items-center gap-4 overflow-x-auto px-2 text-xs text-muted md:flex-none md:ml-auto">
+        <div className="scrollbar-none flex min-h-10 min-w-0 flex-1 items-center gap-4 overflow-x-auto overscroll-x-contain px-2 text-xs text-muted md:flex-none md:ml-auto">
           <span className="shrink-0">
             <StatusDot status={b.status} showLabel />
           </span>
@@ -212,7 +212,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
         </div>
         {artifact && tab === "session" ? (
           // Beside the conversation where there is room; over everything on a phone.
-          <aside className="flex min-h-0 flex-col bg-bg max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
             <ArtifactPane
               projectId={b.project_id}
               path={artifact}
@@ -225,7 +225,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
             />
           </aside>
         ) : detail.browser && showBrowser && tab === "session" ? (
-          <aside className="flex min-h-0 flex-col bg-bg max-lg:fixed max-lg:inset-0 max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
             <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setShowBrowser(false)} />
           </aside>
         ) : null}

@@ -114,7 +114,7 @@ function Row({ name, sum, entries, running, open: initial }: { name: string; sum
       {finished && !open ? <span className="text-faint">Done</span> : null}
     </>
   );
-  const row = "flex h-9 w-full min-w-0 items-center gap-2 text-left text-xs pointer-coarse:h-10";
+  const row = "flex h-9 w-full min-w-0 items-center gap-2 text-left text-xs pointer-coarse:h-11";
   return (
     <div className="border-line [&+&]:border-t">
       {entries ? (

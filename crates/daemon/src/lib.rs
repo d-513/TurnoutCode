@@ -5,7 +5,8 @@
 //! * **executor** (`executor::*`): sandboxes this computer runs itself (Firecracker), and
 //!   forwarding to Incus / Proxmox APIs the Hub drives through this computer (`forward`).
 //!
-//! Also a library: the Tauri desktop app calls [`smart_attach`] (Desktop Smart Attach).
+//! Also a library: the Tauri desktop app decides with [`attach`] whether to use a running
+//! `turnoutd` or run one in-process (Desktop Smart Attach).
 //!
 //! | Module         | Owner | Responsibility                                               |
 //! |----------------|-------|--------------------------------------------------------------|
@@ -23,6 +24,7 @@
 //! | `executor::*`  | W1    | `Executor` trait + firecracker, `forward` (route to APIs)    |
 
 pub mod agent_config;
+pub mod attach;
 pub mod capabilities;
 pub mod child_env;
 pub mod config;
@@ -41,8 +43,14 @@ pub mod runner;
 pub mod tls;
 
 use config::DaemonConfig;
-use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
+
+/// What this was built from: the version and commit (`build.rs`). The desktop app warns when the
+/// `turnoutd` it uses says something else (`attach::decide`).
+pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("TURNOUT_COMMIT"));
+
+/// `<state_dir>/daemon.lock`: held while a daemon runs, with an [`attach::LockInfo`] inside.
+pub const LOCK_FILE: &str = "daemon.lock";
 
 /// Run the daemon until `shutdown` is cancelled (or an IPC `shutdown` request).
 ///
@@ -53,7 +61,15 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     use std::sync::Arc;
     // In-app settings (`settings.json`) override env/CLI values.
     let cfg = cfg.with_saved_settings();
-    let _lock = lock_state(&cfg.state_dir())?;
+    let _lock = lock_state(
+        &cfg.state_dir(),
+        &attach::LockInfo {
+            pid: std::process::id(),
+            socket: cfg.socket_path(),
+            build: BUILD.into(),
+        },
+    )
+    .await?;
     let settings = Arc::new(config::SettingsStore::new(&cfg, true));
     let ipc_server = ipc::IpcServer::bind(&cfg.socket_path())
         .await?
@@ -138,70 +154,47 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
 }
 
 /// Hold the state dir for as long as the returned file is open. The socket alone can't tell:
-/// two sessions may disagree on `XDG_RUNTIME_DIR` and still share one node identity.
-fn lock_state(dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
+/// two sessions may disagree on `XDG_RUNTIME_DIR` and still share one node identity. The file
+/// says who holds it and where it answers, so the desktop app finds this daemon either way.
+async fn lock_state(dir: &std::path::Path, me: &attach::LockInfo) -> anyhow::Result<std::fs::File> {
+    use std::io::Write;
     config::create_private_dir(dir)
         .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", dir.display()))?;
-    let file = std::fs::File::create(dir.join("daemon.lock"))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            anyhow::bail!("another turnoutd is already using {}", dir.display())
-        }
-        Err(std::fs::TryLockError::Error(e)) => {
-            tracing::warn!(error = %e, dir = %dir.display(), "cannot lock the state directory");
+    // Not truncated before it is ours: what the holder wrote stays readable.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
+    // Someone may be looking at it for a moment (`attach::lock_state`), or be a process just
+    // starting that inherited it until its `exec`.
+    let mut tries = 0;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let who = match attach::lock_state(dir) {
+                    attach::Lock::Held(Some(h)) => {
+                        format!(" (pid {}, {})", h.pid, h.socket.display())
+                    }
+                    _ => String::new(),
+                };
+                anyhow::bail!("another turnoutd{who} is already using {}", dir.display())
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                tracing::warn!(error = %e, dir = %dir.display(), "cannot lock the state directory");
+                break;
+            }
         }
     }
+    file.set_len(0)?;
+    file.write_all(format!("{}\n", serde_json::to_string(me)?).as_bytes())?;
     Ok(file)
-}
-
-/// Result of [`smart_attach`].
-pub enum Attach {
-    /// A standalone `turnoutd` is already running; talk to it via `socket`.
-    External { socket: PathBuf },
-    /// No standalone daemon: one was started inside this process.
-    InProcess(DaemonHandle),
-}
-
-/// Handle to an in-process daemon (Desktop keeps it alive while minimized to tray).
-pub struct DaemonHandle {
-    pub shutdown: CancellationToken,
-    pub join: tokio::task::JoinHandle<anyhow::Result<()>>,
-}
-
-impl DaemonHandle {
-    pub async fn stop(self) -> anyhow::Result<()> {
-        self.shutdown.cancel();
-        self.join.await?
-    }
-}
-
-/// Desktop Smart Attach (blueprint §3): if `daemon.sock` answers, attach to it;
-/// otherwise start the daemon in-process. Both use the same `node.key`.
-///
-/// The in-process daemon binds `daemon.sock` itself, so a second Desktop instance (or a
-/// later standalone `turnoutd`) sees it as running.
-pub async fn smart_attach(cfg: DaemonConfig) -> anyhow::Result<Attach> {
-    let socket = cfg.socket_path();
-    if ipc::probe(&socket).await {
-        return Ok(Attach::External { socket });
-    }
-    let shutdown = CancellationToken::new();
-    let join = tokio::spawn(run(cfg, shutdown.clone()));
-    // Wait until the embedded daemon answers (or fails to boot).
-    for _ in 0..100 {
-        if join.is_finished() || ipc::probe(&socket).await {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    if join.is_finished() {
-        return match join.await? {
-            Ok(()) => anyhow::bail!("embedded daemon exited immediately"),
-            Err(e) => Err(e),
-        };
-    }
-    Ok(Attach::InProcess(DaemonHandle { shutdown, join }))
 }
 
 #[cfg(test)]
@@ -209,7 +202,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn smart_attach_embeds_then_attaches() {
+    async fn in_process_daemon_serves_status_and_settings() {
         let home = tempfile::tempdir().unwrap();
         let mut cfg = DaemonConfig::for_home(home.path());
         cfg.hub = None;
@@ -219,19 +212,9 @@ mod tests {
         cfg.no_executor = true;
         cfg.code_root = home.path().join("code");
 
-        let first = smart_attach(cfg.clone()).await.unwrap();
-        let handle = match first {
-            Attach::InProcess(h) => h,
-            Attach::External { .. } => panic!("nothing was running"),
-        };
+        let handle = attach::start_in_process(cfg.clone()).await.unwrap();
         assert!(ipc::probe(&cfg.socket_path()).await);
         assert!(cfg.node_key_path().exists());
-
-        // Second caller attaches to the running one.
-        match smart_attach(cfg.clone()).await.unwrap() {
-            Attach::External { socket } => assert_eq!(socket, cfg.socket_path()),
-            Attach::InProcess(_) => panic!("should attach"),
-        }
         let st = ipc::request(&cfg.socket_path(), &ipc::IpcRequest::Status)
             .await
             .unwrap();
@@ -272,21 +255,32 @@ mod tests {
     #[tokio::test]
     async fn one_daemon_per_state_dir() {
         let home = tempfile::tempdir().unwrap();
-        let held = lock_state(home.path()).unwrap();
+        let me = attach::LockInfo {
+            pid: 1,
+            socket: home.path().join("daemon.sock"),
+            build: BUILD.into(),
+        };
+        let held = lock_state(home.path(), &me).await.unwrap();
+        assert_eq!(
+            attach::lock_state(home.path()),
+            attach::Lock::Held(Some(me.clone()))
+        );
         // Another session: same state, different socket.
         let mut cfg = DaemonConfig::for_home(home.path());
         cfg.runtime_dir = Some(home.path().join("run"));
         let err = run(cfg, CancellationToken::new()).await.unwrap_err();
         assert!(err.to_string().contains("already using"), "{err}");
+        // It says who has it, and didn't overwrite that.
+        assert!(err.to_string().contains("pid 1"), "{err}");
         drop(held);
         // A process that another test is just starting has the lock file too, until its `exec`.
-        let mut again = lock_state(home.path());
+        let mut again = lock_state(home.path(), &me).await;
         for _ in 0..100 {
             if again.is_ok() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            again = lock_state(home.path());
+            again = lock_state(home.path(), &me).await;
         }
         again.unwrap();
     }

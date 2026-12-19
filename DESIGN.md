@@ -193,7 +193,9 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 
 A 240px sidebar (56px collapsed), one 44px top bar, and the page. The timeline, code and terminal run edge to edge; lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
 
-Below 768px the sidebar becomes a drawer and a bottom bar takes over; it shows how many chats need you. A row that does not fit drops its actions to a second line before it shortens the name. The chat header puts status and branch first, because the rest scrolls.
+Below 768px, and on a phone on its side, the sidebar becomes a drawer and a bottom bar takes over; it shows how many chats need you. A row that does not fit drops its actions to a second line before it shortens the name. The chat header puts status and branch first, because the rest scrolls.
+
+**The Phone Rule.** On a phone it is an app, not a web page. The page never scrolls, zooms or bounces: the shell fills what the phone shows (`inset-view`, `lib/viewport.ts`), inside the safe areas, and only the view's own list or text scrolls, without pulling the page along. Nothing is wider than the screen; a row of tabs that doesn't fit scrolls sideways on its own. While the keyboard is up the tab bar goes under it; on a phone on its side the top bars go too. Menus and pickers come up from the bottom edge as sheets, dialogs too; only the slash menu stays over the message bar. Return makes a new line, Send sends. A long press does what a right click does. Bars, tabs and buttons can't be selected or called out; what agents and people wrote can.
 
 ## Elevation & Depth
 
@@ -219,7 +221,7 @@ Edges are softened, never round: 5px on controls, 6px on chats on the timeline, 
 ## Components
 
 ### Buttons
-Plain and text only. Primary is ink, secondary has a 1px line, quiet has neither until hovered. One primary per view. 32px high, 28px in bars, 40px on touch. Focus is a 2px ink ring with a 2px gap; disabled is grey text on a grey fill. Stopping something is a secondary button; red is for deleting.
+Plain and text only. Primary is ink, secondary has a 1px line, quiet has neither until hovered. One primary per view. 32px high, 28px in bars, 44px to hit on touch (40px to see in bars). Focus is a 2px ink ring with a 2px gap; disabled is grey text on a grey fill. Stopping something is a secondary button; red is for deleting.
 
 ### Lists
 The default container. A line above, between and below; hover tints the row with 4% ink. Identity on the left, facts in the middle, state and actions on the right.
@@ -263,7 +265,7 @@ What you write while the agent works stands below the open end of the track, wit
 - **Do** put "Needs you" first, in those words, wherever a chat waits.
 - **Do** divide lists with 1px lines (`line`) and group with space.
 - **Do** let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation.
-- **Do** give touch screens 40px targets (`pointer-coarse`).
+- **Do** give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.
 - **Do** show an action where it applies, and the rest in its menu.
 
 ### Don't:

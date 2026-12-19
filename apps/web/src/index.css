@@ -134,6 +134,36 @@
   }
 }
 
+/* The shell: a sidebar and a top bar on wide screens (`desk:`), else a drawer and four tabs, also when a phone
+   lies on its side, which is wide but too low for a sidebar. `short:` is that low screen. One @media per case:
+   Tailwind keeps only the first query of a list. */
+@custom-variant desk {
+  @media (width >= 48rem) and (pointer: fine) {
+    @slot;
+  }
+  @media (width >= 48rem) and (pointer: none) {
+    @slot;
+  }
+  @media (width >= 48rem) and (height >= 30rem) {
+    @slot;
+  }
+}
+@custom-variant short (@media (height < 30rem));
+
+/* Fixed to what can be seen of the page (lib/viewport.ts): above an iPhone's keyboard, not under it. */
+@utility inset-view {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--app-top, 0px);
+  height: var(--app-h, 100dvh);
+}
+
+/* A phone on its side: the notch and the rounded corners are left and right. */
+@utility px-safe {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
 /* Plain CSS variables for SVG and inline styles. */
 :root {
   --rail-0: var(--color-fg);
@@ -233,6 +263,32 @@
     color-scheme: light dark;
     background: var(--color-bg);
   }
+  /* An app, not a page: the shell never rubber-bands, pulls to refresh or swipes back when a list inside it
+     reaches its end. Each list scrolls on its own (`main`, panels, menus). */
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  /* No double-tap zoom (and its wait before a tap counts); pinching still zooms. */
+  * {
+    touch-action: manipulation;
+  }
+  /* Holding a finger on the app's own controls neither selects their words nor opens the link preview. What
+     the chat says stays selectable. */
+  @media (pointer: coarse) {
+    header,
+    nav,
+    button,
+    label,
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    [data-chrome] {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+  }
   body {
     @apply bg-bg font-sans text-sm text-fg;
     font-variant-numeric: tabular-nums;
@@ -325,11 +381,16 @@
 
 /* ── Form controls ───────────────────────────────────────────────────────────────────────
    Looks for components/form. `.field-box` is the frame of every text-like control; the native
-   input inside it is transparent. Touch screens get 40px targets.
+   input inside it is transparent. Touch screens get 44px targets, narrow windows 40px.
    ──────────────────────────────────────────────────────────────────────────────────────── */
-@media (pointer: coarse), (width < 40rem) {
+@media (width < 40rem) {
   :root {
     --control-h: 2.5rem;
+  }
+}
+@media (pointer: coarse) {
+  :root {
+    --control-h: 2.75rem;
   }
 }
 
@@ -901,10 +962,11 @@ input:-webkit-autofill:is(:hover, :focus) {
       width: 1rem;
       color: var(--color-ghost);
     }
+    /* 44px high, 40px wide, most of it over the right margin of the text. */
     .msg-more button::after {
       content: "";
       position: absolute;
-      inset: -0.5rem 0 -0.5rem -1rem;
+      inset: -15px 0 -15px -1.5rem;
     }
     [data-pinned] .msg-more button {
       color: var(--color-muted);
@@ -1112,6 +1174,7 @@ input:-webkit-autofill:is(:hover, :focus) {
   .pt-safe {
     padding-top: env(safe-area-inset-top);
   }
+
   .tabular {
     font-variant-numeric: tabular-nums;
   }

@@ -60,7 +60,7 @@ function WideTable({ children }: { children?: ReactNode }) {
         <table>{children}</table>
       </div>
       {cut ? (
-        <button type="button" onClick={go} className="mt-1 text-xs text-faint transition-colors hover:text-fg pointer-coarse:min-h-10">
+        <button type="button" onClick={go} className="mt-1 text-xs text-faint transition-colors hover:text-fg pointer-coarse:min-h-11">
           {cut.right ? `${cut.right} more column${cut.right === 1 ? "" : "s"} to the right` : "Back to the first column"}
         </button>
       ) : null}

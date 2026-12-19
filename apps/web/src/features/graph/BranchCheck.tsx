@@ -49,7 +49,7 @@ export function BranchCheckMark({ lane }: { lane: BranchLane }) {
     </>
   );
   const className = cx(
-    "relative inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-2",
+    "relative inline-flex shrink-0 items-center gap-1 rounded text-2xs underline-offset-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5",
     running || old ? "text-muted" : passed ? "text-ok" : "text-err",
   );
   // A check that never finished has no chat of its own yet.

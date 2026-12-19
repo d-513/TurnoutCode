@@ -48,7 +48,7 @@ export function CheckRun({ blockId, it }: { blockId: BlockId; it: ItemOf<"check"
 
   return (
     <div role="group" aria-label={`${WORDS[p.state]}: ${p.command}`}>
-      <span aria-hidden className="track-mark h-7 pointer-coarse:h-10">
+      <span aria-hidden className="track-mark h-7 pointer-coarse:h-11">
         <span className="flex bg-bg py-1">
           {running ? (
             <Spinner size={11} className="text-fg" />

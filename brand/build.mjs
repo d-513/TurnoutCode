@@ -68,6 +68,11 @@ const files = {
   "apps/web/public/icon.svg": icon,
   "apps/web/public/icon-maskable.svg": full,
   "apps/web/public/apple-touch-icon.png": png(full, 180),
+  // Android and Chrome install from PNGs: the tile as it is, and the full square for the shapes Android cuts.
+  "apps/web/public/icon-192.png": png(icon, 192),
+  "apps/web/public/icon-512.png": png(icon, 512),
+  "apps/web/public/icon-maskable-192.png": png(full, 192),
+  "apps/web/public/icon-maskable-512.png": png(full, 512),
 };
 for (const [path, data] of Object.entries(files)) {
   writeFileSync(at(path), data);

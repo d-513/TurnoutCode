@@ -66,7 +66,7 @@ impl World {
         std::fs::create_dir(&data_dir).unwrap();
         let config = HubConfig {
             http_addr: "127.0.0.1:0".into(),
-            database_url: format!("sqlite:{}", data_dir.join("hub.db").display()),
+            database_url: None,
             data_dir: data_dir.clone(),
             admin_user: "admin".into(),
             admin_password: "pw".into(),
@@ -82,7 +82,7 @@ impl World {
             guest_daemon_dir: None,
         };
         let endpoint = transport::bind_endpoint(&config).await.unwrap();
-        let pool = db::connect(&config.database_url).await.unwrap();
+        let pool = db::connect(&config.database_url()).await.unwrap();
         db::migrate(&pool).await.unwrap();
         let state = AppState {
             config: Arc::new(config),

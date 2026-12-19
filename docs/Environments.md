@@ -6,7 +6,11 @@ Proposal, 13 December 2026. Nothing in here is built yet unless it is under "How
 > **Fixed right after this was written:** `setup_cmd` now runs (after uncommitted files are restored, without a time limit, again after
 > a failure or when the command changes, with its output in the chat); mistakes in `.turnout.toml` are shown in the chat; every branch in
 > a sandbox has its own clone; agents, terminals and setup no longer inherit Turnout's own variables. "How it works today" below
-> describes the state before that. `check_cmd`, detection, Nix and prepared sandboxes are still proposals.
+> describes the state before that. `check_cmd` runs too (`runner/check.rs`).
+>
+> **Built on 19 December 2026: Nix on computers and in sandboxes** (`runner/nixenv.rs`, "Nix environment" below). Decided: Nix is the
+> basic approach; on a computer Turnout never installs or changes anything, it only enters the repo's dev shell when the repo declares
+> one. Containers are out, prepared sandbox images are undecided, mise and version files are still proposals.
 
 ## Decided (13 December 2026)
 These win over anything below that still says otherwise.
@@ -39,9 +43,38 @@ These win over anything below that still says otherwise.
 5. **Never touch your home directory on a computer.** In sandboxes, optionally apply one small dotfiles repo.
 
 ## How it works today
+### Nix environment
+A folder's tools come from Nix when the repo says so, never from an installation by Turnout. In this order, the first that applies:
+
+| In the repo | Environment |
+|---|---|
+| `[env] nix = false` | none (the plain environment) |
+| `[env] flake = ".#ci"` | `nix print-dev-env .#ci` |
+| `[env] packages = ["nodejs_22", "nodePackages.pnpm"]`, optional `nixpkgs = "github:NixOS/nixpkgs/nixos-25.05"` | a `mkShell` with those nixpkgs attributes, from the registry's `nixpkgs` unless `nixpkgs` is given |
+| `.envrc` with `use flake [ref]` (only that line is read, nothing else of direnv) | that flake, default `.` |
+| `flake.nix` in the root | `.` |
+
+```toml
+[env]
+flake = ".#ci"        # or packages = [...] (+ nixpkgs), or nix = false
+```
+- `nix print-dev-env --json` runs in the background before the first prompt (like `setup_cmd`, which then runs inside the environment).
+  The chat shows a note: "Preparing the flake's dev shell (.)" with Nix's last lines, then "Using the flake's dev shell (.)". The first
+  build can take minutes; the app is never blocked.
+- Its exported variables go to the agent, terminals, `setup_cmd`, the check and every process of the chat, after dropping the shell's
+  own (`HOME`, `SHELL`, `TMPDIR`, `TERM`, build attributes); the process's `PATH` is kept behind the shell's. `TURNOUT_*` never passes.
+- No Nix, an evaluation error or a failed build: a failed note with the reason ("Nix is not installed, so the plain environment is
+  used"), and the chat goes on in the plain environment. The next chat start tries again.
+- Nix is used as the user configured it: nothing is accepted for the flake (`--accept-flake-config` is never passed), no `flake.lock`
+  is written into the folder (a flake needs its files tracked by git, as for any `nix develop`), nothing is asked. Nix builds go to
+  the Nix store; a profile per environment under `<state_dir>/nixenv/` keeps them from being collected.
+- Cached by a hash of `[env]`, `flake.nix`, `flake.lock`, the other `*.nix` files and `nix/`; a change makes a new environment at the
+  next chat start. A live agent keeps the old one until it restarts.
+- Not built: mise, version files, devenv, prepared sandboxes (a sandbox runs the same code: it works if Nix is in the guest, else the note).
+
 ### `.turnout.toml`
 ```toml
-# Repo root. All three keys are optional. One typo in a key name discards the whole file.
+# Repo root. All keys are optional (`[env]` is described above). One typo in a key name discards the whole file.
 
 setup_cmd = "pnpm install --frozen-lockfile"
 #   Meant to run once, in a new checkout. TODAY IT NEVER RUNS (see below).

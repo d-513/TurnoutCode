@@ -99,9 +99,61 @@ export function inspectLocalDir(path: string): Promise<LocalDirInfo> {
   return invoke<LocalDirInfo>("inspect_local_dir", { path });
 }
 
-/** The local daemon; `node_id` is unset until it has joined the Hub. */
-export function getDaemonStatus(): Promise<{ node_id?: string | null }> {
+/** Which node the desktop app uses (`crates/desktop/src/daemon.rs::DaemonStatusView`). */
+export type DaemonStatus = {
+  /** `in_app`: the node runs inside the app; `external`: a separate turnoutd; `waiting`: one is starting;
+   *  `stuck`: one holds the data folder but doesn't answer; `absent`: none runs and the app may not start one;
+   *  `off`: viewer only; `failed`: the node in the app stopped; `starting`, `stopped`. */
+  mode: "starting" | "in_app" | "external" | "waiting" | "stuck" | "absent" | "off" | "failed" | "stopped";
+  /** The app setting this run started with. */
+  node_mode: NodeMode;
+  pid: number | null;
+  socket: string | null;
+  state_dir: string | null;
+  /** What the node was built from, and this app. */
+  build: string | null;
+  app_build: string;
+  /** Why there is no working node. */
+  problem: string | null;
+  /** A node is used, but something about it is off. */
+  warnings: string[];
+  hub_online: boolean | null;
+  /** Unset until it has joined the Hub. */
+  node_id: string | null;
+};
+
+/** The local node; `node_id` is unset until it has joined the Hub. */
+export function getDaemonStatus(): Promise<Partial<DaemonStatus>> {
   return invoke("daemon_status");
+}
+
+/** What the app does about the node: use turnoutd else run it in the app, only use turnoutd, or none. */
+export type NodeMode = "auto" | "external" | "off";
+
+/** The desktop app's own settings (`crates/desktop/src/prefs.rs`, `desktop.json`). */
+export type AppSettings = {
+  /** Applies the next time the app starts (`restart_required`). */
+  node: NodeMode;
+  /** Live. Off: closing the window quits the app. */
+  close_to_tray: boolean;
+  /** Started at login, stay in the tray. */
+  start_hidden: boolean;
+  /** Live: the login item exists. */
+  autostart: boolean;
+  /** Why `autostart` can't be changed here. */
+  autostart_note: string | null;
+  settings_path: string;
+  restart_required: boolean;
+};
+
+export type AppSettingsPatch = Partial<Pick<AppSettings, "node" | "close_to_tray" | "start_hidden" | "autostart">>;
+
+export function getAppSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_app_settings");
+}
+
+export function updateAppSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+  return invoke<AppSettings>("update_app_settings", { patch });
 }
 
 /** The Hub this computer is set up for, e.g. `http://127.0.0.1:7878` (`crates/desktop/src/connect.rs`). */

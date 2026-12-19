@@ -664,9 +664,13 @@ pub async fn ensure_origin(repo: &Path, origin_url: Option<&str>) -> anyhow::Res
         (None, Some(url)) => drop(git(repo, &["remote", "add", "origin", url]).await?),
         (None, None) => {}
     }
-    match want {
-        Some(url) => drop(git(repo, &["config", OURS, url]).await?),
-        None => drop(git(repo, &["config", "--unset", OURS]).await.ok()),
+    // Written only when it changes: every chat start comes here, and each write of the config
+    // can collide with another writer (`git_env` waits those out).
+    match (want, ours.as_deref()) {
+        (Some(url), Some(o)) if o == url => {}
+        (Some(url), _) => drop(git(repo, &["config", OURS, url]).await?),
+        (None, Some(_)) => drop(git(repo, &["config", "--unset", OURS]).await.ok()),
+        (None, None) => {}
     }
     Ok(())
 }

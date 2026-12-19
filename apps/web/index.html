@@ -2,16 +2,26 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- The keyboard shrinks the page (Chrome); iOS ignores that, and lib/viewport.ts follows its visual viewport. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#fafbfa" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#121513" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Run coding agents on your own computers" />
+    <meta name="format-detection" content="telephone=no, date=no, email=no, address=no" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Installed on iOS: a window of its own. `default` keeps the page below the status bar, never under its text. -->
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Turnout" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- The page's colour before the styles arrive, so a dark phone never flashes white (index.css repeats it). -->
+    <style>
+      html { background: #fafbfa; }
+      @media (prefers-color-scheme: dark) { html { background: #121513; } }
+    </style>
 
     <title>Turnout Code</title>
   </head>

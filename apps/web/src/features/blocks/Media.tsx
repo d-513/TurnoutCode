@@ -88,7 +88,7 @@ function ShownFile({ projectId, blockId, file: f }: { projectId: ProjectId; bloc
   );
 }
 
-const NAME = "min-w-0 truncate text-left font-mono text-[13px] text-fg underline-offset-2 hover:underline pointer-coarse:min-h-10";
+const NAME = "min-w-0 truncate text-left font-mono text-[13px] text-fg underline-offset-2 hover:underline pointer-coarse:min-h-11";
 
 /** The file's name, which leads to where it is: the artifact, the branch's file, the page, or the bytes. */
 function Opener({ projectId, blockId, file: f, onEnlarge }: { projectId: ProjectId; blockId: BlockId; file: Shown; onEnlarge?: () => void }) {

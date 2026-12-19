@@ -105,7 +105,7 @@ function FileSection({ file: f, open, onOpen, onToggle }: { file: FileDiff; open
   const at = f.path.lastIndexOf("/") + 1;
   return (
     <li className="border-t border-line">
-      <div className={cx("group/file sticky top-0 z-10 flex h-7 items-center gap-1 bg-surface pr-2 hover:bg-hover pointer-coarse:h-10", open && "shadow-[0_1px_0_var(--color-line)]")}>
+      <div className={cx("group/file sticky top-0 z-10 flex h-7 items-center gap-1 bg-surface pr-2 hover:bg-hover pointer-coarse:h-11", open && "shadow-[0_1px_0_var(--color-line)]")}>
         <button
           type="button"
           aria-expanded={open}

@@ -15,7 +15,7 @@ import "../code/code.css";
 /** Sits on the track, level with the line (the same as `EventStream`'s `Mark`). */
 export function Tick({ children }: { children: ReactNode }) {
   return (
-    <span aria-hidden className="track-mark h-7 pointer-coarse:h-10">
+    <span aria-hidden className="track-mark h-7 pointer-coarse:h-11">
       {children}
     </span>
   );
@@ -24,7 +24,7 @@ export const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
 
 /** A line is a little wider than its text on both sides, so that what you point at has a ground without the text moving. */
 export const LINE =
-  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-10";
+  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-11";
 export const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
 
 export function ToolCall({
@@ -259,7 +259,7 @@ export const CodeRows = memo(function CodeRows({ path, rows, limit }: { path: st
         ),
       )}
       {shown.length < rows.length ? (
-        <button type="button" onClick={() => setAll(true)} className="mt-0.5 w-full px-3 py-1 text-left font-sans text-xs tracking-normal text-faint hover:text-fg pointer-coarse:min-h-10">
+        <button type="button" onClick={() => setAll(true)} className="mt-0.5 w-full px-3 py-1 text-left font-sans text-xs tracking-normal text-faint hover:text-fg pointer-coarse:min-h-11">
           Show all {rows.length} lines
         </button>
       ) : null}
@@ -299,7 +299,7 @@ function Output({
   const shown = cut ? (tail ? lines.slice(-TAIL) : lines.slice(0, TAIL)).join("\n") : text;
   const spans = useMemo(() => ansi(shown), [shown]);
   const more = cut ? (
-    <button type="button" onClick={() => setAll(true)} className="block w-full px-3 py-1 text-left font-sans text-xs text-faint hover:text-fg pointer-coarse:min-h-10">
+    <button type="button" onClick={() => setAll(true)} className="block w-full px-3 py-1 text-left font-sans text-xs text-faint hover:text-fg pointer-coarse:min-h-11">
       {tail ? `Show ${lines.length - TAIL} earlier lines` : `Show all ${lines.length} lines`}
     </button>
   ) : null;

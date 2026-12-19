@@ -4,8 +4,12 @@ import "./index.css";
 import { App } from "./App";
 import { setPageBackdrop } from "./lib/tauri";
 import { suppressNativeContextMenu } from "./components/WindowChrome";
+import { followViewport } from "./lib/viewport";
+import { reloadOnNewBuild } from "./lib/freshness";
+import { onHubBack } from "./api/hub";
 
 suppressNativeContextMenu();
+followViewport();
 setPageBackdrop();
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", setPageBackdrop);
 
@@ -15,9 +19,12 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// PWA: the app shell works offline (production only; never caches /api, see src/api/snapshot.ts).
-if (import.meta.env.PROD && "serviceWorker" in navigator && !("__TAURI_INTERNALS__" in window)) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  });
+// PWA: the app shell works offline (production only; never caches /api, see src/api/snapshot.ts) and moves to a new
+// build once the Hub serves one (lib/freshness.ts). The desktop app bundles its own UI: neither applies there.
+if (import.meta.env.PROD && !("__TAURI_INTERNALS__" in window)) {
+  reloadOnNewBuild(onHubBack);
+  if ("serviceWorker" in navigator)
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    });
 }

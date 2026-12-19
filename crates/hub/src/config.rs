@@ -19,9 +19,9 @@ pub struct HubConfig {
     #[arg(long, env = "TURNOUT_HUB_DATA_DIR", default_value = "/var/lib/turnout")]
     pub data_dir: PathBuf,
 
-    /// sqlx SQLite URL, e.g. `sqlite:/var/lib/turnout/hub.db`.
+    /// sqlx SQLite URL; default `sqlite:<data_dir>/hub.db`.
     #[arg(long, env = "DATABASE_URL")]
-    pub database_url: String,
+    pub database_url: Option<String>,
 
     /// Single-user admin login (blueprint §10: V1 is single-user).
     #[arg(long, env = "TURNOUT_ADMIN_USER", default_value = "admin")]
@@ -77,4 +77,13 @@ pub struct HubConfig {
     /// for the Hub's own arch.
     #[arg(long, env = "TURNOUT_GUEST_DAEMON_DIR")]
     pub guest_daemon_dir: Option<std::path::PathBuf>,
+}
+
+impl HubConfig {
+    /// `DATABASE_URL`, else `hub.db` in the data dir.
+    pub fn database_url(&self) -> String {
+        self.database_url
+            .clone()
+            .unwrap_or_else(|| format!("sqlite:{}", self.data_dir.join("hub.db").display()))
+    }
 }

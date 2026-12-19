@@ -1,7 +1,14 @@
-// The writing area of a message bar: no frame of its own, grows with the text, Enter sends.
+// The writing area of a message bar: no frame of its own, grows with the text, Enter sends. A phone's keyboard
+// has no Shift+Enter, so there Return starts a new line and the bar's Send button sends, as in a phone's own
+// messaging apps.
 import { useRef, type ComponentProps } from "react";
 import { cx } from "../../lib/cx";
 import { useAutoGrow } from "./text";
+
+/** A touch screen without a pointer that hovers: a phone or a tablet, whose Return key can't take Shift. */
+export function returnIsNewLine(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches;
+}
 
 export function PromptArea({
   value,
@@ -21,11 +28,12 @@ export function PromptArea({
 }) {
   const el = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(el, value, maxHeight);
+  const newLine = returnIsNewLine();
   return (
     <textarea
       aria-label="Prompt"
       rows={1}
-      enterKeyHint="send"
+      enterKeyHint={newLine ? "enter" : "send"}
       {...rest}
       ref={(n) => {
         el.current = n;
@@ -37,6 +45,7 @@ export function PromptArea({
       onKeyDown={(e) => {
         onKeyDown?.(e);
         if (e.defaultPrevented || e.key !== "Enter" || e.nativeEvent.isComposing || (e.shiftKey && !e.metaKey && !e.ctrlKey)) return;
+        if (newLine && !e.metaKey && !e.ctrlKey) return;
         e.preventDefault();
         onSubmit();
       }}

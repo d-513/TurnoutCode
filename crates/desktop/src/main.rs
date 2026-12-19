@@ -3,14 +3,18 @@
 //! * The window shows the web UI bundled into the app, with or without a Hub ([`connect`]): it
 //!   talks to the Hub cross-origin when it answers, and reads this computer's folders, artifacts
 //!   and chats through the daemon (`local_view`) when it doesn't.
-//! * Smart Attach (blueprint §3): `turnout_daemon::smart_attach` attaches to a standalone
-//!   `turnoutd` via `daemon.sock`, else runs the daemon in-process. The handle is
-//!   kept in [`daemon::DaemonState`] and stopped on real quit (tray → Quit, Cmd+Q, signals).
-//! * Closing the window hides it to the system tray; the tray menu has Open / Status / Quit.
+//! * Smart Attach (blueprint §3): [`daemon::DaemonState::tick`] looks every few seconds and uses a
+//!   running `turnoutd`, else runs the node in-process (per the app setting `node`: `auto`,
+//!   `external`, `off`, [`prefs`]). The in-process handle is stopped on real quit (tray → Quit,
+//!   Cmd+Q, SIGTERM / SIGINT / SIGHUP, e.g. at logout).
+//! * Closing the window hides it to the system tray (`close_to_tray`, else it quits); the tray
+//!   menu has Open / Status / Quit. One app per data folder ([`single`]): starting it again shows
+//!   the window. `--autostart` (the login item, [`autostart`]) and `--hidden` start it in the tray.
 //! * Loads `.env` (dotenvy) like `turnoutd`; first-time Hub enrollment is handled by the
 //!   daemon (`TURNOUT_JOIN_TOKEN`, or auto-enroll with `TURNOUT_HUB_URL` + `TURNOUT_API_TOKEN`).
-//! * IPC command `daemon_status` → [`daemon::DaemonStatusView`] JSON (`{ mode: ..., hub_online, node_id }`);
-//!   the tray label shows whether the daemon is connected to the Hub.
+//! * IPC command `daemon_status` → [`daemon::DaemonStatusView`] (which node, its pid, data folder,
+//!   build, problems); the tray label says the same in one line. `get_app_settings` /
+//!   `update_app_settings({ patch })` → [`prefs::AppSettings`].
 //! * Local Daemon settings + local folders (Settings page / "add existing project"):
 //!   `get_local_settings`, `update_local_settings({ patch })` (daemon IPC, else
 //!   `settings.json` directly), `inspect_local_dir({ path })`,
@@ -18,15 +22,19 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod connect;
 mod daemon;
 mod links;
+mod prefs;
 mod scale;
+mod single;
 mod titlebar;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use daemon::{DaemonState, DaemonStatus, DaemonStatusView, DesktopConfig};
+use daemon::{DaemonState, DaemonStatusView, DesktopConfig};
+use prefs::{AppSettings, AppSettingsPatch, Prefs};
 use tauri::{
     AppHandle, Manager, RunEvent, WindowEvent, Wry,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -53,17 +61,33 @@ fn daemon_status(state: tauri::State<'_, DaemonState>) -> DaemonStatusView {
 #[tauri::command]
 async fn get_local_settings(
     cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
 ) -> Result<serde_json::Value, String> {
-    daemon::get_local_settings(&cfg.0).await
+    daemon::get_local_settings(&cfg.0, state.socket().as_deref()).await
 }
 
 /// Validate + save a `LocalSettingsPatch`; returns the updated `LocalSettings` JSON.
 #[tauri::command]
 async fn update_local_settings(
     cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
     patch: LocalSettingsPatch,
 ) -> Result<serde_json::Value, String> {
-    daemon::update_local_settings(&cfg.0, patch).await
+    daemon::update_local_settings(&cfg.0, state.socket().as_deref(), patch).await
+}
+
+/// The app's own settings ([`prefs`]).
+#[tauri::command]
+async fn get_app_settings(prefs: tauri::State<'_, Prefs>) -> Result<AppSettings, String> {
+    Ok(prefs.get())
+}
+
+#[tauri::command]
+async fn update_app_settings(
+    prefs: tauri::State<'_, Prefs>,
+    patch: AppSettingsPatch,
+) -> Result<AppSettings, String> {
+    prefs.update(&patch)
 }
 
 /// Inspect a local folder (`LocalDirInfo` JSON). Runs locally; no daemon needed.
@@ -94,14 +118,18 @@ fn show_main(app: &AppHandle, hash: Option<&str>) {
     }
 }
 
-fn refresh_status(app: &AppHandle) {
-    let status = app.state::<DaemonState>().view();
+fn refresh_status(app: &AppHandle, last: &mut String) {
+    let label = app.state::<DaemonState>().view().label();
+    if *last == label {
+        return;
+    }
     if let Some(item) = app.try_state::<StatusItem>() {
-        let _ = item.0.set_text(status.label());
+        let _ = item.0.set_text(&label);
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(format!("Turnout Code — {}", status.label())));
+        let _ = tray.set_tooltip(Some(format!("Turnout Code — {label}")));
     }
+    *last = label;
 }
 
 /// Stop the in-process daemon, then exit. Safe to call more than once.
@@ -121,7 +149,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(
         app,
         "status",
-        DaemonStatus::Starting.label(),
+        DaemonStatusView::default().label(),
         true,
         None::<&str>,
     )?;
@@ -143,7 +171,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show_main(app, None),
-            "status" => show_main(app, Some("#/nodes")),
+            "status" => show_main(app, Some("#/settings/local")),
             "quit" => quit(app),
             _ => {}
         })
@@ -181,19 +209,40 @@ fn main() {
         .init();
     // Env + `.env` + in-app overrides from `settings.json`.
     let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
+    let prefs = Prefs::load(&daemon_cfg.config_dir());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let at_login = args.iter().any(|a| a == "--autostart");
+    let hidden = args.iter().any(|a| a == "--hidden") || (at_login && prefs.start_hidden());
+    let first = match single::claim(&daemon_cfg.runtime_dir(), !at_login) {
+        single::Instance::First(first) => first,
+        single::Instance::Other => {
+            tracing::info!("Turnout Code already runs; showed its window");
+            return;
+        }
+    };
+    tracing::info!(
+        node = prefs.started_with.as_str(),
+        hidden,
+        build = turnout_daemon::BUILD,
+        "Turnout Code starting"
+    );
+    autostart::refresh();
     #[cfg(target_os = "linux")]
     scale::before_gtk();
 
     let app = tauri::Builder::default()
-        .manage(DaemonState::default())
+        .manage(DaemonState::new(prefs.started_with, daemon_cfg.state_dir()))
         .manage(Quitting::default())
         .manage(DesktopConfig(daemon_cfg.clone()))
+        .manage(prefs)
         .invoke_handler(tauri::generate_handler![
             connect::hub_address,
             connect::local_view,
             daemon_status,
             get_local_settings,
             update_local_settings,
+            get_app_settings,
+            update_app_settings,
             inspect_local_dir,
             pick_folder,
             titlebar::window_buttons
@@ -212,6 +261,7 @@ fn main() {
             );
             // Sizes are the page's: on Xwayland a window pixel is a screen pixel, not a page pixel.
             let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .visible(!hidden)
                 .inner_size(config.width * zoom, config.height * zoom)
                 .min_inner_size(min.0 * zoom, min.1 * zoom)
                 .on_new_window(|url, _| links::open(url))
@@ -233,27 +283,21 @@ fn main() {
                 tracing::error!(error = %e, "TURNOUT_DESKTOP_URL: showing the bundled UI instead");
             }
             build_tray(app.handle())?;
+            let shower = app.handle().clone();
+            first.serve(move || show_main(&shower, None));
+            #[cfg(unix)]
+            quit_on_signals(app.handle().clone());
             let handle = app.handle().clone();
-            let socket = daemon_cfg.socket_path();
             tauri::async_runtime::spawn(async move {
-                let result = turnout_daemon::smart_attach(daemon_cfg).await;
-                handle.state::<DaemonState>().set_attached(result);
-                // Keep the tray label honest: daemon liveness + whether it reached the Hub.
+                // Which node, kept current; the tray says which and whether it reached the Hub.
+                let mut last = String::new();
                 loop {
-                    let status = turnout_daemon::ipc::request(
-                        &socket,
-                        &turnout_daemon::ipc::IpcRequest::Status,
-                    )
-                    .await
-                    .ok();
-                    handle
-                        .state::<DaemonState>()
-                        .set_polled(status.as_ref().map(|r| &r.result));
-                    refresh_status(&handle);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     if handle.state::<Quitting>().0.load(Ordering::SeqCst) {
                         break;
                     }
+                    let next = handle.state::<DaemonState>().tick(&daemon_cfg).await;
+                    refresh_status(&handle, &mut last);
+                    tokio::time::sleep(next).await;
                 }
             });
             Ok(())
@@ -267,9 +311,13 @@ fn main() {
                     .0
                     .load(Ordering::SeqCst)
             {
-                // Hide to tray; the daemon keeps serving blocks in the background.
                 api.prevent_close();
-                let _ = window.hide();
+                if window.app_handle().state::<Prefs>().close_to_tray() {
+                    // Hide to tray; the node keeps serving chats in the background.
+                    let _ = window.hide();
+                } else {
+                    quit(window.app_handle());
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -290,6 +338,30 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app, None),
         _ => {}
+    });
+}
+
+/// SIGTERM (logout, shutdown, `kill`), SIGINT and SIGHUP quit like the tray's Quit, so the
+/// in-app node stops cleanly instead of dying with the process.
+#[cfg(unix)]
+fn quit_on_signals(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::hangup()),
+        ) else {
+            tracing::warn!("cannot listen for signals");
+            return;
+        };
+        let name = tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
+            _ = hup.recv() => "SIGHUP",
+        };
+        tracing::info!(signal = name, "quitting");
+        quit(&app);
     });
 }
 

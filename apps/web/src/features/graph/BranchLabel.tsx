@@ -98,7 +98,7 @@ export const BranchLabel = memo(function BranchLabel({
       <button
         type="button"
         onClick={() => actions.merge([stuck.base], lane.branch)}
-        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
+        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
         data-peek={`${lane.branch} can't keep up with ${stuck.base} by itself: both changed ${stuck.conflicts.join(", ")}. Bring it in with a Reconcile step.`}
       >
         <StatusMark status="needs_approval" label={false} />
@@ -111,7 +111,7 @@ export const BranchLabel = memo(function BranchLabel({
       84,
       <a
         href={href({ name: "block", blockId: waiting[0].id, tab: "session" })}
-        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
+        className="relative inline-flex shrink-0 items-center gap-1 rounded text-2xs font-medium text-warn underline-offset-2 hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5"
         data-peek={`Open ${waiting[0].title}`}
       >
         <StatusMark status="needs_approval" label={false} />

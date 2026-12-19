@@ -29,7 +29,7 @@ export function StartedChats({ block, family }: { block: Block; family: Family<B
           type="button"
           aria-expanded={shown}
           onClick={() => setOpen(!shown)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 text-left text-xs transition-colors hover:text-fg pointer-coarse:h-10"
+          className="flex h-9 w-full min-w-0 items-center gap-2 text-left text-xs transition-colors hover:text-fg pointer-coarse:h-11"
         >
           <IconChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", shown && "rotate-90")} />
           <span className="shrink-0 font-medium text-fg">Subagents</span>
@@ -53,7 +53,7 @@ export function StartedChats({ block, family }: { block: Block; family: Family<B
                   type="button"
                   aria-expanded={showDone}
                   onClick={() => setShowDone(!showDone)}
-                  className="flex h-8 w-full items-center gap-1.5 text-left text-xs text-faint transition-colors hover:text-muted pointer-coarse:h-10"
+                  className="flex h-8 w-full items-center gap-1.5 text-left text-xs text-faint transition-colors hover:text-muted pointer-coarse:h-11"
                 >
                   Finished ({done.length})
                   <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", showDone && "rotate-90")} />
@@ -83,7 +83,7 @@ function Row({ b, depth, above }: { b: Block; depth: number; above: Block }) {
     <li>
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
-        className="-mx-2 flex h-8 min-w-0 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors hover:bg-fg/[0.045] pointer-coarse:h-10"
+        className="-mx-2 flex h-8 min-w-0 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors hover:bg-fg/[0.045] pointer-coarse:h-11"
       >
         {/* Under the chat that started it, in steps of the width of the mark. */}
         {depth > 1 ? <span aria-hidden className="shrink-0" style={{ width: Math.min(depth - 1, 3) * 16 - 10 }} /> : null}

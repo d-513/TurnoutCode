@@ -91,10 +91,6 @@ db-reset: ## Drop and recreate the dev Hub DB
 	rm -f .dev/hub/hub.db .dev/hub/hub.db-shm .dev/hub/hub.db-wal
 	$(MAKE) db
 
-.PHONY: sqlx-prepare
-sqlx-prepare: db ## Refresh .sqlx offline query cache (commit it)
-	$(CARGO) sqlx prepare --workspace -- --all-targets
-
 # ---------------------------------------------------------------------------
 # Codegen
 # ---------------------------------------------------------------------------
@@ -221,6 +217,18 @@ typecheck: ## TypeScript type-check apps/web
 # ---------------------------------------------------------------------------
 # Clean
 # ---------------------------------------------------------------------------
+
+# Packaging (docs/Install.md). Nix builds from the flake's own source: new files must be tracked (`git add -N`).
+.PHONY: nix-build
+nix-build: ## Build the Nix packages (hub, turnoutd, turnout, desktop) and run `nix flake check`
+	nix build .#turnout-hub .#turnoutd .#turnout .#turnout-desktop --no-link -L
+	nix flake check -L
+
+CONTAINER ?= $(shell command -v podman || command -v docker)
+.PHONY: container
+container: ## Build the Hub image (Containerfile) as localhost/turnout-hub:latest
+	$(CONTAINER) build --format docker -f Containerfile -t localhost/turnout-hub:latest \
+	  --build-arg REVISION=$$(git rev-parse --short HEAD) .
 
 .PHONY: clean
 clean: ## Remove build artifacts (target/, apps/web/dist)

@@ -1,0 +1,184 @@
+# Options and the systemd user service for the node daemon (`turnoutd`), shared by the NixOS desktop module and
+# the home-manager module. Every option maps to an env var or a setting that exists (AGENTS.md section 8).
+{ lib, pkgs, self }:
+let
+  inherit (lib) mkOption mkEnableOption types;
+in
+{
+  options =
+    { prefix }:
+    {
+      enable = mkEnableOption "the Turnout Code node daemon (`turnoutd`) as a systemd user service" // {
+        default = true;
+      };
+
+      package = mkOption {
+        type = types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.turnoutd;
+        defaultText = lib.literalExpression "turnout.packages.\${system}.turnoutd";
+        description = "The daemon package.";
+      };
+
+      autostart = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Start the daemon at login (`default.target`). When off the unit is still installed and can be started
+          with `systemctl --user start turnoutd`; the desktop app then runs its own daemon in-process.
+        '';
+      };
+
+      hubUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://turnout.example.com";
+        description = "TURNOUT_HUB_URL: the Hub's HTTP address (also how the daemon finds the Hub's iroh id).";
+      };
+
+      hubEndpointId = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "TURNOUT_HUB_ENDPOINT_ID: the Hub's iroh id, when it should not be read from `hubUrl`.";
+      };
+
+      nodeName = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "TURNOUT_NODE_NAME: how this computer is called in the app (default: the hostname).";
+      };
+
+      codeRoot = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "~/code";
+        description = ''
+          TURNOUT_CODE_ROOT: where project folders live. `settings.json` (Settings -> This computer) wins over this.
+          `~` and `%h` mean the home folder.
+        '';
+      };
+
+      worktreeRoot = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "TURNOUT_WORKTREE_ROOT: optional root for branch worktrees.";
+      };
+
+      runner = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Run chats (agents, terminals) on this computer. Off sets TURNOUT_NO_RUNNER=1.";
+      };
+
+      executor = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Host sandboxes (Firecracker) here. Off sets TURNOUT_NO_EXECUTOR=1.";
+      };
+
+      isolateNetwork = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          A network namespace per chat (TURNOUT_ISOLATE_NETWORK=1, Linux). Puts bubblewrap, passt and
+          util-linux on the daemon's PATH.
+        '';
+      };
+
+      browser = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = lib.literalExpression "pkgs.chromium";
+        description = "Browser for the agents' browser_* tools (TURNOUT_BROWSER). Null: whatever is on PATH, else no browser tools.";
+      };
+
+      environmentFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "%h/.config/turnout/daemon.env";
+        description = ''
+          File with `KEY=value` lines for secrets that must stay out of the Nix store: `TURNOUT_API_TOKEN`
+          (auto-enrol with the Hub) or `TURNOUT_JOIN_TOKEN`. `%h` is the home folder.
+        '';
+      };
+
+      extraEnvironment = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          TURNOUT_HARNESS_CMD_CODEX = "codex-acp";
+        };
+        description = "More environment variables (not secrets).";
+      };
+
+      extraPackages = mkOption {
+        type = types.listOf types.package;
+        default = [ ];
+        example = lib.literalExpression "[ pkgs.claude-code pkgs.nodejs ]";
+        description = "Programs on the daemon's PATH: the agent CLIs and tools their chats run.";
+      };
+
+      extraPath = mkOption {
+        type = types.listOf types.str;
+        default = [
+          "/run/wrappers/bin"
+          "/etc/profiles/per-user/%u/bin"
+          "%h/.nix-profile/bin"
+          "/run/current-system/sw/bin"
+        ];
+        description = "More PATH entries after `extraPackages` (user services start with almost no PATH).";
+      };
+    };
+
+  # The unit as `systemd.user.services.turnoutd`.
+  service =
+    cfg:
+    let
+      optionalPackages =
+        cfg.extraPackages
+        # `busctl` (portal/keyring probes) and the basics: a user service starts with almost no PATH.
+        ++ [
+          pkgs.systemd
+          pkgs.findutils
+          pkgs.gnugrep
+          pkgs.gnused
+        ]
+        ++ lib.optionals cfg.isolateNetwork [
+          pkgs.bubblewrap
+          pkgs.passt
+          pkgs.util-linux
+        ]
+        ++ lib.optional (cfg.browser != null) cfg.browser;
+    in
+    {
+      description = "Turnout Code node daemon";
+      wantedBy = lib.optional cfg.autostart "default.target";
+      after = [ "network-online.target" ];
+      environment = {
+        PATH = lib.concatStringsSep ":" ([ (lib.makeBinPath optionalPackages) ] ++ cfg.extraPath);
+      }
+      // lib.optionalAttrs (cfg.hubUrl != null) { TURNOUT_HUB_URL = cfg.hubUrl; }
+      // lib.optionalAttrs (cfg.hubEndpointId != null) { TURNOUT_HUB_ENDPOINT_ID = cfg.hubEndpointId; }
+      // lib.optionalAttrs (cfg.nodeName != null) { TURNOUT_NODE_NAME = cfg.nodeName; }
+      // lib.optionalAttrs (cfg.codeRoot != null) {
+        TURNOUT_CODE_ROOT = lib.replaceStrings [ "~" ] [ "%h" ] cfg.codeRoot;
+      }
+      // lib.optionalAttrs (cfg.worktreeRoot != null) {
+        TURNOUT_WORKTREE_ROOT = lib.replaceStrings [ "~" ] [ "%h" ] cfg.worktreeRoot;
+      }
+      // lib.optionalAttrs (!cfg.runner) { TURNOUT_NO_RUNNER = "1"; }
+      // lib.optionalAttrs (!cfg.executor) { TURNOUT_NO_EXECUTOR = "1"; }
+      // lib.optionalAttrs cfg.isolateNetwork { TURNOUT_ISOLATE_NETWORK = "1"; }
+      // lib.optionalAttrs (cfg.browser != null) { TURNOUT_BROWSER = lib.getExe cfg.browser; }
+      // cfg.extraEnvironment;
+      serviceConfig = {
+        ExecStart = lib.getExe cfg.package;
+        # Settings -> This computer and the app's `local` view talk to the daemon through its socket
+        # (`$XDG_RUNTIME_DIR/turnout/daemon.sock`); the desktop app attaches to this daemon when it runs.
+        Restart = "on-failure";
+        RestartSec = 5;
+        KillSignal = "SIGTERM";
+        TimeoutStopSec = 20;
+      }
+      // lib.optionalAttrs (cfg.environmentFile != null) { EnvironmentFile = "-${cfg.environmentFile}"; };
+    };
+}

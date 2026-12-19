@@ -981,6 +981,31 @@ export type EditSession = {
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
 /**
+ *  `[env]`: where a chat's tools (compilers, Node, …) come from. Everything is optional: a repo
+ *  with a `flake.nix` (or an `.envrc` with `use flake`) gets its dev shell without any of this.
+ *  Turnout only ever *uses* Nix; it never installs anything on the computer.
+ */
+export type EnvConfig = {
+	/**
+	 *  A flake to take the dev shell from: `"."`, `".#ci"` or `"path/to/dir#attr"`. Without it
+	 *  the worktree's `flake.nix` is used when there is one.
+	 */
+	flake?: string | null,
+	/**
+	 *  No flake: a shell with these nixpkgs attributes (`["nodejs_22", "nodePackages.pnpm"]`).
+	 *  Ignored when `flake` is set.
+	 */
+	packages?: string[],
+	/**
+	 *  Which nixpkgs `packages` come from: a flake reference such as `"github:NixOS/nixpkgs/nixos-25.05"`.
+	 *  Default: the `nixpkgs` of the user's flake registry.
+	 */
+	nixpkgs?: string | null,
+	/**  `false`: never use Nix for this repo. */
+	nix?: boolean | null,
+};
+
+/**
  *  What a computer can run sandboxes with by itself (`NodeCapabilities.executors`): one entry per
  *  executor kind it knows, available or not.
  */
@@ -1775,6 +1800,8 @@ export type RepoConfig = {
 	check_cmd?: string | null,
 	/**  Gitignored files included in BLAKE3 CAS snapshots, e.g. `[".env.local"]`. */
 	include_ignored?: string[],
+	/**  The tools a chat runs with (`[env]`); see [`EnvConfig`]. */
+	env?: EnvConfig,
 };
 
 /**  `POST /projects/{project_id}/branches/rewritten`. */

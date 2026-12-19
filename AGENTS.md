@@ -1,7 +1,7 @@
 # AGENTS.md: Turnout Code
 
 The map of the code for agents. Product behaviour: [`docs/V1_Blueprint.md`](docs/V1_Blueprint.md) wins. Implementation layout: this file wins.
-Look and feel: [`DESIGN.md`](DESIGN.md) and [`PRODUCT.md`](PRODUCT.md). What was done when, and what was not tested: [`docs/History.md`](docs/History.md).
+Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md). Look and feel: [`DESIGN.md`](DESIGN.md) and [`PRODUCT.md`](PRODUCT.md). What was done when, and what was not tested: [`docs/History.md`](docs/History.md).
 
 ## Rules
 
@@ -65,6 +65,7 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 ```text
 Makefile, flake.nix          all commands; Linux dev shell for the desktop app
 .env.example / .env          dev config (see §8)
+nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
 docs/                        V1_Blueprint (spec), History, plans: Browser, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
@@ -106,9 +107,17 @@ Always through `make` (`make help`).
 | `make test` | Rust with cargo-nextest (`make test-rust T=<filter>`) + vitest |
 | `make lint` | `cargo fmt --check`, clippy `-D warnings`, `tsc`, bindings freshness |
 | `make fmt` / `clean` / `clean-dev` | format / remove build output / wipe `.dev/` |
-| `make sqlx-prepare` | refresh `.sqlx/` (commit it) |
 | `make icons` | every icon file from `brand/mark.svg` |
+| `make nix-build` / `container` | Nix packages + `nix flake check` / the Hub image `localhost/turnout-hub` (podman or docker) |
 
+* **Packaging** ([`docs/Install.md`](docs/Install.md)): no releases, everything builds from the checkout. `flake.nix` exports packages
+  `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout`, `turnout-desktop`
+  (`nix/packages.nix`), `nixosModules.{hub,desktop}` and `homeManagerModules.desktop` (`nix/*-module.nix`; the daemon's user service and
+  its options are shared in `nix/daemon-options.nix`), and `checks.<system>.hub-service` (VM test, needs KVM). **A new `TURNOUT_*` variable
+  or daemon/hub setting worth setting at install goes into those option sets too.** Nix and the Containerfile build sqlx's macros against a
+  database made from `migrations/hub/*.sql`, so `.sqlx/` is not needed. A changed `apps/web/pnpm-lock.yaml` needs the `pnpmDeps` hash in
+  `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
+  `Containerfile` = multi-stage Hub image (non-root uid 10001, tini, `/var/lib/turnout`, healthcheck); `compose.yaml` runs it.
 * Smoke test: `make dev-hub`, then `curl localhost:7878/api/v1/health` or `make cli ARGS=status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).
 * Tools come from the host (Nix). Missing one: `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` is not installed.
@@ -139,7 +148,7 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward`); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
 | others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `commit_message`: each topic's shared types, described below |
 
@@ -180,11 +189,13 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   runner-only). Neither = route only. `pick_node` ignores a pin to a node without a runner.
 * **Paths** (`config.rs`, XDG everywhere): `config_dir()` (`settings.json`), `state_dir()` (`node.key`, `local_cache.db`, `blobs/`,
   `profiles/`, `browser/`, `daemon.lock`), `runtime_dir()` (`daemon.sock`). `TURNOUT_HOME` puts all three in one folder (dev, sandboxes),
-  `TURNOUT_RUNTIME_DIR` moves the socket. Use these methods, never `cfg.home`. `daemon.lock` = one daemon per state dir.
+  `TURNOUT_RUNTIME_DIR` moves the socket. Use these methods, never `cfg.home`. `daemon.lock` = one daemon per state dir; its holder
+  writes `attach::LockInfo {pid, socket, build}` into it (a second daemon exits naming it), so a daemon on another socket is still found.
 * **Local settings** (`config.rs::{LocalSettings, SettingsStore}`, `<config_dir>/settings.json`): `node_name`, `code_root`,
   `worktree_root`, `hub_url`, `cas_debounce_ms`, `browser_path`, `isolate_network`. Folders, `browser_path`, `isolate_network` apply
   live; the rest set `restart_required`. `LocalSettings.browser` = the browser found now.
-* **IPC** (`ipc.rs`, `daemon.sock`): `get_settings`, `update_settings {patch}` (empty string / `0` clears), `inspect_local_dir`, `status`,
+* **IPC** (`ipc.rs`, `daemon.sock`): `ping` → `{pid, version, state_dir, socket}` (`version` = `turnout_daemon::BUILD`, version +
+  commit from `daemon/build.rs`; Nix builds pass `TURNOUT_COMMIT`), `get_settings`, `update_settings {patch}` (empty string / `0` clears), `inspect_local_dir`, `status`,
   `local {query}` (read-only view of this computer for offline: `local_view.rs::LocalQuery` = `overview`, `events`, `tree|file|diff`,
   `commits`, `artifacts`, `artifact_file`).
 * **Child processes** (`child_env.rs`): agents, terminals, setup and checks never inherit `TURNOUT_*` or Turnout's own `.env` entries
@@ -193,21 +204,47 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   `<code_root>/<repo>-turnout/<slug>` (or `<worktree_root>/<repo>/<slug>`). If `<repo>` is another project's or the user's folder, the
   folders are named `<repo>-<end of id>` (`dir_name`); what's in the way is moved aside, never deleted. Before a folder is moved or
   deleted, its origin fetches stop (`stop_fetches`).
-* **Repo setup** (`runner/mod.rs::run_setup`): `setup_cmd` runs once per workspace before the first prompt, again after a failure or a
+* **Nix environment** (`runner/nixenv.rs`, `[env]` in `.turnout.toml`): never installs or changes anything on the computer; if the repo
+  declares an environment, every chat in that folder runs in it. Choice: `env.nix = false` (none) > `env.flake` > `env.packages` (a
+  nixpkgs shell, `env.nixpkgs` or the registry's) > `.envrc` `use flake [ref]` > `flake.nix`. `nix print-dev-env --json` (flags for
+  this run only: nix-command + flakes; no `--accept-flake-config`, `--no-write-lock-file`, `--profile` as GC root, stdin closed) is made
+  by `Runner::run_prep` in the background before the first prompt (same task as setup, note `env` with Nix's last lines as progress).
+  Its exported variables, without the shell's own (`HOME`, `SHELL`, `TMPDIR`, derivation attributes, `dropped`), the process's `PATH`
+  appended, go into `Runner::chat_env` (agent, terminals, setup, `procs::command`) and the check (`check.rs`), keyed by folder.
+  Cache: memory + `<state_dir>/nixenv/<key>.json`, `key` = hash of `[env]`, the choice, `flake.nix`/`flake.lock`/`*.nix`/`nix/`; a
+  kept one whose store paths were collected is made again. No Nix, an error or a timeout = a failed `env` note and the plain
+  environment. A running agent keeps its environment until its process restarts. Sandboxes run the same code (nix must be there).
+* **Repo setup** (`runner/mod.rs::run_prep`): `setup_cmd` (inside the Nix environment) runs once per workspace before the first prompt, again after a failure or a
   changed command; the agent starts even if it fails. Setup output, a broken `.turnout.toml` and crashes are Turnout **notes**
   (`ToolCall` with `raw.turnout`, `SessionEmitter::note`), never `AgentMsg` (the Hub reads `AgentMsg` as "prompt answered").
 * **Executor seam** (`executor/mod.rs`): trait `Executor`, `ProvisionSpec`, `detect()`.
-* **Desktop seam** (`daemon/src/lib.rs`): `smart_attach(cfg) -> Attach::{External, InProcess(DaemonHandle)}`.
+* **Desktop seam** (`daemon/src/attach.rs`): `look(cfg) -> Seen` (who answers on the socket, who holds `daemon.lock`), the pure rule
+  `decide(NodeMode, &Seen, waited) -> Plan::{Attach, Wait, Stuck, RunInApp, Absent, Off}` (tested there), `start_in_process(cfg) ->
+  DaemonHandle`. Never a second daemon while one holds the state dir; one holding it without answering is waited for 30 s, then "stuck".
 
 ### 5.4 Desktop app (`crates/desktop`)
 
 * Shows the web UI **bundled into the app** (`frontendDist` = `apps/web/dist`, origin `tauri://localhost`), never the Hub's; opens with
   or without a Hub. The UI calls the Hub at `hub_address` cross-origin (Bearer from localStorage, WebSockets with `?token=`).
   Doesn't compile without `apps/web/dist` (`make web-dist`). Loads `.env` like the others; debug builds print the page's console.
-* Tauri commands (`main.rs`): `get_local_settings`, `update_local_settings`, `inspect_local_dir`, `pick_folder`, `daemon_status`,
+* **Which node** (`daemon.rs::DaemonState::tick`, every 5 s, 1 s while something changes): `attach::look` + `decide` with the app's `node`
+  setting: `auto` (a running `turnoutd`, else the node in-process; takes over when that one stops), `external` (only a separately started
+  `turnoutd`, waited for, used again after a restart), `off` (viewer only; one that runs anyway is used). A failing in-app node is retried
+  with backoff (10 s doubling to 5 min). `daemon_status` → `DaemonStatusView {mode, pid, socket, state_dir, build, problem, warnings,
+  hub_online, node_id}`; the tray's status line says the same, Settings → This computer shows it. Every IPC call goes to the node in use
+  (`DaemonState::socket`), else falls back to the files.
+* **App settings** (`prefs.rs`, `<config_dir>/desktop.json`, `get_app_settings` / `update_app_settings`): `node` (default
+  `TURNOUT_DESKTOP_NODE`, else `auto`; next start), `close_to_tray` (default on; live; off = closing the window quits), `start_hidden`
+  (default off; started with `--autostart` it stays in the tray), `autostart` (live; the login item itself, `autostart.rs`: XDG
+  `autostart/dev.turnout.code.desktop` or `~/Library/LaunchAgents/dev.turnout.code.plist`, run with `--autostart`; one the app didn't write
+  counts as on and is left alone; its own is rewritten at start to the current path, a Nix profile path rather than the store).
+  `--hidden` always starts in the tray.
+* **Lifecycle**: one app per runtime dir (`single.rs`: `desktop.lock` + `desktop.sock`; a second start shows the first's window and
+  exits, quietly with `--autostart`). Quit (tray, Cmd+Q, SIGTERM/SIGINT/SIGHUP e.g. at logout) stops the in-process node (≤ 8 s); an
+  external one keeps running. The app installs no service: a `turnoutd` that outlives it is the packaging's job (`nix/`, mode `external`).
+* Tauri commands (`main.rs`): `get_local_settings`, `update_local_settings`, `get_app_settings`, `update_app_settings`, `inspect_local_dir`, `pick_folder`, `daemon_status`,
   `hub_address`, `local_view` (IPC `local`, else read `local_cache.db` directly), `window_buttons`. **A new command** goes in `build.rs`,
   `generate_handler!`, `capabilities/default.json` and `UI_PERMISSIONS` (used for `TURNOUT_DESKTOP_URL`; a test keeps both equal).
-* Polls the daemon's `status` every 5 s (tray label, `daemon_status`).
 * Window (`main.rs` builds it, `"create": false`): `links.rs` opens `target="_blank"` links in the user's browser. Frameless; macOS
   floats its own buttons. On Linux `titlebar.rs` has GTK draw the buttons with the user's theme (order and side from
   `gtk-decoration-layout`) in an offscreen window at the app's scale; `WindowChrome.tsx` places them in whole screen pixels and draws
@@ -499,7 +536,9 @@ files only to sandboxes. Instructions go with the session on computers, into the
   (folders win; Hub data laid over), else the copy; anything else fails with `offlineError`.
 * **Changes are never queued**: controls that need the Hub are disabled with `NEEDS_HUB`. Drafts are kept in localStorage.
 * The only message: `components/Offline.tsx::OfflineNote` in the top bar. This computer's node counts as online meanwhile.
-* `public/sw.js` caches the app shell (network first), never `/api`.
+* `public/sw.js` caches the app shell (network first), never `/api` or `/artifacts/view/`; a new start page drops the old build's
+  `/assets/`. `lib/freshness.ts` reloads an open app onto a new build when it comes back to the front (the Hub serves `index.html` and
+  `sw.js` with `no-cache`). The manifest needs PNG icons (`make icons`) as well as SVG.
 
 ## 6. Web UI
 
@@ -524,7 +563,13 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   `window.confirm/prompt/alert` (`src/test/rawControls.test.ts`).
 * **Never name two modules alike except for case or extension** (`Diff.tsx` + `diff.ts`): macOS loads the wrong one (`src/test/fileNames.test.ts`).
 * Copy only with `lib/clipboard.ts::copyText`. Desktop IPC only through `lib/tauri.ts` (tests mock `window.__TAURI_INTERNALS__.invoke`).
-* `Popover` layers stack: a picker inside a panel is part of it, Escape closes the top one.
+* `Popover` layers stack: a picker inside a panel is part of it, Escape closes the top one. On phones it is a bottom sheet
+  (`sheetsHere()`), unless `anchored` (the slash menu).
+* **Phone** (DESIGN.md's Phone Rule): the shell is `inset-view` (fills the visual viewport from `lib/viewport.ts`: `--app-h`,
+  `--app-top`, `data-keyboard`, `data-cramped` on `<html>`); full-screen overlays use `inset-view` too, never `fixed inset-0`/`h-dvh`.
+  Shell switches use `desk:`, not `md:` (a phone on its side is wide but gets the phone shell; `short:` = that low screen). Touch
+  targets are 44px (`pointer-coarse:`). To follow the end of a list set its `scrollTop` (`scrollIntoView` also scrolls every
+  ancestor and, with the iOS keyboard up, the page); `block: "nearest"` inside a list is fine.
 * **Never swap the navigation per page.** One top bar; `PageHeader` portals actions into it. On desktop it is also the title bar, so a
   new full-screen view needs `PageHeader` or `BareTitleBar`.
 * Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` runs in teardown.
@@ -574,7 +619,7 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 
 ## 7. Conventions
 
-* **SQLite**: the Hub prefers `sqlx::query!`/`query_as!` (compile-time checked; `make db` first, `make sqlx-prepare` after), runtime
+* **SQLite**: the Hub prefers `sqlx::query!`/`query_as!` (compile-time checked against `.dev/hub/hub.db`: `make db` first; no `.sqlx/` cache), runtime
   `sqlx::query` where a query is built dynamically; the daemon uses runtime queries (other schema). New tables → a new numbered migration; never edit an applied one. PRAGMAs
   in connect options.
 * **Errors**: `anyhow` in binaries/glue, `thiserror` in libraries; the API returns `ApiErr` → `ApiError` JSON. **Logging**: `tracing`.
@@ -596,7 +641,7 @@ and docs: `.env.example`. Regenerate with `rm .env && make env`.
 | `TURNOUT_API_TOKEN` | static bearer token (CLI, curl, daemon auto-enroll) |
 | `TURNOUT_SECRET_KEY` | 32-byte hex key sealing secrets; also keys artifact view tokens |
 | `GITHUB_TOKEN` | optional, Hub only |
-| `DATABASE_URL` | Hub SQLite (Makefile forces `.dev/hub/hub.db`) |
+| `DATABASE_URL` | Hub SQLite; default `sqlite:<data dir>/hub.db` (Makefile forces `.dev/hub/hub.db`, also for sqlx macros) |
 | `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_ORIGIN_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub (`hub/src/config.rs`) |
 | `TURNOUT_HUB_GUEST_URL`, `TURNOUT_GUEST_DAEMON_DIR` | Hub: the address guests reach it at; `turnoutd` per arch for guests |
 | `TURNOUT_HOME`, `TURNOUT_RUNTIME_DIR`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon (`daemon/src/config.rs`; `settings.json` wins; relative paths resolve against the `.env`'s folder) |
@@ -608,4 +653,6 @@ and docs: `.env.example`. Regenerate with `rm .env && make env`.
 | `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (64 KiB / 2000 / 15 / 60) |
 | `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | Firecracker executor (KERNEL + ROOTFS required) |
 | `TURNOUT_DESKTOP_URL` | desktop: load the UI from here (Vite) |
+| `TURNOUT_DESKTOP_NODE` | desktop: `auto` \| `external` \| `off`, default of the app setting `node` (`desktop.json` wins) |
+| `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |
 | *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_VNC_PORT`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER` | per chat / internal, never configured |

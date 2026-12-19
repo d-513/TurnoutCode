@@ -119,7 +119,7 @@ export function KeyValueList({
                 label={r.key ? `Remove ${r.key}` : `Remove row ${i + 1}`}
                 tooltip={false}
                 size="md"
-                className="pointer-coarse:size-10"
+                className="pointer-coarse:size-11"
                 disabled={disabled}
                 onClick={() => onChange(rows.filter((_, j) => j !== i))}
               >
@@ -130,7 +130,7 @@ export function KeyValueList({
           </div>
         ))}
         <div className="flex items-center gap-3">
-          <Button size="sm" variant="ghost" className="-ml-1.5 pointer-coarse:h-10" disabled={disabled} onClick={add}>
+          <Button size="sm" variant="ghost" className="-ml-1.5 pointer-coarse:h-11" disabled={disabled} onClick={add}>
             {addLabel}
           </Button>
           {rows.length < 2 ? <span className="text-2xs text-faint">Pasting a .env into a name adds every line</span> : null}

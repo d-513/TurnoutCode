@@ -138,7 +138,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
                   setOpen(false);
                   show(c);
                 }}
-                className="flex min-h-8 w-full items-baseline gap-2 rounded-md px-2 py-1 text-left text-sm outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06]"
+                className="flex min-h-8 w-full items-baseline gap-2 rounded-md px-2 py-1 text-left text-sm outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
               >
                 <span className="shrink-0 font-mono text-2xs text-faint">{short(c.sha)}</span>
                 <span className="min-w-0 flex-1 truncate text-fg">{c.subject || "(no message)"}</span>
@@ -157,7 +157,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
                     setOpen(false);
                     onZoom(m.x, m.x + m.w);
                   }}
-                  className="flex h-8 w-full items-center rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus:bg-fg/[0.06]"
+                  className="flex h-8 w-full items-center rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
                 >
                   Zoom in on them
                 </button>
