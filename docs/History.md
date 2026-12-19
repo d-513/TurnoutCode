@@ -2,6 +2,15 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Builds stopped rebuilding half the dependencies.** `nix develop` (desktop builds, `make app`, `make dev-desktop`) exports `CC=gcc`,
+  `CXX=g++`, `AR=ar` and `SOURCE_DATE_EPOCH`; a plain shell (`make test`, `make lint`, agents, rust-analyzer) has none of them. `ring`,
+  `blake3` and `libsqlite3-sys` watch those variables (the `cc` crate), so each switch reran their build scripts and recompiled rustls,
+  reqwest, iroh, axum, sqlx and our crates (about 20 s for `cargo build`, again for clippy and the test build). `.cargo/config.toml` now
+  forces the same values for every cargo (`[env]`, the values `cc` picks when they're unset). Checked: `cargo build`, nextest `--no-run`,
+  clippy, the bindings example, `nix develop -c cargo build` and `nix develop -c cargo build --workspace` in turns all finish with nothing to
+  compile; a build with `CC=gcc` in the environment no longer reruns anything. **Not tested:** macOS, and the Nix package builds
+  (they set `CC_<target>`, which the `cc` crate prefers to `CC`, so they should be unaffected).
+
 * **Sandbox families and built-in containers.** Sandbox backends are now **Built-in** (Turnout runs them on one of your computers) or
   **Connected** (the Hub drives an API): `BackendFamily` replaces `BackendDriver` (`SandboxBackend.family`, plus a `description` that is
   honest about isolation), `BuiltInCapability` / `NodeCapabilities.built_in` / `built_in_id` replace the executor names in the API, and the

@@ -132,6 +132,10 @@ Always through `make` (`make help`).
 * No aws-lc (reqwest uses rustls with iroh's ring provider), no second version of a big crate (`cargo tree -d`), no C builds without need.
 * New Hub integration tests are a module in `crates/hub-tests/tests/hub/`, never a new file in `tests/` (each is another binary to link).
 * Linux links with lld (`.cargo/config.toml`); macOS keeps its default linker.
+* **Every cargo sees the same C toolchain variables** (`.cargo/config.toml` `[env]`, forced: `CC`, `CXX`, `AR`, `SOURCE_DATE_EPOCH`).
+  `nix develop` sets them and a plain shell or an editor doesn't; `ring`, `blake3` and `libsqlite3-sys` rerun their build scripts when
+  they change, which rebuilt rustls/reqwest/iroh/axum/sqlx and everything above on every switch. A rebuild you don't expect: find the
+  cause with `CARGO_LOG=cargo::core::compiler::fingerprint=info cargo build 2>&1 | grep dirty:`.
 * nextest runs every test in its own process and kills one after 3 min (`.config/nextest.toml`).
 * Makefile cargo commands never use `-p` (features unify per selection, so it recompiles half the dependencies); name `--bin`/`--example`, or `--workspace`.
 * Scripts in tests must work with BSD tools too (macOS `sed` has no `\|`: use `sed -E`).

@@ -5,3 +5,15 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+# The same C toolchain variables for every cargo, in any shell. `nix develop` exports CC=gcc,
+# CXX=g++, AR=ar and SOURCE_DATE_EPOCH; a plain shell or an editor's rust-analyzer has none. The
+# `cc` crate's build scripts (ring, blake3, libsqlite3-sys) watch them, so every switch between
+# shells reran them and rebuilt everything above (rustls, reqwest, iroh, axum, sqlx, our crates).
+# These are the values `cc` picks when they're unset; Nix package builds set the per-target
+# `CC_<target>`, which wins over `CC`.
+[env]
+CC = { value = "cc", force = true }
+CXX = { value = "c++", force = true }
+AR = { value = "ar", force = true }
+SOURCE_DATE_EPOCH = { value = "315532800", force = true }
