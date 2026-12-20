@@ -733,7 +733,8 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
   `AgentMessage` with `from == to`. `fetch` only through `net.rs` (public addresses, pinned, redirects checked again): never loosen it.
 * **Page** (`protocol/src/dashboards/{frame.rs,shell.html,turnout.js}`, Hub `dashboards/view.rs`, desktop `dashboards.rs` = `dashboard://`): our shell frames the page, both
   sandboxed with an origin of their own; the shell's `frame-src` keeps the page from navigating away. CSP sources come from `X-Forwarded-Host` or `Host`
-  (Vite's proxy has `xfwd`). Known leaks in Chromium: docs/Dashboards.md.
+  (Vite's proxy has `xfwd`). The page also carries `Connection-Allowlist` (`frame::page_allowlist`) for what CSP doesn't
+  govern; what is left: docs/Dashboards.md.
 * **Node** (`daemon/src/runner/dashboards.rs`): `POST|GET /dashboards/{name}[/post]` on the tool server with a token per chat of its own (`TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`
   from `Runner::chat_env`), the same function behind the tools `dashboard_post`, `dashboard_info`. Without the Hub the same post id waits in the outbox. Chats are told
   (`StartBlockSpec.dashboards`) only when it differs from what that session was told (`agent_told`, daemon migration 0007).
