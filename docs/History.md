@@ -2,6 +2,25 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Tabs you open and close, like an editor's.** The user's call (2026-12-20) on the derived strip: "unable to close tabs or open them,
+  it just has everything as tabs, all chats, dumb and duplicating" (the sidebar already lists every chat by branch). Now the strip is only
+  what you opened (`lib/tabs.ts` pure + tested, `store/tabs.ts`, `components/PlaceTabs.tsx`): going to a place opens its tab (one per place,
+  remembering where in it you were), × / middle click / menu (Close, others, to the right, all) / keys close it, the active one closing goes
+  right, else left, else the Timeline (home, never a tab). Drag or Ctrl/Alt+Shift+PgUp/PgDn reorders; per project in localStorage, restored
+  on reload, pruned when a chat or branch is deleted. Keys: the desktop app has an editor's (Ctrl/Cmd+W, Ctrl+Tab, Ctrl+PgUp/PgDn,
+  Ctrl/Cmd+1…9; in a terminal Ctrl+W stays the shell's, Ctrl+Shift+W closes); a browser keeps its Ctrl keys, so there Alt+W and
+  Alt(+Shift)+PgUp/PgDn. **Preview tabs, kept**: one click opens an italic preview the next place replaces, so looking through the sidebar
+  leaves one tab, not one per chat glanced at (which is the duplication the user disliked); typing or a button press on the page, a double
+  click on the tab or the sidebar row, or a drag keeps it. Branch shown in a tab only when the open tabs span more than one. Overflow scrolls
+  with the active tab kept in view and a "…" list. The "+" went (New chat is in the sidebar and `C`); New chat hands its tab to the chat it
+  starts, "Beside the chat" hands a Screen/Browser tab back to its chat (`handOverTab`). The chat's Screen and Browser are opened from its
+  facts in the top bar ("Screen", "Browser", beside the chat). The sidebar gained Terminal; its Code, Terminal and Application open on the
+  page's branch. Phone: the title's sheet lists the open tabs with × and then the branch's places. Checked in headless Chromium against a
+  real Hub (own data dir and ports, chats queued without a node): light and dark, desk and phone, overflow, the menu, the "…" list, and a
+  click-through (sidebar clicks replace the preview, typing keeps it, Alt+W closes to the neighbour). **Not tested:** the desktop app
+  (WebKitGTK; whether macOS's own Cmd+W menu item takes the key first), dragging by hand (only the drop logic, in jsdom), hover-only ×
+  (headless hover didn't show), a real agent's screen/browser tabs.
+
 * **Navigation: project › branch › place, with back and forward.** The user's call (2026-12-20): navigation should be hierarchical,
   with back/forward and tabs, and the Screen and Browser side panels showed only part of the picture. Three designs were compared in real
   screens (mock Hub, light and dark, desk and phone): A, editor tabs (opened by hand, closable, project-wide), rejected: six tabs already

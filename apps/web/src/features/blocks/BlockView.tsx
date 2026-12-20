@@ -42,6 +42,9 @@ import { DesktopPanel } from "./DesktopPanel";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { SidePaneFrame } from "./SidePane";
+import { screenLine } from "./desktopView";
+import { browserLine } from "./browserView";
+import { handOverTab } from "../../store/tabs";
 import { taskState } from "../../lib/tasks";
 
 const EMPTY: never[] = [];
@@ -102,7 +105,15 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   // The bar of the screen and the browser: as a tab it can go beside the chat; beside it, full size or away.
   const paneActions = (which: SidePane) =>
     tab === which ? (
-      <IconButton label="Beside the chat" className="max-lg:hidden" onClick={() => go({ side: which })}>
+      <IconButton
+        label="Beside the chat"
+        className="max-lg:hidden"
+        onClick={() => {
+          // This tab becomes the chat's, with the picture beside it.
+          handOverTab();
+          go({ side: which });
+        }}
+      >
         <IconPaneRight size={15} />
       </IconButton>
     ) : (
@@ -216,6 +227,8 @@ function Gone({ what, blockId }: { what: SidePane; blockId: string }) {
 
 /** What there is to know about the chat at a glance: in the top bar on a desk, after the branch in the phone's row
  * under it. Most important first: on a phone the end of this line is what you scroll to. */
+const factLink = "shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline";
+
 function ChatFacts({
   detail,
   project,
@@ -249,6 +262,17 @@ function ChatFacts({
         </span>
       ) : null}
       {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
+      {/* The agent's screen and browser open beside the chat; from there to a tab of their own. */}
+      {detail.desktop ? (
+        <a href={href({ name: "block", blockId: b.id, tab: "session", side: "screen" })} title={screenLine(detail.desktop)} className={factLink}>
+          Screen
+        </a>
+      ) : null}
+      {detail.browser ? (
+        <a href={href({ name: "block", blockId: b.id, tab: "session", side: "browser" })} title={`Browser: ${browserLine(detail.browser)}`} className={factLink}>
+          Browser
+        </a>
+      ) : null}
       <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
       <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
       <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />

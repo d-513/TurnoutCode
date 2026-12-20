@@ -10,6 +10,7 @@
 //  drawer with the same sidebar. Only `main` scrolls, never the page (see lib/viewport.ts).
 //  The branch a page is about (`PageBranch`) sits right after the project in the bar ("api › feat/x ›
 //  Code"), in the phone shell in a row under the bar. Pages without a single branch leave it empty.
+//  Under the bar, the project's open tabs (`PlaceTabs.tsx`); on a phone the title opens them as a sheet.
 import { OfflineNote } from "./Offline";
 import { useHubLink } from "../api/hub";
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -49,11 +50,14 @@ import {
   IconProjects,
   IconSettings,
   IconSidebar,
+  IconTerminal,
   IconX,
   TurnoutLogo,
 } from "./icons";
 import { BranchName } from "./BranchName";
-import { PlaceMenu, PlaceStrip, usePlaces } from "./PlaceTabs";
+import { keepOnWork, PlaceMenu, TabStrip, useTabKeys, useTabs } from "./PlaceTabs";
+import { updateStrip } from "../store/tabs";
+import { keep } from "../lib/tabs";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
 
 export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode; /** Double click renames (a chat's title). */ onRename?: () => void };
@@ -177,8 +181,9 @@ export function Layout({
   const projectId = useActiveProjectId(route);
 
   const shown = useShownProject(projectId);
-  // The branch the page is about, and its places: tabs under the bar, on a phone a sheet from the title.
-  const here = usePlaces(route, projectId);
+  // The project's open tabs (a strip under the bar; on a phone a sheet from the title) and the branch the page is about.
+  const tabs = useTabs(route, projectId);
+  useTabKeys(projectId);
   const steps = useHistorySteps();
 
   // Every project's graph, so that a chat that needs you is noticed wherever you are.
@@ -224,12 +229,14 @@ export function Layout({
     // lists inside it scroll; the bars never move.
     <div className="inset-view px-safe flex overflow-hidden bg-bg">
       <aside
+        // Double click on a chat or a page keeps the tab its first click opened.
+        onDoubleClick={(e) => projectId && (e.target as HTMLElement).closest("a") && updateStrip(projectId, (s) => keep(s))}
         className={cx(
           "hidden shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-snappy desk:flex",
           collapsed ? "w-[var(--sidebar-w-collapsed)]" : "w-[var(--sidebar-w)]",
         )}
       >
-        <SidebarContent route={route} project={shown} collapsed={collapsed} onToggle={toggleCollapsed} />
+        <SidebarContent route={route} project={shown} branch={tabs.branch} collapsed={collapsed} onToggle={toggleCollapsed} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -263,7 +270,15 @@ export function Layout({
               trail={trail}
               chat={route.name === "block"}
               branchRef={setBranchBar}
-              place={phone && here ? (label) => <PlaceMenu branch={here.branch} places={here.places}>{label}</PlaceMenu> : undefined}
+              place={
+                phone && projectId && (tabs.views.length || tabs.places)
+                  ? (label) => (
+                      <PlaceMenu projectId={projectId} strip={tabs.strip} views={tabs.views} branch={tabs.branch} places={tabs.places}>
+                        {label}
+                      </PlaceMenu>
+                    )
+                  : undefined
+              }
             />
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
@@ -274,9 +289,9 @@ export function Layout({
           </div>
           <div ref={setBranchRow} className={rowSlotClass} />
         </header>
-        {here && !phone ? <PlaceStrip places={here.places} /> : null}
+        {projectId && !phone ? <TabStrip projectId={projectId} strip={tabs.strip} views={tabs.views} /> : null}
 
-        <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+        <main {...keepOnWork(projectId)} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           <HeaderSlot.Provider value={slot}>
             <BranchSlot.Provider value={branchSlot}>{children}</BranchSlot.Provider>
           </HeaderSlot.Provider>
@@ -291,7 +306,7 @@ export function Layout({
             className="pt-safe pb-safe flex h-full w-[min(calc(18rem+env(safe-area-inset-left)),85vw)] animate-slide-in-left flex-col overscroll-contain border-r border-line bg-surface pl-[env(safe-area-inset-left)] shadow-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <SidebarContent route={route} project={shown} collapsed={false} onClose={() => setDrawer(false)} />
+            <SidebarContent route={route} project={shown} branch={tabs.branch} collapsed={false} onClose={() => setDrawer(false)} />
           </div>
         </div>
       ) : null}
@@ -304,6 +319,8 @@ export function Layout({
 type SidebarProps = {
   route: Route;
   project: Project | undefined;
+  /** The branch the page is about: Code, Terminal and Application open on it. */
+  branch?: string;
   collapsed: boolean;
   onToggle?: () => void;
   onClose?: () => void;
@@ -342,7 +359,7 @@ function SidebarChrome({ collapsed, onToggle, onClose }: Pick<SidebarProps, "col
   );
 }
 
-function SidebarContent({ route, project, collapsed, onToggle, onClose }: SidebarProps) {
+function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }: SidebarProps) {
   const projects = useApp((s) => s.projects);
   const online = useApp((s) => (s.nodes ? s.nodes.filter((n) => n.status === "online").length : null));
   // Without the Hub nobody knows which nodes are up.
@@ -379,7 +396,7 @@ function SidebarContent({ route, project, collapsed, onToggle, onClose }: Sideba
             <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
             <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pt-1 pb-3">
               {/* Keyed: an open Settled group belongs to one project. */}
-              <ProjectContents key={project.id} route={route} project={project} collapsed={collapsed} onClose={onClose} />
+              <ProjectContents key={project.id} route={route} project={project} branch={branch} collapsed={collapsed} onClose={onClose} />
             </div>
           </div>
         ) : (
@@ -516,7 +533,7 @@ function WaitingElsewhere({ shownId, collapsed, onOpen }: { shownId?: string; co
 const ts = (b: Block) => b.updated_at || b.created_at;
 
 /** A project's pages, then its chats. */
-function ProjectContents({ route, project, collapsed, onClose }: { route: Route; project: Project; collapsed: boolean; onClose?: () => void }) {
+function ProjectContents({ route, project, branch, collapsed, onClose }: { route: Route; project: Project; branch?: string; collapsed: boolean; onClose?: () => void }) {
   const projectId = project.id;
   const graphLoaded = useApp((s) => !!s.graphs[projectId]);
   const chats = useProjectChats(projectId);
@@ -597,13 +614,16 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
         <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<IconGraph size={16} />} title={page("Timeline")} onClick={onClose}>
           Timeline
         </NavItem>
-        <NavItem to={href({ name: "code", projectId })} active={here === "code"} collapsed={collapsed} icon={<IconCode size={16} />} title={page("Code")} onClick={onClose}>
+        <NavItem to={href({ name: "code", projectId, branch })} active={here === "code"} collapsed={collapsed} icon={<IconCode size={16} />} title={page("Code")} onClick={onClose}>
           Code
         </NavItem>
         <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<IconArtifacts size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
         </NavItem>
-        <NavItem to={href({ name: "app", projectId })} active={here === "app"} collapsed={collapsed} icon={<IconApp size={16} />} title={page("Application")} onClick={onClose}>
+        <NavItem to={href({ name: "terminal", projectId, branch })} active={here === "terminal"} collapsed={collapsed} icon={<IconTerminal size={16} />} title={page("Terminal")} onClick={onClose}>
+          Terminal
+        </NavItem>
+        <NavItem to={href({ name: "app", projectId, branch })} active={here === "app"} collapsed={collapsed} icon={<IconApp size={16} />} title={page("Application")} onClick={onClose}>
           Application
         </NavItem>
         <NavItem

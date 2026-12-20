@@ -620,9 +620,9 @@
     {
       "name": "Tabs",
       "kind": "nav",
-      "description": "The places of one branch, under the top bar: its chats (status mark first), the open chat's Screen and Browser after a ›, then Code, Terminal, Application. Derived, never closed by hand.",
-      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Fix the login loop</a><span class=\"ds-sep\">›</span><a class=\"ds-tab\">Screen</a><a class=\"ds-tab\">Browser</a><span class=\"ds-div\"></span><a class=\"ds-tab\">Code</a><a class=\"ds-tab\">Terminal</a><a class=\"ds-tab\">Application</a></nav>",
-      "css": ".ds-tabs{display:flex;align-items:stretch;height:36px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;padding:0 10px;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)} .ds-sep{align-self:center;color:var(--color-ghost);font-size:12px} .ds-div{align-self:center;height:16px;margin:0 6px;border-left:1px solid var(--color-line)}"
+      "description": "The tabs you have open in a project, under the top bar, like an editor's: opened by going to a place, closed by you (× on hover and on the active one, middle click, menu). A preview tab is italic. A tab names its branch only when the open tabs span several.",
+      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Fix the login loop <span class=\"ds-br\">feat/auth</span><span class=\"ds-x\">×</span></a><a class=\"ds-tab\">Code <span class=\"ds-br\">feat/auth</span></a><a class=\"ds-tab ds-pre\">Dark mode for settings <span class=\"ds-br\">feat/dark-mode</span></a></nav>",
+      "css": ".ds-tabs{display:flex;align-items:stretch;height:36px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;gap:6px;padding:0 28px 0 10px;position:relative;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)} .ds-pre{font-style:italic} .ds-br{font:400 11px/16px var(--font-mono);color:var(--color-faint);font-style:normal} .ds-x{position:absolute;right:8px;color:var(--color-faint);font-size:12px}"
     },
     {
       "name": "Waiting Row",
@@ -687,7 +687,7 @@
       },
       {
         "name": "The Place Rule",
-        "body": "Project › branch › place: the project in the sidebar's switcher, the branch in the breadcrumb, the place in a tab under the top bar (a sheet from the title on a phone). Tabs are derived from the branch, never managed by hand. Back and forward lead the bar.",
+        "body": "Project › branch › place. The sidebar is the full list; the tab strip under the top bar is only what you have open, as in an editor: going to a place opens its tab (a preview, italic, until you work in it, double click or drag it), and only you close one (×, middle click, menu, Ctrl+W in the app, Alt+W in a browser). The Timeline is home, never a tab. A tab says its branch only when the open tabs span several. Phone: the title opens a sheet of the open tabs and the branch's places. Back and forward lead the bar.",
         "section": "layout"
       },
       {

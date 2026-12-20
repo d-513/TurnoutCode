@@ -773,15 +773,22 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   places a branch name shows are the timeline's inline composer (anchored to a lane) and an artifact's byline (who wrote it, not where you
   are). `Layout` owns the two slots (`BranchSlot`, `barSlotClass`, `rowSlotClass`); without a `Layout` (tests) it renders in flow. A new
   project page (e.g. Application) just renders `PageBranch`; its title is the breadcrumb's last crumb (`App.tsx`).
-* **A branch's places are tabs, derived, never managed** (`lib/places.ts`, pure + tested; `components/PlaceTabs.tsx`). On every page about
-  one branch (a chat, Code, Terminal, Application, a new chat on a branch) `Layout` shows under the top bar (desk only) the branch's chats
-  (own ones, not settled, oldest first, the open one always; its Screen and Browser after a "›" while the agent has them), "+" (new chat on
-  the branch), then Code, Terminal, Application. On a phone there is no strip: the page's title in the bar is a button that opens the same
-  places as a sheet (`PlaceMenu`). A new place of a branch or a chat goes into `branchPlaces`, nowhere else.
+* **Tabs are the user's, like an editor's** (`lib/tabs.ts` pure + tested: `placeOf`, `open`, `keep`, `close*`, `move`, `shift`, `step`, `nth`,
+  `prune`, `tabKey`, `parseStrip`; state `store/tabs.ts`, per project in localStorage `turnout.tabs.<project>`; UI `components/PlaceTabs.tsx`).
+  Going to a place (chat, its screen or browser, Code/Terminal of a branch, Application, Artifacts, New chat, a Try) opens its tab, one per
+  place (`placeOf` key), remembering the last address in it; nothing else adds one, the Timeline is never one. A new one is a **preview**
+  (italic) that the next place replaces, kept once you type or press a button on its page (`keepOnWork` on `main`), double click it or its
+  sidebar row, or drag it. Closed with ×, middle click, the menu (Close, Close others, Close to the right, Close all) or keys; the active one
+  closing goes right, else left, else the Timeline. Keys (`tabKey`): desktop app Ctrl/Cmd+W (in a terminal Ctrl+Shift+W), Ctrl+Tab,
+  Ctrl+PgUp/PgDn, Ctrl+Shift+PgUp/PgDn (move), Ctrl/Cmd+1…9; a browser Alt+W, Alt+PgUp/PgDn, Alt+Shift+PgUp/PgDn. Drag reorders. Tabs of a
+  deleted chat or branch are pruned (never the active one). A tab names its branch only when the open tabs span more than one. Overflow
+  scrolls, the active tab kept in view, "…" lists all. A page that turns into another place in the same tab calls `handOverTab()` first
+  (New chat → the chat it started, Screen/Browser → "Beside the chat"). Phone: no strip; the title opens a sheet of the open tabs (×) and the
+  branch's places to open (`lib/places.ts::branchPlaces`). The sidebar's Code, Terminal and Application open on the page's branch.
 * **A chat's facts stay in the top bar.** `BlockView.tsx::ChatFacts` portals them into the top bar (`Layout.tsx::HeaderSlot`, rendered
   before `PageHeader`) and, on a phone, into the branch row after the branch (`order-1`). The chat's node is `MoveControls.tsx::NodePicker`
   in the message bar (`Composer`), name hidden below `@container/run` 20rem.
-* **Screen and browser are places, not side panels** (`DesktopPanel.tsx`, `BrowserPanel.tsx`, `fit.ts`, `SidePane.tsx`): a tab of their own
+* **Screen and browser are places, not side panels** (opened from the chat's facts, "Screen"/"Browser", beside the chat; `DesktopPanel.tsx`, `BrowserPanel.tsx`, `fit.ts`, `SidePane.tsx`): a tab of their own
   (`#/blocks/:id/screen|browser`, full size), or beside the conversation (`?side=screen|browser`) in `SidePaneFrame`, whose left edge resizes
   (drag, arrows; width in localStorage, the chat keeps ≥ 360px); the pane's bar takes it to full size or away. The picture is always whole and
   in proportion ("Fit, 64%", never upscaled for the browser; noVNC's `scaleViewport` for the screen, in a box placed with `absolute inset-0`
@@ -790,13 +797,13 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   whether there is a step back or forward (no Navigation API in WebKit). Replacing an address goes through `replaceHash` / `replaceRoute`
   (never `location.replace` or a bare `history.replaceState`, which lose the stamp). Alt+←/→, Cmd+[ / ], mouse buttons 3/4 (`historyKeys`,
   started in `main.tsx`); the phone bar shows Back in place of the logo once there is a step.
-* Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` runs in teardown.
+* Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` and `resetTabs()` run in teardown.
 
 ### Shell (`components/Layout.tsx`)
 The hierarchy is project › branch › place (chat, its screen and browser; the branch's Code, Terminal, Application). Top bar: back and
-forward, then the breadcrumb `project › branch (PageBranch) › [chat ›] place`, then the page's facts and actions. Under it, on a branch's
-pages, the place tabs (above). Sidebar is the same everywhere: mark and Projects, one project (switcher, Timeline, Code, Artifacts,
-Application, New chat, then its chats **grouped under their branch** (`BranchGroup`: the branch's name links to its Code, the newest work's
+forward, then the breadcrumb `project › branch (PageBranch) › [chat ›] place`, then the page's facts and actions. Under it, inside a
+project, the open tabs (above; none until one is opened). Sidebar is the same everywhere: mark and Projects, one project (switcher, Timeline,
+Code, Artifacts, Terminal, Application, New chat, then its chats **grouped under their branch** (`BranchGroup`: the branch's name links to its Code, the newest work's
 branch first), collapsed `Settled (N)` and `Archived (N)`), Nodes and Settings. Outside a project it keeps the last one. Other projects show
 only as one amber line when a chat there needs you. Subagents fold under their parent. Settled is client-only (`store/settled.ts`). The
 phone has four fixed tabs.

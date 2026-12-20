@@ -1,6 +1,7 @@
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { clearSettled } from "../store/settled";
+import { resetTabs } from "../store/tabs";
 import { drafts } from "../features/blocks/drafts";
 import { resetArtifactFiles } from "../features/blocks/artifactFiles";
 import { resetHubLink } from "../api/hub";
@@ -12,6 +13,7 @@ afterEach(() => {
   cleanup();
   // Settled flags live in a module-level snapshot too, not just localStorage.
   clearSettled();
+  resetTabs();
   drafts.set({});
   resetArtifactFiles();
   resetHubLink();

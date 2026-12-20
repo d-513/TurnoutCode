@@ -12,6 +12,7 @@ import { createBlock, useApp } from "../../store/app";
 import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
+import { handOverTab } from "../../store/tabs";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { PageBranch } from "../../components/PageBranch";
@@ -284,12 +285,16 @@ export function ChatComposer({
         const v = await api.createTrial(project.id, { chat: req, agents });
         dropDraft(key);
         onClose?.();
+        // The New chat tab becomes the Try's.
+        if (page) handOverTab();
         navigate({ name: "trial", projectId: project.id, trialId: v.trial.id });
         return;
       }
       const b = await createBlock(project.id, req);
       dropDraft(key);
       onClose?.();
+      // The New chat tab becomes the chat's.
+      if (page) handOverTab();
       navigate({ name: "block", blockId: b.id, tab: "session" });
     } catch (err) {
       setError(errorMessage(err));

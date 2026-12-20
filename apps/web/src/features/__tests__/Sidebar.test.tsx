@@ -101,18 +101,6 @@ describe("hierarchy", () => {
     expect(x.getByRole("link", { name: /feat\/x/ }).getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fx");
   });
 
-  it("puts the branch's places in tabs under the bar on a page about one branch, and none elsewhere", () => {
-    const { go } = mount({ name: "code", projectId: "p1", branch: "feat/x" });
-    const tabs = within(screen.getByRole("navigation", { name: "Places on this branch" }));
-    expect(tabs.getByRole("link", { name: "Add JWT" }).getAttribute("href")).toBe("#/blocks/c-b");
-    expect(tabs.getByRole("link", { name: "Code" }).getAttribute("aria-current")).toBe("page");
-    expect(tabs.getByRole("link", { name: "Terminal" }).getAttribute("href")).toBe("#/projects/p1/terminal?branch=feat%2Fx");
-    expect(tabs.getByRole("link", { name: "New chat on this branch" }).getAttribute("href")).toBe("#/projects/p1/new?branch=feat%2Fx");
-    expect(tabs.queryByText("Fix flaky test")).toBeNull();
-    go({ name: "project", projectId: "p1" });
-    expect(screen.queryByRole("navigation", { name: "Places on this branch" })).toBeNull();
-  });
-
   it("has back and forward in the bar", () => {
     mount();
     expect(screen.getAllByRole("button", { name: "Back" }).length).toBeGreaterThan(0);
