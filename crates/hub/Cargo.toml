@@ -22,7 +22,8 @@ futures = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# preserve_order: a dashboard's records keep the order of their fields.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
@@ -45,3 +46,4 @@ hex = { workspace = true }
 subtle = { workspace = true }
 tempfile = { workspace = true }
 libc = { workspace = true }
+rquickjs = { workspace = true }
