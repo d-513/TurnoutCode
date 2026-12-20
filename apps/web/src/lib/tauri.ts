@@ -175,9 +175,14 @@ export function localView<T>(query: LocalQuery): Promise<T> {
   return invoke<T>("local_view", { query });
 }
 
-/** Where the app shows this dashboard from the files on this computer (its shell, as the Hub's `…/view`); `null`: it isn't here. */
-export async function dashboardFrameUrl(_projectId: string, _name: string): Promise<string | null> {
-  return null;
+/**
+ * Where a dashboard's page is shown from the files on this computer (`crates/desktop/src/dashboards.rs`): the app's own
+ * address scheme, a frame address that works without the Hub. `null` outside the app; rejects (in words) when this
+ * computer has no artifacts of the project.
+ */
+export function dashboardFrameUrl(projectId: string, name: string): Promise<string | null> {
+  if (!isTauri()) return Promise.resolve(null);
+  return invoke<string>("dashboard_frame_url", { projectId, name });
 }
 
 /** Native folder picker; resolves `null` when cancelled. */

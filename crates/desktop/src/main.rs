@@ -25,6 +25,7 @@
 mod autostart;
 mod connect;
 mod daemon;
+mod dashboards;
 mod links;
 mod prefs;
 mod scale;
@@ -235,6 +236,11 @@ fn main() {
         .manage(Quitting::default())
         .manage(DesktopConfig(daemon_cfg.clone()))
         .manage(prefs)
+        .manage(dashboards::Dashboards::default())
+        // A dashboard's page from the files on this computer (`dashboards.rs`).
+        .register_asynchronous_uri_scheme_protocol(dashboards::SCHEME, |ctx, request, respond| {
+            dashboards::handle(ctx.app_handle(), request, respond)
+        })
         .invoke_handler(tauri::generate_handler![
             connect::hub_address,
             connect::local_view,
@@ -245,6 +251,7 @@ fn main() {
             update_app_settings,
             inspect_local_dir,
             pick_folder,
+            dashboards::dashboard_frame_url,
             titlebar::window_buttons
         ])
         .setup(move |app| {

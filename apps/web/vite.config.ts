@@ -79,7 +79,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: { "/api": { target: hub, ws: true, changeOrigin: true } },
+    proxy: { "/api": { target: hub, ws: true, changeOrigin: true, xfwd: true } },
   },
   build: {
     outDir: "dist",

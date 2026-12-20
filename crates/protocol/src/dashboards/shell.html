@@ -1,0 +1,140 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Dashboard</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+iframe { display: block; border: 0; width: 100%; height: 100%; background: transparent; }
+p { margin: 1rem; font: 14px system-ui, sans-serif; color: GrayText; }
+</style>
+</head>
+<body>
+<iframe id="page" sandbox="allow-scripts allow-forms" title="Dashboard"></iframe>
+<p id="note" hidden></p>
+<script>
+// The shell of a dashboard (docs/Dashboards.md, "Page"): it frames the page and relays messages between the
+// app and the page, and nothing else. Its CSP lets it frame only its own `web/`, so the page can't take
+// the frame anywhere by navigating. Never put anything of the page into this document.
+(function () {
+  "use strict";
+  var frame = document.getElementById("page");
+  var note = document.getElementById("note");
+  var app = window.parent;
+  var MAX_ARGS = 256 * 1024;
+  var MAX_VALUE = 1024 * 1024 + 4096;
+  var FN = /^[\p{L}_$][\p{L}\p{N}_$]{0,99}$/u;
+  var ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+  var CHAT = /^[0-9a-fA-F-]{32,36}$/;
+  var VAR = /^--[a-z][a-z0-9-]{0,30}$/;
+
+  function say(text) {
+    note.textContent = text;
+    note.hidden = false;
+  }
+
+  function json(v, max) {
+    try {
+      var s = JSON.stringify(v === undefined ? null : v);
+      if (typeof s !== "string" || s.length > max) return undefined;
+      return JSON.parse(s);
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  function id(v) {
+    if (typeof v === "string" && ID.test(v)) return v;
+    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
+    return undefined;
+  }
+
+  // Page -> app: ready, call, open_chat. Rebuilt from known fields, so nothing else gets through.
+  function fromPage(m) {
+    if (!m || typeof m !== "object" || m.turnout !== 1) return null;
+    if (m.type === "ready") return { turnout: 1, type: "ready" };
+    if (m.type === "call") {
+      var i = id(m.id);
+      if (i === undefined || typeof m.fn !== "string" || !FN.test(m.fn)) return null;
+      if (!Array.isArray(m.args)) return null;
+      var args = json(m.args, MAX_ARGS);
+      if (!Array.isArray(args)) return null;
+      return { turnout: 1, type: "call", id: i, fn: m.fn, args: args };
+    }
+    if (m.type === "open_chat") {
+      if (typeof m.chat !== "string" || !CHAT.test(m.chat)) return null;
+      return { turnout: 1, type: "open_chat", chat: m.chat };
+    }
+    return null;
+  }
+
+  function vars(v) {
+    var out = {};
+    if (v === undefined || v === null) return out;
+    if (typeof v !== "object" || Array.isArray(v)) return null;
+    var keys = Object.keys(v);
+    if (keys.length > 40) return null;
+    for (var k = 0; k < keys.length; k++) {
+      var name = keys[k];
+      var val = v[name];
+      if (!VAR.test(name) || typeof val !== "string" || val.length > 400) return null;
+      if (/[\u0000-\u001f\u007f{};<>\\]/.test(val)) return null;
+      out[name] = val;
+    }
+    return out;
+  }
+
+  // App -> page: init, theme, result, changed.
+  function fromApp(m) {
+    if (!m || typeof m !== "object" || m.turnout !== 1) return null;
+    if (m.type === "changed") return { turnout: 1, type: "changed" };
+    if (m.type === "init" || m.type === "theme") {
+      if (m.theme !== "light" && m.theme !== "dark") return null;
+      var v = vars(m.vars);
+      if (v === null) return null;
+      var out = { turnout: 1, type: m.type, theme: m.theme, vars: v };
+      if (m.type === "init") out.offline = m.offline === true;
+      return out;
+    }
+    if (m.type === "result") {
+      var i = id(m.id);
+      if (i === undefined) return null;
+      if (typeof m.error === "string") {
+        return { turnout: 1, type: "result", id: i, error: m.error.slice(0, 4000) };
+      }
+      var value = json(m.value, MAX_VALUE);
+      if (value === undefined) return null;
+      return { turnout: 1, type: "result", id: i, value: value };
+    }
+    return null;
+  }
+
+  if (app === window) {
+    say("This page opens inside Turnout Code.");
+  }
+
+  window.addEventListener("message", function (e) {
+    if (app === window) return;
+    if (e.source === frame.contentWindow && e.source !== null) {
+      var up = fromPage(e.data);
+      if (up) app.postMessage(up, "*");
+    } else if (e.source === app) {
+      var down = fromApp(e.data);
+      if (down && frame.contentWindow) frame.contentWindow.postMessage(down, "*");
+    }
+  });
+
+  // The page's address is not the one the Hub saw (a proxy that rewrites the host): say so.
+  document.addEventListener("securitypolicyviolation", function (e) {
+    if (e.violatedDirective.indexOf("frame-src") === 0 || e.violatedDirective.indexOf("child-src") === 0) {
+      say("The page can't open here: " + e.blockedURI);
+    }
+  });
+
+  if (app !== window) frame.src = "web/";
+})();
+</script>
+</body>
+</html>

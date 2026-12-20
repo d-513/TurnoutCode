@@ -12,6 +12,7 @@ mod cleanup_tests;
 mod commands_tests;
 mod core_tests;
 mod dashboard_tests;
+mod dashboard_view_tests;
 mod editing_tests;
 mod env_tests;
 mod history_tests;

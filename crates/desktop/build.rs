@@ -13,6 +13,7 @@ fn main() {
         "update_app_settings",
         "inspect_local_dir",
         "pick_folder",
+        "dashboard_frame_url",
         "window_buttons",
     ];
     tauri_build::try_build(

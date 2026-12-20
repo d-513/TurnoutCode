@@ -289,7 +289,11 @@ async fn folder(cache: &LocalCache, project: ProjectId, branch: &str) -> anyhow:
     Ok(dir)
 }
 
-async fn artifacts_dir(cache: &LocalCache, project: ProjectId) -> anyhow::Result<Option<PathBuf>> {
+/// Where this computer keeps the project's artifacts; `None` when it has none (an unknown project).
+pub async fn artifacts_dir(
+    cache: &LocalCache,
+    project: ProjectId,
+) -> anyhow::Result<Option<PathBuf>> {
     Ok(cache
         .meta_get(&format!("{ARTIFACTS}{project}"))
         .await?

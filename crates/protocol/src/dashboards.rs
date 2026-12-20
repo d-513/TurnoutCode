@@ -12,6 +12,7 @@ pub const BACKEND: &str = "backend.js";
 pub const WEB: &str = "web";
 /// A file of `web/` that is always Turnout's ([`CLIENT_JS`]).
 pub const CLIENT: &str = "turnout.js";
+pub mod frame;
 pub const CLIENT_JS: &str = include_str!("dashboards/turnout.js");
 /// Told to agents by path; the node writes it to [`SKILL_PATH`] in its state folder.
 pub const SKILL: &str = include_str!("dashboards/SKILL.md");
