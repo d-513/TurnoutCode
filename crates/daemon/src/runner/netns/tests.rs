@@ -374,9 +374,8 @@ mod real {
                 "-c",
                 "tty; readlink /proc/self/ns/net; sleep 30",
             ])),
-            80,
-            24,
-            64 * 1024,
+            (80, 24),
+            crate::runner::pty::OutputLog::new(64 * 1024),
         )
         .unwrap();
         let want = format!("net:[{}]", netns_of(net_b.holder).unwrap());

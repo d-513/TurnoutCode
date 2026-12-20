@@ -81,6 +81,15 @@ pub enum ServerEvent {
         project_id: ProjectId,
         run_id: crate::ids::RunId,
     },
+    /// A terminal opened or changed (running, ended, ports found): the whole terminal.
+    TerminalChanged {
+        terminal: crate::terminals::Terminal,
+    },
+    /// A terminal is gone: closed, its branch left its node, or its node disconnected.
+    TerminalRemoved {
+        project_id: ProjectId,
+        terminal_id: crate::ids::TerminalId,
+    },
     /// What a run wrote, from `offset` (UTF-16 units of all it wrote). A client that has less
     /// than `offset` reloads `GET /apps/runs/{id}/output`.
     AppOutput {

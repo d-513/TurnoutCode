@@ -73,18 +73,19 @@ function useMove(b: Block, node: Node | undefined) {
 /** Entries of the branch list that go to a page instead of another branch. Git refuses `:` in a branch name. */
 const VIEW = "view:";
 
-/** The chat's branch in the top bar: switch the chat to another branch, or go to its terminal or the branch's code. */
+/** The chat's branch in the top bar: switch the chat to another branch, or go to the branch's terminal or code. */
 export function BranchSwitcher({ block: b, node, view }: { block: Block; node: Node | undefined; view: BlockTab }) {
   const { graph, lanes, dirty, busy, request, dialog } = useMove(b, node);
   const names = graph ? [...new Set([b.branch, ...branchNames(graph)])] : [b.branch];
   const views = [
     { value: `${VIEW}session`, label: "Chat", icon: <IconChat size={13} />, hint: view === "session" ? "Here now" : "The conversation" },
-    { value: `${VIEW}terminal`, label: "Terminal", icon: <IconTerminal size={13} />, hint: view === "terminal" ? "Here now" : "A shell in this chat's folder" },
+    { value: `${VIEW}terminal`, label: "Terminal", icon: <IconTerminal size={13} />, hint: `A shell on ${b.branch}` },
     { value: `${VIEW}code`, label: "Code", icon: <IconCode size={13} />, hint: `Files and changes on ${b.branch}` },
   ];
   const go = (v: string) => {
     const to = v.slice(VIEW.length);
     if (to === "code") navigate({ name: "code", projectId: b.project_id, branch: b.branch });
+    else if (to === "terminal") navigate({ name: "terminal", projectId: b.project_id, branch: b.branch });
     else navigate({ name: "block", blockId: b.id, tab: to as BlockTab });
   };
   return (

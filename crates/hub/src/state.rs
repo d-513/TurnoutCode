@@ -43,6 +43,8 @@ pub struct AppState {
     pub ports: crate::ports::Ports,
     /// The commands running on nodes, with their output (`docs/Applications.md`).
     pub apps: crate::apps::Apps,
+    /// The terminals on nodes (`protocol/src/terminals.rs`).
+    pub terminals: crate::terminals::Terminals,
 }
 
 impl AppState {

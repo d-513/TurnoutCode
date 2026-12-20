@@ -665,6 +665,17 @@ export type BranchSyncView = {
 	sync: BranchSync,
 };
 
+/**  `GET /projects/{id}/terminals?branch=`: a branch's terminals and where it is. */
+export type BranchTerminals = {
+	branch: string,
+	/**  The node that has the branch's folder, if one does. */
+	node_id?: NodeId | null,
+	/**  Why the branch can't go to another node right now (a chat works on it, somebody edits it). */
+	busy?: string | null,
+	/**  Oldest first. */
+	terminals: Terminal[],
+};
+
 export type BranchUsage = {
 	branch: string,
 	folders: BranchFolder[],
@@ -1776,6 +1787,18 @@ export type OpenPort = {
 	inner?: number | null,
 };
 
+/**  `POST /projects/{id}/terminals`. */
+export type OpenTerminalRequest = {
+	branch: string,
+	/**  The node to open it on. `None`: where the branch is, else any computer that is up. */
+	node_id?: NodeId | null,
+	/**
+	 *  The branch is on another node and may move there: what runs on the old node (terminals,
+	 *  applications) is stopped, the branch is handed over. Without it that is `branch_elsewhere`.
+	 */
+	move_branch: boolean,
+};
+
 /**
  *  The branch here and on origin are neither ahead nor behind of each other, because history was
  *  rewritten: on origin (it no longer has what both had, it was force-pushed), or here while origin
@@ -2260,6 +2283,10 @@ export type ServerEvent =
 { type: "app_changed"; run: AppRun } | 
 /**  A run is gone: forgotten by the user, or its node disconnected. */
 { type: "app_removed"; project_id: ProjectId; run_id: RunId } | 
+/**  A terminal opened or changed (running, ended, ports found): the whole terminal. */
+{ type: "terminal_changed"; terminal: Terminal } | 
+/**  A terminal is gone: closed, its branch left its node, or its node disconnected. */
+{ type: "terminal_removed"; project_id: ProjectId; terminal_id: TerminalId } | 
 /**
  *  What a run wrote, from `offset` (UTF-16 units of all it wrote). A client that has less
  *  than `offset` reloads `GET /apps/runs/{id}/output`.
@@ -2627,6 +2654,38 @@ export type TaskState =
 "needs_you" | 
 /**  The check passed and the reviewer, if asked, agreed. The branch is ready to merge. */
 "done";
+
+export type Terminal = {
+	id: TerminalId,
+	project_id: ProjectId,
+	branch: string,
+	/**  The node it runs on (the Hub says it, from the connection). */
+	node_id: NodeId,
+	/**  1, 2, …: the lowest one free among the place's terminals when it was opened. */
+	number: number,
+	/**  The program, e.g. `/bin/zsh`. */
+	shell: string,
+	state: TerminalState,
+	exit_code?: number | null,
+	/**  Why it ended when the shell didn't end by itself, or why it never started. */
+	reason?: string | null,
+	started_at: number,
+	ended_at?: number | null,
+	/**  Its port block and what listens in it. Filled in by the Hub; a node leaves it out. */
+	ports?: ChatPorts | null,
+};
+
+/**
+ *  A terminal: a shell on a branch's folder on one node ([`crate::terminals::Terminal`]). On its
+ *  node it is also the owner of the terminal's port block and process groups, like [`RunId`].
+ */
+export type TerminalId = string;
+
+export type TerminalState = 
+/**  The folder's environment or setup is being made; what that says is in the terminal. */
+"preparing" | "running" | 
+/**  The shell ended (or never started: `reason`). */
+"exited";
 
 /**
  *  `POST /voice/transcribe?language=&prompt=` with the recording as the body (WAV, WebM, Ogg, MP3, FLAC, M4A).

@@ -83,7 +83,7 @@ crates/
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
   components/ Layout (shell, sidebar), ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, artifacts, apps (Application tab), commit, commands, tasks, nodes, settings, voice
+  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, apps (Application tab), commit, commands, tasks, nodes, settings, voice
   lib/        pure, tested logic: graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
   store/      app.ts, reducer.ts, chats.ts, settled.ts
 ```
@@ -161,7 +161,7 @@ Always through `make` (`make help`).
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`: each topic's shared types, described below |
+| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -505,7 +505,8 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 * **Port blocks** (daemon `runner/ports/`, `runner/procs.rs`): every chat has its own block of 10 ports (`Ports::acquire` in
   `start_block`; reuse its old one if free, else the one let go of longest ago, `choose`). `Ports::env` sets `PORT`, `API_PORT`,
-  `DB_PORT`, … + `TURNOUT_CHAT_ID`. Chats on one branch share the folder, not the ports.
+  `DB_PORT`, … + `TURNOUT_CHAT_ID`. Chats on one branch share the folder, not the ports. Runs (§5.18) and terminals
+  (§5.20) are owners too, each with its own block.
 * **Processes**: every process of a chat gets its command line from `procs::launch` (where the chat's own network joins) and runs in
   its own process group. `Ports::leave` stops them.
 * **What listens** (`Ports::scan`, after tool calls and every 3 s): Linux `/proc/net/tcp*` + fd owners, macOS `libproc`. A listener is the
@@ -690,6 +691,32 @@ files only to sandboxes. Instructions go with the session on computers, into the
   `make test` brings them from nixpkgs for the live test (`runner/desktop/tests.rs`).
 * **Offline**: the screen and tools need no Hub (Media is kept and sent later); watching needs the Hub (`NEEDS_HUB`).
 
+### 5.20 Terminals (a shell on a branch, not on a chat)
+
+`protocol/src/terminals.rs`, `ids::TerminalId`; Hub `terminals.rs` (registry, `node_for`), `scheduler/terminals.rs`, `api/terminals.rs`, `proxy.rs::pty_ws`;
+daemon `runner/terminals.rs` (+ `terminals/tests.rs`), `runner/pty.rs` (PTY, ring, `bridge`); web `features/terminal/`, `lib/shells.ts`.
+* **A terminal belongs to a place `(project, branch, node)`** and has an id; several per place (`number` 1, 2, … = lowest free). No chat is involved.
+* **Where**: `POST /projects/{id}/terminals {branch, node_id?, move_branch}` goes through `Scheduler::claim_branch` (shared with applications, `place` in
+  `scheduler/apps.rs`): the branch's node; none = request, else `app_nodes`, else any computer; another node = a move (`branch_elsewhere` 409 unless
+  `move_branch`; refused while `in_the_way`). The node makes the folder like for a chat (`Runner::open_terminal`: `prepare_folder`, CAS watch) and answers
+  `preparing`; then, in the background, the folder's Nix environment and `setup_cmd` (progress written into the terminal), then the user's shell (from the
+  user database). Env = Nix vars + `WorkspaceInfo::env` + `Ports::env(owner)` + `TURNOUT_TERMINAL_ID`, `child_env` rules (`PtySession::spawn`).
+* **Owned like a chat**: `TerminalId::owner()` has a port block and the shell's process group, so scan, `StopPort`, previews (`resolve_preview` asks
+  `terminals.preview` after runs) and `Ports::leave` work unchanged. The Hub's `DaemonEvent::Ports` handler checks `terminals.is_terminal(owner)` first;
+  never give a terminal's owner id to anything chat-keyed.
+* **Memory only** on node and Hub (`AppState.terminals`): `DaemonEvent::{Terminal, TerminalGone}` → `ServerEvent::{TerminalChanged, TerminalRemoved}`; a new
+  one is believed only from the branch's holder; resent on connect, forgotten on disconnect. A shell ends with its daemon. A branch that leaves its node
+  (`FlushAndRelease`, revoke, folder deleted: `Runner::stop_branch`, `let_go`) takes its terminals (gone, not ended). An exited one stays until closed
+  (`ENDED_KEPT` = 20 per node). Not in `in_the_way`: a terminal keeps nobody out.
+* **Socket**: `GET /terminals/{id}/pty` (WS, `?token=`) → `StreamHeader::Pty {terminal_id, cols, rows}` only to the node that reported it **and holds its
+  branch now** (`terminals::node_for`); the node replays the ring (`TURNOUT_PTY_RING_BYTES`), input is dropped while `preparing`. Resize = text frame →
+  `HubRequest::PtyResize {terminal_id}`. `DELETE /terminals/{id}` = `CloseTerminal`; `POST /terminals/{id}/ports/{port}/stop`.
+* **Sandboxes**: same rule as applications (only for a project the sandbox has chats in); nodes never open `Pty` streams.
+* **Web** (`#/projects/:id/terminal?branch=&node=`, `TerminalView.tsx`): `PageBranch` switcher, node `Picker` in the top bar (no `node` = where the branch is),
+  a tab per terminal, "New terminal", Close, ports of the shown one; a place without a shell opens one on arrival (not when it would move the branch).
+  A chat reaches it from its branch list ("Terminal", `MoveControls.tsx`). Chats have no terminal of their own.
+* **Offline**: the shells keep running on their node, but are reached only through the Hub: the page shows the last list and `NEEDS_HUB`.
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -796,7 +823,7 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language). Language servers: §5.17.
   File icons: `FileIcon.tsx` + `iconTheme.ts` (Material Icon Theme, `fileIcons.ts` Vite plugin); completion icons: `lsp/codicons.ts`; colours
   `--symbol-*` in `index.css` (DESIGN.md, The Code Page Exception).
-* **Terminal** (`features/blocks/TerminalPane.tsx` = PTY socket + reconnect; `blocks/terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
+* **Terminal** (§5.20; `features/terminal/TerminalPane.tsx` = PTY socket + reconnect; `terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
   font stack, options, keys): feels like Ghostty/Konsole. WebGL renderer (lazy `@xterm/addon-webgl`, DOM on failure or context loss) with
   `customGlyphs` so powerline and box drawing are exact; Unicode 15 graphemes; block cursor (outline when unfocused); padding on `.xterm`
   (`terminal.css`, so FitAddon counts it), never on its parent. Fonts: the user's one-cell `… Nerd Font Mono` first, then bundled JetBrains

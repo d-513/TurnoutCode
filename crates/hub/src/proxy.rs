@@ -1,8 +1,9 @@
 //! Tunnels exposed over HTTP (blueprint §8). OWNER: W3.
 //! * `api_routes()` (nested under `/api/v1`, **must sit behind W2's auth layer**, which
 //!   has to accept `?token=` because browsers can't set WS headers):
-//!   - `GET /blocks/{block_id}/pty?session=0&cols=80&rows=24` — xterm WebSocket bridged to
-//!     `StreamHeader::Pty`. Binary frames = raw bytes both ways. Text frames are raw input,
+//!   - `GET /terminals/{terminal_id}/pty?cols=80&rows=24` — xterm WebSocket bridged to
+//!     `StreamHeader::Pty` on the node that has the terminal and its branch
+//!     (`terminals::node_for`). Binary frames = raw bytes both ways. Text frames are raw input,
 //!     except JSON `{"type":"resize","cols":N,"rows":M}` -> `HubRequest::PtyResize`.
 //!   - `GET /blocks/{block_id}/vnc` — noVNC WebSocket (subprotocol `binary`) bridged to
 //!     `StreamHeader::Vnc` on the node that reports the chat's screen (`desktop.rs`).
@@ -44,7 +45,7 @@ use turnout_protocol::{
     api::routes,
     browser::{BrowserIn, BrowserOut, BrowserState, BrowserViewMsg},
     framing,
-    ids::{BlockId, NodeId, ProjectId},
+    ids::{BlockId, NodeId, ProjectId, TerminalId},
     lsp::{self, LspServer},
     rpc::{HubRequest, Json, StreamHeader},
 };
@@ -55,7 +56,7 @@ const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 
 pub fn api_routes() -> Router<AppState> {
     Router::new()
-        .route(routes::BLOCK_PTY, get(pty_ws))
+        .route(routes::TERMINAL_PTY, get(pty_ws))
         .route(routes::BLOCK_VNC, get(vnc_ws))
         .route(routes::BLOCK_TCP, get(tcp_ws))
         .route(routes::BLOCK_BROWSER, get(browser_ws))
@@ -156,31 +157,27 @@ async fn route_branch(
 
 #[derive(Deserialize)]
 pub struct PtyQuery {
-    #[serde(default)]
-    session: u32,
     cols: Option<u16>,
     rows: Option<u16>,
 }
 
 async fn pty_ws(
     State(state): State<AppState>,
-    Path(block_id): Path<BlockId>,
+    Path(terminal_id): Path<TerminalId>,
     Query(q): Query<PtyQuery>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let route = resolve_block(&state, block_id).await?;
+    let node_id = crate::terminals::node_for(&state, terminal_id).await?;
     let header = StreamHeader::Pty {
-        block_id,
-        session: q.session,
+        terminal_id,
         cols: q.cols.unwrap_or(80),
         rows: q.rows.unwrap_or(24),
     };
-    let (send, recv) = open(&state, route.node_id, header).await?;
+    let (send, recv) = open(&state, node_id, header).await?;
     let resize = ResizeCtx {
         state,
-        node_id: route.node_id,
-        block_id,
-        session: q.session,
+        node_id,
+        terminal_id,
     };
     Ok(ws.on_upgrade(move |socket| bridge(socket, send, recv, Some(resize))))
 }
@@ -401,8 +398,7 @@ async fn open(
 struct ResizeCtx {
     state: AppState,
     node_id: NodeId,
-    block_id: BlockId,
-    session: u32,
+    terminal_id: TerminalId,
 }
 
 #[derive(Deserialize)]
@@ -429,8 +425,7 @@ async fn bridge(
                         serde_json::from_str::<ControlMsg>(t.as_str()),
                     ) {
                         let req = HubRequest::PtyResize {
-                            block_id: ctx.block_id,
-                            session: ctx.session,
+                            terminal_id: ctx.terminal_id,
                             cols,
                             rows,
                         };
@@ -650,7 +645,18 @@ async fn resolve_preview(
             .iter()
             .filter(|r| slugify(&r.branch) == label)
             .collect();
-        if on.is_empty() && runs.is_empty() {
+        let terms = state.terminals.of_project(pid);
+        let term_branches: Vec<String> = {
+            let mut v: Vec<String> = terms
+                .iter()
+                .filter(|t| slugify(&t.branch) == label)
+                .map(|t| t.branch.clone())
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        if on.is_empty() && runs.is_empty() && term_branches.is_empty() {
             continue;
         }
         found = true;
@@ -663,6 +669,18 @@ async fn resolve_preview(
         if hit.is_none()
             && let Some((branch, node_id, port)) =
                 state.apps.preview(pid, &label_branches(&runs), port)
+        {
+            return Ok(PreviewTarget {
+                node_id,
+                project_id: pid,
+                branch,
+                port,
+            });
+        }
+        // And what listens in a terminal of the branch.
+        if hit.is_none()
+            && let Some((branch, node_id, port)) =
+                state.terminals.preview(pid, &term_branches, port)
         {
             return Ok(PreviewTarget {
                 node_id,
@@ -690,7 +708,9 @@ async fn resolve_preview(
             "nothing on {branch_label} reports that port, or its node is offline"
         ))
     } else {
-        ApiErr::NotFound(format!("no chat or command on branch {branch_label}"))
+        ApiErr::NotFound(format!(
+            "no chat, command or terminal on branch {branch_label}"
+        ))
     })
 }
 

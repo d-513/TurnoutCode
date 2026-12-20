@@ -566,6 +566,12 @@ impl Scheduler {
                 run_id: r.id,
             });
         }
+        for t in self.state.terminals.drop_of(p.id, Some(branch)) {
+            self.state.emit(ServerEvent::TerminalRemoved {
+                project_id: t.project_id,
+                terminal_id: t.id,
+            });
+        }
 
         let mut notes = Vec::new();
         let theirs = format!("refs/remotes/origin/{branch}");

@@ -276,7 +276,7 @@ describe("BlockView", () => {
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
   });
 
-  it("has no bar of its own: the branch list goes to the terminal and the code, the node is in the message bar", async () => {
+  it("has no bar of its own: the branch list goes to the branch's terminal and code, the node is in the message bar", async () => {
     const graph = { project_id: "p1", lanes: [lane({ dirty: { files: 1, synced_at: 1, node_name: "laptop", node_online: true, unfinished: null } })], dependencies: [], branches: ["main"] };
     setup({ status: "completed", files_changed: 6, lines_added: 411, lines_deleted: 0 });
     render(<BlockView blockId="b1" tab="session" />);
@@ -300,7 +300,7 @@ describe("BlockView", () => {
       expect.stringMatching(/^Code/),
     ]);
     await userEvent.click(list.getByRole("option", { name: /^Terminal/ }));
-    expect(window.location.hash).toBe("#/blocks/b1/terminal");
+    expect(window.location.hash).toBe("#/projects/p1/terminal?branch=main");
     await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
     await userEvent.click(within(screen.getByRole("listbox", { name: "Branch" })).getByRole("option", { name: /^Code/ }));
     expect(window.location.hash).toMatch(/^#\/projects\/p1\/code\?branch=main/);

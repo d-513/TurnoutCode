@@ -511,10 +511,7 @@ impl Runner {
     async fn let_go(&self, p: ProjectId, branch: &str) -> anyhow::Result<()> {
         self.forget_open(p, branch);
         self.stop_branch(p, branch);
-        // Terminals opened after the daemon was restarted.
-        for id in self.cache.cached_blocks_on(p, branch).await? {
-            self.ptys.close_block(id);
-        }
+        self.terminals.close_branch(p, branch).await;
         Ok(())
     }
 

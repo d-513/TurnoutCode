@@ -293,6 +293,13 @@ pub async fn delete(
             run_id: r.id,
         });
     }
+    // Their shells end with the folders on the nodes.
+    for t in state.terminals.drop_of(p.id, None) {
+        state.emit(ServerEvent::TerminalRemoved {
+            project_id: t.project_id,
+            terminal_id: t.id,
+        });
+    }
     gc::soon(&state);
     let bare = state.repos.bare_path(p.id);
     if let Err(e) = tokio::fs::remove_dir_all(&bare).await

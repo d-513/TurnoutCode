@@ -10,6 +10,8 @@ export type Route =
   | ({ name: "code"; projectId: string } & CodeLocation)
   /** `path`: a file or folder of the project's artifacts. */
   | { name: "artifacts"; projectId: string; path?: string }
+  /** Shells on a branch's folder on a node (`node`: the one asked for; none: where the branch is). */
+  | { name: "terminal"; projectId: string; branch?: string; node?: string }
   /** The project's applications: commands of `.turnout.toml` running on its branches. */
   | { name: "app"; projectId: string }
   /** The attempts of a Try, compared. */
@@ -34,7 +36,7 @@ export type CodeLocation = {
 export type SettingsTab = "agents" | "credentials" | "voice" | "hub" | "local";
 const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "local"];
 
-export type BlockTab = "session" | "terminal";
+export type BlockTab = "session";
 
 /** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
 function codeQuery({ branch, view, version, path, commit }: CodeLocation): string {
@@ -71,6 +73,12 @@ export function parseRoute(full: string): Route {
     };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "app") return { name: "app", projectId: parts[1] };
+  if (parts[0] === "projects" && parts[1] && parts[2] === "terminal") {
+    const q = new URLSearchParams(search);
+    const branch = q.get("branch");
+    const node = q.get("node");
+    return { name: "terminal", projectId: parts[1], ...(branch ? { branch } : {}), ...(node ? { node } : {}) };
+  }
   if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
     const path = new URLSearchParams(search).get("path");
@@ -83,7 +91,7 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "blocks" && parts[1]) {
     const q = new URLSearchParams(search);
     const artifact = q.get("artifact");
-    return { name: "block", blockId: parts[1], tab: parts[2] === "terminal" ? "terminal" : "session", ...(artifact ? { artifact } : {}), ...attachments(q) };
+    return { name: "block", blockId: parts[1], tab: "session", ...(artifact ? { artifact } : {}), ...attachments(q) };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
   if (parts[0] === "settings") {
@@ -109,10 +117,12 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
     case "app":
       return `#/projects/${e(r.projectId)}/app`;
+    case "terminal":
+      return `#/projects/${e(r.projectId)}/terminal${search([["branch", r.branch], ["node", r.node]])}`;
     case "trial":
       return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":
-      return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
+      return `#/blocks/${e(r.blockId)}${search([["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":
       return "#/nodes";
     case "settings":

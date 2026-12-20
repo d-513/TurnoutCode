@@ -2,6 +2,17 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Terminals belong to a branch + node, not a chat** (the user's call). A terminal is a shell on a branch's folder on one node, with an id; several per
+  place. Opening one claims the branch like an application does (`Scheduler::claim_branch`, factored out of `start_app`): stays, comes to a node, or
+  moves with a yes. The node prepares the folder, its Nix environment and `setup_cmd` (shown in the terminal), then the user's shell with a port block
+  of its own (owner id like runs), so what listens in it is reported, stoppable and previewable. Hub keeps terminals in memory (`AppState.terminals`),
+  the PTY socket is `/terminals/{id}/pty` and goes only to the node that has the branch. Removed: `/blocks/{id}/pty`, `PtyManager`, the chat's
+  Terminal tab (`#/blocks/:id/terminal`), the restart fallback through `cached_blocks` (`cached_block_location`, `cached_blocks_on`). Web: Terminal
+  page `#/projects/:id/terminal?branch=&node=`. Tests: daemon `runner::terminals::tests` (numbers, ports, setup, replay, exit, close), `pty` bridge,
+  Hub registry tests, `hub-tests` `terminals_tests` (real Hub + two nodes: open, PTY over WS, `$PORT`, a listener found and stopped, second
+  terminal, replay, move with `branch_elsewhere`, close), web `Terminal.test.tsx`, `shells.test.ts`. **Not tested:** the page in a browser (light,
+  dark, phone), a sandbox node, a preview of a terminal's port through the Hub, Nix environments in a terminal, what a dead daemon's shell left
+  running (shells get SIGHUP with the PTY; nothing like `apps/` group files is kept).
 * **Icons for actions, one settle mark, condensed ports, no "Answered".** The settle control is one mark everywhere (`IconSettle`, a check in a
   circle; `components/Settle.tsx`): grey to settle, held down where a chat is settled (pressing it brings it back), in the chat's top bar (was
   the words Settle/Reopen), sidebar rows (was eye-off / refresh), timeline sheets and settled marks (was eye-off / an arrow round), both chat

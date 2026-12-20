@@ -3,7 +3,8 @@
 //! [`Runner`] ties the subsystems together and implements the runner half of
 //! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
 //! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`, `ResetBranch`,
-//! `PtyResize`, `StopPort`, `StartApp`, `StopApp`, `DesktopTake`) plus hub-opened `Pty` / `Vnc` /
+//! `PtyResize`, `OpenTerminal`, `CloseTerminal`, `StopPort`, `StartApp`, `StopApp`, `DesktopTake`) plus
+//! hub-opened `Pty` / `Vnc` /
 //! `Tcp` streams.
 
 pub mod acp;
@@ -40,6 +41,7 @@ mod steps;
 pub mod stream;
 mod switch;
 pub mod sync_state;
+pub mod terminals;
 pub mod tools;
 pub mod tunnels;
 pub mod workspace;
@@ -54,7 +56,6 @@ use cas_sync::{CasSync, LeaseRevoked};
 use git_proxy::GitProxy;
 use memory::{AgentMemory, Input};
 use profile::{MaterializedProfile, ProfileMode};
-use pty::PtyManager;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -92,7 +93,6 @@ pub struct Runner {
     link: HubLink,
     cache: LocalCache,
     pub workspaces: WorkspaceManager,
-    pub ptys: PtyManager,
     pub acp: Arc<AcpManager>,
     pub cas: Arc<CasSync>,
     /// The projects' artifacts folders.
@@ -130,6 +130,8 @@ pub struct Runner {
     pub ports: Arc<ports::Ports>,
     /// Commands of `.turnout.toml` that run in the background ([`apps`]).
     pub apps: Arc<apps::Apps>,
+    /// Shells on branches' folders ([`terminals`]).
+    pub terminals: Arc<terminals::Terminals>,
 }
 
 /// What a chat's folder needs before its agent starts ([`Runner::prepare_env`]).
@@ -237,7 +239,6 @@ impl Runner {
                 cfg.isolation_tier,
                 cache.clone(),
             ),
-            ptys: PtyManager::new(cfg.pty_ring_bytes),
             acp: Arc::new(
                 AcpManager::new(link.clone(), cache.clone(), turn_tx).with_store(store.clone()),
             ),
@@ -273,11 +274,19 @@ impl Runner {
             ),
             apps: apps::Apps::new(
                 link.clone(),
+                cache.clone(),
+                ports.clone(),
+                nix.clone(),
+                setting_up.clone(),
+                cfg.state_dir().join("apps"),
+            ),
+            terminals: terminals::Terminals::new(
+                link.clone(),
                 cache,
                 ports.clone(),
                 nix,
                 setting_up,
-                cfg.state_dir().join("apps"),
+                cfg.pty_ring_bytes,
             ),
             ports: ports.clone(),
         });
@@ -1053,7 +1062,6 @@ impl Runner {
             s.cancel();
         }
         self.acp.stop(block_id);
-        self.ptys.close_block(block_id);
         self.ports.leave(block_id);
         self.browsers.close(block_id, true);
         self.desktops.close(block_id);
@@ -1109,6 +1117,8 @@ impl Runner {
     fn stop_branch(&self, project_id: ProjectId, branch: &str) {
         self.apps
             .stop_branch(project_id, branch, apps::LEFT_THE_NODE);
+        let (terms, branch_) = (self.terminals.clone(), branch.to_owned());
+        tokio::spawn(async move { terms.close_branch(project_id, &branch_).await });
         self.stop_check(project_id, branch, false);
         for b in self.blocks_on(project_id, branch) {
             self.stop_block(b);
@@ -1308,6 +1318,7 @@ impl Runner {
                 self.apps
                     .stop_branch_now(project_id, &branch, apps::LEFT_THE_NODE)
                     .await;
+                self.terminals.close_branch(project_id, &branch).await;
                 self.stop_branch(project_id, &branch);
                 workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
                     .await
@@ -1571,14 +1582,24 @@ impl Runner {
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::PtyResize {
-                block_id,
-                session,
+                terminal_id,
                 cols,
                 rows,
             } => {
-                self.ptys
-                    .resize(block_id, session, cols, rows)
-                    .map_err(not_found)?;
+                self.terminals
+                    .resize(terminal_id, cols, rows)
+                    .map_err(terminal_err)?;
+                Ok(DaemonResponse::Ack)
+            }
+            HubRequest::OpenTerminal(spec) => {
+                let t = self.open_terminal(*spec).await.map_err(terminal_err)?;
+                Ok(DaemonResponse::Terminal(t))
+            }
+            HubRequest::CloseTerminal { terminal_id } => {
+                self.terminals
+                    .close(terminal_id)
+                    .await
+                    .map_err(terminal_err)?;
                 Ok(DaemonResponse::Ack)
             }
             HubRequest::ExecutorProvision { .. }
@@ -1606,47 +1627,13 @@ impl Runner {
         let res: anyhow::Result<()> = async {
             match header {
                 StreamHeader::Pty {
-                    block_id,
-                    session,
+                    terminal_id,
                     cols,
                     rows,
                 } => {
-                    let (path, env) = match self.block(block_id) {
-                        Some(b) => {
-                            let mut env = self.chat_env(block_id, &b.workspace);
-                            if let Some(p) = &b.acp.profile {
-                                env.extend(p.env.iter().cloned());
-                            }
-                            (b.workspace.path, env)
-                        }
-                        // Not running in this daemon process (e.g. after a restart): open
-                        // the terminal in the block's workspace if it still exists here.
-                        None => {
-                            let (project_id, branch) = self
-                                .cache
-                                .cached_block_location(block_id)
-                                .await?
-                                .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
-                            let ws = self.workspaces.get(project_id, &branch).await?.ok_or_else(
-                                || anyhow::anyhow!("no workspace for {branch} on this node"),
-                            )?;
-                            // Its terminal makes it a chat of this node again.
-                            self.ports.acquire(block_id, project_id).await?;
-                            let mut env = self.nix.vars(&ws.path);
-                            env.extend(ws.env());
-                            env.extend(self.ports.env(block_id));
-                            env.extend(self.desktops.env(block_id));
-                            (ws.path.clone(), env)
-                        }
-                    };
-                    let s = self
-                        .ptys
-                        .get_or_spawn(block_id, session, &path, &env, cols, rows)?;
-                    // A session of its own: its group is the shell's.
-                    if let Some(pid) = s.pid() {
-                        self.ports.groups.add(block_id, pid as i32);
-                    }
-                    pty::bridge(s, recv, send).await
+                    self.terminals
+                        .attach(terminal_id, (cols, rows), recv, send)
+                        .await
                 }
                 StreamHeader::Tcp {
                     project_id,
@@ -1716,6 +1703,7 @@ impl Runner {
         self.browsers.report_all().await;
         self.desktops.report_all().await;
         self.apps.report_all().await;
+        self.terminals.report_all().await;
         self.ports.report_all().await;
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
             Ok(ws) => ws
@@ -1813,6 +1801,15 @@ impl Runner {
             "active_blocks": self.active_blocks(),
             "blocks": self.blocks.lock().unwrap().len(),
         })
+    }
+}
+
+fn terminal_err(e: terminals::TerminalError) -> turnout_protocol::rpc::RpcError {
+    use terminals::TerminalError as E;
+    match e {
+        E::NotFound(m) => rpc_err(codes::NOT_FOUND, anyhow::anyhow!(m)),
+        E::Busy(m) => rpc_err(codes::BUSY, anyhow::anyhow!(m)),
+        E::Internal(e) => rpc_err(codes::INTERNAL, e),
     }
 }
 

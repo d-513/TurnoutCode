@@ -1,5 +1,6 @@
 //! `portable-pty` sessions with a byte ring buffer (default 64KB, `TURNOUT_PTY_RING_BYTES`),
-//! bridged to hub-opened `StreamHeader::Pty` streams. OWNER: W4.
+//! bridged to hub-opened `StreamHeader::Pty` streams. Which terminals there are, and where,
+//! is [`super::terminals`].
 //!
 //! On attach, the ring buffer is replayed first, then live output is streamed. Snapshot +
 //! subscribe happen under the same lock the reader thread uses to append, so no bytes are
@@ -8,13 +9,12 @@
 
 use bytes::Bytes;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast;
-use turnout_protocol::ids::BlockId;
 
 /// Fixed-capacity byte ring: keeps the most recent `cap` bytes.
 #[derive(Debug, Clone)]
@@ -122,14 +122,22 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    /// Spawn `cmd` (default: the user's shell) in a new PTY.
+    /// The program [`Self::spawn`] runs when given none: the user's shell, from the user
+    /// database, not our `$SHELL` (`nix develop` points that at a bash without line editing).
+    pub fn user_shell() -> String {
+        let mut b = CommandBuilder::new_default_prog();
+        b.env_remove("SHELL");
+        b.get_shell()
+    }
+
+    /// Spawn `cmd` (default: [`Self::user_shell`]) in a new PTY; what it writes goes to `output`,
+    /// which is closed when it ends.
     pub fn spawn(
         cwd: &Path,
         env: &[(String, String)],
         cmd: Option<&[String]>,
-        cols: u16,
-        rows: u16,
-        ring_bytes: usize,
+        (cols, rows): (u16, u16),
+        output: OutputLog,
     ) -> anyhow::Result<Arc<Self>> {
         let pair = native_pty_system().openpty(PtySize {
             rows: rows.max(1),
@@ -140,15 +148,11 @@ impl PtySession {
         let (argv, shell) = match cmd {
             Some(argv @ [_, ..]) => (argv.to_vec(), None),
             _ => {
-                // From the user database, not our `$SHELL`: `nix develop` points that at a bash
-                // without line editing.
-                let mut b = CommandBuilder::new_default_prog();
-                b.env_remove("SHELL");
-                let shell = b.get_shell();
+                let shell = Self::user_shell();
                 (vec![shell.clone()], Some(shell))
             }
         };
-        // A process of the chat (`procs.rs`); `portable-pty` gives it a session of its own.
+        // A process of its owner (`procs.rs`); `portable-pty` gives it a session of its own.
         let argv = super::procs::launch(argv, cwd, env);
         let mut builder = CommandBuilder::new(&argv[0]);
         builder.args(&argv[1..]);
@@ -168,7 +172,6 @@ impl PtySession {
 
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
-        let output = OutputLog::new(ring_bytes);
 
         let out = output.clone();
         std::thread::Builder::new()
@@ -222,16 +225,20 @@ impl PtySession {
         })
     }
 
-    pub fn attach(&self) -> Attachment {
-        self.output.attach()
-    }
-
     pub fn output(&self) -> &OutputLog {
         &self.output
     }
 
     pub fn is_alive(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
+    }
+
+    /// The exit code once the process has ended (`None` while it runs).
+    pub fn exit_code(&self) -> Option<i32> {
+        match self.child.lock().unwrap().try_wait() {
+            Ok(Some(st)) => i32::try_from(st.exit_code()).ok(),
+            _ => None,
+        }
     }
 
     /// The process in the terminal, which leads its own session and process group.
@@ -250,19 +257,25 @@ impl Drop for PtySession {
     }
 }
 
-/// Pump a client stream: replay, then live output -> `w`, and `r` -> PTY input.
-/// Returns when the client disconnects or the process exits.
-pub async fn bridge<R, W>(session: Arc<PtySession>, mut r: R, mut w: W) -> anyhow::Result<()>
+/// Pump a client stream: replay, then live output of `output` -> `w`, and `r` -> `input`.
+/// Returns when the client disconnects or the output ends.
+pub async fn bridge<R, W>(
+    output: &OutputLog,
+    input: impl Fn(&[u8]) -> anyhow::Result<()>,
+    mut r: R,
+    mut w: W,
+) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
-    let Attachment { replay, live } = session.attach();
+    let Attachment { replay, live } = output.attach();
     if !replay.is_empty() {
         w.write_all(&replay).await?;
         w.flush().await?;
     }
     let Some(mut live) = live else {
+        let _ = w.shutdown().await;
         return Ok(());
     };
     let mut buf = vec![0u8; 8192];
@@ -277,82 +290,12 @@ where
             },
             n = r.read(&mut buf) => match n? {
                 0 => break,
-                n => session.write(&buf[..n])?,
+                n => input(&buf[..n])?,
             },
         }
     }
     let _ = w.shutdown().await;
     Ok(())
-}
-
-/// All PTY sessions on this node keyed by `(block_id, session)`.
-pub struct PtyManager {
-    ring_bytes: usize,
-    sessions: Mutex<HashMap<(BlockId, u32), Arc<PtySession>>>,
-}
-
-impl PtyManager {
-    pub fn new(ring_bytes: usize) -> Self {
-        Self {
-            ring_bytes,
-            sessions: Default::default(),
-        }
-    }
-
-    /// Existing live session, or spawn a login shell in `cwd`.
-    pub fn get_or_spawn(
-        &self,
-        block_id: BlockId,
-        session: u32,
-        cwd: &Path,
-        env: &[(String, String)],
-        cols: u16,
-        rows: u16,
-    ) -> anyhow::Result<Arc<PtySession>> {
-        let mut map = self.sessions.lock().unwrap();
-        if let Some(s) = map.get(&(block_id, session))
-            && !s.output().is_closed()
-        {
-            let _ = s.resize(cols, rows);
-            return Ok(s.clone());
-        }
-        let s = PtySession::spawn(cwd, env, None, cols, rows, self.ring_bytes)?;
-        map.insert((block_id, session), s.clone());
-        Ok(s)
-    }
-
-    pub fn get(&self, block_id: BlockId, session: u32) -> Option<Arc<PtySession>> {
-        self.sessions
-            .lock()
-            .unwrap()
-            .get(&(block_id, session))
-            .cloned()
-    }
-
-    pub fn resize(
-        &self,
-        block_id: BlockId,
-        session: u32,
-        cols: u16,
-        rows: u16,
-    ) -> anyhow::Result<()> {
-        self.get(block_id, session)
-            .ok_or_else(|| anyhow::anyhow!("no pty session {block_id}/{session}"))?
-            .resize(cols, rows)
-    }
-
-    /// Kill all PTYs of a block.
-    pub fn close_block(&self, block_id: BlockId) {
-        let mut map = self.sessions.lock().unwrap();
-        map.retain(|(b, _), s| {
-            if *b == block_id {
-                s.kill();
-                false
-            } else {
-                true
-            }
-        });
-    }
 }
 
 #[cfg(test)]
@@ -417,31 +360,29 @@ mod tests {
     #[tokio::test]
     async fn pty_echo_and_replay_on_reattach() {
         let dir = tempfile::tempdir().unwrap();
-        let mgr = PtyManager::new(64 * 1024);
-        let b = BlockId::new();
         let env = vec![("TURNOUT_TEST_VAR".to_string(), "ok42".to_string())];
         let s = PtySession::spawn(
             dir.path(),
             &env,
             Some(&["/bin/sh".to_string()]),
-            80,
-            24,
-            64 * 1024,
+            (80, 24),
+            OutputLog::new(64 * 1024),
         )
         .unwrap();
-        mgr.sessions.lock().unwrap().insert((b, 0), s.clone());
+        let input = |s: Arc<PtySession>| move |b: &[u8]| s.write(b);
 
         // First client.
         let (client_a, daemon_a) = tokio::io::duplex(64 * 1024);
         let (da_r, da_w) = tokio::io::split(daemon_a);
-        let t = tokio::spawn(bridge(s.clone(), da_r, da_w));
+        let (s1, out1) = (s.clone(), s.output().clone());
+        let t = tokio::spawn(async move { bridge(&out1, input(s1), da_r, da_w).await });
         let (mut ca_r, mut ca_w) = tokio::io::split(client_a);
         ca_w.write_all(b"echo marker-$TURNOUT_TEST_VAR\n")
             .await
             .unwrap();
         let out = read_until(&mut ca_r, "marker-ok42").await;
         assert!(out.contains("marker-ok42"));
-        mgr.resize(b, 0, 120, 40).unwrap();
+        s.resize(120, 40).unwrap();
         drop(ca_w);
         drop(ca_r);
         let _ = tokio::time::timeout(Duration::from_secs(5), t).await;
@@ -450,12 +391,12 @@ mod tests {
         assert!(s.is_alive());
         let (client_b, daemon_b) = tokio::io::duplex(64 * 1024);
         let (db_r, db_w) = tokio::io::split(daemon_b);
-        tokio::spawn(bridge(s.clone(), db_r, db_w));
+        let (s2, out2) = (s.clone(), s.output().clone());
+        tokio::spawn(async move { bridge(&out2, input(s2), db_r, db_w).await });
         let (mut cb_r, _cb_w) = tokio::io::split(client_b);
         let replay = read_until(&mut cb_r, "marker-ok42").await;
         assert!(replay.contains("marker-ok42"));
 
-        mgr.close_block(b);
-        assert!(mgr.get(b, 0).is_none());
+        s.kill();
     }
 }

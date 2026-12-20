@@ -49,6 +49,7 @@ pub mod rpc;
 pub mod sandboxes;
 pub mod sync;
 pub mod tasks;
+pub mod terminals;
 pub mod voice;
 
 /// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
@@ -76,7 +77,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::CredentialId>()
         .register_mut::<ids::GrantId>()
         .register_mut::<ids::TrialId>()
-        .register_mut::<ids::RunId>();
+        .register_mut::<ids::RunId>()
+        .register_mut::<ids::TerminalId>();
     // language servers
     t.register_mut::<lsp::LspServer>()
         .register_mut::<lsp::LspNote>();
@@ -93,6 +95,11 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<apps::AppChat>()
         .register_mut::<apps::BranchApps>()
         .register_mut::<apps::ProjectApps>();
+    // terminals
+    t.register_mut::<terminals::TerminalState>()
+        .register_mut::<terminals::Terminal>()
+        .register_mut::<terminals::OpenTerminalRequest>()
+        .register_mut::<terminals::BranchTerminals>();
     // browser
     t.register_mut::<browser::BrowserState>()
         .register_mut::<browser::BrowserViewMsg>()

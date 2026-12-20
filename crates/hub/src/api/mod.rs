@@ -23,6 +23,7 @@ pub(crate) mod projects;
 mod sandboxes;
 mod settings;
 mod tasks;
+mod terminals;
 mod voice;
 
 use crate::{
@@ -146,6 +147,12 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::APP_RUN_RESTART, post(apps::restart))
         .route(routes::APP_RUN_OUTPUT, get(apps::output))
         .route(routes::APP_RUN_PORT_STOP, post(apps::stop_port))
+        .route(
+            routes::PROJECT_TERMINALS,
+            get(terminals::of_branch).post(terminals::open),
+        )
+        .route(routes::TERMINAL, delete(terminals::close))
+        .route(routes::TERMINAL_PORT_STOP, post(terminals::stop_port))
         .route(routes::BLOCK_FAMILY_CONTINUE, post(blocks::continue_family))
         .route(cmd_routes::AGENT_COMMANDS, get(commands::list))
         .route(

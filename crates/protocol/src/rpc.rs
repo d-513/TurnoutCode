@@ -75,12 +75,12 @@ pub enum StreamHeader {
     /// Download blob bytes (daemon -> hub). Hub replies with one [`BlobAck`] frame, then the
     /// raw bytes if `ok`.
     BlobGet { hash: BlobHash },
-    /// Interactive PTY for a block's workspace (hub -> daemon). Raw duplex bytes; resizes are
-    /// sent on the control channel ([`HubRequest::PtyResize`]). On open, the daemon first
-    /// replays its 64KB ring buffer.
+    /// A terminal of a branch on this node ([`crate::terminals`], hub -> daemon). Raw duplex bytes;
+    /// resizes are sent on the control channel ([`HubRequest::PtyResize`]). On open, the daemon
+    /// first replays the terminal's ring buffer. The node closes the stream for a terminal it
+    /// doesn't have.
     Pty {
-        block_id: BlockId,
-        session: u32,
+        terminal_id: crate::ids::TerminalId,
         cols: u16,
         rows: u16,
     },
@@ -302,6 +302,14 @@ pub enum DaemonEvent {
     /// The node forgot a finished run (the user cleared it, or it was one of too many).
     AppGone {
         run_id: RunId,
+    },
+    /// A terminal changed ([`crate::terminals`]): opened, running, ended. The node resends all its
+    /// terminals when it connects. `ports` is left out: it comes as [`DaemonEvent::Ports`] of the
+    /// terminal's owner id ([`crate::ids::TerminalId::owner`]). Never queued.
+    Terminal(crate::terminals::Terminal),
+    /// The node forgot a terminal (closed, its branch left, or an ended one of too many).
+    TerminalGone {
+        terminal_id: crate::ids::TerminalId,
     },
     /// Never queued: without a connection it is dropped, the finished event isn't.
     Live {
@@ -640,10 +648,18 @@ pub enum HubRequest {
         commit: String,
     },
     PtyResize {
-        block_id: BlockId,
-        session: u32,
+        terminal_id: crate::ids::TerminalId,
         cols: u16,
         rows: u16,
+    },
+    /// Open a terminal on a branch ([`crate::terminals`]): make the folder ready, then (in the
+    /// background) its environment and the shell. Answered with `Terminal` (state `preparing`);
+    /// the rest comes as [`DaemonEvent::Terminal`]. `BUSY`: too many; `UNFINISHED`: git is in the
+    /// middle of something the folder can't be made ready through.
+    OpenTerminal(Box<crate::terminals::OpenTerminalSpec>),
+    /// End a terminal (its process group) and forget it. `NOT_FOUND`: the node has no such one.
+    CloseTerminal {
+        terminal_id: crate::ids::TerminalId,
     },
     /// Executor role: create a sandbox whose guest `turnoutd` joins with `guest` and nests
     /// under this node. Answered with `Provisioned`.
@@ -820,6 +836,8 @@ pub enum DaemonResponse {
     Ack,
     /// A run, as the node has it now.
     App(crate::apps::AppRun),
+    /// A terminal, as the node has it now.
+    Terminal(crate::terminals::Terminal),
     /// A chat's screen, as the node has it now.
     Desktop(crate::desktop::DesktopState),
     Snapshotted {

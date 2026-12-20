@@ -23,7 +23,8 @@ describe("router", () => {
       { name: "project", projectId: "p 1", branch: "feat/x&y" },
       { name: "new-chat", projectId: "p1", branch: "feat/x" },
       { name: "block", blockId: "b1", tab: "session" },
-      { name: "block", blockId: "b1", tab: "terminal" },
+      { name: "terminal", projectId: "p1", branch: "feat/x&y", node: "n 1" },
+      { name: "terminal", projectId: "p1" },
       { name: "block", blockId: "b1", tab: "session", artifact: "plans/a b&c.md", attach: ["uploads/x (2).png", "plans/a.md"] },
       { name: "new-chat", projectId: "p1", attach: ["plans/login.md"] },
       { name: "artifacts", projectId: "p1", path: "plans/a b.md" },
@@ -43,6 +44,7 @@ describe("router", () => {
     expect(parseRoute("#/nope")).toEqual({ name: "projects" });
     expect(parseRoute("")).toEqual({ name: "projects" });
     expect(parseRoute("#/blocks/b1/bogus")).toEqual({ name: "block", blockId: "b1", tab: "session" });
+    expect(parseRoute("#/blocks/b1/terminal")).toEqual({ name: "block", blockId: "b1", tab: "session" });
   });
 });
 

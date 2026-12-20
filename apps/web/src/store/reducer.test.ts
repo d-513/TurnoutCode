@@ -167,4 +167,14 @@ describe("sync_changed", () => {
     expect(s.appOutputs).toEqual({});
     expect(s.appRevs.p1).toBe(3);
   });
+
+  it("terminals: a changed or removed one, and who has the branch, make the Terminal page ask again", () => {
+    const terminal = { id: "t1", project_id: "p1", branch: "main", node_id: "n", number: 1, shell: "/bin/sh", state: "running", exit_code: null, reason: null, started_at: 1, ended_at: null, ports: null } as const;
+    let s = reduceServerEvent(initialState(), { type: "terminal_changed", terminal });
+    expect(s.terminalRevs.p1).toBe(1);
+    s = reduceServerEvent(s, { type: "terminal_removed", project_id: "p1", terminal_id: "t1" });
+    expect(s.terminalRevs.p1).toBe(2);
+    s = reduceServerEvent(s, { type: "lease_changed", lease: { project_id: "p1", branch: "main", holder_node_id: "n", lease_epoch: 1, active_count: 0 } as never });
+    expect(s.terminalRevs.p1).toBe(3);
+  });
 });

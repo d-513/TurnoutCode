@@ -19,6 +19,10 @@ import type {
   ProjectApps,
   RunId,
   StartAppRequest,
+  BranchTerminals,
+  OpenTerminalRequest,
+  Terminal,
+  TerminalId,
   AgentCommands,
   AgentModels,
   Artifact,
@@ -375,6 +379,12 @@ export const api = {
   forgetApp: (run: RunId) => request<void>("DELETE", `/apps/runs/${enc(run)}`),
   appOutput: (run: RunId) => request<AppOutput>("GET", `/apps/runs/${enc(run)}/output`),
   stopAppPort: (run: RunId, port: number) => request<AppRun>("POST", `/apps/runs/${enc(run)}/ports/${port}/stop`, {}),
+  /** A branch's terminals and the node that has it. */
+  branchTerminals: (id: ProjectId, branch: string) => request<BranchTerminals>("GET", `/projects/${enc(id)}/terminals${query({ branch })}`),
+  /** A shell on the branch's folder on its node (409 `branch_elsewhere`: another node, without `move_branch`). */
+  openTerminal: (id: ProjectId, req: OpenTerminalRequest) => request<Terminal>("POST", `/projects/${enc(id)}/terminals`, req),
+  closeTerminal: (terminal: TerminalId) => request<void>("DELETE", `/terminals/${enc(terminal)}`),
+  stopTerminalPort: (terminal: TerminalId, port: number) => request<Terminal>("POST", `/terminals/${enc(terminal)}/ports/${port}/stop`, {}),
   /** Stop what of this chat listens on a port. */
   stopPort: (id: BlockId, port: number) => request<Block>("POST", `/blocks/${enc(id)}/ports/${port}/stop`, {}),
   /** Take the chat's screen over (the agent waits) or give it back; `focus` a window too. */

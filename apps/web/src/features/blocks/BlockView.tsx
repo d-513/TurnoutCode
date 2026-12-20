@@ -1,10 +1,9 @@
-// Session workspace. The top bar carries the branch (whose list also goes to the chat's terminal and the branch's
-// code) and the chat's facts (status, browser, ports, uncommitted work, Commit, changes); the node is in the message
+// Session workspace. The top bar carries the branch (whose list also goes to the branch's terminal and code) and the chat's facts (status, browser, ports, uncommitted work, Commit, changes); the node is in the message
 // bar. Then the conversation with its in-flow approval + plan gates, and the docked message bar, which also starts,
 // stops and retries.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
-import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Block, BlockAction, BlockDetail, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { requestRename } from "./RenameChat";
@@ -15,11 +14,11 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
-import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { Button, cx, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
 import { BranchSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
-import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
+import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
 import { IconCamera, IconEdit, IconGraph, IconMerge, IconRebase, IconSettle } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
@@ -43,9 +42,6 @@ import { screenLine } from "./desktopView";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { taskState } from "../../lib/tasks";
-
-// xterm.js is heavy; load it only when the Terminal tab opens.
-const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 
 const EMPTY: never[] = [];
 
@@ -110,50 +106,35 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
       <BranchSwitcher block={b} node={node} view={tab} />
 
       {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}
-      {b.status === "needs_approval" && tab !== "session" ? <ApprovalBanner blockId={blockId} /> : null}
       {error ? <ErrorLine error={error} className="mx-4 mt-3 mb-0" /> : null}
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          {tab === "session" ? (
-            <>
-              <MediaScope projectId={b.project_id} blockId={blockId}>
-              <EventStream
-                projectId={b.project_id}
-                blockId={blockId}
-                items={timeline}
-                thought={thought}
-                running={b.status === "running"}
-                working={working}
-                since={work?.since}
-                waiting={waiting}
-                canSteer={canSteer}
-                waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
-                pins={detail.pins}
-                revising={revising}
-                onRevise={setRevising}
-                tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
-                task={b.task}
-                outcomes={outcomes}
-              />
-              </MediaScope>
-              <StartedChats block={b} family={family} />
-              <PlanPanel key={blockId} block={b} events={events} />
-              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
-            </>
-          ) : working || b.status === "queued_for_lease" || detail.workspace ? (
-            <Suspense fallback={<Centered><Spinner /></Centered>}>
-              <TerminalPane blockId={blockId} />
-            </Suspense>
-          ) : (
-            <Centered>
-              <EmptyState title="No shell yet" className="max-w-md border-none">
-                The terminal attaches to this session's workspace as soon as it's running on a node.
-              </EmptyState>
-            </Centered>
-          )}
+            <MediaScope projectId={b.project_id} blockId={blockId}>
+            <EventStream
+              projectId={b.project_id}
+              blockId={blockId}
+              items={timeline}
+              thought={thought}
+              running={b.status === "running"}
+              working={working}
+              since={work?.since}
+              waiting={waiting}
+              canSteer={canSteer}
+              waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
+              pins={detail.pins}
+              revising={revising}
+              onRevise={setRevising}
+              tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
+              task={b.task}
+              outcomes={outcomes}
+            />
+            </MediaScope>
+            <StartedChats block={b} family={family} />
+            <PlanPanel key={blockId} block={b} events={events} />
+            <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
         </div>
-        {artifact && tab === "session" ? (
+        {artifact ? (
           // Beside the conversation where there is room; over everything on a phone.
           <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
             <ArtifactPane
@@ -167,11 +148,11 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
               }}
             />
           </aside>
-        ) : detail.browser && showBrowser && tab === "session" ? (
+        ) : detail.browser && showBrowser ? (
           <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
             <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setSide(null)} />
           </aside>
-        ) : detail.desktop && side === "screen" && tab === "session" ? (
+        ) : detail.desktop && side === "screen" ? (
           <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
             <DesktopPanel blockId={blockId} desktop={detail.desktop} onClose={() => setSide(null)} />
           </aside>
@@ -290,10 +271,6 @@ function Loading({ error }: { error: string | null }) {
   );
 }
 
-function Centered({ children }: { children: ReactNode }) {
-  return <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted">{children}</div>;
-}
-
 // --- gates ------------------------------------------------------------------------------
 
 function useAction(blockId: string) {
@@ -357,20 +334,6 @@ function FamilyPaused({ block }: { block: Block }) {
         </Button>
       }
     />
-  );
-}
-
-/** Slim banner on the terminal while the session waits for approval. */
-function ApprovalBanner({ blockId }: { blockId: string }) {
-  return (
-    <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line bg-warn/10 px-4 text-xs">
-      <StatusMark status="needs_approval" label={false} />
-      <span className="font-medium text-warn">Needs you</span>
-      <span className="hidden text-muted sm:inline">The agent waits for your answer in the chat.</span>
-      <a href={href({ name: "block", blockId, tab: "session" })} className="ml-auto text-fg underline underline-offset-2">
-        Answer
-      </a>
-    </div>
   );
 }
 

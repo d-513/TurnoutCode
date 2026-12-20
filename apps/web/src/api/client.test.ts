@@ -51,8 +51,8 @@ describe("api client", () => {
   it("builds ws urls with the token", () => {
     setToken("a b");
     expect(wsUrl("/ws", { protocol: "https:", host: "hub.example" })).toBe("wss://hub.example/api/v1/ws?token=a%20b");
-    expect(wsUrl("/blocks/x/pty", { protocol: "http:", host: "localhost:5173" })).toBe(
-      "ws://localhost:5173/api/v1/blocks/x/pty?token=a%20b",
+    expect(wsUrl("/terminals/x/pty", { protocol: "http:", host: "localhost:5173" })).toBe(
+      "ws://localhost:5173/api/v1/terminals/x/pty?token=a%20b",
     );
   });
 });

@@ -1,4 +1,4 @@
-// Pure rules of the terminal pane (features/blocks/terminal/): palette, fonts, keys, links. Tested in terminal.test.ts.
+// Pure rules of the terminal pane (features/terminal/): palette, fonts, keys, links. Tested in terminal.test.ts.
 import type { ITerminalOptions, ITheme } from "@xterm/xterm";
 
 export const TERMINAL_FONT_SIZE = 13;
@@ -7,7 +7,7 @@ export const TERMINAL_FONT_SIZE = 13;
  * What a native terminal does about fonts (Ghostty, Konsole): the programmer's mono face, and a symbols-only font behind it for
  * prompt icons. Families the user already has come first, only the strictly one-cell `Mono` flavours (the plain "Nerd Font" ones
  * draw icons two cells wide); then the bundled JetBrains Mono (`@fontsource-variable`) and the bundled `Symbols Nerd Font Mono`
- * (`features/blocks/terminal/terminal.css`), which make the same prompt work on a computer with none of them.
+ * (`features/terminal/terminal.css`), which make the same prompt work on a computer with none of them.
  */
 export const TERMINAL_FONT_FAMILY = [
   '"JetBrainsMono Nerd Font Mono"',

@@ -21,7 +21,7 @@ use turnout_protocol::{
     PROTOCOL_VERSION,
     cas::BlobHash,
     framing::{read_frame, write_frame},
-    ids::{BlockId, NodeId, ProjectId},
+    ids::{BlockId, NodeId, ProjectId, TerminalId},
     model::{IsolationTier, Node, NodeCapabilities, NodeStatus},
     rpc::{
         ALPN, BlobAck, DaemonEvent, DaemonRequest, DaemonResponse, DaemonToHub, GitService, Hello,
@@ -127,6 +127,7 @@ async fn start_hub() -> Hub {
         desktops: Default::default(),
         ports: Default::default(),
         apps: Default::default(),
+        terminals: Default::default(),
     };
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),
@@ -379,8 +380,7 @@ async fn handshake_rpc_roundtrip_events_and_disconnect() {
         .request_with_timeout(
             node_id,
             HubRequest::PtyResize {
-                block_id: BlockId::new(),
-                session: 0,
+                terminal_id: TerminalId::new(),
                 cols: 1,
                 rows: 1,
             },

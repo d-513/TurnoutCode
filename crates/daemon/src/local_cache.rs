@@ -780,8 +780,7 @@ impl LocalCache {
 
     // ---------------------------------------------------------------- blocks
 
-    /// Remember a block this node ran (survives daemon restarts: PTY / follow-ups for a
-    /// block whose in-memory runner state is gone resolve its workspace through this).
+    /// Remember a block this node ran (survives daemon restarts).
     pub async fn cache_block(&self, b: &Block) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO cached_blocks (id, project_id, branch, status, body_json, updated_at) \
@@ -815,38 +814,6 @@ impl LocalCache {
     pub async fn take_interrupted(&self) -> anyhow::Result<Vec<BlockId>> {
         sqlx::query("UPDATE cached_blocks SET status = 'idle' WHERE status = ? RETURNING id")
             .bind(ACTIVE)
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(|r| Ok(r.get::<String, _>(0).parse()?))
-            .collect()
-    }
-
-    /// `(project_id, branch)` of a cached block.
-    pub async fn cached_block_location(
-        &self,
-        block_id: BlockId,
-    ) -> anyhow::Result<Option<(ProjectId, String)>> {
-        let row = sqlx::query("SELECT project_id, branch FROM cached_blocks WHERE id = ?")
-            .bind(block_id.to_string())
-            .fetch_optional(&self.pool)
-            .await?;
-        row.map(|r| {
-            let p: String = r.get(0);
-            anyhow::Ok((p.parse()?, r.get::<String, _>(1)))
-        })
-        .transpose()
-    }
-
-    /// Blocks that ran on this node on that branch, as far as it knows.
-    pub async fn cached_blocks_on(
-        &self,
-        project_id: ProjectId,
-        branch: &str,
-    ) -> anyhow::Result<Vec<BlockId>> {
-        sqlx::query("SELECT id FROM cached_blocks WHERE project_id = ? AND branch = ?")
-            .bind(project_id.to_string())
-            .bind(branch)
             .fetch_all(&self.pool)
             .await?
             .into_iter()

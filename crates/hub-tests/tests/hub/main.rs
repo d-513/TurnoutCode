@@ -23,5 +23,6 @@ mod sandbox_tests;
 mod steer_tests;
 mod switch_tests;
 mod sync_tests;
+mod terminals_tests;
 mod unfinished_tests;
 mod voice_tests;

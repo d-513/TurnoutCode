@@ -94,7 +94,7 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
               <span className="text-fg tabular-nums">
                 :{ports.start}–{ports.end}
               </span>{" "}
-              is this chat's. Its agent, terminals and checks get these variables, so a dev server started on{" "}
+              is this chat's. Its agent and checks get these variables, so a dev server started on{" "}
               <code className="font-mono text-fg">$PORT</code> stays out of the way of other chats.
             </p>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 font-mono text-xs">

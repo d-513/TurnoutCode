@@ -100,6 +100,7 @@ impl World {
             desktops: Default::default(),
             ports: Default::default(),
             apps: Default::default(),
+            terminals: Default::default(),
         };
         let sched = Arc::new(Scheduler::new(state.clone()));
         let handler: Arc<dyn DaemonHandler> = sched.clone();

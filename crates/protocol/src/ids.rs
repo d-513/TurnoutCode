@@ -70,6 +70,9 @@ id_type!(/// One run of a command of `.turnout.toml` on a branch ([`crate::apps:
     /// also the owner of the run's port block and process groups, in the place a chat's `BlockId` has
     /// ([`RunId::owner`]).
     RunId);
+id_type!(/// A terminal: a shell on a branch's folder on one node ([`crate::terminals::Terminal`]). On its
+    /// node it is also the owner of the terminal's port block and process groups, like [`RunId`].
+    TerminalId);
 id_type!(/// Idempotency key for daemon outbox operations (offline mode).
     OpId);
 
@@ -78,6 +81,21 @@ impl RunId {
     /// a chat of the Hub.
     pub fn owner(self) -> BlockId {
         BlockId(self.0)
+    }
+}
+
+impl TerminalId {
+    /// What the node's ports and processes know the terminal as (see [`RunId::owner`]). It is never
+    /// a chat of the Hub.
+    pub fn owner(self) -> BlockId {
+        BlockId(self.0)
+    }
+}
+
+impl From<BlockId> for TerminalId {
+    /// The terminal an owner id on a node stands for (see [`TerminalId::owner`]).
+    fn from(owner: BlockId) -> Self {
+        Self(owner.0)
     }
 }
 

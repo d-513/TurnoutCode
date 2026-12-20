@@ -158,6 +158,7 @@ impl Scheduler {
             });
         }
         self.apps_forget_node(node_id);
+        self.terminals_forget_node(node_id);
         for block_id in self.state.ports.forget_node(node_id) {
             self.state.emit(ServerEvent::PortsChanged {
                 block_id,
@@ -398,6 +399,17 @@ impl Scheduler {
             }
             DaemonEvent::App(_) | DaemonEvent::AppOutput { .. } | DaemonEvent::AppGone { .. } => {
                 self.app_event(node_id, event).await?;
+            }
+            DaemonEvent::Terminal(_) | DaemonEvent::TerminalGone { .. } => {
+                self.terminal_event(node_id, event).await?;
+            }
+            // A terminal's ports come with its owner id, which no chat has.
+            DaemonEvent::Ports { block_id, ports }
+                if self.state.terminals.is_terminal(block_id) =>
+            {
+                if let Some(terminal) = self.state.terminals.set_ports(node_id, block_id, ports) {
+                    self.state.emit(ServerEvent::TerminalChanged { terminal });
+                }
             }
             // A run's ports come with its owner id, which no chat has.
             DaemonEvent::Ports { block_id, ports } if self.state.apps.is_run(block_id) => {

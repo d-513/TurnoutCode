@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { copyText } from "../../../lib/clipboard";
+import { copyText } from "../../lib/clipboard";
 import {
   isCopyKey,
   isPasteKey,
@@ -13,7 +13,7 @@ import {
   terminalOptions,
   terminalTheme,
   TERMINAL_FONT_SIZE,
-} from "../../../lib/terminal";
+} from "../../lib/terminal";
 import "./terminal.css";
 
 const DARK = "(prefers-color-scheme: dark)";

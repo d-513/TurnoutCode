@@ -27,7 +27,7 @@ use turnout_protocol::{
     apps::{AppRun, StartAppRequest, StartAppSpec},
     events::ServerEvent,
     ids::{NodeId, ProjectId, RunId},
-    model::{IsolationTier, Node, NodeStatus},
+    model::{IsolationTier, Node, NodeStatus, Project},
     now_ms,
     rpc::{DaemonEvent, DaemonResponse, HubRequest, RpcError, rpc_error_codes as codes},
 };
@@ -57,6 +57,23 @@ pub(super) struct Facts<'a> {
     pub move_branch: bool,
     /// Why the branch can't change nodes now, if it can't.
     pub busy: Option<String>,
+}
+
+/// What a caller asks of [`Scheduler::claim_branch`].
+pub(super) struct Wanted {
+    pub node: Option<NodeId>,
+    /// A node named by what is started (a command's `node`).
+    pub by_name: Option<NodeId>,
+    pub move_branch: bool,
+}
+
+/// The branch is the node's and ready to be used there.
+pub(super) struct Claimed {
+    pub node: NodeId,
+    pub lease_epoch: i64,
+    pub restore: Option<turnout_protocol::cas::CasManifest>,
+    /// Keeps a branch that just moved in `transfers` until the caller is done with it.
+    pub _moving: Option<Busy>,
 }
 
 fn is_up(n: &Node) -> bool {
@@ -135,7 +152,7 @@ pub(super) fn place(f: &Facts) -> ApiResult<Placement> {
         .ok_or_else(|| ApiErr::NodeOffline("no computer is up to run it".into()))
 }
 
-fn rpc_error(e: RpcError, what: &str) -> ApiErr {
+pub(super) fn rpc_error(e: RpcError, what: &str) -> ApiErr {
     match e.code.as_str() {
         codes::NOT_FOUND => ApiErr::NotFound(e.message),
         codes::BUSY | codes::UNSUPPORTED | codes::UNFINISHED | codes::STALE_EPOCH => {
@@ -181,15 +198,68 @@ impl Scheduler {
             let n = nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name));
             n.map(|n| n.id)
         });
-        let remembered = db::apps::node(db, p, &branch).await?;
-        let key = (p, branch.clone());
+        let claimed = self
+            .claim_branch(
+                &project,
+                &branch,
+                &nodes,
+                Wanted {
+                    node: req.node_id,
+                    by_name,
+                    move_branch: req.move_branch,
+                },
+            )
+            .await?;
+        let node = claimed.node;
+        let spec = StartAppSpec {
+            project,
+            branch: branch.clone(),
+            lease_epoch: claimed.lease_epoch,
+            restore_snapshot: claimed.restore.clone(),
+            command: cmd.name.clone(),
+        };
+        let run = match self
+            .dispatch
+            .request(node, HubRequest::StartApp(Box::new(spec)))
+            .await
+        {
+            Ok(DaemonResponse::App(run)) => run,
+            Ok(_) => {
+                return Err(ApiErr::Internal(anyhow::anyhow!(
+                    "unexpected answer to StartApp"
+                )));
+            }
+            Err(e) => return Err(rpc_error(e, "the node could not start it")),
+        };
+        if req.node_id.is_some()
+            && let Err(e) = db::apps::set_node(db, p, &branch, node, now_ms()).await
+        {
+            tracing::warn!(error = %e, "remembering the node for applications failed");
+        }
+        self.app_put(node, run.clone(), true).await?;
+        Ok(self.state.apps.get(run.id).unwrap_or(run))
+    }
+
+    /// The branch on the node it is to be used on (`place`): stays, comes to a node, or moves
+    /// (with the user's yes), and is made ready there. What applications and terminals share.
+    pub(super) async fn claim_branch(
+        &self,
+        project: &Project,
+        branch: &str,
+        nodes: &[Node],
+        want: Wanted,
+    ) -> ApiResult<Claimed> {
+        let db = &self.state.db;
+        let p = project.id;
+        let remembered = db::apps::node(db, p, branch).await?;
+        let key = (p, branch.to_owned());
 
         // What the branch is like now, and where that sends the command.
-        let (placement, lease, _busy) = {
+        let (placement, lease, busy) = {
             let _g = self.lock.lock().await;
             let now = now_ms();
-            db::leases::ensure(db, p, &branch, now).await?;
-            let lease = db::leases::get(db, p, &branch)
+            db::leases::ensure(db, p, branch, now).await?;
+            let lease = db::leases::get(db, p, branch)
                 .await?
                 .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("lease row vanished")))?;
             if self.transfers.lock().unwrap().contains(&key) {
@@ -202,14 +272,14 @@ impl Scheduler {
                 .find(|n| Some(n.id) == lease.holder_node_id)
                 .cloned();
             let facts = Facts {
-                branch: &branch,
+                branch,
                 holder: holder.as_ref(),
-                nodes: &nodes,
-                wanted: req.node_id,
+                nodes,
+                wanted: want.node,
                 remembered,
-                by_name,
-                move_branch: req.move_branch,
-                busy: self.in_the_way(&project, &branch).await?,
+                by_name: want.by_name,
+                move_branch: want.move_branch,
+                busy: self.in_the_way(project, branch).await?,
             };
             let placement = place(&facts)?;
             // A sandbox is given the code of projects it works on, and that only by its chats.
@@ -239,19 +309,19 @@ impl Scheduler {
             Placement::Stay(n) => n,
             Placement::Fresh(n) => {
                 let _g = self.lock.lock().await;
-                db::leases::set_holder(db, p, &branch, Some(n), now_ms()).await?;
-                self.emit_lease(p, &branch).await;
+                db::leases::set_holder(db, p, branch, Some(n), now_ms()).await?;
+                self.emit_lease(p, branch).await;
                 n
             }
             Placement::Move { from, to } => {
-                self.hand_over(p, &branch, from, to, lease.lease_epoch)
+                self.hand_over(p, branch, from, to, lease.lease_epoch)
                     .await?;
                 to
             }
         };
 
         let now = now_ms();
-        let lease_now = db::leases::get(db, p, &branch)
+        let lease_now = db::leases::get(db, p, branch)
             .await?
             .unwrap_or(lease.clone());
         if let Err(e) = self
@@ -262,39 +332,16 @@ impl Scheduler {
         {
             tracing::warn!(%p, error = %e, "seeding initial commit failed");
         }
-        self.reserve_workspace(node, p, &branch, now).await?;
+        self.reserve_workspace(node, p, branch, now).await?;
         // For a branch that has just come to this node the old holder is what `lease` says.
-        let shared = !db::leases::users_of_branch(db, p, &branch)
-            .await?
-            .is_empty();
-        let restore = self.restore_for(p, &branch, node, &lease, shared).await?;
-        let spec = StartAppSpec {
-            project,
-            branch: branch.clone(),
+        let shared = !db::leases::users_of_branch(db, p, branch).await?.is_empty();
+        let restore = self.restore_for(p, branch, node, &lease, shared).await?;
+        Ok(Claimed {
+            node,
             lease_epoch: lease_now.lease_epoch,
-            restore_snapshot: restore,
-            command: cmd.name.clone(),
-        };
-        let run = match self
-            .dispatch
-            .request(node, HubRequest::StartApp(Box::new(spec)))
-            .await
-        {
-            Ok(DaemonResponse::App(run)) => run,
-            Ok(_) => {
-                return Err(ApiErr::Internal(anyhow::anyhow!(
-                    "unexpected answer to StartApp"
-                )));
-            }
-            Err(e) => return Err(rpc_error(e, "the node could not start it")),
-        };
-        if req.node_id.is_some()
-            && let Err(e) = db::apps::set_node(db, p, &branch, node, now).await
-        {
-            tracing::warn!(error = %e, "remembering the node for applications failed");
-        }
-        self.app_put(node, run.clone(), true).await?;
-        Ok(self.state.apps.get(run.id).unwrap_or(run))
+            restore,
+            _moving: busy,
+        })
     }
 
     /// The branch goes from `from` to `to`: `from` saves it to the Hub and lets go, then the

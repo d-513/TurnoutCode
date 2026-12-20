@@ -181,7 +181,7 @@ include_ignored = [".env.local", ".env.test"]  # Included in BLAKE3 CAS snapshot
 *   **Port Blocks per Chat:** Every chat gets its own block of 10 ports from its node's pool (20000–32759), injected via `PORT`, `API_PORT`, `DB_PORT`, and `TURNOUT_PORT_OFFSET`; chats on one branch share the folder, not the ports. The node finds what really listens and reports it.
 *   **Multiplexed over `iroh`:**
     *   **Web Preview:** Hub reverse-proxies `<branch>.<project>.turnout.local` to the Node port.
-    *   **PTY Terminal:** `portable-pty` + 64KB ring buffer streamed to `@xterm/xterm` or `turnout ssh <block>`.
+    *   **PTY Terminal:** shells on a branch's folder on the node that has it (not on a chat; several per branch), `portable-pty` + 64KB ring buffer streamed to `@xterm/xterm`.
     *   **GUI Apps:** a private headless `sway` screen per chat (Xwayland inside); agents see and drive it with `desktop_*` tools (Wayland + AT-SPI, from the daemon); the user watches and takes over through `wayvnc`, relayed by the daemon, in `noVNC` (`docs/Computer_Use.md`).
     *   **TCP Forward:** `turnout forward <branch> <port>` tunnels raw TCP through Hub to target Node.
 *   **Cross-Harness ACP Handoff:** Hub owns canonical `session_events`. Switching harnesses mid-Block (e.g., Claude → Codex) synthesizes a Handoff Context Block (goal, decisions, `git diff --stat`, recent turns) and injects it into the new ACP session.

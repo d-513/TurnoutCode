@@ -444,9 +444,13 @@ describe("size", () => {
   it("lays out 200 branches with 2,000 chats well within a frame", () => {
     const m = model([lane({ branch: "main" }), ...Array.from({ length: 200 }, (_, i) => lane({ branch: `b/${i}`, parent_branch: "main", blocks: Array.from({ length: 10 }, (_, j) => chat(`b/${i}`, 100 - i / 2 - j / 10)) }))]);
     layout(m);
-    const t = performance.now();
-    for (let i = 0; i < 20; i++) layout(m, { zoom: ZOOM_START / (i + 1) });
-    expect((performance.now() - t) / 20).toBeLessThan(16);
+    // The median of the zooms: a busy computer (a GC, other test files) stretches some of them, not most.
+    const took = Array.from({ length: 20 }, (_, i) => {
+      const t = performance.now();
+      layout(m, { zoom: ZOOM_START / (i + 1) });
+      return performance.now() - t;
+    }).sort((a, b) => a - b);
+    expect(took[10]).toBeLessThan(16);
   });
 });
 

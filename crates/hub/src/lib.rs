@@ -54,6 +54,7 @@ pub mod sandboxes;
 pub mod scheduler;
 pub mod settings;
 pub mod state;
+pub mod terminals;
 pub mod tls;
 pub mod transport;
 pub mod voice;
@@ -99,6 +100,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         desktops: Default::default(),
         ports: Default::default(),
         apps: Default::default(),
+        terminals: Default::default(),
     };
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {

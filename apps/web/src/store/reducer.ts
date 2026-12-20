@@ -56,6 +56,8 @@ export interface AppState {
   commandsRev: number;
   /** Per project, goes up when what runs on its branches changed: reload `GET /projects/{id}/apps`. */
   appRevs: Record<ProjectId, number>;
+  /** Per project, goes up when a terminal of it, or who has one of its branches, changed: reload `GET /projects/{id}/terminals`. */
+  terminalRevs: Record<ProjectId, number>;
   /** Goes up when any chat's ports changed (the Application page lists them too). */
   portsRev: number;
   /** The end of the output of runs whose output a page shows (`lib/apps.ts::mergeOutput`). */
@@ -73,6 +75,7 @@ export const initialState = (token: string | null = null): AppState => ({
   backendsRev: 0,
   commandsRev: 0,
   appRevs: {},
+  terminalRevs: {},
   portsRev: 0,
   appOutputs: {},
   projects: null,
@@ -252,6 +255,12 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       return { ...s, appRevs: bump(s.appRevs, ev.project_id), appOutputs: outputs };
     }
 
+    case "terminal_changed":
+      return { ...s, terminalRevs: bump(s.terminalRevs, ev.terminal.project_id) };
+
+    case "terminal_removed":
+      return { ...s, terminalRevs: bump(s.terminalRevs, ev.project_id) };
+
     case "app_output": {
       const cur = s.appOutputs[ev.run_id];
       if (!cur) return s;
@@ -279,6 +288,7 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       const lease = ev.lease;
       const graph = s.graphs[lease.project_id];
       const appRevs = bump(s.appRevs, lease.project_id);
+      const terminalRevs = bump(s.terminalRevs, lease.project_id);
       const details: AppState["details"] = {};
       for (const [id, d] of Object.entries(s.details)) {
         details[id] = d.block.project_id === lease.project_id && d.block.branch === lease.branch ? { ...d, lease } : d;
@@ -286,6 +296,7 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       return {
         ...s,
         appRevs,
+        terminalRevs,
         details,
         graphs: graph
           ? { ...s.graphs, [lease.project_id]: mapLanes(graph, (l) => (l.branch === lease.branch ? { ...l, lease } : l)) }

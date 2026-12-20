@@ -71,6 +71,11 @@
 //! | DELETE | `/apps/runs/{run_id}`                  | –                    | – (204; stops it first, then forgets it) |
 //! | GET    | `/apps/runs/{run_id}/output`           | –                    | `AppOutput` (the end of what it wrote) |
 //! | POST   | `/apps/runs/{run_id}/ports/{port}/stop` | –                   | `AppRun` (what listens there) |
+//! | GET    | `/projects/{project_id}/terminals`     | `?branch`            | `BranchTerminals` (its terminals, the node that has it) |
+//! | POST   | `/projects/{project_id}/terminals`     | `OpenTerminalRequest` | `Terminal` (409 `branch_elsewhere`: it is on another node and `move_branch` is not set) |
+//! | DELETE | `/terminals/{terminal_id}`             | –                    | – (204; ends its shell and what it started) |
+//! | POST   | `/terminals/{terminal_id}/ports/{port}/stop` | –              | `Terminal` (what listens there) |
+//! | GET    | `/terminals/{terminal_id}/pty`         | `?cols&rows&token`   | WS: the terminal (binary frames both ways, ring replayed first; text `{"type":"resize",cols,rows}`) |
 //! | GET    | `/nodes`                               | –                    | `Vec<Node>`             |
 //! | POST   | `/nodes/join-tokens`                   | `CreateJoinTokenRequest` | `JoinTokenResponse` |
 //! | GET    | `/nodes/links`                         | –                    | `Vec<NodeLink>` (connected nodes: direct or relayed, rtt) |
@@ -121,8 +126,8 @@
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //! | GET    | `/projects/{project_id}/lsp`           | `?branch&server&token` | WS of JSON text messages: LSP to and from a language server in the branch's folder on its node (`lsp`) |
 //!
-//! Terminal / VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/pty`,
-//! `/api/v1/blocks/{block_id}/vnc` and `/api/v1/blocks/{block_id}/tcp/{port}` (binary
+//! VNC / TCP streams are WebSockets under `/api/v1/blocks/{block_id}/vnc` and
+//! `/api/v1/blocks/{block_id}/tcp/{port}` (binary
 //! frames, raw bytes; auth via `?token=`). Web previews are served by host
 //! `<branch>.<project>.turnout.local` (Hub reverse proxy, outside `/api/v1`).
 
@@ -158,7 +163,6 @@ pub mod routes {
     pub const BLOCK_ACTIONS: &str = "/blocks/{block_id}/actions";
     pub const BLOCK_PROMPT: &str = "/blocks/{block_id}/prompt";
     pub const BLOCK_EVENTS: &str = "/blocks/{block_id}/events";
-    pub const BLOCK_PTY: &str = "/blocks/{block_id}/pty";
     /// WebSocket (subprotocol `binary`): RFB of the chat's screen, for noVNC ([`crate::desktop`]).
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
     /// `POST` [`crate::desktop::DesktopTakeRequest`]: take the chat's screen over or give it back.
@@ -182,6 +186,14 @@ pub mod routes {
     /// `GET`: the end of the run's output ([`crate::apps::AppOutput`]).
     pub const APP_RUN_OUTPUT: &str = "/apps/runs/{run_id}/output";
     pub const APP_RUN_PORT_STOP: &str = "/apps/runs/{run_id}/ports/{port}/stop";
+    /// `GET` `?branch=` ([`crate::terminals::BranchTerminals`]); `POST`
+    /// [`crate::terminals::OpenTerminalRequest`]: open one.
+    pub const PROJECT_TERMINALS: &str = "/projects/{project_id}/terminals";
+    /// `DELETE`: end a terminal.
+    pub const TERMINAL: &str = "/terminals/{terminal_id}";
+    /// WebSocket `?cols=&rows=`: the terminal's bytes ([`crate::terminals`]).
+    pub const TERMINAL_PTY: &str = "/terminals/{terminal_id}/pty";
+    pub const TERMINAL_PORT_STOP: &str = "/terminals/{terminal_id}/ports/{port}/stop";
     /// `POST`: sync pull requests + `git fetch origin` for one project now.
     pub const PROJECT_SYNC: &str = "/projects/{project_id}/sync";
     /// `GET`: what of the branches' folders the Hub does not have yet ([`crate::sync::BranchSyncView`]).

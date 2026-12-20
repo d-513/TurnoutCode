@@ -46,6 +46,7 @@ mod steer;
 mod steps;
 mod sync;
 mod tasks;
+mod terminals;
 mod tidy;
 mod titles;
 mod transcript;
