@@ -727,8 +727,11 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
   by the system (rlimits; Linux also seccomp: a system call it needs goes in `lockdown.rs::CALLS`). `Engine::InProcess` is for tests.
 * **Data** (`store.rs`, `store/filter.rs`): one SQLite file per dashboard, never `hub.db`; a call is one transaction, calls of a dashboard run one at a time. Filters
   are evaluated in Rust, never put into SQL. Removed 30 days after the folder is gone, at once with the project.
-* **Rules** (`dashboards/{mod,rules,host,net,triggers}.rs`, `api|db/dashboards.rs`, migration 0045): the mode and *Tell chats* are pinned to a hash of what the user saw
-  and checked again at every host call; **only the user's API changes them**. A chat posts only for itself, in its project, if it counts (branch glob, or any
+* **Rules** (`dashboards/{mod,rules,host,net,triggers}.rs`, `api|db/dashboards.rs`, migration 0045): the mode (`Found::mode_seen`: `backend.js`, `branches`, `events`, `timers`)
+  and *Tell chats* (`tell_seen`) are pinned to a hash of what the user saw and checked again at every host call; allowing more must send back the hash that was shown
+  (409 `stale`). **Only the user's API changes them; what can make a raised backend do something new belongs in `mode_seen`.** Default *Read project*, or *Own data only* for
+  what a sandbox wrote: `sandbox_files` (migration 0046) holds hashes of content, written in `artifacts.rs::commit_ops`; **every new way for a node to write an artifact goes through it.**
+  ≤ 50 dashboards run per project; one project gets half of the helpers (`Dashboards::helper`). A chat posts only for itself, in its project, if it counts (branch glob, or any
   ancestor by `started_by`). Chats a dashboard starts: at most Auto, `TitleSource::Turnout`, counted before they start. Its message to a chat is an
   `AgentMessage` with `from == to`. `fetch` only through `net.rs` (public addresses, pinned, redirects checked again): never loosen it.
 * **Page** (`protocol/src/dashboards/{frame.rs,shell.html,turnout.js}`, Hub `dashboards/view.rs`, desktop `dashboards.rs` = `dashboard://`): our shell frames the page, both
@@ -736,7 +739,8 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
   (Vite's proxy has `xfwd`). The page also carries `Connection-Allowlist` (`frame::page_allowlist`) for what CSP doesn't
   govern; what is left: docs/Dashboards.md.
 * **Node** (`daemon/src/runner/dashboards.rs`): `POST|GET /dashboards/{name}[/post]` on the tool server with a token per chat of its own (`TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`
-  from `Runner::chat_env`), the same function behind the tools `dashboard_post`, `dashboard_info`. Without the Hub the same post id waits in the outbox. Chats are told
+  from `Runner::chat_env`), the same function behind the tools `dashboard_post`, `dashboard_info`. A post without an answer waits in `waiting_posts` (daemon migration 0008, not the outbox) and `Dashboards::deliver` asks again with the
+  same id until the Hub's final answer, in order per dashboard, ≤ 40 tries. Chats are told
   (`StartBlockSpec.dashboards`) only when it differs from what that session was told (`agent_told`, daemon migration 0007).
 * **Guide**: `protocol/src/dashboards/SKILL.md`, written to `<state_dir>/skills/dashboards/` and named in every session's note, the same for every agent. **Change it with the
   contract.**

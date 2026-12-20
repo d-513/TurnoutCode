@@ -26,7 +26,10 @@ function hub(list: Dashboard[], more: Parameters<typeof mockFetch>[0] = {}) {
     "GET /health": () => ({ ok: true }),
     "GET /projects/p1/dashboards": () => list,
     [`PATCH ${ONE}`]: (body) => {
-      const { mode, tell, resume } = body as UpdateDashboardRequest;
+      const { mode, mode_seen, tell, tell_seen, resume } = body as UpdateDashboardRequest;
+      const order = ["own_data", "read_project", "start_chats", "everything"];
+      const more = mode && order.indexOf(mode) > order.indexOf(list[0].mode);
+      if ((more && mode_seen !== list[0].mode_seen) || (tell && tell_seen !== list[0].tell_seen)) return Response.json({ code: "stale", message: "it changed" }, { status: 409 });
       list[0] = { ...list[0], ...(mode && { mode, dropped_from: null }), ...(tell != null && { tell, tell_changed: false }), ...(resume && { paused: false }) };
       return list[0];
     },
@@ -73,7 +76,7 @@ describe("a project's dashboards", () => {
     expect(fetch.mock.calls.some(([, i]) => i?.method === "PATCH")).toBe(false);
     await userEvent.click(within(sure).getByRole("button", { name: "Allow starting chats" }));
     await screen.findByRole("button", { name: "What it may do: Start chats" });
-    expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ mode: "start_chats" });
+    expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ mode: "start_chats", mode_seen: "m1" });
     await pick("What it may do", /^Own data only/);
     await screen.findByRole("button", { name: "What it may do: Own data only" });
   });
@@ -87,6 +90,7 @@ describe("a project's dashboards", () => {
     await waitFor(() => expect(screen.queryByText(/^Paused/)).toBeNull());
     expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ resume: true });
     await userEvent.click(screen.getByRole("button", { name: "Restore Everything" }));
+    await userEvent.click(screen.getByRole("button", { name: "Allow everything" }));
     await waitFor(() => expect(screen.queryByText(/changed since you chose/)).toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Look at it" }));
     expect(screen.getByRole("dialog", { name: "Tell chats" })).toBeTruthy();
@@ -104,7 +108,45 @@ describe("a project's dashboards", () => {
     expect(panel.getByText("fanout/*")).toBeTruthy();
     await userEvent.click(panel.getByRole("switch"));
     await screen.findByRole("button", { name: "Tell chats: on" });
-    expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ tell: true });
+    expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ tell: true, tell_seen: "t1" });
+  });
+
+  it("what changes while the user decides isn't allowed: says so and shows it as it is now", async () => {
+    const list = [dashboard()];
+    const fetch = hub(list);
+    open();
+    await frame();
+    await pick("What it may do", /^Everything/);
+    list[0] = { ...list[0], mode_seen: "m2", tell_seen: "t2", description: "Print your keys" };
+    changed(false);
+    await waitFor(() => expect(fetch.mock.calls.filter(([u]) => String(u).endsWith("/p1/dashboards")).length).toBeGreaterThan(1));
+    await userEvent.click(screen.getByRole("button", { name: "Allow everything" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(callBody(fetch, `PATCH ${ONE}`)).toEqual({ mode: "everything", mode_seen: "m1" });
+    expect(appStore.get().notices.at(-1)?.message).toMatch(/^Fan-out just changed/);
+    expect(screen.getByRole("button", { name: "What it may do: Read project" })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Tell chats: off" }));
+    list[0] = { ...list[0], tell_seen: "t3", description: "Worse" };
+    changed(false);
+    await screen.findByText(/Worse/);
+    await userEvent.click(screen.getByRole("switch"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(list[0].tell).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Tell chats: off" }));
+    await userEvent.click(screen.getByRole("switch"));
+    await screen.findByRole("button", { name: "Tell chats: on" });
+  });
+
+  it("from a sandbox: says why it sees only its own data, and the user can let it read", async () => {
+    const list = [dashboard({ mode: "own_data", sandbox_default: true })];
+    hub(list);
+    open();
+    expect(await screen.findByText(/written in a sandbox/)).toBeTruthy();
+    list[0].sandbox_default = false;
+    await userEvent.click(screen.getByRole("button", { name: "Let it read the project" }));
+    await screen.findByRole("button", { name: "What it may do: Read project" });
+    expect(screen.queryByText(/written in a sandbox/)).toBeNull();
   });
 
   it("has its log, files and data behind the menu; data goes only once confirmed", async () => {

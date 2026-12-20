@@ -1,5 +1,5 @@
 // "Tell chats" in the bar: whether it is on, and a panel with the switch, the line each chat gets, and which chats.
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import type { Dashboard } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
@@ -9,7 +9,7 @@ import { SwitchRow } from "../../components/form";
 import { IconChevronDown } from "../../components/icons";
 import { href } from "../../lib/router";
 import { notify } from "../../store/app";
-import { updateDashboard } from "./data";
+import { JustChanged, updateDashboard } from "./data";
 import { folderOf } from "./words";
 
 export function TellChats({ dashboard: d, anchor, open, onOpen }: { dashboard: Dashboard; anchor: RefObject<HTMLButtonElement | null>; open: boolean; onOpen: (open: boolean) => void }) {
@@ -31,22 +31,25 @@ export function TellChats({ dashboard: d, anchor, open, onOpen }: { dashboard: D
       </button>
       {open ? (
         <Popover anchor={anchor} align="end" onClose={() => onOpen(false)} className="w-[22rem]">
-          <Panel dashboard={d} />
+          <Panel dashboard={d} onStale={() => onOpen(false)} />
         </Popover>
       ) : null}
     </>
   );
 }
 
-function Panel({ dashboard: d }: { dashboard: Dashboard }) {
+function Panel({ dashboard: d, onStale }: { dashboard: Dashboard; onStale: () => void }) {
   const offline = useHubLink().state === "offline";
   const [busy, setBusy] = useState(false);
+  // What it said when it opened: words that change under the user's hand are not what they allow.
+  const seen = useRef(d.tell_seen);
   const tell = async (on: boolean) => {
     setBusy(true);
     try {
-      await updateDashboard(d, { tell: on });
+      await updateDashboard(d, on ? { tell: on, tell_seen: seen.current } : { tell: on });
     } catch (e) {
       notify("error", errorMessage(e));
+      if (e instanceof JustChanged) onStale();
     } finally {
       setBusy(false);
     }

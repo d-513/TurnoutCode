@@ -65,7 +65,7 @@
 //! | POST   | `/projects/{project_id}/artifacts/view` | –                   | `ArtifactViewUrl`       |
 //! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
 //! | GET    | `/projects/{project_id}/dashboards`    | –                    | `Vec<Dashboard>` ([`crate::dashboards`]) |
-//! | PATCH  | `/projects/{project_id}/dashboards/{name}` | `UpdateDashboardRequest` | `Dashboard`  |
+//! | PATCH  | `/projects/{project_id}/dashboards/{name}` | `UpdateDashboardRequest` | `Dashboard` (409 `stale` if what is allowed is not what the user was shown) |
 //! | POST   | `/projects/{project_id}/dashboards/{name}/call` | `CallDashboardRequest` | `DashboardResult` (422: what the backend threw) |
 //! | POST   | `/projects/{project_id}/dashboards/{name}/view` | –           | `DashboardViewUrl`      |
 //! | GET    | `/projects/{project_id}/dashboards/{name}/log` | –            | `Vec<DashboardLogLine>` |

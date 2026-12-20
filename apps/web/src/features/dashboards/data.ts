@@ -2,7 +2,7 @@
 // the connection is back. Offline it is the copy of the last answer (`api/client.ts::through`).
 import { useEffect } from "react";
 import type { Dashboard, ProjectId, UpdateDashboardRequest } from "../../bindings";
-import { api, errorMessage } from "../../api/client";
+import { api, errorMessage, HubError } from "../../api/client";
 import { useHubLink } from "../../api/hub";
 import { navigate } from "../../lib/router";
 import { useApp } from "../../store/app";
@@ -52,8 +52,23 @@ export function useDashboards(id: ProjectId | undefined): Entry {
   return entry;
 }
 
+/** What the user allowed isn't what is there any more. */
+export class JustChanged extends Error {
+  constructor(d: Dashboard) {
+    super(`${titleOf(d)} just changed, so nothing was allowed. Look at it again, then decide.`);
+  }
+}
+
+/** The user's choice. To allow more, `req` says what they were shown (`mode_seen`, `tell_seen`). */
 export async function updateDashboard(d: Dashboard, req: UpdateDashboardRequest): Promise<void> {
-  const next = await api.updateDashboard(d.project_id, d.name, req);
+  let next: Dashboard;
+  try {
+    next = await api.updateDashboard(d.project_id, d.name, req);
+  } catch (e) {
+    if (!(e instanceof HubError && e.body.code === "stale")) throw e;
+    await loadDashboards(d.project_id);
+    throw new JustChanged(d);
+  }
   const list = projects.get()[d.project_id]?.list;
   if (list) patch(d.project_id, { list: sorted(list.map((x) => (x.name === next.name ? next : x))) });
 }

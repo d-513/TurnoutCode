@@ -11,11 +11,12 @@ dashboards/<name>/        name: lowercase letters, digits, "-" (at most 63, not 
   backend.js              optional: one ES module, no imports
   web/index.html          the page, with what it needs next to it (web/app.js, web/style.css, images)
 ```
+A project runs at most 50 dashboards. Change one that is there rather than adding another next to it.
 Never create `web/turnout.js`: that name is Turnout's own and is always served. A mistake in the files is shown to the user as
 the dashboard's problem, in words: read it back from what you wrote, you can't see that screen.
 
 ```toml
-title = "Fan-out tests"                    # required
+title = "Fan-out tests"                    # required; ONE line, at most 100 characters
 description = "Post one JSON per finished test: {test, ok, ms}"   # ONE line, at most 300 characters
 prompt = "Longer instructions for chats that post: which fields, when, how big."   # read on demand (dashboard_info)
 branches = ["fanout/*"]    # globs of branches it cares about; left out = all. `*` stays within a "/" part, `**` doesn't
@@ -29,7 +30,7 @@ Without `events` and `[timers]` the backend runs only when something posts or th
 
 ## Backend
 QuickJS in a sandbox, one fresh call at a time. Nothing survives a call except the data: no module variables, no files.
-Limits: 2 s CPU, 30 s in all, 64 MiB, arguments 256 KiB, result 1 MiB, data 50 MiB. Calls of one dashboard run one at a
+Limits: 2 s CPU, 30 s in all, 5 s for one `db` call, 64 MiB, arguments 256 KiB, result 1 MiB, data 50 MiB. Calls of one dashboard run one at a
 time, each in one transaction: a throw (or a limit) undoes everything that call wrote.
 
 Exports (may be `async`):
@@ -46,7 +47,7 @@ Globals (synchronous):
 * `project.chats()`, `project.branches()`, `project.checks()`: needs *Read project*. No messages, files or credentials.
 * `chats.start({prompt, branch?, title?, agent?}) -> id`, `chats.message(id, text)`: needs *Start chats*.
 * `fetch(url, {method, headers, body}) -> {status, headers, text, json()}`: needs *Everything*. Public addresses only.
-* `console.log(...)` (the last 200 lines are shown to the user on the dashboard's page), `now()` (ms).
+* `console.log(...)` (the last 200 lines, at most 256 KiB, are shown to the user on the dashboard's page), `now()` (ms).
 
 ## What the user decides
 The user picks the dashboard's mode in a dropdown on its page. You can't change it, and neither can any chat:
@@ -58,8 +59,10 @@ The user picks the dashboard's mode in a dropdown on its page. You can't change 
 | Everything | + `fetch` |
 
 A call to something above the mode fails. If your backend needs *Start chats* or *Everything*, say so in your reply: which dashboard, what
-for, and that the user chooses it in the dropdown. When `backend.js` changes, those two stop holding (the dashboard works as *Read
-project* until the user restores them), so tell the user again after every change to it. Chats the backend starts run with at most Auto
+for, and that the user chooses it in the dropdown. When `backend.js`, or `branches`, `events` or `[timers]` change, those two stop holding (the
+dashboard works as *Read project* until the user restores them), so tell the user again after every such change; the page in `web/` may
+change freely. If you work in a sandbox the default is *Own data only*: if the backend uses `project.*`, tell the user to choose *Read
+project*, also after every such change. Chats the backend starts run with at most Auto
 access and are marked as not from the user; don't design anything that needs more.
 Chats are told about a dashboard only after the user turns on *Tell chats* for it (it turns off again when `description`, `prompt` or
 `branches` change). Say so in your reply. A chat may post to a dashboard it counts for even when that is off.
@@ -86,11 +89,12 @@ scripts it leaves running). The tools `dashboard_post {name, data}` and `dashboa
 curl -s "$TURNOUT_DASHBOARDS/fan-out-tests/post" -H "Authorization: Bearer $TURNOUT_DASHBOARDS_TOKEN" -d '{"test":"login","ok":true,"ms":120}'
 curl -s "$TURNOUT_DASHBOARDS/fan-out-tests" -H "Authorization: Bearer $TURNOUT_DASHBOARDS_TOKEN"   # title, description, prompt
 ```
-The body is any JSON, at most 256 KiB. Answers: `200 {"result": ...}` (what `post` returned), `202 {"queued": true}` (the Hub can't be reached:
-the post is kept and delivered once when it is back; don't send it again), `4xx {"error": "..."}` in words (`422` = what your `post` threw).
+The body is any JSON, at most 256 KiB. Answers: `200 {"result": ...}` (what `post` returned), `202 {"queued": true}` (the Hub can't be
+reached or hasn't answered: the post is kept and delivered once, in order; don't send it again), `4xx {"error": "..."}` in words (`422` = what your `post` threw).
 
 ## Check that it works
-1. Write the files. While you build, leave `branches` out (or make sure your branch matches), or your own posts are refused.
+1. Write the files. While you build, leave `branches` out (or make sure your branch matches), or your own posts are refused
+   ("doesn't take data from this chat's branch").
 2. Post with curl as above and read the answer: have `post` return something that proves it (an id, a count). Post bad data too, and check
    the error reads well. An answer `202` means the Hub isn't there: you can't check the backend now.
 3. Read your files once more against this guide (names, exports, `description` on one line). The page you can only reason about; keep it small
@@ -98,7 +102,7 @@ the post is kept and delivered once when it is back; don't send it again), `4xx 
 
 ## Common mistakes
 * `import`/`require` or `export default` in `backend.js` (none work); state in module variables (gone next call).
-* A `description` on several lines or over 300 characters; a `prompt` over 16 KiB; a timer under one minute; unknown keys in `dashboard.toml`.
+* A `title` or `description` on several lines, with invisible characters, or too long (100 and 300); a `prompt` over 16 KiB; a timer under one minute; unknown keys in `dashboard.toml`.
 * Naming a page function `post`, `timer` or `event`; returning huge results (1 MiB limit) instead of paging with `limit`/`offset`.
 * Expecting `fetch` or `chats.*` without the mode; the page loading anything from the network; colours and fonts that don't use the variables.
 * Posting secrets or whole logs: posts are masked for known credentials, but keep data small and plain.

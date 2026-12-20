@@ -1089,12 +1089,24 @@ export type Dashboard = {
 	has_backend: boolean,
 	/**  What it may do now. */
 	mode: DashboardMode,
-	/**  The mode the user chose, which stopped holding when `backend.js` changed. */
+	/**
+	 *  The mode the user chose, which stopped holding when `backend.js`, or the branches, events or
+	 *  timers, changed.
+	 */
 	dropped_from?: DashboardMode | null,
+	/**  It may use its own data only because a sandbox wrote it and the user hasn't chosen a mode. */
+	sandbox_default: boolean,
+	/**
+	 *  What a mode is chosen for (opaque): goes back in [`UpdateDashboardRequest::mode_seen`]. `None`:
+	 *  `dashboard.toml` can't be read.
+	 */
+	mode_seen?: string | null,
 	/**  Chats are told about it. */
 	tell: boolean,
 	/**  It was told, until its description, prompt or branches changed. */
 	tell_changed: boolean,
+	/**  What chats would be told (opaque): goes back in [`UpdateDashboardRequest::tell_seen`]. */
+	tell_seen?: string | null,
 	/**  It used up what it may start or say to chats until the user lets it go on. */
 	paused: boolean,
 	data_bytes: number,
@@ -2845,7 +2857,14 @@ export type UpdateBlockRequest = {
 export type UpdateDashboardRequest = {
 	/**  Also how a dropped mode is restored. */
 	mode?: DashboardMode | null,
+	/**
+	 *  [`Dashboard::mode_seen`] as the user saw it. Needed to let it do more than it may now: 409
+	 *  `stale` if it isn't that any more.
+	 */
+	mode_seen?: string | null,
 	tell?: boolean | null,
+	/**  [`Dashboard::tell_seen`] as the user saw it. Needed for `tell: true`, the same way. */
+	tell_seen?: string | null,
 	/**  Let a paused one go on. */
 	resume?: boolean,
 };

@@ -119,6 +119,12 @@ impl Hub {
         let status = res.status().as_u16();
         (status, res.json().await.unwrap_or(Value::Null))
     }
+    /// The user writes a file of the artifacts.
+    pub async fn put_artifact(&self, p: &str, path: &str, text: &str) {
+        let p = p.parse().unwrap();
+        let put = self.sched.put_artifact(p, path, None, text.as_bytes());
+        put.await.unwrap();
+    }
     /// Where nodes reach the Hub.
     pub fn addr(&self) -> iroh::EndpointAddr {
         self.endpoint.addr()
@@ -160,8 +166,19 @@ impl Node {
         self.endpoint.close().await;
     }
 
+    /// No post to a dashboard waits for an answer any more.
+    pub async fn posts_answered(&self) {
+        let cache = self.link.cache();
+        while !cache.next_posts().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// The connection breaks; the node goes on working without the Hub.
     pub async fn drop_link(&self, hub: &Hub) {
+        if self.session.is_finished() {
+            return;
+        }
         let before = hub.state.nodes.online_nodes().await.len();
         self.link_stop.cancel();
         for _ in 0..200 {

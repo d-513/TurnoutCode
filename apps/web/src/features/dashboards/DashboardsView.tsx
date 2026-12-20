@@ -19,7 +19,7 @@ import { useMemory } from "../../store/remembered";
 import { Confirm } from "../artifacts/dialogs";
 import { formatSize } from "../artifacts/files";
 import { DashboardFrame } from "./DashboardFrame";
-import { askAgent, loadDashboards, updateDashboard, useDashboards } from "./data";
+import { askAgent, JustChanged, loadDashboards, updateDashboard, useDashboards } from "./data";
 import { LogDialog } from "./LogDialog";
 import { TellChats } from "./TellChats";
 import { asksFirst, changePrompt, fixPrompt, folderOf, modeLabel, MODES, NEW_PROMPT, shownDashboard, titleOf } from "./words";
@@ -97,7 +97,8 @@ function DashboardPicker({ all, shown, projectId }: { all: Dashboard[]; shown: D
 
 function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }) {
   const offline = useHubLink().state === "offline";
-  const [asking, setAsking] = useState<DashboardMode | null>(null);
+  // The mode the user is asked about, and for what: the files as they were when the dialog opened.
+  const [asking, setAsking] = useState<{ mode: DashboardMode; seen?: string | null } | null>(null);
   const [dialog, setDialog] = useState<"log" | "delete" | null>(null);
   const [telling, setTelling] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -119,7 +120,8 @@ function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }
       setBusy(false);
     }
   };
-  const choose = (mode: DashboardMode) => (asksFirst(d.mode, mode) ? setAsking(mode) : void change({ mode }));
+  const choose = (mode: DashboardMode) => (asksFirst(d.mode, mode) ? setAsking({ mode, seen: d.mode_seen }) : void change({ mode, mode_seen: d.mode_seen }));
+  const dropped = d.dropped_from;
   const action = (label: string, onClick: () => void, needsHub = true) => (
     <Button size="xs" disabled={needsHub && (offline || busy)} title={needsHub && offline ? NEEDS_HUB : undefined} onClick={onClick}>
       {label}
@@ -160,7 +162,7 @@ function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }
       <Notes>
         {d.problem ? (
           <Note tone="err" action={action("Ask an agent to fix it", () => askAgent(d.project_id, fixPrompt(d, d.problem!)), false)}>
-            Its files have a mistake: {d.problem}
+            It can’t run: {d.problem}
           </Note>
         ) : null}
         {d.paused ? (
@@ -168,14 +170,13 @@ function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }
             Paused: it used up what it may start and say to chats until you let it go on.
           </Note>
         ) : null}
-        {d.dropped_from ? (
-          <Note action={action(`Restore ${modeLabel(d.dropped_from)}`, () => void change({ mode: d.dropped_from }))}>
-            Its{" "}
-            <a href={href({ name: "artifacts", projectId: d.project_id, path: folderOf(d.name, "backend.js") })} className="text-fg underline underline-offset-2">
-              backend.js
-            </a>{" "}
-            changed since you chose {modeLabel(d.dropped_from)}. It works as {modeLabel(d.mode)} until you restore it.
+        {dropped ? (
+          <Note action={action(`Restore ${modeLabel(dropped)}`, () => choose(dropped))}>
+            Its <FileLink dashboard={d} file="backend.js" />, or the branches, events or timers in its <FileLink dashboard={d} file="dashboard.toml" />, changed since you chose {modeLabel(dropped)}. It works as {modeLabel(d.mode)} until you restore it.
           </Note>
+        ) : null}
+        {d.sandbox_default ? (
+          <Note action={action("Let it read the project", () => choose("read_project"))}>It was written in a sandbox, so it sees only its own data until you choose {modeLabel("read_project")}.</Note>
         ) : null}
         {d.tell_changed ? (
           <Note action={action("Look at it", () => setTelling(true), false)}>Chats are no longer told about it: what they would be told, or which chats, changed.</Note>
@@ -196,12 +197,23 @@ function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }
       )}
 
       {asking ? (
-        <Confirm title={`Let ${titleOf(d)} ${asking === "everything" ? "do everything" : "start chats"}?`} action={asking === "everything" ? "Allow everything" : "Allow starting chats"} onConfirm={() => updateDashboard(d, { mode: asking })} onClose={() => setAsking(null)}>
+        <Confirm
+          title={`Let ${titleOf(d)} ${asking.mode === "everything" ? "do everything" : "start chats"}?`}
+          action={asking.mode === "everything" ? "Allow everything" : "Allow starting chats"}
+          onConfirm={() =>
+            updateDashboard(d, { mode: asking.mode, mode_seen: asking.seen }).catch((e) => {
+              // The dialog is about what isn't there any more, so it goes; after any other failure it stays.
+              if (!(e instanceof JustChanged)) throw e;
+              notify("error", e.message);
+            })
+          }
+          onClose={() => setAsking(null)}
+        >
           <div className="flex flex-col gap-2">
             <p>It can then start chats in this project and write to them without asking you. They have Auto access at most and count in your limits for agents.</p>
-            {asking === "everything" ? <p>It can also send requests to any public address, so whatever it sees of this project can leave the Hub.</p> : null}
+            {asking.mode === "everything" ? <p>It can also send requests to any public address, so whatever it sees of this project can leave the Hub.</p> : null}
             <p>
-              This holds for its backend.js as it is now. When the file changes it goes back to {modeLabel("read_project")}, until you allow it again.
+              This holds for its <FileLink dashboard={d} file="backend.js" /> and the branches, events and timers in its <FileLink dashboard={d} file="dashboard.toml" /> as they are now. When any of that changes, you are asked again.
             </p>
           </div>
         </Confirm>
@@ -213,6 +225,14 @@ function Shown({ dashboard: d, all }: { dashboard: Dashboard; all: Dashboard[] }
         </Confirm>
       ) : null}
     </>
+  );
+}
+
+function FileLink({ dashboard: d, file }: { dashboard: Dashboard; file: string }) {
+  return (
+    <a href={href({ name: "artifacts", projectId: d.project_id, path: folderOf(d.name, file) })} className="text-fg underline underline-offset-2">
+      {file}
+    </a>
   );
 }
 

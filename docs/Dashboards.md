@@ -20,7 +20,9 @@ events = ["chat_finished"]      # chat_finished | chat_needs_you | check_finishe
 [timers]                        # name = every; at least 1m
 refresh = "5m"
 ```
-Without `events` and `[timers]` the backend runs only when called. A bad manifest is shown as the dashboard's `problem`, never hidden.
+Without `events` and `[timers]` the backend runs only when called. A bad manifest is shown as the dashboard's `problem`, never hidden. Title and description
+are one line each (at most 100 and 300 characters), and nothing that is shown or told may have invisible characters. A project has at most 50
+dashboards that run; the ones after that (by name) are listed with a `problem`.
 
 **Which chats count** (`branches`): a chat whose branch matches, and every chat below it (`started_by`), whatever their branch. It decides who is
 told, who may post and whose events arrive.
@@ -30,7 +32,9 @@ JS only. QuickJS (`rquickjs`) in a **helper process**: the Hub's own binary star
 files, OS limits where there are any (Linux: rlimits, no new privileges, seccomp/landlock if simple). It speaks length-prefixed JSON over its pipes; every host function is a
 request the **Hub** answers and checks. The helper decides nothing.
 
-Limits: 2 s of CPU, 30 s in all, 64 MiB, arguments 256 KiB, result 1 MiB. Nothing survives between calls but the data.
+Limits: 2 s of CPU, 30 s in all, 5 s for one thing asked of `db`, 64 MiB, arguments 256 KiB, result 1 MiB. Nothing survives between calls but the data.
+At most 4 helpers run at once, at most 2 of them for one project, so that there is always one for the others. A caller waits 10 s for one (then "busy"); timers and
+events, which nobody waits for, 5 minutes.
 **Calls of one dashboard run one at a time, each in one transaction**: a throw or a limit undoes everything the call wrote.
 
 Exports:
@@ -47,7 +51,7 @@ Globals (all synchronous; exports may be `async` too):
 * `chats.start({prompt, branch?, title?, agent?}) -> id`, `chats.message(id, text)`: needs *Start chats*.
 * `fetch(url, {method, headers, body}) -> {status, headers, text, json()}`: needs *Everything*. Public addresses only, checked after DNS and on
   every redirect; never the Hub's own network.
-* `console.log`: the last 200 lines, shown on the page. `now()`.
+* `console.log`: the last 200 lines (at most 256 KiB), shown on the page. `now()`.
 
 ## Data
 One SQLite file per dashboard, `<hub data>/dashboards/<project>/<name>.db`, never `hub.db`: at most 50 MiB (`max_page_count`), gone with the project,
@@ -62,8 +66,19 @@ A dropdown on the dashboard's page (`DashboardMode`), chosen by the user only, k
 | Start chats | + `chats.*` |
 | Everything | + `fetch` |
 
-*Start chats* and *Everything* hold for the `backend.js` the user saw: when its hash changes the dashboard works as *Read project*
-(`dropped_from` says what it was) until the user restores it. No agent tool or node request can change the mode.
+Without a choice of the user a dashboard works as *Read project*. If `backend.js` or `dashboard.toml` was last written from a sandbox it works as *Own data
+only* (`sandbox_default`): a sandbox's chats see nothing of the project's other chats, so what they write doesn't either, until the user chooses.
+The Hub notes the **content** a sandbox wrote (`sandbox_files`), not the path or the node, so moving, copying, a conflict's second copy or
+removing the sandbox doesn't change it. The same content written by a computer later still counts as the sandbox's.
+
+A mode that allows more than that default holds for what the user saw: `backend.js` and the manifest's `branches`, `events` and `timers`. When one of them changes the
+dashboard goes back to the default (`dropped_from` says what it was) until the user restores it. It is checked again, with the code that really
+runs, at every host call. **`web/` is not part of it**: the page has no network and can only call functions of the backend the user approved, so a changed
+page can at most call those with other arguments. A backend that takes anything from the page and passes it on (to `chats.start`, to `fetch`) lets the
+page decide, and that is in the backend the user looked at.
+**What the user allows is what they were shown**: `Dashboard` carries opaque `mode_seen` and `tell_seen`; allowing more than now sends back the one that was shown, and 409
+`stale` is the answer if it isn't that any more. The dialog keeps the one from when it opened. Allowing less always works. No agent tool or node request
+can change the mode.
 Chats it starts: access at most Auto, `TitleSource::Turnout`, the prompt says which dashboard it is from and that it is not the user. Limits from
 `agent_limits`: `max_running_per_chat` running at once, `max_agent_turns` starts and messages until the user says continue.
 
@@ -80,9 +95,14 @@ The node's tool server (127.0.0.1), with a token of its own per chat that opens 
 curl "$TURNOUT_DASHBOARDS/<name>/post" -H "Authorization: Bearer $TURNOUT_DASHBOARDS_TOKEN" -d '{"test":"login","ok":true}'
 curl "$TURNOUT_DASHBOARDS/<name>"      -H "Authorization: Bearer $TURNOUT_DASHBOARDS_TOKEN"     # description, prompt
 ```
-200 `{"result": ...}`; 202 `{"queued": true}` without the Hub; 4xx/422 `{"error": "..."}`. Tools `dashboard_post {name, data}` and
+200 `{"result": ...}`; 202 `{"queued": true}` without the Hub or its answer; 4xx/422 `{"error": "..."}`. Tools `dashboard_post {name, data}` and
 `dashboard_info {name}` are thin wrappers over the same function. Every post has an id; the Hub runs each id once (kept in the dashboard's own
-file, in the same transaction), so a post that is sent again from the outbox changes nothing. A chat may post to a dashboard it counts for, also when *Tell chats* is off.
+file, in the same transaction), so a post that is sent again changes nothing. A chat may post to a dashboard it counts for, also when *Tell chats* is off. One that doesn't count is told that,
+and which branches the dashboard covers.
+**A post that was not answered waits on the node** (`waiting_posts`, at most 100 of a chat and 500 in all) and is asked for again with the same id, in order per dashboard and beside everything
+else the node sends. It goes only once the Hub has answered: with the result, or that it is refused. "Busy", a failure of the Hub's own and no answer within 60 s are
+no answer: again after 1 s, 2 s, ... 30 s, and after 40 tries (about 20 minutes of a busy dashboard, an hour of silence) it is given up, which is logged. Time without the Hub doesn't
+count. While a post of a chat waits, its next ones to that dashboard wait behind it.
 Posts are masked like everything a chat emits.
 
 ## Page
@@ -109,8 +129,8 @@ The app accepts them only from its own frame's window and validates every field.
 ## Offline
 The desktop app shows the page from the files on this computer (its own address scheme, same CSP and shell) with the last answer of each call,
 kept in `turnout-offline`, and says when that was. Answers of calls that changed data (`DashboardResult.changed`) are never kept: a change can't seem to work without the Hub. Calls without a kept answer fail; controls are disabled (`NEEDS_HUB`). A browser without the Hub can't load the page and
-says so. Posts wait in the node's outbox.
+says so. Posts wait on the node (Posting).
 
 ## Where the code is
 `crates/protocol/src/dashboards.rs` types, manifest, globs, CSP, view messages' client · Hub `dashboards/` (`engine.rs` helper + QuickJS, `store.rs` data, `mod.rs` rules,
-`view.rs`), `api/dashboards.rs`, `db/dashboards.rs`, migration 0045 · daemon `runner/dashboards.rs` · web `features/dashboards/` · desktop `dashboards.rs`.
+`view.rs`), `api/dashboards.rs`, `db/dashboards.rs`, migrations 0045 and 0046 · daemon `runner/dashboards.rs` · web `features/dashboards/` · desktop `dashboards.rs`.
