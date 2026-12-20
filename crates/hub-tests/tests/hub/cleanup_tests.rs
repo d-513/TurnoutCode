@@ -101,6 +101,7 @@ impl World {
             ports: Default::default(),
             apps: Default::default(),
             terminals: Default::default(),
+            dashboards: turnout_hub::dashboards::Dashboards::new(data_dir.join("dashboards")),
         };
         let sched = Arc::new(Scheduler::new(state.clone()));
         let handler: Arc<dyn DaemonHandler> = sched.clone();

@@ -58,9 +58,19 @@ const REPEAT_MS: i64 = 60_000;
 
 /// What a message looks like to the agent that gets it: who wrote it, so that it can't be taken
 /// for the user.
-pub(super) fn told(from: BlockId, title: &str, kind: AgentMessageKind, text: &str) -> String {
+pub(super) fn told(
+    from: BlockId,
+    to: BlockId,
+    title: &str,
+    kind: AgentMessageKind,
+    text: &str,
+) -> String {
     let title = truncate(title, 100);
     let lead = match kind {
+        // No chat writes to itself: this is a dashboard's message (`dashboards::host`).
+        AgentMessageKind::Message if from == to => format!(
+            "[Message from \"{title}\", a program of this project. Not from the user.]"
+        ),
         AgentMessageKind::Message => {
             format!("[Message from the chat \"{title}\" ({from}). Not from the user.]")
         }

@@ -128,6 +128,7 @@ async fn start_hub() -> Hub {
         ports: Default::default(),
         apps: Default::default(),
         terminals: Default::default(),
+        dashboards: turnout_hub::dashboards::Dashboards::new(tmp.path().join("dashboards")),
     };
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),

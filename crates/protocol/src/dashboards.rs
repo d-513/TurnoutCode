@@ -159,6 +159,8 @@ pub struct CallDashboardRequest {
 pub struct DashboardResult {
     #[specta(type = specta_typescript::Unknown)]
     pub value: serde_json::Value,
+    /// The call changed data, so its answer is not one to show again without the Hub.
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]

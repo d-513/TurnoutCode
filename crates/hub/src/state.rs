@@ -45,6 +45,8 @@ pub struct AppState {
     pub apps: crate::apps::Apps,
     /// The terminals on nodes (`protocol/src/terminals.rs`).
     pub terminals: crate::terminals::Terminals,
+    /// Pages agents make, and their backends (`docs/Dashboards.md`).
+    pub dashboards: crate::dashboards::Dashboards,
 }
 
 impl AppState {
