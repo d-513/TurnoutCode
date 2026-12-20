@@ -86,7 +86,7 @@ export function useBranchActions({
     ) : open?.kind === "merge" ? (
       <BringTogetherDialog project={project} heads={open.heads} base={open.base} branches={names} onClose={close} />
     ) : open?.kind === "create" ? (
-      <CreateBranchDialog project={project} from={open.from} options={branchOptions(names, graph.lanes)} onClose={close} onCreated={(l) => onCreated(l.branch)} />
+      <CreateBranchDialog project={project} from={open.from} options={branchOptions(names, graph.lanes, [open.from])} taken={names} onClose={close} onCreated={(l) => onCreated(l.branch)} />
     ) : open?.kind === "pull" ? (
       <BringInDialog project={project} lane={open.lane} onClose={close} />
     ) : open?.kind === "restack" ? (

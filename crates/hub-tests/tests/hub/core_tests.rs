@@ -10288,6 +10288,27 @@ async fn archiving_puts_a_branch_away_and_work_brings_it_back() {
 }
 
 #[tokio::test]
+async fn the_default_branch_is_never_archived() {
+    let h = harness().await;
+    let s = h.serve().await;
+    let p = api_project(&s).await;
+    push_commit(&h, p, "main", "main", &[("a.txt", "one\n")]).await;
+    // A row that archived it before it was the default branch (or by hand) counts for nothing.
+    db::archive::set(&h.state.db, p, "main", None, 1)
+        .await
+        .unwrap();
+    let (_, g) = s.get(&format!("/projects/{p}/graph")).await;
+    assert!(!archived(&g, "main"));
+    assert!(
+        db::archive::get(&h.state.db, p, "main")
+            .await
+            .unwrap()
+            .is_none(),
+        "the stale row is gone"
+    );
+}
+
+#[tokio::test]
 async fn agents_archive_through_the_tool_with_the_same_rules() {
     let h = harness().await;
     let node = h.runner("laptop").await;

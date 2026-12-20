@@ -660,11 +660,12 @@ pub async fn graph(state: &AppState, p: &Project) -> ApiResult<BranchGraph> {
             }),
         };
         let dirty = dirty.remove(&branch);
-        // Archived until work comes: a chat at work, uncommitted files or another tip end it.
+        // Archived until work comes: a chat at work, uncommitted files or another tip end it. The
+        // default branch is never away (it became the default after it was archived, say).
         let archived_at = archived.get(&branch).and_then(|a| {
             let busy = blocks.iter().any(|b| is_busy(b.status)) || dirty.is_some();
             let moved = a.tip.is_some() && a.tip.as_deref() != tip.as_ref().map(|c| c.sha.as_str());
-            if busy || moved {
+            if busy || moved || branch == p.default_branch {
                 stale_archive.push(branch.clone());
                 None
             } else {

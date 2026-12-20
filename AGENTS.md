@@ -411,6 +411,12 @@ picks, keep deletes the others. `resume_tasks` at Hub start.
 * **Archive** (`scheduler/archive.rs`): `PUT …/branches/archive {branches, archived}` hides a branch, keeps everything. Refused
   (`archivable`) for the default branch or one with work, a lease, lock, reconcile, edit session or uncommitted files. Any activity there
   un-archives it (`Scheduler::usable` → `wake_branch`).
+  **One rule: archived = hidden from every default view, shown only where the user asks.** The Hub's graph still carries archived lanes
+  (`BranchLane.archived_at`, the default branch never has it); the web hides them through `lib/graph/branches.ts`: `isArchived`, `unarchived(lanes)` (project
+  landing, branch counts) and `pickable(names, lanes, keep)` (every picker: `branchOptions`, Code, Application, Bring together, move, step line). `keep` = the
+  branch the page is on or what is chosen, so a deep link to an archived branch still opens and its picker never shows blank. Explicit places: branch panel's Archived
+  filter, the sidebar's collapsed Archived group (chats), the timeline's `pinned`, clean-up (to delete them), the agents' `status` (listed last). A new list or picker
+  of branches goes through those helpers.
 * **Keep up to date** (`PUT …/branches/follow`): `follow_bases` every 10 s brings a moved base into an idle branch; conflicts → Needs you.
 * **Merges seen in Git** (`hub/src/observe.rs`): compares tips with `seen_heads` and records merges made anywhere (folders, origin) in
   `branch_merges`. Runs in `changed`, `received` and `graph`.

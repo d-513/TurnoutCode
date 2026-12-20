@@ -2,6 +2,14 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Archived branches: one rule.** Audit found archived branches still shown on the project landing (Projects page branch list), in the Code
+  page's branch switcher, the Application tab's "Show branch" list, the Bring together dialog (base, heads, chooser), the Step line's branches,
+  and the New branch dialog; and the opposite bug: a chat on an archived branch had a blank branch picker (`branchOptions` dropped the current
+  value). Now every default list goes through `lib/graph/branches.ts` (`unarchived`, `pickable(names, lanes, keep)`; `keep` = the branch the page is
+  on, so deep links to archived branches still open). Hub: the default branch ignores an archive row (and drops it), the agents' `status` lists
+  archived branches last. Tests: `pickable` (graph.test.ts), `branchOptions` keep (Archive.test.tsx), `the_default_branch_is_never_archived`.
+  **Not tested:** the UI in a browser (no visual change besides fewer entries), phone shell.
+
 * **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
   `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the
   placeholder (`blocks.title_source`, migration 0043; AGENTS.md §5.6). `git_agent` / `GitAgent` became `helper_agent` / `HelperAgent` ("Agent for

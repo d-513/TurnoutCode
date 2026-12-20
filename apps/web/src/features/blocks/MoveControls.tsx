@@ -92,7 +92,7 @@ export function BranchSwitcher({ block: b, node, view }: { block: Block; node: N
       {/* The branch is the page's, in the top bar; a chat that reconciles one has no business on another. */}
       <PageBranch
         branch={b.branch}
-        options={b.reconciling ? undefined : [...views, ...branchOptions(names, lanes)]}
+        options={b.reconciling ? undefined : [...views, ...branchOptions(names, lanes, [b.branch])]}
         onChange={(v) => (v.startsWith(VIEW) ? go(v) : request({ branch: v, new_from: null, with_changes: false, node_id: null }))}
         placeholder="Find or name a new branch"
         create={{

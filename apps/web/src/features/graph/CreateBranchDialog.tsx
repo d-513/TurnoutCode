@@ -24,6 +24,7 @@ export function CreateBranchDialog({
   project,
   from: initialFrom,
   options,
+  taken,
   onClose,
   onCreated,
 }: {
@@ -31,6 +32,8 @@ export function CreateBranchDialog({
   from: string;
   /** Branches it can start from. */
   options: PickerOption<string>[];
+  /** Every branch there is, archived ones too: a new name can't be any of them. */
+  taken: string[];
   onClose: () => void;
   onCreated: (lane: BranchLane) => void;
 }) {
@@ -39,7 +42,7 @@ export function CreateBranchDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const name = normalizeBranchName(raw);
-  const problem = branchNameProblem(raw, new Set(options.map((o) => o.value)));
+  const problem = branchNameProblem(raw, new Set(taken));
   const ready = !!name && !problem;
 
   const submit = async (e: FormEvent) => {

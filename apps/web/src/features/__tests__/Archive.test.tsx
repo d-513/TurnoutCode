@@ -79,6 +79,8 @@ describe("archiving", () => {
     expect(filterBranches(lanes, { ...o, filter: "all" }).map((l) => l.branch)).toEqual(["main", "feat/x"]);
     expect(filterBranches(lanes, { ...o, filter: "archived" }).map((l) => l.branch)).toEqual(["feat/old"]);
     expect(branchOptions(["main", "feat/x", "feat/old"], lanes).map((o) => o.value)).toEqual(["main", "feat/x"]);
+    // The branch a page is on stays in its own picker, so it never shows blank.
+    expect(branchOptions(["main", "feat/x", "feat/old"], lanes, ["feat/old"]).map((o) => o.value)).toEqual(["main", "feat/x", "feat/old"]);
   });
 
   it("the chats of an archived branch wait under Archived in the sidebar, and open from there", async () => {

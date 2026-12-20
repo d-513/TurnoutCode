@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
 import { blockAction, clearChat, forceUnlock, notify, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
 import { harnessLabel } from "../../lib/format";
+import { pickable } from "../../lib/graph";
 import { withQuotes } from "../../lib/timeline";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
 import { PromptArea } from "../../components/form";
@@ -201,7 +202,7 @@ export function Composer({
               step={step}
               newest={plan}
               from={from}
-              branches={lanes?.filter((l) => !l.archived_at).map((l) => l.branch) ?? []}
+              branches={lanes ? pickable(lanes.map((l) => l.branch), lanes) : []}
               className="px-3.5 pt-2"
             />
           ) : offer ? (

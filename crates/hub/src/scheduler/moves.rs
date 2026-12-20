@@ -796,7 +796,10 @@ impl Scheduler {
         };
         let graph = branches::graph(&self.state, &project).await?;
         let mut s = format!("You are on {} on {}.\n\nBranches:\n", b.branch, name(node));
-        for l in graph.lanes.iter().take(OVERVIEW_BRANCHES) {
+        // Archived ones come last (they are put away) so that they never crowd out the others.
+        let mut lanes: Vec<_> = graph.lanes.iter().collect();
+        lanes.sort_by_key(|l| l.archived_at.is_some());
+        for l in lanes.into_iter().take(OVERVIEW_BRANCHES) {
             s.push_str(&format!("- {}", l.branch));
             if l.branch == project.default_branch {
                 s.push_str(" (default)");

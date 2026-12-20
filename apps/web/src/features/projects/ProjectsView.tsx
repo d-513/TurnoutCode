@@ -7,6 +7,7 @@ import { api, errorMessage } from "../../api/client";
 import { deleteProject, loadGraph, loadProjects, notify, renameProject, setProjectOrigin, useApp } from "../../store/app";
 import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch } from "../../lib/format";
+import { unarchived } from "../../lib/graph";
 import { PageHeader } from "../../components/Layout";
 import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
 import { Field, TextField } from "../../components/form";
@@ -103,7 +104,7 @@ function ProjectCard({ project }: { project: Project }) {
 
   const lanes = graph?.lanes ?? [];
   const main = lanes.find((l) => l.branch === project.default_branch);
-  const branches = lanes.filter((l) => l.branch !== project.default_branch).sort((a, b) => lastTouched(b) - lastTouched(a));
+  const branches = unarchived(lanes).filter((l) => l.branch !== project.default_branch).sort((a, b) => lastTouched(b) - lastTouched(a));
   const sessions = lanes.flatMap((l) => l.blocks);
   const waiting = sessions.filter((b) => b.status === "needs_approval");
   const running = sessions.filter((b) => b.status === "running").length;

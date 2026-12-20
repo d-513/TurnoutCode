@@ -9,6 +9,7 @@ import { mergeBranches, pushBranch, useApp } from "../../store/app";
 import { Button, cx, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Checkbox, Field, SearchInput } from "../../components/form";
 import { Picker } from "../../components/Popover";
+import { pickable } from "../../lib/graph";
 import { branchOptions } from "./ChatComposer";
 import { AgentStarted, count, Note, ReconcileOptions, Ref, reconcileWith, useReconcileChoice } from "./Reconcile";
 import { IconBranch, IconCheckCircle } from "../../components/icons";
@@ -175,7 +176,7 @@ export function BringTogetherDialog({
   const nothing = !!preview && preview.every((c) => c.status === "up_to_date") && !work.some((u) => heads.includes(u.branch));
   const canGo = !!preview && preview.length === heads.length && !blocked && !nothing && !!heads.length;
   const one = preview?.length === 1 ? preview[0] : null;
-  const addable = branches.filter((b) => b !== base && !heads.includes(b));
+  const addable = pickable(branches, lanes, [base, ...heads]).filter((b) => b !== base && !heads.includes(b));
   const after = conflicting ? (preview ?? []).slice(preview!.indexOf(conflicting) + 1).map((c) => c.head) : [];
 
   return (
@@ -204,7 +205,7 @@ export function BringTogetherDialog({
               mono
               icon={<IconBranch size={13} />}
               value={base}
-              options={branchOptions(branches, lanes)}
+              options={branchOptions(branches, lanes, [base])}
               searchable
               onChange={(b) => {
                 setBase(b);
@@ -225,7 +226,7 @@ export function BringTogetherDialog({
           {addable.length || heads.length ? (
             adding ? (
               <BranchChooser
-                branches={branches.filter((b) => b !== base)}
+                branches={pickable(branches, lanes, heads).filter((b) => b !== base)}
                 chosen={heads}
                 lanes={lanes}
                 onToggle={(b, on) => setHeads((hs) => (on ? [...hs, b] : hs.filter((x) => x !== b)))}
@@ -354,7 +355,7 @@ function BranchChooser({
   onDone: () => void;
 }) {
   const [q, setQ] = useState("");
-  const options = branchOptions(branches, lanes);
+  const options = branchOptions(branches, lanes, chosen);
   const shown = q.trim() ? options.filter((o) => o.label.toLowerCase().includes(q.trim().toLowerCase())) : options;
   return (
     <div className="mt-3 flex flex-col gap-2">

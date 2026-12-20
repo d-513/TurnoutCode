@@ -21,6 +21,21 @@ export const isMerged = (lane: BranchLane) => !!lane.merged_into || lane.pr?.sta
 /** Put away by the user: no line on the timeline, not offered in pickers, its chats under "Archived". */
 export const isArchived = (lane: BranchLane) => lane.archived_at != null;
 
+/**
+ * The ONE rule for archived branches: they are hidden from every default view (timeline lines, pickers, the project's
+ * branch list, the sidebar's chats) and shown only where the user asks for them (the branch panel's Archived filter,
+ * the sidebar's Archived group, a link or the page they are on). This is the names a picker offers: archived ones are
+ * left out, except those in `keep` (the branch the page is on, what is chosen already), which must stay selectable.
+ */
+export function pickable(names: readonly string[], lanes: readonly BranchLane[] | undefined, keep: readonly (string | null | undefined)[] = []): string[] {
+  const away = new Set(lanes?.filter(isArchived).map((l) => l.branch));
+  for (const k of keep) if (k) away.delete(k);
+  return names.filter((b) => !away.has(b));
+}
+
+/** The lanes that default views draw or list: not archived. */
+export const unarchived = (lanes: readonly BranchLane[]): BranchLane[] => lanes.filter((l) => !isArchived(l));
+
 /** Every time the branch went into another one, oldest first (each is a curve on the timeline). Squash merges
  *  that Turnout only noticed (`merged_into` without a record) count too. */
 export function mergesOf(lane: BranchLane): BranchMerge[] {

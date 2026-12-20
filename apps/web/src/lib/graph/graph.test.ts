@@ -13,6 +13,7 @@ import {
   layout,
   MAX_CHATLESS,
   neighbour,
+  pickable,
   NOW_COLUMN,
   packTracks,
   placeAt,
@@ -23,6 +24,7 @@ import {
   timeTicks,
   topoBlocks,
   trackKey,
+  unarchived,
   xOf,
   ZOOM_MAX,
   ZOOM_START,
@@ -147,6 +149,17 @@ describe("branches and time", () => {
     expect(model([base, old], { pinned: new Set(["feat/old"]) }).byBranch.has("feat/old")).toBe(true);
     expect(isArchived(old)).toBe(true);
     expect(isArchived(lane({ branch: "x" }))).toBe(false);
+  });
+
+  it("pickers and lists leave archived branches out, except where the page is", () => {
+    const lanes = [lane({ branch: "main" }), lane({ branch: "feat/a" }), lane({ branch: "feat/old", archived_at: 5 }), lane({ branch: "feat/older", archived_at: 6 })];
+    const names = ["main", "feat/a", "feat/old", "feat/older", "only-origin"];
+    expect(pickable(names, lanes)).toEqual(["main", "feat/a", "only-origin"]);
+    // The branch the page is on (a link may point at an archived one) and what is chosen stay selectable.
+    expect(pickable(names, lanes, ["feat/old", null])).toEqual(["main", "feat/a", "feat/old", "only-origin"]);
+    // Before the graph is known nothing is hidden.
+    expect(pickable(names, undefined)).toEqual(names);
+    expect(unarchived(lanes).map((l) => l.branch)).toEqual(["main", "feat/a"]);
   });
 
   it("keeps time in order and chats on one branch apart", () => {

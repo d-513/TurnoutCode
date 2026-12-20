@@ -4,6 +4,7 @@ import { errorMessage } from "../../api/client";
 import type { CodeLocation } from "../../lib/router";
 import { loadGraph, loadProjects, notify, useApp } from "../../store/app";
 import { ButtonLink, EmptyState } from "../../components/ui";
+import { pickable } from "../../lib/graph";
 import { branchNames } from "../graph/NewChatView";
 import { Workbench } from "./Workbench";
 
@@ -33,6 +34,7 @@ export function CodeView({ projectId, loc }: { projectId: string; loc: CodeLocat
     );
   }
   if (!project || !branch) return null;
-  const names = graph ? branchNames(graph) : [];
+  // Archived branches are not offered, but the one the page is on stays (a link may point at it).
+  const names = graph ? pickable(branchNames(graph), graph.lanes, [branch]) : [];
   return <Workbench key={branch} project={project} branch={branch} branches={names.includes(branch) ? names : [branch, ...names]} loc={loc} />;
 }

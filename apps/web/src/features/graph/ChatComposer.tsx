@@ -5,6 +5,7 @@
 // starts from), agent, access and node.
 import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { pickable } from "../../lib/graph";
 import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, StepInput, StepKind, TaskSpec } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
@@ -54,10 +55,10 @@ export function normalizeBranchName(raw: string): string {
 }
 
 /** Branches for a `Picker`, each with the branch glyph. Each says when it has uncommitted work, or only exists on origin. */
-export function branchOptions(names: string[], lanes: BranchLane[] | undefined): PickerOption<string>[] {
+export function branchOptions(names: string[], lanes: BranchLane[] | undefined, keep: readonly (string | null | undefined)[] = []): PickerOption<string>[] {
   const byName = new Map(lanes?.map((l) => [l.branch, l]));
-  // Archived branches are put away: not offered (they come back by themselves when work starts there).
-  return names.filter((b) => !byName.get(b)?.archived_at).map((b) => {
+  // Archived branches are put away (`pickable`), except the one the page is on; work there brings them back by itself.
+  return pickable(names, lanes, keep).map((b) => {
     const l = byName.get(b);
     const hint = l?.dirty?.files ? uncommittedText(l.dirty) : l?.on_hub === false && l.on_origin ? "Only on origin so far" : undefined;
     return { value: b, label: b, hint, icon: branchGlyph(13) };
@@ -200,7 +201,7 @@ export function ChatComposer({
   }, [branches, project.default_branch]);
   const isNew = !known.includes(branch);
   const lanes = useApp((s) => s.graphs[project.id]?.lanes);
-  const options = useMemo(() => branchOptions(known, lanes), [known, lanes]);
+  const options = useMemo(() => branchOptions(known, lanes, [branch, base]), [known, lanes, branch, base]);
   const lane = lanes?.find((l) => l.branch === (isNew ? base : branch));
   const dirty = isNew ? null : lane?.dirty;
   // What Build and Review work from unless another plan is picked: the newest made on that branch.
@@ -373,7 +374,7 @@ export function ChatComposer({
             step={step}
             newest={plan}
             from={isNew ? base : (lane?.parent_branch ?? project.default_branch)}
-            branches={known}
+            branches={pickable(known, lanes)}
             className={page ? "px-4 pt-2" : "px-3.5 pt-1.5"}
           />
         ) : null}

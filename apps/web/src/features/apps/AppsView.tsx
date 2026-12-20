@@ -35,6 +35,7 @@ import {
   IconX,
 } from "../../components/icons";
 import { branchSummary, commandRows, defaultNode, ELSEWHERE, EXAMPLE, mainPort, runMark, runnableNodes, runOver, runWhen, runWords, type CommandRow } from "../../lib/apps";
+import { pickable } from "../../lib/graph";
 import { href } from "../../lib/router";
 import { isTauri } from "../../lib/tauri";
 import { useLocalNodeId } from "../../lib/localNode";
@@ -91,7 +92,9 @@ export function AppsView({ projectId }: { projectId: ProjectId }) {
   }, [projectId, graph === undefined]);
 
   const shown = new Set(apps?.branches.map((b) => b.branch));
-  const more = (graph?.branches ?? graph?.lanes.map((l) => l.branch) ?? []).filter((b) => !shown.has(b)).sort();
+  const more = pickable(graph?.branches ?? graph?.lanes.map((l) => l.branch) ?? [], graph?.lanes)
+    .filter((b) => !shown.has(b))
+    .sort();
 
   return (
     <>
