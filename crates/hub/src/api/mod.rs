@@ -1,7 +1,7 @@
 //! axum router for `/api/v1` (contract: `turnout_protocol::api`). OWNER: W2.
 //!
 //! * Settings: `GET`/`PATCH /settings` (`crate::settings`, table `hub_settings`).
-//! * Public: `GET /health`, `POST /auth/login`, `GET /artifacts/view/{token}/{*path}`. Everything else (incl. `/ws` and W3's
+//! * Public: `GET /health`, `POST /auth/login`, `GET /artifacts/view/{token}/{*path}`, `GET /dashboards/view/{token}/…`. Everything else (incl. `/ws` and W3's
 //!   `proxy::api_routes()` PTY/VNC sockets) sits behind `auth::require_auth`.
 //! * Handlers reach the shared [`Scheduler`] through an `Extension<Arc<Scheduler>>`.
 //! * Outside `/api/v1`: W3's host-based preview routes, then the PWA from
@@ -238,6 +238,9 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::LOGIN, post(auth::login))
         // The token is the permission; what it serves runs sandboxed.
         .route(routes::ARTIFACT_VIEW, get(artifacts::view))
+        // Same for a dashboard's page: the shell, and the files of its `web/` (`dashboards/view.rs`).
+        .route(routes::DASHBOARD_SHELL, get(crate::dashboards::view::shell))
+        .route(routes::DASHBOARD_FILE, get(crate::dashboards::view::file))
         // The sandbox's unused join token is the permission.
         .route(sb_routes::GUEST_TURNOUTD, get(sandboxes::guest_turnoutd))
         .merge(protected);

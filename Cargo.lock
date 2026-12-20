@@ -6986,9 +6986,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd",
+ "blake3",
  "clap",
  "dotenvy",
  "gtk",
+ "rand 0.10.5",
  "reqwest",
  "rfd",
  "serde",

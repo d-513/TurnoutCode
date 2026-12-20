@@ -27,6 +27,8 @@ tracing-subscriber = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
 reqwest = { workspace = true }
+rand = { workspace = true }
+blake3 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Folder picker through the desktop portal (the user's own file dialog), falling back to zenity.
