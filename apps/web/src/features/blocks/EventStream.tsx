@@ -228,7 +228,7 @@ type Placed = {
 /** Whether an item is the agent working, as opposed to saying something or noting something about it. Writing to
  *  another chat is work too; what another chat wrote to this one is a message to the agent, like the user's. */
 const works = (it: TimelineItem, self: BlockId) => (it.kind === "tool" && !isNote(it)) || it.kind === "subagent" || sentBy(it, self);
-const sentBy = (it: TimelineItem, self: BlockId) => it.kind === "agent_message" && it.payload.from === self && it.payload.kind !== "notice";
+const sentBy = (it: TimelineItem, self: BlockId) => it.kind === "agent_message" && it.payload.from === self && it.payload.to !== self && it.payload.kind !== "notice";
 /** Drawn as one quiet line, like a tool call: what this chat wrote to others, and reports, which are closed. */
 const lineLike = (it: TimelineItem, self: BlockId) => sentBy(it, self) || (it.kind === "agent_message" && it.payload.kind === "report");
 const isNote = (it: ItemOf<"tool">) => typeof (it.payload.raw as { turnout?: unknown } | null)?.turnout === "string";

@@ -152,6 +152,17 @@ describe("messages between chats", () => {
     expect(screen.getByText("Write the parser finished.")).toBeTruthy();
   });
 
+  it("a dashboard's message (from the chat to itself) comes from the dashboard, not from this chat", async () => {
+    store();
+    chat(parent, [event("par", 1, { type: "agent_message", from: "par", from_title: "Dashboard Fan-out", to: "par", to_title: "Build the importer", text: "Two tests failed.", kind: "message", steered: false })]);
+    render(<BlockView blockId="par" tab="session" />);
+    const m = await screen.findByTestId("agent-message");
+    expect(m.getAttribute("data-direction")).toBe("received");
+    expect(m.textContent).toContain("From Dashboard Fan-out");
+    expect(within(m).queryByRole("link")).toBeNull();
+    expect(within(m).getByText("Two tests failed.")).toBeTruthy();
+  });
+
   it("in the chat that wrote it, it is a record of what went to whom", async () => {
     store();
     chat(helper, [event("h1", 1, { type: "agent_message", ...from, text: "Which date format?", kind: "message", steered: false })]);

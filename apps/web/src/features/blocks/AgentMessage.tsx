@@ -24,10 +24,13 @@ export function preview(text: string): string {
 
 export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId; blockId: BlockId; it: ItemOf<"agent_message"> }) {
   const p = it.payload;
-  const sent = p.from === blockId;
+  // No chat writes to itself: from = to is a dashboard's message (hub `dashboards/host.rs`), named by `from_title`.
+  const dashboard = p.from === p.to;
+  const sent = p.from === blockId && !dashboard;
   const other = sent ? p.to : p.from;
-  const chat = useChat(projectId, other);
-  const name = chat?.title || (sent ? p.to_title : p.from_title) || "another chat";
+  const known = useChat(projectId, other);
+  const chat = dashboard ? undefined : known;
+  const name = chat?.title || (sent ? p.to_title : p.from_title) || (dashboard ? "a dashboard" : "another chat");
   const [toggled, setOpen] = useState<boolean | null>(null);
 
   if (p.kind === "notice") {
@@ -42,7 +45,9 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
     );
   }
 
-  const who: ReactNode = (
+  const who: ReactNode = dashboard ? (
+    <span className="text-fg">{name}</span>
+  ) : (
     <a
       href={href({ name: "block", blockId: other, tab: "session" })}
       onClick={(e) => e.stopPropagation()}
