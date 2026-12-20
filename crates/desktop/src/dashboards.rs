@@ -273,7 +273,13 @@ async fn answer<Fut: std::future::Future<Output = Option<PathBuf>>>(
     } else {
         StatusCode::OK
     });
-    for (k, v) in frame::headers(part, &csp, &etag, mime) {
+    for (k, v) in frame::headers(
+        part,
+        &csp,
+        &frame::page_allowlist(own.as_ref()),
+        &etag,
+        mime,
+    ) {
         res = res.header(k, v);
     }
     res.body(if fresh { Vec::new() } else { bytes }.into())
