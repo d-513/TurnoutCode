@@ -9,7 +9,7 @@
 //!   pending rows are replayed in insertion order.
 //! * `cached_session_events`, `local_leases`, `local_workspaces`: state needed to keep
 //!   working offline and to reconcile on reconnect.
-//! * `agent_sessions`, `agent_prompts`: what agents remember of their chats (`runner/memory.rs`).
+//! * `agent_sessions`, `agent_prompts`, `agent_told`: what agents remember of their chats (`runner/memory.rs`).
 
 use sqlx::{
     Row, SqlitePool,
@@ -19,6 +19,7 @@ use std::path::Path;
 use std::str::FromStr;
 use turnout_protocol::{
     cas::BlobHash,
+    dashboards::DashboardNote,
     ids::{BlockId, NodeId, OpId, ProjectId, SessionEventId},
     model::{Block, HarnessKind, SessionEvent, WorkspaceKind},
     now_ms,
@@ -642,11 +643,70 @@ impl LocalCache {
         .bind(event.to_string())
         .execute(&self.pool)
         .await?;
+        // A session forked at an earlier point may not have been told what the later one was.
+        self.forget_told(block, harness).await
+    }
+
+    /// The dashboards the agent's session was last told about, in the order they were told.
+    pub async fn told_dashboards(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+    ) -> anyhow::Result<Vec<DashboardNote>> {
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT dashboards FROM agent_told WHERE block_id = ? AND harness = ?",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(json
+            .map(|j| serde_json::from_str(&j))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub async fn set_told_dashboards(
+        &self,
+        block: BlockId,
+        harness: HarnessKind,
+        told: &[DashboardNote],
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO agent_told (block_id, harness, dashboards) VALUES (?, ?, ?) \
+             ON CONFLICT(block_id, harness) DO UPDATE SET dashboards = excluded.dashboards",
+        )
+        .bind(block.to_string())
+        .bind(harness.as_str())
+        .bind(serde_json::to_string(told)?)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
+    async fn forget_told(&self, block: BlockId, harness: HarnessKind) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM agent_told WHERE block_id = ? AND harness = ?")
+            .bind(block.to_string())
+            .bind(harness.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Dashboard posts that wait in the outbox: this chat's, and all of them.
+    pub async fn waiting_dashboard_posts(&self, block: BlockId) -> anyhow::Result<(i64, i64)> {
+        let row = sqlx::query(
+            "SELECT COUNT(*), COALESCE(SUM(json_extract(payload_json, '$.DashboardPost.block_id') = ?), 0) \
+             FROM outbox WHERE sent_at IS NULL AND json_extract(payload_json, '$.DashboardPost') IS NOT NULL",
+        )
+        .bind(block.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((row.get(1), row.get(0)))
+    }
+
     pub async fn forget_agent(&self, block: BlockId, harness: HarnessKind) -> anyhow::Result<()> {
-        for table in ["agent_sessions", "agent_prompts"] {
+        for table in ["agent_sessions", "agent_prompts", "agent_told"] {
             sqlx::query(&format!(
                 "DELETE FROM {table} WHERE block_id = ? AND harness = ?"
             ))
@@ -826,6 +886,7 @@ impl LocalCache {
         for q in [
             "DELETE FROM cached_session_events WHERE block_id = ?",
             "DELETE FROM cached_blocks WHERE id = ?",
+            "DELETE FROM agent_told WHERE block_id = ?",
         ] {
             sqlx::query(q)
                 .bind(id.to_string())

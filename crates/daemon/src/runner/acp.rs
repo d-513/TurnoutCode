@@ -653,6 +653,9 @@ pub struct AcpStart {
     pub tools: Option<Access>,
     /// The project's artifacts folder.
     pub artifacts: Option<PathBuf>,
+    /// The guide to dashboards ([`super::dashboards::SKILL`] written to a file), which the session's
+    /// note points to.
+    pub skill: Option<PathBuf>,
 }
 
 /// Where a session works.
@@ -1678,7 +1681,7 @@ async fn run_session(
             // In sandboxes it is in the agent's own file.
             let note = (start.artifacts.as_deref())
                 .filter(|_| profile.is_none_or(|p| p.dir.is_none()))
-                .map(super::artifacts::note);
+                .map(|dir| super::artifacts::note(dir, start.skill.as_deref()));
             let text = [note.as_deref(), user].into_iter().flatten();
             let text = text.collect::<Vec<_>>().join("\n\n");
             // For agents that take none with the session: at the top of the first prompt.
@@ -1711,6 +1714,8 @@ async fn run_session(
             {
                 let mut dirs = vec![all];
                 dirs.extend(start.artifacts.as_deref().filter(|a| !a.starts_with(all)));
+                // So that the agent may read the guide to dashboards.
+                dirs.extend(start.skill.as_deref().and_then(|s| s.parent()));
                 params["additionalDirectories"] = serde_json::json!(dirs);
             }
             let prompt_caps = caps["promptCapabilities"].clone();
@@ -1796,6 +1801,8 @@ async fn run_session(
             let mut told = super::reconcile::Told::default();
             // What the session missed, which a command turn can't carry: for the next turn.
             let mut owed: Option<String> = None;
+            // The dashboards the chat was told about last; a command turn can't carry the note.
+            let mut latest: Option<Vec<turnout_protocol::dashboards::DashboardNote>> = None;
 
             loop {
                 let mut input = match queue.pop_front() {
@@ -1844,6 +1851,10 @@ async fn run_session(
                 // messages that waited behind it, what the session missed and the instructions of
                 // a new session follow with the next turn.
                 let command = input.command().map(str::to_owned);
+                if let Some(d) = input.dashboards.take() {
+                    latest = Some(d);
+                }
+                let mut telling = None;
                 let mut text = match &command {
                     Some(c) => {
                         if input.messages.len() > 1 {
@@ -1867,6 +1878,13 @@ async fn run_session(
                             });
                         }
                         let mut text = input.text();
+                        if let Some(now) = &latest {
+                            let was = memory.told_dashboards().await.map_err(internal)?;
+                            if let Some(note) = super::dashboards::note(now, &was) {
+                                text.insert_str(0, &format!("{note}\n\n"));
+                                telling = Some(now.clone());
+                            }
+                        }
                         if let Some(p) = preamble.take().filter(|_| from == Start::New) {
                             text.insert_str(0, &p);
                         }
@@ -1954,6 +1972,9 @@ async fn run_session(
                 emitter.steering(can_steer).await;
                 emitter.status(BlockStatus::Running, None).await;
                 memory.asking(&input).await.map_err(internal)?;
+                if let Some(told) = telling {
+                    memory.tell_dashboards(&told).await.map_err(internal)?;
+                }
                 let attached: Vec<String> = input
                     .messages
                     .iter()
@@ -1987,7 +2008,11 @@ async fn run_session(
                                 let _ = cx.send_notification(CancelNotification::new(sid.clone()));
                             }
                             Some(AcpCmd::CancelSubagent(id)) => cancel_subagent(&cx, &state, id),
-                            Some(AcpCmd::Steer { input, reply }) => {
+                            Some(AcpCmd::Steer { mut input, reply }) => {
+                                // The note comes with the next turn.
+                                if let Some(d) = input.dashboards.take() {
+                                    latest = Some(d);
+                                }
                                 // Inline: until the agent has said it took the message, the turn's
                                 // end must not be reported, or the Hub would see it before the
                                 // message it now belongs to.

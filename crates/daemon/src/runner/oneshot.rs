@@ -366,6 +366,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
         command: a.command.clone(),
         tools: None,
         artifacts: None,
+        skill: None,
     };
     let agent = acp::build_agent(&start)?;
     let harness = a.harness;
