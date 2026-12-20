@@ -12,8 +12,8 @@ What each larger piece of work did, newest first, including what was not tested.
   addresses reachable by `fetch`; a line break in a title that ended "this is from a dashboard, not the user"; posts lost when the Hub stopped with them in memory. Decided from it: what the user
   allows is exactly what they were shown (409 `stale`), the raised modes hold for `branches`, `events` and `timers` too, what a sandbox wrote starts with its own data only,
   50 dashboards a project and half of the helpers for one, posts wait on the node until the Hub's final answer. Checked with a real Hub and node: a link that breaks while three
-  scripts post (each post once, in order), a post cut off in the middle of a call and a node that restarts after it, foreign tokens, hosts and origins. Not tested there: a Hub process that is killed
-  (its connection was cut instead), a real sandbox (its tier was set by hand).
+  scripts post (each post once, in order), a post cut off in the middle of a call and a node that restarts after it, foreign tokens, hosts and origins. A Hub killed with SIGKILL
+  while a chat posted: the waiting posts arrived once, in order. Not tested: a real sandbox (its tier was set by hand).
 * **Chat scrolling that lets go, and a column that uses wide windows.** The user: scrolling broke while an agent wrote. Causes in
   `EventStream.tsx`: every scroll event counted as the user's and re-decided "stick" by distance (< 80px from the end), so a touchpad's
   or finger's first pixels, or a notch of the wheel, stuck again and the next chunk yanked the view back (measured: 30 touchpad steps
