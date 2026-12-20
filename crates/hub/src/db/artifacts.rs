@@ -2,8 +2,10 @@
 
 use super::{parse_col, parse_opt};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
+use std::collections::HashSet;
 use turnout_protocol::{
     artifacts::{Artifact, ArtifactKind},
+    cas::BlobHash,
     ids::{BlockId, ProjectId, SessionEventId},
 };
 
@@ -96,6 +98,40 @@ pub async fn delete(
         .execute(e)
         .await?;
     Ok(())
+}
+
+/// A sandbox wrote a file with this content.
+pub async fn add_from_sandbox(
+    e: impl SqliteExecutor<'_>,
+    p: ProjectId,
+    hash: &BlobHash,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT OR IGNORE INTO sandbox_files (project_id, hash) VALUES (?, ?)")
+        .bind(p.to_string())
+        .bind(hash.to_string())
+        .execute(e)
+        .await?;
+    Ok(())
+}
+
+/// Those of `hashes` that a sandbox wrote.
+pub async fn from_sandbox(
+    e: impl SqliteExecutor<'_>,
+    p: ProjectId,
+    hashes: &[&BlobHash],
+) -> Result<HashSet<BlobHash>, sqlx::Error> {
+    let hashes: Vec<String> = hashes.iter().map(ToString::to_string).collect();
+    sqlx::query_scalar::<_, String>(
+        "SELECT hash FROM sandbox_files WHERE project_id = ? \
+         AND hash IN (SELECT value FROM json_each(?))",
+    )
+    .bind(p.to_string())
+    .bind(serde_json::json!(hashes).to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|h| parse_col("hash", h))
+    .collect()
 }
 
 pub async fn version(e: impl SqliteExecutor<'_>, p: ProjectId) -> Result<i64, sqlx::Error> {

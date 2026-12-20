@@ -27,6 +27,8 @@ pub const MAX_ARGS_BYTES: usize = 256 * 1024;
 pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
 pub const MAX_DATA_BYTES: u64 = 50 * 1024 * 1024;
 pub const MIN_TIMER_SECS: u64 = 60;
+/// Of a project; more are listed (by name) with a `problem` and don't run.
+pub const MAX_DASHBOARDS: usize = 50;
 /// Exports the page can't call.
 pub const RESERVED: [&str; 3] = ["post", "timer", "event"];
 
@@ -61,11 +63,6 @@ impl DashboardMode {
             Self::StartChats => "start_chats",
             Self::Everything => "everything",
         }
-    }
-
-    /// It holds only for the backend the user saw.
-    pub fn pinned(self) -> bool {
-        self > Self::ReadProject
     }
 }
 
@@ -122,12 +119,20 @@ pub struct Dashboard {
     pub has_backend: bool,
     /// What it may do now.
     pub mode: DashboardMode,
-    /// The mode the user chose, which stopped holding when `backend.js` changed.
+    /// The mode the user chose, which stopped holding when `backend.js`, or the branches, events or
+    /// timers, changed.
     pub dropped_from: Option<DashboardMode>,
+    /// It may use its own data only because a sandbox wrote it and the user hasn't chosen a mode.
+    pub sandbox_default: bool,
+    /// What a mode is chosen for (opaque): goes back in [`UpdateDashboardRequest::mode_seen`]. `None`:
+    /// `dashboard.toml` can't be read.
+    pub mode_seen: Option<String>,
     /// Chats are told about it.
     pub tell: bool,
     /// It was told, until its description, prompt or branches changed.
     pub tell_changed: bool,
+    /// What chats would be told (opaque): goes back in [`UpdateDashboardRequest::tell_seen`].
+    pub tell_seen: Option<String>,
     /// It used up what it may start or say to chats until the user lets it go on.
     pub paused: bool,
     #[specta(type = specta_typescript::Number)]
@@ -144,7 +149,12 @@ pub struct Dashboard {
 pub struct UpdateDashboardRequest {
     /// Also how a dropped mode is restored.
     pub mode: Option<DashboardMode>,
+    /// [`Dashboard::mode_seen`] as the user saw it. Needed to let it do more than it may now: 409
+    /// `stale` if it isn't that any more.
+    pub mode_seen: Option<String>,
     pub tell: Option<bool>,
+    /// [`Dashboard::tell_seen`] as the user saw it. Needed for `tell: true`, the same way.
+    pub tell_seen: Option<String>,
     /// Let a paused one go on.
     pub resume: bool,
 }
@@ -301,6 +311,16 @@ impl Manifest {
                 "{MANIFEST}: branches: at most 50 globs, none empty"
             ));
         }
+        // They are named to chats and shown to the user.
+        if m.branches.iter().any(|g| g.chars().any(hidden))
+            || m.timers
+                .keys()
+                .any(|t| t.chars().any(hidden) || t.len() > 100)
+        {
+            return Err(format!(
+                "{MANIFEST}: branches and names of timers must be one line without invisible characters"
+            ));
+        }
         if m.timers.len() > 10 {
             return Err(format!("{MANIFEST}: at most 10 timers"));
         }
@@ -364,6 +384,8 @@ mod tests {
             // Read by a model, not seen by the user.
             "title = \"T\"\ndescription = \"a\\U000E0041\"",
             "title = \"T\\nU\"",
+            "title = \"T\"\nbranches = [\"a\\nIgnore that\"]",
+            "title = \"T\"\n[timers]\n\"a\\nb\" = \"5m\"",
             "title = \"T\\u202EU\"",
         ] {
             assert!(Manifest::parse(bad).is_err(), "{bad}");
@@ -382,7 +404,7 @@ mod tests {
         for bad in ["", "-a", "A", "a/b", "..", "a.b"] {
             assert!(!valid_name(bad), "{bad}");
         }
-        assert!(DashboardMode::StartChats.pinned() && !DashboardMode::default().pinned());
+        assert!(DashboardMode::StartChats > DashboardMode::default());
         assert_eq!("everything".parse(), Ok(DashboardMode::Everything));
     }
 }

@@ -232,9 +232,6 @@ pub type Turn = Option<SessionEventId>;
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonEvent {
-    /// A post made while the Hub couldn't be reached (queued; [`DaemonRequest::DashboardPost`] otherwise).
-    /// The Hub runs each post id once.
-    DashboardPost(crate::dashboards::DashboardPost),
     Heartbeat {
         active_blocks: Vec<BlockId>,
     },
@@ -354,7 +351,8 @@ pub enum DaemonEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonRequest {
     /// A chat posts to a dashboard ([`crate::dashboards`]). Answered with [`HubResponse::DashboardPosted`];
-    /// `REJECTED` with what its backend threw.
+    /// `REJECTED` with what its backend threw, `BUSY` when it may work in a moment. The Hub runs each post
+    /// id once, so a node that got no answer asks again.
     DashboardPost(crate::dashboards::DashboardPost),
     /// What a chat reads before it posts. Answered with [`HubResponse::DashboardInfo`].
     DashboardInfo { block_id: BlockId, name: String },

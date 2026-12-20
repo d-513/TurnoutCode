@@ -29,8 +29,8 @@ pub(super) struct HostImpl {
     sched: Scheduler,
     project: ProjectId,
     name: String,
-    /// The hash of the `backend.js` that runs: the mode holds only for the one the user saw.
-    running: String,
+    /// What runs: the mode holds only for what the user saw.
+    running: rules::Running,
     /// Something it did reaches beyond its data: a chat started or written to, a request that isn't a read.
     effect: std::sync::atomic::AtomicBool,
     /// A backend may ask up to 100 times in a call: what it reads of the project is read once.
@@ -38,7 +38,12 @@ pub(super) struct HostImpl {
 }
 
 impl HostImpl {
-    pub(super) fn new(sched: Scheduler, project: ProjectId, name: &str, running: String) -> Self {
+    pub(super) fn new(
+        sched: Scheduler,
+        project: ProjectId,
+        name: &str,
+        running: rules::Running,
+    ) -> Self {
         Self {
             sched,
             project,
@@ -92,9 +97,12 @@ impl HostImpl {
         }
         let why = match s.dropped_from {
             Some(m) => format!(
-                " Its backend.js changed since the user chose \"{}\", so it is limited until the user restores that on its page.",
+                " Its backend.js, branches, events or timers changed since the user chose \"{}\", so it is limited until the user restores that on its page.",
                 label(m)
             ),
+            None if s.mode == DashboardMode::OwnData && row.is_none_or(|r| r.mode.is_none()) => {
+                " It was written from a sandbox, so it has no more until the user chooses.".into()
+            }
             None => String::new(),
         };
         Err(format!(

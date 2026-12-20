@@ -9,6 +9,7 @@ use turnout_daemon::{
 use turnout_hub::{
     api,
     config::HubConfig,
+    dashboards::{self, Dashboards},
     db,
     git::RepoStore,
     scheduler::Scheduler,
@@ -78,7 +79,13 @@ pub async fn hub() -> Hub {
         ports: Default::default(),
         apps: Default::default(),
         terminals: Default::default(),
-        dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
+        // This program is no helper: backends run in it.
+        dashboards: Dashboards::with(
+            dir.path().join("dashboards"),
+            Arc::new(dashboards::engine::Engine::InProcess),
+            Arc::new(dashboards::net::SystemNet),
+            Default::default(),
+        ),
     };
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(

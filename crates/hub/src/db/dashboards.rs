@@ -11,8 +11,9 @@ use turnout_protocol::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub name: String,
-    pub mode: DashboardMode,
-    /// The `backend.js` the mode was chosen for.
+    /// What the user chose, if they did.
+    pub mode: Option<DashboardMode>,
+    /// What it was chosen for (`Found::mode_seen`).
     pub mode_hash: Option<String>,
     pub tell: bool,
     /// The description, prompt and branches it was chosen for.
@@ -23,13 +24,14 @@ pub struct State {
 }
 
 fn from_row(r: &SqliteRow) -> Result<State, sqlx::Error> {
+    let mode = r.try_get::<String, _>("mode")?.parse();
+    let mode = mode.map_err(|e: String| sqlx::Error::Decode(e.into()))?;
+    let mode_hash: Option<String> = r.try_get("mode_hash")?;
     Ok(State {
         name: r.try_get("name")?,
-        mode: r
-            .try_get::<String, _>("mode")?
-            .parse()
-            .map_err(|e: String| sqlx::Error::Decode(e.into()))?,
-        mode_hash: r.try_get("mode_hash")?,
+        // A row is also made for other things, with the column's default.
+        mode: mode_hash.is_some().then_some(mode),
+        mode_hash,
         tell: r.try_get("tell")?,
         tell_hash: r.try_get("tell_hash")?,
         turns: r.try_get("turns")?,
@@ -63,13 +65,13 @@ pub async fn list(e: impl SqliteExecutor<'_>, p: ProjectId) -> Result<Vec<State>
         .collect()
 }
 
-/// The user chose a mode, for the backend that hashes to `hash`.
+/// The user chose a mode, for what hashes to `hash`.
 pub async fn set_mode(
     e: impl SqliteExecutor<'_>,
     p: ProjectId,
     name: &str,
     mode: DashboardMode,
-    hash: Option<&str>,
+    hash: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO dashboard_state (project_id, name, mode, mode_hash) VALUES (?, ?, ?, ?) \

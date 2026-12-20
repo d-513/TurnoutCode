@@ -14,7 +14,9 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 use turnout_protocol::{
     cas::BlobHash,
-    dashboards::{BACKEND, DIR, Dashboard, DashboardMode, MANIFEST, Manifest, WEB, valid_name},
+    dashboards::{
+        BACKEND, DIR, Dashboard, DashboardMode, MANIFEST, MAX_DASHBOARDS, Manifest, WEB, valid_name,
+    },
     ids::{BlockId, ProjectId},
     model::Block,
 };
@@ -35,6 +37,8 @@ pub struct Found {
     /// What is wrong with the files other than the manifest.
     pub trouble: Option<String>,
     pub backend: Option<BlobHash>,
+    /// `backend.js` or `dashboard.toml` has what a sandbox wrote.
+    pub from_sandbox: bool,
     pub has_page: bool,
     pub updated_at: i64,
 }
@@ -60,23 +64,31 @@ impl Found {
     }
 
     /// Hash of what chats are told about it; the user's *Tell chats* holds only for this.
-    pub fn told_hash(&self) -> Option<String> {
+    pub fn tell_seen(&self) -> Option<String> {
         let m = self.manifest.as_ref().ok()?;
-        let mut h = blake3::Hasher::new();
-        for part in [&m.description, &m.prompt] {
-            h.update(&(part.len() as u64).to_le_bytes());
-            h.update(part.as_bytes());
-        }
-        for g in &m.branches {
-            h.update(&(g.len() as u64).to_le_bytes());
-            h.update(g.as_bytes());
-        }
-        Some(h.finalize().to_hex().to_string())
+        Some(hash_of(&(&m.description, &m.prompt, &m.branches)))
     }
 
-    pub fn backend_hash(&self) -> Option<String> {
-        self.backend.as_ref().map(ToString::to_string)
+    /// Hash of what the user's mode holds for: what runs, when, and for which chats. Not the page: it can
+    /// only call this backend.
+    pub fn mode_seen(&self) -> Option<String> {
+        let m = self.manifest.as_ref().ok()?;
+        Some(hash_of(&(&self.backend, &m.branches, &m.events, &m.timers)))
     }
+
+    /// What it may do while the user hasn't chosen: a sandbox's chats see nothing of the project's other
+    /// chats, so what they write doesn't either.
+    fn default_mode(&self) -> DashboardMode {
+        match self.from_sandbox {
+            true => DashboardMode::OwnData,
+            false => DashboardMode::default(),
+        }
+    }
+}
+
+fn hash_of(what: &impl serde::Serialize) -> String {
+    let json = serde_json::to_vec(what).expect("plain data");
+    blake3::hash(&json).to_hex().to_string()
 }
 
 /// All the dashboards of a project as of one version of its artifacts.
@@ -116,15 +128,30 @@ pub async fn seen(state: &AppState, p: ProjectId) -> ApiResult<Arc<Seen>> {
                 .push((file.to_owned(), a));
         }
     }
+    // After the files were listed: what a sandbox has written is noted with the file, and never forgotten.
+    let code = |f: &str| f == MANIFEST || f == BACKEND;
+    let hashes: Vec<&BlobHash> = by_name
+        .values()
+        .flatten()
+        .filter(|(f, _)| code(f))
+        .map(|(_, a)| &a.hash)
+        .collect();
+    let sandbox = db::artifacts::from_sandbox(&state.db, p, &hashes).await?;
     // Any change of the artifacts comes here, also while a chat starts: only what changed is read again.
     let before = state.dashboards.last_seen(p);
     let mut items = BTreeMap::new();
-    for (name, files) in by_name {
+    for (n, (name, files)) in by_name.into_iter().enumerate() {
         let was = before.as_ref().and_then(|s| s.get(&name)).map(|f| &**f);
-        items.insert(
-            name.clone(),
-            Arc::new(build(state, &name, files, was).await),
-        );
+        let from_sandbox = files
+            .iter()
+            .any(|(f, a)| code(f) && sandbox.contains(&a.hash));
+        let mut found = if n < MAX_DASHBOARDS {
+            build(state, &name, files, was).await
+        } else {
+            too_many(&name, &files)
+        };
+        found.from_sandbox = from_sandbox;
+        items.insert(name, Arc::new(found));
     }
     let s = Arc::new(Seen {
         version: listed.version,
@@ -132,6 +159,23 @@ pub async fn seen(state: &AppState, p: ProjectId) -> ApiResult<Arc<Seen>> {
     });
     state.dashboards.remember(p, s.clone());
     Ok(s)
+}
+
+/// One past the limit: listed, not read.
+fn too_many(name: &str, files: &[(String, turnout_protocol::artifacts::Artifact)]) -> Found {
+    Found {
+        name: name.to_owned(),
+        manifest: Err(format!(
+            "this project has more than {MAX_DASHBOARDS} dashboards, and only the first \
+             {MAX_DASHBOARDS} by name run: delete some"
+        )),
+        manifest_hash: None,
+        trouble: None,
+        backend: None,
+        from_sandbox: false,
+        has_page: false,
+        updated_at: files.iter().map(|(_, a)| a.updated_at).max().unwrap_or(0),
+    }
 }
 
 async fn build(
@@ -181,9 +225,18 @@ async fn build(
         manifest_hash,
         trouble,
         backend,
+        from_sandbox: false,
         has_page,
         updated_at,
     }
+}
+
+/// The `backend.js` that is running.
+#[derive(Clone, Debug)]
+pub struct Running {
+    pub hash: BlobHash,
+    /// A sandbox wrote it.
+    pub from_sandbox: bool,
 }
 
 /// What a dashboard may do and say now.
@@ -198,29 +251,32 @@ pub struct Standing {
     pub paused: bool,
 }
 
-/// `running`: the hash of the `backend.js` that is running, if something is. The user's mode holds only
-/// when that, and the one in the artifacts now, are the one it was chosen for.
-pub fn standing(f: &Found, row: Option<&State>, running: Option<&str>) -> Standing {
-    let chosen = row.map_or(DashboardMode::default(), |r| r.mode);
-    let current = f.backend_hash();
-    let same = row.is_some_and(|r| {
-        r.mode_hash.is_some()
-            && r.mode_hash == current
-            && running.is_none_or(|run| Some(run) == r.mode_hash.as_deref())
-    });
-    let (mode, dropped_from) = if chosen.pinned() && !same {
-        (DashboardMode::ReadProject, Some(chosen))
-    } else {
+/// `running`: the `backend.js` that is running, if something is. A mode the user chose that allows more
+/// than the default holds only while the files are what it was chosen for, and that is what runs.
+pub fn standing(f: &Found, row: Option<&State>, running: Option<&Running>) -> Standing {
+    let default = match running {
+        Some(r) if r.from_sandbox => DashboardMode::OwnData,
+        _ => f.default_mode(),
+    };
+    let chosen = row.and_then(|r| r.mode).unwrap_or(default);
+    let seen = f.mode_seen();
+    let same = seen.is_some()
+        && row.is_some_and(|r| r.mode_hash == seen)
+        && running.is_none_or(|r| f.backend.as_ref() == Some(&r.hash));
+    let (mode, dropped_from) = if chosen <= default || same {
         (chosen, None)
+    } else {
+        // A manifest that can't be read is its `problem`; whether anything changed shows once it can.
+        (default, seen.is_some().then_some(chosen))
     };
     let wants = row.is_some_and(|r| r.tell);
-    let told = f.told_hash();
-    let same_words = told.is_some() && row.is_some_and(|r| r.tell_hash == told);
+    let told = f.tell_seen();
+    let same_words = row.is_some_and(|r| r.tell_hash == told);
     Standing {
         mode,
         dropped_from,
-        tell: wants && same_words,
-        tell_changed: wants && !same_words,
+        tell: wants && told.is_some() && same_words,
+        tell_changed: wants && told.is_some() && !same_words,
         paused: row.is_some_and(|r| r.paused),
     }
 }
@@ -243,8 +299,11 @@ pub async fn describe(state: &AppState, p: ProjectId, f: &Found, row: Option<&St
         has_backend: f.backend.is_some(),
         mode: s.mode,
         dropped_from: s.dropped_from,
+        sandbox_default: f.from_sandbox && row.is_none_or(|r| r.mode.is_none()),
+        mode_seen: f.mode_seen(),
         tell: s.tell,
         tell_changed: s.tell_changed,
+        tell_seen: f.tell_seen(),
         paused: s.paused,
         data_bytes,
         last_error: state.dashboards.last_error(p, &f.name),
@@ -290,17 +349,47 @@ pub async fn for_chat(
         Ok(m) => m,
         Err(e) => return Err(ApiErr::Conflict(format!("dashboard {name} is broken: {e}"))),
     };
-    // Not "you don't count": a chat is not told what other dashboards exist.
     if !counts(state, m, chat).await? {
-        return Err(gone());
+        return Err(ApiErr::NotFound(elsewhere(name, m, &chat.branch)));
     }
     let row = db::dashboards::get(&state.db, chat.project_id, name).await?;
     Ok((f, row))
 }
 
+/// Why a chat on `branch` can't post: the dashboard is there, for others.
+fn elsewhere(name: &str, m: &Manifest, branch: &str) -> String {
+    const NAMED: usize = 5;
+    let named: Vec<String> = m
+        .branches
+        .iter()
+        .take(NAMED)
+        .map(|g| format!("`{g}`"))
+        .collect();
+    let more = match m.branches.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "dashboard {name} doesn't take data from this chat's branch `{branch}`. It takes it from chats on \
+         {}{more}, and the chats they start.",
+        named.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hash(text: &str) -> BlobHash {
+        BlobHash::from_bytes(*blake3::hash(text.as_bytes()).as_bytes())
+    }
+
+    fn runs(text: &str, from_sandbox: bool) -> Running {
+        Running {
+            hash: hash(text),
+            from_sandbox,
+        }
+    }
 
     fn found(backend: Option<&str>) -> Found {
         Found {
@@ -308,7 +397,8 @@ mod tests {
             manifest: Manifest::parse("title = \"T\"\ndescription = \"x\""),
             manifest_hash: None,
             trouble: None,
-            backend: backend.map(|b| BlobHash::from_bytes(*blake3::hash(b.as_bytes()).as_bytes())),
+            backend: backend.map(hash),
+            from_sandbox: false,
             has_page: true,
             updated_at: 0,
         }
@@ -317,10 +407,10 @@ mod tests {
     fn row(mode: DashboardMode, f: &Found) -> State {
         State {
             name: "d".into(),
-            mode,
-            mode_hash: f.backend_hash(),
+            mode: Some(mode),
+            mode_hash: f.mode_seen(),
             tell: true,
-            tell_hash: f.told_hash(),
+            tell_hash: f.tell_seen(),
             turns: 0,
             paused: false,
             gone_at: None,
@@ -328,13 +418,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_mode_holds_for_the_backend_the_user_saw() {
+    fn a_pinned_mode_holds_for_what_the_user_saw() {
         let f = found(Some("one"));
         let r = row(DashboardMode::Everything, &f);
         assert_eq!(standing(&f, Some(&r), None).mode, DashboardMode::Everything);
-        let h = f.backend_hash().unwrap();
         assert_eq!(
-            standing(&f, Some(&r), Some(&h)).mode,
+            standing(&f, Some(&r), Some(&runs("one", false))).mode,
             DashboardMode::Everything
         );
         // The file changed.
@@ -343,7 +432,7 @@ mod tests {
         assert_eq!(s.mode, DashboardMode::ReadProject);
         assert_eq!(s.dropped_from, Some(DashboardMode::Everything));
         // Something else than what the user saw is running.
-        let s = standing(&f, Some(&r), Some("blake3:other"));
+        let s = standing(&f, Some(&r), Some(&runs("other", false)));
         assert_eq!(s.mode, DashboardMode::ReadProject);
         // Gone altogether.
         assert_eq!(
@@ -353,6 +442,51 @@ mod tests {
         // The mode that needs no pin is never dropped.
         let own = row(DashboardMode::OwnData, &f);
         assert_eq!(standing(&g, Some(&own), None).mode, DashboardMode::OwnData);
+        // What it covers, or when it runs, changed; or the words only.
+        for (extra, holds) in [
+            ("branches = [\"main\"]", false),
+            ("events = [\"chat_finished\"]", false),
+            ("[timers]\nx = \"5m\"", false),
+            ("prompt = \"new\"", true),
+        ] {
+            let mut g = f.clone();
+            g.manifest = Manifest::parse(&format!("title = \"T\"\ndescription = \"x\"\n{extra}"));
+            let s = standing(&g, Some(&r), None);
+            assert_eq!(s.mode == DashboardMode::Everything, holds, "{extra}");
+            assert_eq!(s.dropped_from.is_none(), holds, "{extra}");
+        }
+        // Broken: nothing is said to have changed, and nothing more is allowed.
+        let mut g = f.clone();
+        g.manifest = Err("broken".into());
+        let s = standing(&g, Some(&r), None);
+        assert_eq!((s.mode, s.dropped_from), (DashboardMode::ReadProject, None));
+        assert!(!s.tell && !s.tell_changed);
+    }
+
+    #[test]
+    fn what_a_sandbox_wrote_has_its_own_data_until_the_user_chooses() {
+        let mut f = found(Some("one"));
+        f.from_sandbox = true;
+        assert_eq!(standing(&f, None, None).mode, DashboardMode::OwnData);
+        // Told or counted, but no mode chosen.
+        let mut r = row(DashboardMode::ReadProject, &f);
+        (r.mode, r.mode_hash) = (None, None);
+        assert_eq!(standing(&f, Some(&r), None).mode, DashboardMode::OwnData);
+        // Chosen: pinned like the ones that allow more.
+        let r = row(DashboardMode::ReadProject, &f);
+        let s = standing(&f, Some(&r), None);
+        assert_eq!((s.mode, s.dropped_from), (DashboardMode::ReadProject, None));
+        let mut g = found(Some("two"));
+        g.from_sandbox = true;
+        let s = standing(&g, Some(&r), None);
+        assert_eq!(
+            (s.mode, s.dropped_from),
+            (DashboardMode::OwnData, Some(DashboardMode::ReadProject))
+        );
+        // The sandbox's is still running when a computer's takes its place.
+        let g = found(Some("two"));
+        let s = standing(&g, None, Some(&runs("one", true)));
+        assert_eq!(s.mode, DashboardMode::OwnData);
     }
 
     #[test]

@@ -110,7 +110,8 @@ impl Timers {
     fn start(&mut self, key: &TimerKey, every: u64, now: i64) -> bool {
         let next = now + every as i64 * 1000;
         let entry = self.due.entry(key.clone()).or_insert((every, next));
-        if entry.0 != every {
+        // Another interval, or the clock was set back.
+        if entry.0 != every || entry.1 > next {
             *entry = (every, next);
             return false;
         }
@@ -171,7 +172,7 @@ impl Scheduler {
                     if let Err(e) = self.dashboard_timers(now).await {
                         tracing::warn!(error = %e, "looking at dashboards' timers failed");
                     }
-                    if now - housekeeping >= HOUSEKEEPING_MS {
+                    if (now - housekeeping).abs() >= HOUSEKEEPING_MS {
                         housekeeping = now;
                         self.dashboards_housekeeping(now).await;
                     }
@@ -318,5 +319,19 @@ impl Scheduler {
                 d.drop_project(p).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timer_goes_on_when_the_clock_is_set_back() {
+        let key = (ProjectId::new(), "d".to_owned(), "t".to_owned());
+        let (mut t, day) = (Timers::default(), 24 * 3600 * 1000);
+        assert!(!t.start(&key, 60, 2 * day));
+        assert!(!t.start(&key, 60, day));
+        assert!(t.start(&key, 60, day + 60_000));
     }
 }

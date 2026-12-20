@@ -416,10 +416,6 @@ impl Scheduler {
             DaemonEvent::App(_) | DaemonEvent::AppOutput { .. } | DaemonEvent::AppGone { .. } => {
                 self.app_event(node_id, event).await?;
             }
-            DaemonEvent::DashboardPost(post) => {
-                // Not here: a backend may take long, and this node's next event waits.
-                self.dashboard_post_later(node_id, post).await?;
-            }
             DaemonEvent::Terminal(_) | DaemonEvent::TerminalGone { .. } => {
                 self.terminal_event(node_id, event).await?;
             }

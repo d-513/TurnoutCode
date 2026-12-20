@@ -277,7 +277,10 @@ impl Call<'_> {
             let said = helper.hear().await?;
             for mut line in said.log {
                 cut(&mut line.text, LOG_LINE_CHARS);
-                line.at = line.at.clamp(self.started_at, now_ms());
+                // The clock may have been set back meanwhile.
+                line.at = line
+                    .at
+                    .clamp(self.started_at, now_ms().max(self.started_at));
                 if self.log.len() == LOG_LINES {
                     self.log.pop_front();
                 }

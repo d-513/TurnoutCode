@@ -19,7 +19,7 @@ use std::path::Path;
 use std::str::FromStr;
 use turnout_protocol::{
     cas::BlobHash,
-    dashboards::DashboardNote,
+    dashboards::{DashboardNote, DashboardPost},
     ids::{BlockId, NodeId, OpId, ProjectId, SessionEventId},
     model::{Block, HarnessKind, SessionEvent, WorkspaceKind},
     now_ms,
@@ -82,6 +82,15 @@ impl OutboxEntry {
     pub fn event(&self) -> anyhow::Result<DaemonEvent> {
         Ok(serde_json::from_str(&self.payload_json)?)
     }
+}
+
+/// A post to a dashboard that the Hub hasn't answered yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitingPost {
+    pub id: i64,
+    /// Its project (empty if not known) and name.
+    pub dashboard: (String, String),
+    pub post: DashboardPost,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -693,16 +702,78 @@ impl LocalCache {
         Ok(())
     }
 
-    /// Dashboard posts that wait in the outbox: this chat's, and all of them.
-    pub async fn waiting_dashboard_posts(&self, block: BlockId) -> anyhow::Result<(i64, i64)> {
-        let row = sqlx::query(
-            "SELECT COUNT(*), COALESCE(SUM(json_extract(payload_json, '$.DashboardPost.block_id') = ?), 0) \
-             FROM outbox WHERE sent_at IS NULL AND json_extract(payload_json, '$.DashboardPost') IS NOT NULL",
+    /// Keep a post for a dashboard until the Hub has answered it.
+    pub async fn keep_post(&self, post: &DashboardPost) -> anyhow::Result<()> {
+        let chat = post.block_id.to_string();
+        sqlx::query(
+            "INSERT INTO waiting_posts (block_id, project_id, name, post_json) VALUES \
+             (?, coalesce((SELECT project_id FROM cached_blocks WHERE id = ?), ''), ?, ?)",
         )
-        .bind(block.to_string())
+        .bind(&chat)
+        .bind(&chat)
+        .bind(&post.name)
+        .bind(serde_json::to_string(post)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Posts that wait: this chat's, and all of them.
+    pub async fn posts_waiting(&self, chat: BlockId) -> anyhow::Result<(i64, i64)> {
+        let row = sqlx::query("SELECT coalesce(sum(block_id = ?), 0), count(*) FROM waiting_posts")
+            .bind(chat.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    }
+
+    /// Whether one of this chat's to this dashboard does.
+    pub async fn post_waits(&self, chat: BlockId, name: &str) -> anyhow::Result<bool> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM waiting_posts WHERE block_id = ? AND name = ?",
+        )
+        .bind(chat.to_string())
+        .bind(name)
         .fetch_one(&self.pool)
         .await?;
-        Ok((row.get(1), row.get(0)))
+        Ok(n > 0)
+    }
+
+    /// The first one that waits for each dashboard.
+    pub async fn next_posts(&self) -> anyhow::Result<Vec<WaitingPost>> {
+        let rows = sqlx::query(
+            "SELECT id, project_id, name, post_json FROM waiting_posts WHERE id IN \
+             (SELECT min(id) FROM waiting_posts GROUP BY project_id, name) ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| {
+                Ok(WaitingPost {
+                    id: r.get(0),
+                    dashboard: (r.get(1), r.get(2)),
+                    post: serde_json::from_str(&r.get::<String, _>(3))?,
+                })
+            })
+            .collect()
+    }
+
+    /// The Hub was there and gave no final answer; how often by now.
+    pub async fn post_tried(&self, id: i64) -> anyhow::Result<i64> {
+        Ok(sqlx::query_scalar(
+            "UPDATE waiting_posts SET tries = tries + 1 WHERE id = ? RETURNING tries",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn post_done(&self, id: i64) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM waiting_posts WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn forget_agent(&self, block: BlockId, harness: HarnessKind) -> anyhow::Result<()> {

@@ -803,6 +803,46 @@ async fn lies_of_the_helper() {
 }
 
 #[tokio::test]
+async fn a_clock_that_was_set_back_during_a_call_breaks_nothing() {
+    let b = bench(Engine::InProcess);
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let (output, input) = tokio::io::split(ours);
+    let mut helper = Helper {
+        child: None,
+        input: Box::new(input),
+        output: Box::new(output),
+    };
+    let (_heard, mut says) = tokio::io::split(theirs);
+    let line = DashboardLogLine {
+        at: 1,
+        text: "hi".into(),
+        error: false,
+    };
+    let said = Said {
+        log: vec![line],
+        say: Say::Done(Ok(json!(1))),
+    };
+    says.write_all(&pack(&said).unwrap()).await.unwrap();
+    let started_at = now_ms() + 3_600_000;
+    let mut call = Call {
+        started_at,
+        deadline: Instant::now() + WALL,
+        log: VecDeque::new(),
+        host: &b.host,
+    };
+    let mut data = b.store.begin(call.deadline, WALL).await.unwrap();
+    let start = Start {
+        source: String::new(),
+        function: "f".into(),
+        args: vec![],
+    };
+    let r = call.talk(&mut helper, &mut data, start).await;
+    assert!(r.is_ok());
+    assert_eq!(call.log[0].at, started_at);
+    data.close().await;
+}
+
+#[tokio::test]
 async fn a_helper_that_cannot_start_is_our_failure() {
     let b = bench(Engine::Process("/nonexistent/turnout-hub".into()));
     let e = b

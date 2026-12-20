@@ -326,6 +326,7 @@ impl Runner {
             }
         });
         tokio::spawn(Self::ports_loop(ports, shutdown.clone()));
+        tokio::spawn(runner.dashboards.clone().deliver(shutdown.clone()));
         tokio::spawn(apps::stop_leftovers(runner.apps.leftovers()));
         let _ = handle.send(Arc::downgrade(&runner));
         // Blobs of Media events made while the Hub was away go up when it is back.

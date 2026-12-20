@@ -6,6 +6,7 @@
 //! something gets a `SessionPayload::Artifact` stop, once per turn and path.
 
 use crate::{
+    dashboards::rules::MAX_BACKEND,
     db,
     error::{ApiErr, ApiResult},
     scheduler::Scheduler,
@@ -260,6 +261,8 @@ async fn head(state: &AppState, hash: &BlobHash) -> anyhow::Result<(i64, Vec<u8>
 struct Author {
     block: Option<Block>,
     node: Option<NodeId>,
+    /// `node` is one.
+    sandbox: bool,
 }
 
 /// One accepted change.
@@ -307,6 +310,9 @@ impl Scheduler {
                     let mut a = a.clone();
                     if let Some(old) = db::artifacts::get(&mut *tx, p, &a.path).await? {
                         a.created_at = old.created_at;
+                    }
+                    if who.sandbox && a.size <= MAX_BACKEND {
+                        db::artifacts::add_from_sandbox(&mut *tx, p, &a.hash).await?;
                     }
                     db::artifacts::upsert(&mut *tx, p, &a).await?
                 }
@@ -440,6 +446,7 @@ impl Scheduler {
         let who = Author {
             block: None,
             node: None,
+            sandbox: false,
         };
         let head = &bytes[..bytes.len().min(HEAD as usize)];
         let row = self.row(path.clone(), hash, bytes.len() as i64, head, &who);
@@ -470,6 +477,7 @@ impl Scheduler {
         let who = Author {
             block: None,
             node: None,
+            sandbox: false,
         };
         self.commit_ops(p, ops, &who).await?;
         drop(_one);
@@ -528,6 +536,7 @@ impl Scheduler {
         let who = Author {
             block: None,
             node: None,
+            sandbox: false,
         };
         self.commit_ops(p, ops, &who).await?;
         drop(_one);
@@ -535,8 +544,8 @@ impl Scheduler {
         list(&self.state, p).await
     }
 
-    /// Sandboxes see the artifacts only of projects with a chat there.
-    async fn may_see_artifacts(&self, node: NodeId, p: ProjectId) -> ApiResult<()> {
+    /// Sandboxes see the artifacts only of projects with a chat there. Whether it is one.
+    async fn may_see_artifacts(&self, node: NodeId, p: ProjectId) -> ApiResult<bool> {
         let db = &self.state.db;
         db::projects::get(db, p)
             .await?
@@ -550,7 +559,7 @@ impl Scheduler {
                 "no chat of project {p} runs there"
             )));
         }
-        Ok(())
+        Ok(sandbox)
     }
 
     /// `DaemonRequest::FollowArtifacts`.
@@ -574,7 +583,7 @@ impl Scheduler {
         block: Option<BlockId>,
         changes: Vec<ArtifactChange>,
     ) -> ApiResult<(i64, ArtifactFiles)> {
-        self.may_see_artifacts(node, p).await?;
+        let sandbox = self.may_see_artifacts(node, p).await?;
         let db = &self.state.db;
         let block = match block {
             Some(b) if self.owns_block(node, b).await? => {
@@ -591,6 +600,7 @@ impl Scheduler {
         let who = Author {
             block,
             node: Some(node),
+            sandbox,
         };
         let one = self.artifacts.lock.lock().await;
         let mut files: HashMap<String, BlobHash> = db::artifacts::list(db, p)

@@ -140,10 +140,6 @@ impl Masker {
                 }
                 true
             }
-            DaemonEvent::DashboardPost(p) => {
-                mask_value(&mut p.data.0, &all);
-                true
-            }
             // A value can be split between two pieces: the end of a piece that could be its
             // beginning waits for the next piece. Without one, the finished event has the text.
             DaemonEvent::Live { chunk, .. } => {

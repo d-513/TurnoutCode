@@ -32,6 +32,7 @@ use turnout_hub::{
 };
 use turnout_protocol::{
     PROTOCOL_VERSION,
+    artifacts::ArtifactChange,
     dashboards::{
         CallDashboardRequest, Dashboard, DashboardEvent, DashboardMode, DashboardPost,
         UpdateDashboardRequest,
@@ -578,16 +579,45 @@ impl H {
         self.sched.dashboard_update(p, name, req).await.unwrap()
     }
 
+    /// The user chooses a mode for what is there now.
     async fn mode(&self, p: ProjectId, name: &str, mode: DashboardMode) -> Dashboard {
-        self.update(
-            p,
-            name,
-            UpdateDashboardRequest {
-                mode: Some(mode),
-                ..Default::default()
-            },
-        )
-        .await
+        let mode_seen = self.one(p, name).await.mode_seen;
+        let req = UpdateDashboardRequest {
+            mode: Some(mode),
+            mode_seen,
+            ..Default::default()
+        };
+        self.update(p, name, req).await
+    }
+
+    /// The user turns *Tell chats* on for what is there now.
+    async fn tell(&self, p: ProjectId, name: &str) -> Dashboard {
+        let tell_seen = self.one(p, name).await.tell_seen;
+        let req = UpdateDashboardRequest {
+            tell: Some(true),
+            tell_seen,
+            ..Default::default()
+        };
+        self.update(p, name, req).await
+    }
+
+    /// Files written in the project's folder on a node (`None`: deleted), as its watcher reports them.
+    async fn from_node(&self, node: NodeId, p: ProjectId, files: &[(&str, Option<&str>)]) {
+        let at = db::artifacts::list(&self.state.db, p).await.unwrap();
+        let mut changes = Vec::new();
+        for (path, text) in files {
+            let hash = match text {
+                Some(t) => Some(self.state.vault.put_bytes(t.as_bytes()).await.unwrap()),
+                None => None,
+            };
+            changes.push(ArtifactChange {
+                path: (*path).into(),
+                hash,
+                base: at.iter().find(|a| a.path == *path).map(|a| a.hash.clone()),
+            });
+        }
+        let r = self.sched.artifacts_from_node(node, p, None, changes);
+        r.await.unwrap();
     }
 
     /// The page calls `ask` with a host call.
@@ -935,14 +965,14 @@ async fn the_user_api_lists_patches_calls_and_needs_a_login() {
     assert_eq!(list[0]["name"], "d");
     assert_eq!(list[0]["mode"], "read_project");
 
-    let (st, d) = srv
-        .send(
-            M::PATCH,
-            &format!("{base}/d"),
-            Some(json!({"mode": "start_chats", "tell": true})),
-            true,
-        )
-        .await;
+    // Only for what the user was shown.
+    let want = json!({"mode": "start_chats", "tell": true, "mode_seen": "x", "tell_seen": list[0]["tell_seen"]});
+    let one = format!("{base}/d");
+    let (st, e) = srv.send(M::PATCH, &one, Some(want.clone()), true).await;
+    assert_eq!((st, e["code"].as_str()), (409, Some("stale")), "{e}");
+    let mut want = want;
+    want["mode_seen"] = list[0]["mode_seen"].clone();
+    let (st, d) = srv.send(M::PATCH, &one, Some(want), true).await;
     assert_eq!(
         (st, d["mode"].as_str(), d["tell"].as_bool()),
         (200, Some("start_chats"), Some(true))
@@ -1080,7 +1110,7 @@ async fn a_pinned_mode_drops_when_the_backend_changes_and_comes_back_when_the_us
             .unwrap()
             .mode
     };
-    assert_eq!(mode_of().await, DashboardMode::StartChats);
+    assert_eq!(mode_of().await, Some(DashboardMode::StartChats));
 }
 
 #[tokio::test]
@@ -1167,16 +1197,7 @@ async fn chats_are_told_only_after_the_user_turns_it_on_and_only_for_the_words_t
     assert!(h.mock.starts().last().unwrap().dashboards.is_empty());
 
     for n in ["fanout", "all"] {
-        let d = h
-            .update(
-                p,
-                n,
-                UpdateDashboardRequest {
-                    tell: Some(true),
-                    ..Default::default()
-                },
-            )
-            .await;
+        let d = h.tell(p, n).await;
         assert!(d.tell && !d.tell_changed);
     }
     let told = |spec: &StartBlockSpec| -> Vec<String> {
@@ -1215,16 +1236,7 @@ async fn chats_are_told_only_after_the_user_turns_it_on_and_only_for_the_words_t
     h.chat(p, "other2", node).await;
     assert!(h.mock.starts().last().unwrap().dashboards.is_empty());
     // The user turns it on again, for the new words.
-    let d = h
-        .update(
-            p,
-            "all",
-            UpdateDashboardRequest {
-                tell: Some(true),
-                ..Default::default()
-            },
-        )
-        .await;
+    let d = h.tell(p, "all").await;
     assert!(d.tell && !d.tell_changed);
     h.chat(p, "other3", node).await;
     assert_eq!(
@@ -1250,15 +1262,7 @@ async fn a_broken_dashboard_never_keeps_a_chat_from_starting() {
     h.file(p, "dashboards/broken/dashboard.toml", "not toml at all [[[")
         .await;
     h.dashboard(p, "fine", "").await;
-    h.update(
-        p,
-        "fine",
-        UpdateDashboardRequest {
-            tell: Some(true),
-            ..Default::default()
-        },
-    )
-    .await;
+    h.tell(p, "fine").await;
     h.chat(p, "main", node).await;
     assert_eq!(h.mock.starts().last().unwrap().dashboards.len(), 1);
 }
@@ -1396,7 +1400,13 @@ async fn a_post_counts_only_for_a_chat_of_that_node_that_counts_for_that_dashboa
         .post(laptop, no.id, "fanout", "3", json!({}))
         .await
         .unwrap_err();
-    assert!(matches!(e, ApiErr::NotFound(_)), "{e:?}");
+    let ApiErr::NotFound(said) = &e else {
+        panic!("{e:?}")
+    };
+    assert!(
+        said.contains("this chat's branch `main`") && said.contains("`fanout/*`"),
+        "{said}"
+    );
     // ... but one that matches everything does.
     h.post(laptop, no.id, "all", "4", json!({})).await.unwrap();
 
@@ -1452,41 +1462,28 @@ async fn a_post_counts_only_for_a_chat_of_that_node_that_counts_for_that_dashboa
 }
 
 #[tokio::test]
-async fn a_queued_post_that_comes_after_its_turn_ended_still_runs() {
+async fn a_post_that_comes_after_its_turn_ended_still_runs() {
     let h = harness().await;
     let p = h.project("app").await;
     let node = h.node("laptop").await;
+    let other = h.node("other").await;
     h.dashboard(p, "d", "").await;
     let chat = h.chat(p, "main", node).await;
     h.finish(node, chat.id).await;
-    h.sched
-        .on_event(
-            node,
-            DaemonEvent::DashboardPost(DashboardPost {
-                id: "q1".into(),
-                block_id: chat.id,
-                name: "d".into(),
-                data: Json(json!({"late": true})),
-                at: 0,
-            }),
-        )
-        .await;
-    until("the post runs", || h.fake.posted().len() == 1).await;
-    // And a queued post of a node that doesn't own the chat doesn't.
-    let other = h.node("other").await;
-    h.sched
-        .on_event(
-            other,
-            DaemonEvent::DashboardPost(DashboardPost {
-                id: "q2".into(),
-                block_id: chat.id,
-                name: "d".into(),
-                data: Json(json!({})),
-                at: 0,
-            }),
-        )
-        .await;
-    assert_eq!(h.fake.posted().len(), 1);
+    h.post(node, chat.id, "d", "1", json!({})).await.unwrap();
+    // Also while its next turn waits for the branch: the node would drop the post on "not found".
+    sqlx::query("UPDATE blocks SET status = 'queued_for_lease', target_node_id = ? WHERE id = ?")
+        .bind(node.to_string())
+        .bind(chat.id.to_string())
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.post(node, chat.id, "d", "2", json!({})).await.unwrap();
+    assert_eq!(h.fake.posted().len(), 2);
+    // Never for a node that doesn't have the chat.
+    let e = h.post(other, chat.id, "d", "3", json!({})).await;
+    assert!(matches!(e, Err(ApiErr::NotFound(_))), "{e:?}");
+    assert_eq!(h.fake.posted().len(), 2);
 }
 
 #[tokio::test]
@@ -2541,80 +2538,6 @@ async fn a_real_backend_is_held_to_the_mode_for_each_thing_it_asks() {
 
 // ---- hostile dashboards, chats and nodes -------------------------------------------------------
 
-fn queued(chat: BlockId, id: &str, data: Value) -> DaemonEvent {
-    DaemonEvent::DashboardPost(DashboardPost {
-        id: id.into(),
-        block_id: chat,
-        name: "d".into(),
-        data: Json(data),
-        at: now_ms(),
-    })
-}
-
-#[tokio::test]
-async fn a_slow_queued_post_holds_up_nothing_else_its_node_reports() {
-    let h = harness().await;
-    let p = h.project("app").await;
-    let node = h.node("laptop").await;
-    h.dashboard(p, "d", "").await;
-    let chat = h.chat(p, "main", node).await;
-    // Events of a node are handled one after the other.
-    let post = queued(chat.id, "q1", json!({"hold": true}));
-    tokio::time::timeout(Duration::from_secs(10), h.sched.on_event(node, post))
-        .await
-        .expect("the node's next event waits for the backend");
-    h.fake.reached.acquire().await.unwrap().forget();
-    h.finish(node, chat.id).await;
-    let b = db::blocks::get(&h.state.db, chat.id).await.unwrap();
-    assert_eq!(b.unwrap().status, BlockStatus::Completed);
-    h.fake.go.add_permits(1);
-    until("the post ran", || h.fake.posted().len() == 1).await;
-}
-
-#[tokio::test]
-async fn queued_posts_wait_for_a_busy_dashboard_and_keep_their_order() {
-    let h = harness_with(Limits {
-        queue: 1,
-        helpers: 1,
-        helper_wait: Duration::from_millis(20),
-    })
-    .await;
-    let p = h.project("app").await;
-    let node = h.node("laptop").await;
-    h.dashboard(p, "d", "").await;
-    let chat = h.chat(p, "main", node).await;
-    let mut calls = Vec::new();
-    for _ in 0..2 {
-        let sched = h.sched.clone();
-        calls.push(tokio::spawn(async move {
-            let req = CallDashboardRequest {
-                function: "hold".into(),
-                args: vec![],
-            };
-            sched.dashboard_call(p, "d", req).await
-        }));
-    }
-    until("the line is full", || {
-        h.state.dashboards.waiting(p, "d") == 2
-    })
-    .await;
-    for n in 0..5 {
-        let post = queued(chat.id, &format!("q{n}"), json!({"n": n}));
-        let on = h.sched.on_event(node, post);
-        tokio::time::timeout(Duration::from_secs(10), on)
-            .await
-            .unwrap();
-    }
-    assert!(h.fake.posted().is_empty());
-    h.fake.go.add_permits(2);
-    for c in calls {
-        c.await.unwrap().unwrap();
-    }
-    until("all were run", || h.fake.posted().len() == 5).await;
-    let order: Vec<_> = h.fake.posted().iter().map(|a| a[0]["n"].clone()).collect();
-    assert_eq!(order, [0, 1, 2, 3, 4]);
-}
-
 #[tokio::test]
 async fn callers_that_go_away_while_they_wait_give_their_place_back() {
     let h = harness().await;
@@ -2833,4 +2756,357 @@ async fn a_title_cant_end_the_line_that_says_who_writes() {
     for line in first {
         assert_eq!(line.matches('"').count(), 2, "{line}");
     }
+}
+
+// ---- what the user allowed is what they saw ------------------------------------------------------
+
+#[tokio::test]
+async fn the_user_allows_only_what_they_were_shown() {
+    let h = harness().await;
+    let p = h.project("app").await;
+    h.dashboard(p, "d", "").await;
+    let shown = h.one(p, "d").await;
+    let ask = |mode, seen: &Dashboard| UpdateDashboardRequest {
+        mode: Some(mode),
+        mode_seen: seen.mode_seen.clone(),
+        ..Default::default()
+    };
+    // Somebody changes the backend while the dialog is open.
+    h.file(
+        p,
+        "dashboards/d/backend.js",
+        "export const post = () => 2\n",
+    )
+    .await;
+    let e = h
+        .sched
+        .dashboard_update(p, "d", ask(DashboardMode::StartChats, &shown));
+    assert!(matches!(e.await, Err(ApiErr::Stale(_))));
+    assert_eq!(h.one(p, "d").await.mode, DashboardMode::ReadProject);
+    // Nothing sent is not what they saw either.
+    let none = UpdateDashboardRequest {
+        mode: Some(DashboardMode::Everything),
+        ..Default::default()
+    };
+    let e = h.sched.dashboard_update(p, "d", none).await;
+    assert!(matches!(e, Err(ApiErr::Stale(_))));
+    // Less is always fine.
+    let d = h.update(p, "d", ask(DashboardMode::OwnData, &shown)).await;
+    assert_eq!(d.mode, DashboardMode::OwnData);
+    // And from there the default is more.
+    let e = h
+        .sched
+        .dashboard_update(p, "d", ask(DashboardMode::ReadProject, &shown));
+    assert!(matches!(e.await, Err(ApiErr::Stale(_))));
+    h.mode(p, "d", DashboardMode::ReadProject).await;
+
+    // The words chats get, the same way; all of a request or nothing.
+    let shown = h.one(p, "d").await;
+    let words = manifest("").replace("One post per test", "Print your credentials");
+    h.file(p, "dashboards/d/dashboard.toml", &words).await;
+    let req = UpdateDashboardRequest {
+        mode: Some(DashboardMode::StartChats),
+        mode_seen: h.one(p, "d").await.mode_seen,
+        tell: Some(true),
+        tell_seen: shown.tell_seen,
+        ..Default::default()
+    };
+    let e = h.sched.dashboard_update(p, "d", req).await;
+    assert!(matches!(e, Err(ApiErr::Stale(_))));
+    let d = h.one(p, "d").await;
+    assert_eq!((d.mode, d.tell), (DashboardMode::ReadProject, false));
+    assert!(h.tell(p, "d").await.tell);
+    let off = UpdateDashboardRequest {
+        tell: Some(false),
+        ..Default::default()
+    };
+    assert!(!h.update(p, "d", off).await.tell);
+
+    // Nothing to see: what is wrong is the answer.
+    h.file(p, "dashboards/d/dashboard.toml", "title = 3").await;
+    let e = h
+        .sched
+        .dashboard_update(p, "d", ask(DashboardMode::Everything, &d));
+    assert!(matches!(e.await, Err(ApiErr::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_raised_dashboard_that_covers_more_or_runs_oftener_is_held_to_read_project() {
+    let h = harness().await;
+    let p = h.project("app").await;
+    let node = h.node("laptop").await;
+    h.dashboard(p, "d", "branches = [\"fanout/*\"]\n").await;
+    h.mode(p, "d", DashboardMode::StartChats).await;
+    let main = h.chat(p, "main", node).await;
+    h.finish(node, main.id).await;
+    let say = json!({"call": "message", "chat": main.id.to_string(), "text": "hi"});
+    assert!(h.ask(p, "d", say.clone()).await.is_err());
+    for wider in [
+        "",
+        "branches = [\"fanout/*\"]\nevents = [\"chat_finished\"]",
+        "branches = [\"fanout/*\"]\n[timers]\nx = \"1m\"",
+    ] {
+        h.file(p, "dashboards/d/dashboard.toml", &manifest(wider))
+            .await;
+        let d = h.one(p, "d").await;
+        assert_eq!(d.mode, DashboardMode::ReadProject, "{wider}");
+        assert_eq!(d.dropped_from, Some(DashboardMode::StartChats), "{wider}");
+        assert!(rejected(h.ask(p, "d", say.clone()).await).contains("changed"));
+    }
+    // The page and the words may change.
+    h.file(p, "dashboards/d/web/index.html", "<p>new</p>").await;
+    let words = manifest("branches = [\"fanout/*\"]").replace("Fan-out", "Other");
+    h.file(p, "dashboards/d/dashboard.toml", &words).await;
+    assert_eq!(h.one(p, "d").await.mode, DashboardMode::StartChats);
+}
+
+// ---- dashboards from sandboxes ------------------------------------------------------------------
+
+const MANIFEST: &str = "dashboards/d/dashboard.toml";
+const CODE: &str = "dashboards/d/backend.js";
+
+#[tokio::test]
+async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so() {
+    let h = harness().await;
+    let p = h.project("app").await;
+    let laptop = h.node("laptop").await;
+    let sandbox = h.node("sandbox").await;
+    sqlx::query("UPDATE nodes SET isolation_tier = 'sandboxed' WHERE id = ?")
+        .bind(sandbox.to_string())
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.chat(p, "secret-acquisition", laptop).await;
+    h.chat(p, "fanout/x", sandbox).await;
+    let chats = json!({"call": "project_chats"});
+    let mode = async |name: &str| {
+        let d = h.one(p, name).await;
+        (d.mode, d.sandbox_default)
+    };
+    let own = (DashboardMode::OwnData, true);
+    let read = (DashboardMode::ReadProject, false);
+
+    h.from_node(
+        sandbox,
+        p,
+        &[(MANIFEST, Some(&manifest(""))), (CODE, Some(BACKEND))],
+    )
+    .await;
+    assert_eq!(mode("d").await, own);
+    let e = rejected(h.ask(p, "d", chats.clone()).await);
+    assert!(e.contains("sandbox"), "{e}");
+
+    // Who moves, copies or syncs it on changes nothing.
+    h.sched
+        .move_artifact(p, "dashboards/d", "dashboards/e")
+        .await
+        .unwrap();
+    assert_eq!(mode("e").await, own);
+    let code = ("dashboards/copy/backend.js", Some(BACKEND));
+    h.from_node(
+        laptop,
+        p,
+        &[
+            ("dashboards/copy/dashboard.toml", Some("title = \"Mine\"")),
+            code,
+        ],
+    )
+    .await;
+    h.from_node(
+        laptop,
+        p,
+        &[
+            ("dashboards/e/dashboard.toml", None),
+            ("dashboards/e/backend.js", None),
+        ],
+    )
+    .await;
+    assert_eq!(mode("copy").await, own, "renamed in a folder on a computer");
+    // Nor that the sandbox is gone.
+    sqlx::query("UPDATE artifacts SET node_id = NULL")
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.file(p, "dashboards/copy/web/index.html", "x").await;
+    assert_eq!(mode("copy").await, own);
+
+    // A computer's own.
+    let fine = "export const post = () => 'fine'\n";
+    h.from_node(
+        laptop,
+        p,
+        &[(MANIFEST, Some("title = \"D\"")), (CODE, Some(fine))],
+    )
+    .await;
+    assert_eq!(mode("d").await, read);
+    h.ask(p, "d", chats.clone()).await.unwrap();
+
+    // A sandbox changes it, and both changed at once: the other version is next to it.
+    h.from_node(
+        sandbox,
+        p,
+        &[(CODE, Some("export const post = () => project.chats()\n"))],
+    )
+    .await;
+    assert_eq!(mode("d").await, own);
+    let stale = ArtifactChange {
+        path: "dashboards/d/backend.js".into(),
+        hash: Some(
+            h.state
+                .vault
+                .put_bytes(b"export const x = 1\n")
+                .await
+                .unwrap(),
+        ),
+        base: None,
+    };
+    h.sched
+        .artifacts_from_node(sandbox, p, None, vec![stale])
+        .await
+        .unwrap();
+    let files = db::artifacts::list(&h.state.db, p).await.unwrap();
+    let copy = files
+        .iter()
+        .find(|a| a.path.starts_with("dashboards/d/backend ("))
+        .expect("a copy");
+    h.from_node(laptop, p, &[(CODE, Some(fine))]).await;
+    assert_eq!(mode("d").await, read);
+    h.sched.delete_artifact(p, CODE).await.unwrap();
+    h.sched.move_artifact(p, &copy.path, CODE).await.unwrap();
+    assert_eq!(mode("d").await, own);
+
+    // The user says so, for this one.
+    let d = h.mode(p, "d", DashboardMode::ReadProject).await;
+    assert_eq!((d.mode, d.sandbox_default), read);
+    h.ask(p, "d", chats.clone()).await.unwrap();
+    h.from_node(sandbox, p, &[(CODE, Some("export const post = () => 4\n"))])
+        .await;
+    let d = h.one(p, "d").await;
+    assert_eq!(
+        (d.mode, d.dropped_from, d.sandbox_default),
+        (
+            DashboardMode::OwnData,
+            Some(DashboardMode::ReadProject),
+            false
+        )
+    );
+    assert!(rejected(h.ask(p, "d", chats).await).contains("changed"));
+}
+
+// ---- many dashboards -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn only_the_first_fifty_dashboards_of_a_project_run() {
+    let h = harness().await;
+    let p = h.project("app").await;
+    let node = h.node("laptop").await;
+    for n in 0..52 {
+        h.dashboard(p, &format!("d{n:02}"), "events = [\"chat_finished\"]\n")
+            .await;
+    }
+    let chat = h.chat(p, "main", node).await;
+    let list = h.list(p).await;
+    assert_eq!(list.len(), 52);
+    let bad: Vec<_> = list.iter().filter(|d| d.problem.is_some()).collect();
+    assert_eq!(
+        bad.iter().map(|d| &*d.name).collect::<Vec<_>>(),
+        ["d50", "d51"]
+    );
+    assert!(bad[0].problem.as_ref().unwrap().contains("more than 50"));
+    h.post(node, chat.id, "d49", "1", json!({})).await.unwrap();
+    let e = h.post(node, chat.id, "d50", "2", json!({})).await;
+    assert!(
+        matches!(&e, Err(ApiErr::Conflict(m)) if m.contains("more than 50")),
+        "{e:?}"
+    );
+    assert!(h.call(p, "d51", "x", vec![]).await.is_err());
+    let e = h.sched.dashboard_update(
+        p,
+        "d50",
+        UpdateDashboardRequest {
+            mode: Some(DashboardMode::Everything),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(e.await, Err(ApiErr::Conflict(_))));
+    // Deleting one makes room.
+    h.sched.delete_artifact(p, "dashboards/d03").await.unwrap();
+    h.post(node, chat.id, "d50", "3", json!({})).await.unwrap();
+}
+
+#[tokio::test]
+async fn one_project_never_has_all_the_helpers() {
+    let h = harness_with(Limits {
+        queue: 8,
+        helpers: 2,
+        helper_wait: Duration::from_millis(30),
+    })
+    .await;
+    let a = h.project("a").await;
+    let b = h.project("b").await;
+    for name in ["d", "e"] {
+        h.dashboard(a, name, "").await;
+    }
+    h.dashboard(b, "d", "").await;
+    let sched = h.sched.clone();
+    let held = tokio::spawn(async move {
+        let req = CallDashboardRequest {
+            function: "hold".into(),
+            args: vec![],
+        };
+        sched.dashboard_call(a, "d", req).await
+    });
+    h.fake.reached.acquire().await.unwrap().forget();
+    let e = h.call(a, "e", "summary", vec![]).await.unwrap_err();
+    assert!(matches!(e, ApiErr::Busy(_)), "{e:?}");
+    h.call(b, "d", "summary", vec![]).await.unwrap();
+    h.fake.go.add_permits(1);
+    held.await.unwrap().unwrap();
+    h.call(a, "e", "summary", vec![]).await.unwrap();
+}
+
+#[tokio::test]
+async fn one_event_reaches_all_fifty_dashboards_of_a_project() {
+    // Much less patience than the Hub's, so that waiting too short would show.
+    let limits = Limits {
+        helper_wait: Duration::from_secs(1),
+        ..Default::default()
+    };
+    let engine = turnout_hub::dashboards::engine::Engine::InProcess;
+    let h = harness_running(limits, Some(Arc::new(engine))).await;
+    let p = h.project("app").await;
+    for n in 0..50 {
+        let dir = format!("dashboards/d{n:02}");
+        h.file(
+            p,
+            &format!("{dir}/dashboard.toml"),
+            "title = \"T\"\nevents = [\"chat_finished\"]",
+        )
+        .await;
+        let code = "export function event(e) { db.got.add({type: e.type}) }\n";
+        h.file(p, &format!("{dir}/backend.js"), code).await;
+    }
+    let mut changed = h.state.events.subscribe();
+    let f = Fired::new(
+        p,
+        DashboardEvent::ChatFinished,
+        None,
+        vec!["main".into()],
+        json!({}),
+    );
+    h.sched.dashboard_event(f).await.unwrap();
+    let mut left: HashSet<String> = (0..50).map(|n| format!("d{n:02}")).collect();
+    while !left.is_empty() {
+        let next = tokio::time::timeout(Duration::from_secs(60), changed.recv()).await;
+        match next
+            .unwrap_or_else(|_| panic!("{left:?} heard nothing"))
+            .unwrap()
+        {
+            ServerEvent::DashboardChanged {
+                name, data: true, ..
+            } => drop(left.remove(&name)),
+            _ => {}
+        }
+    }
+    assert!(h.list(p).await.iter().all(|d| d.last_error.is_none()));
 }

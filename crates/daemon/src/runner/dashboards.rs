@@ -3,29 +3,36 @@
 //! * **Posting** is one function ([`Dashboards::post`]) behind the tool server's HTTP routes
 //!   (`POST /dashboards/{name}/post`, `GET /dashboards/{name}`, token of their own per chat) and the
 //!   tools `dashboard_post` and `dashboard_info`. A post gets its id here. The Hub is asked first; when it
-//!   can't be reached or its answer is lost, the same post (same id) goes to the outbox and the chat
-//!   is told it is queued. The Hub runs each id once. What the backend threw (`REJECTED`) is the
-//!   answer and is never queued.
+//!   can't be reached or its answer is lost, the same post (same id) is kept and the chat is told it is
+//!   queued. What the backend threw (`REJECTED`) is the answer and is never queued.
+//! * **Waiting posts** (`local_cache.rs`, `waiting_posts`; [`Dashboards::deliver`]) are asked for again, in
+//!   order per dashboard, and dropped only once the Hub has answered: it runs each id once, so asking
+//!   again is harmless. Nothing else the node sends waits for them.
 //! * **Telling** (`StartBlockSpec.dashboards`): [`note`] is what goes before a prompt when the list
 //!   differs from what the agent's session was told last (`runner/acp.rs`, `memory.rs`).
 //! * **The guide** ([`SKILL`]) is written to `<state_dir>/skills/dashboards/SKILL.md` at start; the
 //!   session's note says to read it ([`skill_line`]). The same for every agent.
 
 use super::Runner;
-use crate::hub_client::{HubLink, HubOffline, HubRpcError};
+use crate::{
+    hub_client::{HubLink, HubOffline, HubRpcError},
+    local_cache::WaitingPost,
+};
 use axum::{
     Json,
     body::Body,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
     dashboards::{
         DashboardInfo, DashboardNote, DashboardPost, ENV_TOKEN, ENV_URL, MAX_ARGS_BYTES, SKILL,
@@ -33,7 +40,7 @@ use turnout_protocol::{
     },
     ids::BlockId,
     now_ms,
-    rpc::{DaemonEvent, DaemonRequest, HubResponse, Json as RpcJson, rpc_error_codes},
+    rpc::{DaemonRequest, HubResponse, Json as RpcJson, rpc_error_codes},
 };
 
 /// Posts of one chat that may wait for the Hub, and of all chats of this node.
@@ -42,6 +49,13 @@ const MAX_WAITING: i64 = 500;
 /// How long a post waits for the Hub's answer before it is queued instead (its backend has 30 s,
 /// and posts to one dashboard run one at a time).
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+/// A waiting post that got no final answer (the dashboard is busy, or nothing came in time) is asked for
+/// again after this, then after twice as long and so on up to [`AGAIN_MOST`] times as long, and given up
+/// after [`MAX_TRIES`]: about 20 minutes of a busy dashboard, an hour of silence. Time without the Hub
+/// doesn't count.
+const AGAIN: Duration = Duration::from_secs(1);
+const AGAIN_MOST: u32 = 30;
+const MAX_TRIES: i64 = 40;
 /// How long a description or the prompt of a dashboard waits to be read.
 const READ_WITHIN: Duration = Duration::from_secs(30);
 /// What a tool says of an answer, at most.
@@ -180,7 +194,10 @@ struct Inner {
     tokens: Mutex<Tokens>,
     /// Counting the waiting posts and adding one is one step.
     queueing: tokio::sync::Mutex<()>,
+    /// A post was kept.
+    kept: tokio::sync::Notify,
     answer_within: Duration,
+    again: Duration,
 }
 
 #[derive(Clone)]
@@ -188,15 +205,17 @@ pub struct Dashboards(Arc<Inner>);
 
 impl Dashboards {
     pub fn new(link: HubLink) -> Self {
-        Self::with_wait(link, ANSWER_WITHIN)
+        Self::with_waits(link, ANSWER_WITHIN, AGAIN)
     }
 
-    fn with_wait(link: HubLink, answer_within: Duration) -> Self {
+    fn with_waits(link: HubLink, answer_within: Duration, again: Duration) -> Self {
         Self(Arc::new(Inner {
             link,
             tokens: Default::default(),
             queueing: Default::default(),
+            kept: Default::default(),
             answer_within,
+            again,
         }))
     }
 
@@ -262,6 +281,12 @@ impl Dashboards {
             data: RpcJson(data),
             at: now_ms(),
         };
+        let cache = self.0.link.cache();
+        // Behind its own earlier ones, which may say something older.
+        let waits = cache.post_waits(chat, name).await;
+        if waits.map_err(not_kept)? {
+            return self.queue(post).await;
+        }
         let asked = self
             .0
             .link
@@ -285,23 +310,95 @@ impl Dashboards {
     async fn queue(&self, post: DashboardPost) -> Result<Posted, Failed> {
         let _one = self.0.queueing.lock().await;
         let cache = self.0.link.cache();
-        let (own, all) = cache
-            .waiting_dashboard_posts(post.block_id)
-            .await
-            .map_err(|e| Failed::Unavailable(format!("the post could not be kept: {e:#}")))?;
+        let (own, all) = cache.posts_waiting(post.block_id).await.map_err(not_kept)?;
         if own >= MAX_WAITING_PER_CHAT || all >= MAX_WAITING {
             return Err(Failed::TooMany(
-                "the Hub can't be reached and too many posts are waiting for it already; try again \
-                 when it is back"
+                "too many posts are waiting for the Hub already; try again when it has taken them"
                     .into(),
             ));
         }
-        cache
-            .outbox_enqueue_event(&DaemonEvent::DashboardPost(post))
-            .await
-            .map_err(|e| Failed::Unavailable(format!("the post could not be kept: {e:#}")))?;
-        self.0.link.wake_outbox();
+        cache.keep_post(&post).await.map_err(not_kept)?;
+        self.0.kept.notify_one();
         Ok(Posted::Queued)
+    }
+
+    /// Hand the Hub the posts that wait, whenever it is there: one at a time per dashboard, the
+    /// dashboards beside each other. Runs as long as the node does.
+    pub async fn deliver(self, shutdown: CancellationToken) {
+        let d = &self;
+        let mut online = d.0.link.watch_online();
+        let mut sending = FuturesUnordered::new();
+        let mut busy = HashSet::new();
+        loop {
+            if *online.borrow_and_update() {
+                match d.0.link.cache().next_posts().await {
+                    Ok(next) => {
+                        for w in next {
+                            if busy.insert(w.dashboard.clone()) {
+                                sending.push(async move {
+                                    d.deliver_one(&w).await;
+                                    w.dashboard
+                                });
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "reading the waiting posts failed"),
+                }
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                Some(done) = sending.next() => { busy.remove(&done); }
+                _ = d.0.kept.notified() => {}
+                r = online.changed() => if r.is_err() { return },
+            }
+        }
+    }
+
+    /// Ask for one that waits, and drop it if that was the answer. Otherwise it stays the first in its
+    /// line, and this returns when it may be asked for again.
+    async fn deliver_one(&self, w: &WaitingPost) {
+        let cache = self.0.link.cache();
+        let asked = self
+            .0
+            .link
+            .request(DaemonRequest::DashboardPost(w.post.clone()));
+        let (dashboard, chat) = (&w.post.name, w.post.block_id);
+        let why = match tokio::time::timeout(self.0.answer_within, asked).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => match e.downcast_ref::<HubRpcError>() {
+                Some(e)
+                    if [rpc_error_codes::BUSY, rpc_error_codes::INTERNAL].contains(&&*e.code) =>
+                {
+                    Some(e.message.clone())
+                }
+                Some(e) => {
+                    tracing::info!(%chat, %dashboard, error = %e.message, "a post that waited was refused");
+                    None
+                }
+                // Asked for again once the Hub is back; whether it arrived doesn't matter.
+                None => return tokio::time::sleep(self.0.again / 10).await,
+            },
+            Err(_) => Some("no answer in time".to_owned()),
+        };
+        let kept = match why {
+            None => cache.post_done(w.id).await.map(|()| None),
+            Some(why) => match cache.post_tried(w.id).await {
+                Ok(tries) if tries >= MAX_TRIES => {
+                    tracing::warn!(%chat, %dashboard, post = %w.post.id, tries, %why, "a post to a dashboard is given up");
+                    cache.post_done(w.id).await.map(|()| None)
+                }
+                tries => tries.map(Some),
+            },
+        };
+        let wait = match kept {
+            Ok(None) => return,
+            Ok(Some(tries)) => 1 << (tries - 1).clamp(0, 10),
+            Err(e) => {
+                tracing::warn!(error = %e, "noting what came of a waiting post failed");
+                AGAIN_MOST
+            }
+        };
+        tokio::time::sleep(self.0.again * wait.min(AGAIN_MOST)).await;
     }
 
     /// What a chat reads before it posts.
@@ -378,8 +475,12 @@ impl Dashboards {
     }
 }
 
-const QUEUED: &str = "Queued: the Hub can't be reached now. The post is kept on this computer and \
-is delivered once, when it is back.";
+const QUEUED: &str = "Queued: the Hub can't be reached or hasn't answered, or earlier posts of yours \
+still wait for it. The post is kept on this computer and is delivered once, in order. Don't send it again.";
+
+fn not_kept(e: anyhow::Error) -> Failed {
+    Failed::Unavailable(format!("the post could not be kept: {e:#}"))
+}
 
 pub fn is_tool(name: &str) -> bool {
     matches!(name, "dashboard_post" | "dashboard_info")
@@ -390,7 +491,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "dashboard_post",
-            "description": "Hand data to a dashboard's backend (a page the user sees in Turnout). Only for a dashboard this chat was told about. `data` is one JSON object, as small as it can be. Returns what the backend answered, or says the post is queued when the Hub can't be reached (it is then delivered once). A refusal comes with the backend's own words: fix the data, don't retry as is.",
+            "description": "Hand data to a dashboard's backend (a page the user sees in Turnout). Only for a dashboard this chat was told about. `data` is one JSON object, as small as it can be. Returns what the backend answered, or says the post is queued when the Hub can't be reached (it is then delivered once, in order). A refusal comes with the backend's own words: fix the data, don't retry as is.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -520,6 +621,8 @@ mod tests {
     enum Answer {
         Value(Value),
         Error(&'static str, &'static str),
+        /// This dashboard is busy; the others answer.
+        Busy(&'static str),
         /// Reads it and says nothing.
         Silent,
     }
@@ -529,16 +632,17 @@ mod tests {
         link: HubLink,
         d: Dashboards,
         answer: Arc<Mutex<Answer>>,
-        /// `(how it came, the post)`: "asked" or "event".
-        got: mpsc::UnboundedReceiver<(&'static str, DashboardPost)>,
-        got_tx: mpsc::UnboundedSender<(&'static str, DashboardPost)>,
+        got: mpsc::UnboundedReceiver<DashboardPost>,
+        got_tx: mpsc::UnboundedSender<DashboardPost>,
     }
 
     async fn desk(wait: Duration) -> Desk {
         let link = HubLink::new(LocalCache::in_memory().await.unwrap());
         let (got_tx, got) = mpsc::unbounded_channel();
+        let d = Dashboards::with_waits(link.clone(), wait, Duration::from_millis(1));
+        tokio::spawn(d.clone().deliver(CancellationToken::new()));
         Desk {
-            d: Dashboards::with_wait(link.clone(), wait),
+            d,
             link,
             answer: Arc::new(Mutex::new(Answer::Value(json!({"stored": 1})))),
             got,
@@ -547,7 +651,9 @@ mod tests {
     }
 
     impl Desk {
-        async fn connect(&self) {
+        /// Connected until the token is cancelled.
+        async fn connect(&self) -> CancellationToken {
+            let link_stop = CancellationToken::new();
             let (daemon_io, hub_io) = tokio::io::duplex(1 << 16);
             let (d_r, d_w) = tokio::io::split(daemon_io);
             let (mut h_r, mut h_w) = tokio::io::split(hub_io);
@@ -560,20 +666,10 @@ mod tests {
                 isolation_tier: IsolationTier::Host,
                 capabilities: Default::default(),
             };
-            let l = self.link.clone();
+            let (l, stop) = (self.link.clone(), link_stop.clone());
             tokio::spawn(async move {
                 let beat = Duration::from_secs(3600);
-                run_session(
-                    &l,
-                    Arc::new(NoRequests),
-                    hello,
-                    d_r,
-                    d_w,
-                    None,
-                    beat,
-                    CancellationToken::new(),
-                )
-                .await
+                run_session(&l, Arc::new(NoRequests), hello, d_r, d_w, None, beat, stop).await
             });
             let (tx, answer) = (self.got_tx.clone(), self.answer.clone());
             let _: StreamHeader = read_frame(&mut h_r).await.unwrap();
@@ -590,9 +686,6 @@ mod tests {
                 while let Ok(f) = read_frame::<_, DaemonToHub>(&mut h_r).await {
                     let reply = |req_id, result| HubToDaemon::Response { req_id, result };
                     match f {
-                        DaemonToHub::Notify(DaemonEvent::DashboardPost(p)) => {
-                            let _ = tx.send(("event", p));
-                        }
                         DaemonToHub::Notify(_) => {}
                         DaemonToHub::Request {
                             req_id,
@@ -605,10 +698,17 @@ mod tests {
                             req_id,
                             body: DaemonRequest::DashboardPost(p),
                         } => {
-                            let _ = tx.send(("asked", p));
+                            let name = p.name.clone();
+                            let _ = tx.send(p);
                             let result = match answer.lock().unwrap().clone() {
                                 Answer::Value(v) => Ok(HubResponse::DashboardPosted(RpcJson(v))),
                                 Answer::Error(code, m) => Err(rpc_err(code, m)),
+                                Answer::Busy(d) if d == name => {
+                                    Err(rpc_err(rpc_error_codes::BUSY, "busy"))
+                                }
+                                Answer::Busy(_) => {
+                                    Ok(HubResponse::DashboardPosted(RpcJson(Value::Null)))
+                                }
                                 Answer::Silent => continue,
                             };
                             write_frame(&mut h_w, &reply(req_id, result)).await.unwrap();
@@ -632,25 +732,40 @@ mod tests {
             });
             let mut online = self.link.watch_online();
             online.wait_for(|on| *on).await.unwrap();
+            link_stop
         }
 
-        async fn next(&mut self) -> (&'static str, DashboardPost) {
+        async fn disconnect(&self, link: CancellationToken) {
+            link.cancel();
+            let mut online = self.link.watch_online();
+            online.wait_for(|on| !*on).await.unwrap();
+        }
+
+        fn answers(&self, a: Answer) {
+            *self.answer.lock().unwrap() = a;
+        }
+
+        async fn waiting(&self) -> i64 {
+            let cache = self.link.cache();
+            cache.posts_waiting(BlockId::new()).await.unwrap().1
+        }
+
+        async fn next(&mut self) -> DashboardPost {
             tokio::time::timeout(Duration::from_secs(20), self.got.recv())
                 .await
                 .expect("the Hub got nothing")
                 .unwrap()
         }
 
-        /// The outbox is empty: everything queued was delivered and acknowledged.
+        /// Nothing waits any more: every post was answered.
         async fn drained(&self) {
-            let cache = self.link.cache();
             for _ in 0..4000 {
-                if cache.outbox_pending_count().await.unwrap() == 0 {
+                if self.waiting().await == 0 {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            panic!("the outbox was never emptied");
+            panic!("posts still wait");
         }
     }
 
@@ -664,13 +779,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(got, Posted::Answer(json!({"stored": 1})));
-        let (how, p) = t.next().await;
-        assert_eq!(
-            (how, p.block_id, p.name.as_str()),
-            ("asked", chat, "fan-out")
-        );
+        let p = t.next().await;
+        assert_eq!((p.block_id, p.name.as_str()), (chat, "fan-out"));
         assert_eq!(p.data.0, json!({"test": "a"}));
-        assert_eq!(t.link.cache().outbox_pending_count().await.unwrap(), 0);
+        assert_eq!(t.waiting().await, 0);
     }
 
     #[tokio::test]
@@ -679,10 +791,10 @@ mod tests {
         let chat = BlockId::new();
         let got = t.d.post(chat, "fan-out", json!({"n": 1})).await.unwrap();
         assert_eq!(got, Posted::Queued);
-        assert_eq!(t.link.cache().outbox_pending_count().await.unwrap(), 1);
+        assert_eq!(t.waiting().await, 1);
         t.connect().await;
-        let (how, p) = t.next().await;
-        assert_eq!((how, p.block_id), ("event", chat));
+        let p = t.next().await;
+        assert_eq!(p.block_id, chat);
         assert_eq!(p.data.0, json!({"n": 1}));
         t.drained().await;
         assert!(t.got.try_recv().is_err(), "delivered twice");
@@ -691,28 +803,112 @@ mod tests {
     #[tokio::test]
     async fn a_lost_answer_is_queued_under_the_same_id() {
         let mut t = desk(Duration::from_millis(100)).await;
-        *t.answer.lock().unwrap() = Answer::Silent;
+        t.answers(Answer::Silent);
         t.connect().await;
         let got =
             t.d.post(BlockId::new(), "fan-out", json!({"n": 2}))
                 .await
                 .unwrap();
         assert_eq!(got, Posted::Queued);
-        let (how, asked) = t.next().await;
-        assert_eq!(how, "asked");
-        let (how, queued) = t.next().await;
-        assert_eq!(how, "event");
+        let asked = t.next().await;
+        t.answers(Answer::Value(json!(1)));
+        let queued = t.next().await;
         assert_eq!(
             asked, queued,
             "the Hub runs an id once, so it has to be the same one"
         );
+        t.drained().await;
+    }
+
+    /// The Hub stops while posts wait there, or before it has read them: nothing is dropped without an
+    /// answer.
+    #[tokio::test]
+    async fn posts_the_hub_took_but_never_answered_come_again_in_order() {
+        let mut t = desk(Duration::from_secs(20)).await;
+        let chat = BlockId::new();
+        for n in 0..3 {
+            let got = t.d.post(chat, "fan-out", json!({"n": n})).await.unwrap();
+            assert_eq!(got, Posted::Queued);
+        }
+        t.answers(Answer::Silent);
+        let mut first = None;
+        for _ in 0..3 {
+            let link = t.connect().await;
+            let p = t.next().await;
+            assert_eq!(p.data.0, json!({"n": 0}), "the ones behind it wait");
+            assert_eq!(*first.get_or_insert(p.id.clone()), p.id);
+            t.disconnect(link).await;
+            assert_eq!(t.waiting().await, 3);
+        }
+        t.answers(Answer::Value(Value::Null));
+        t.connect().await;
+        for n in 0..3 {
+            assert_eq!(t.next().await.data.0, json!({"n": n}));
+        }
+        t.drained().await;
+    }
+
+    #[tokio::test]
+    async fn a_busy_dashboard_is_asked_again_and_holds_up_no_other() {
+        let mut t = desk(Duration::from_secs(20)).await;
+        let chat = BlockId::new();
+        for name in ["busy", "other"] {
+            for n in 0..2 {
+                t.d.post(chat, name, json!({"n": n})).await.unwrap();
+            }
+        }
+        t.answers(Answer::Busy("busy"));
+        t.connect().await;
+        let mut got = Vec::new();
+        while got.iter().filter(|g| **g == ("busy".to_owned(), 0)).count() < 3
+            || !got.contains(&("other".to_owned(), 1))
+        {
+            let p = t.next().await;
+            got.push((p.name, p.data.0["n"].as_i64().unwrap()));
+        }
+        assert!(!got.contains(&("busy".to_owned(), 1)), "{got:?}");
+        // A new one of the chat goes behind them; another chat's is asked at once.
+        let mine = t.d.post(chat, "busy", json!({"n": 2})).await.unwrap();
+        assert_eq!(mine, Posted::Queued);
+        let e = t.d.post(BlockId::new(), "busy", json!({"n": 9})).await;
+        assert!(matches!(e, Err(Failed::TooMany(_))), "{e:?}");
+        t.answers(Answer::Value(Value::Null));
+        t.drained().await;
+        let mut order = Vec::new();
+        while let Ok(p) = t.got.try_recv() {
+            order.push(p.data.0["n"].as_i64().unwrap());
+        }
+        order.retain(|n| *n != 9);
+        assert!(order.is_sorted() && order.ends_with(&[1, 2]), "{order:?}");
+    }
+
+    #[tokio::test]
+    async fn a_post_nobody_ever_answers_is_given_up_and_a_refused_one_at_once() {
+        let mut t = desk(Duration::from_secs(20)).await;
+        let chat = BlockId::new();
+        for n in 0..2 {
+            t.d.post(chat, "fan-out", json!({"n": n})).await.unwrap();
+        }
+        t.answers(Answer::Error(rpc_error_codes::INTERNAL, "oops"));
+        t.connect().await;
+        for _ in 0..MAX_TRIES {
+            assert_eq!(t.next().await.data.0, json!({"n": 0}));
+        }
+        assert_eq!(t.next().await.data.0, json!({"n": 1}));
+        t.answers(Answer::Error(
+            rpc_error_codes::NOT_FOUND,
+            "no such dashboard",
+        ));
+        t.drained().await;
     }
 
     #[tokio::test]
     async fn what_the_backend_threw_is_the_answer_and_never_queued() {
         let mut t = desk(Duration::from_secs(20)).await;
-        *t.answer.lock().unwrap() =
-            Answer::Error(rpc_error_codes::REJECTED, "ok must be a boolean");
+        t.answers(Answer::Error(
+            rpc_error_codes::REJECTED,
+            "ok must be a boolean",
+        ));
         t.connect().await;
         let e =
             t.d.post(BlockId::new(), "fan-out", json!({}))
@@ -723,15 +919,19 @@ mod tests {
             "{e:?}"
         );
         assert_eq!(e.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(t.link.cache().outbox_pending_count().await.unwrap(), 0);
-        *t.answer.lock().unwrap() = Answer::Error(rpc_error_codes::NOT_FOUND, "no such dashboard");
+        assert_eq!(t.waiting().await, 0);
+        t.answers(Answer::Error(
+            rpc_error_codes::NOT_FOUND,
+            "no such dashboard",
+        ));
         let e =
             t.d.post(BlockId::new(), "nope", json!({}))
                 .await
                 .unwrap_err();
         assert_eq!(e.status(), StatusCode::NOT_FOUND);
-        assert_eq!(t.link.cache().outbox_pending_count().await.unwrap(), 0);
-        assert!(t.next().await.0 == "asked" && t.next().await.0 == "asked");
+        assert_eq!(t.waiting().await, 0);
+        t.next().await;
+        t.next().await;
         assert!(t.got.try_recv().is_err());
     }
 
@@ -758,12 +958,12 @@ mod tests {
     async fn credentials_are_masked_in_both_paths() {
         let mut t = desk(Duration::from_millis(100)).await;
         t.link.masker().add(["ghp_secretvalue123".to_owned()]);
-        *t.answer.lock().unwrap() = Answer::Silent;
+        t.answers(Answer::Silent);
         t.connect().await;
         let data = json!({"log": "token ghp_secretvalue123 here", "ghp_secretvalue123": 1});
         t.d.post(BlockId::new(), "fan-out", data).await.unwrap();
         for _ in 0..2 {
-            let (_, p) = t.next().await;
+            let p = t.next().await;
             let text = p.data.0.to_string();
             assert!(!text.contains("ghp_secretvalue123"), "{text}");
             assert!(text.contains(turnout_protocol::agent_setup::MASK), "{text}");
@@ -781,7 +981,7 @@ mod tests {
         let big = json!({"x": "a".repeat(MAX_ARGS_BYTES)});
         let e = t.d.post(chat, "fan-out", big).await.unwrap_err();
         assert_eq!(e.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(t.link.cache().outbox_pending_count().await.unwrap(), 0);
+        assert_eq!(t.waiting().await, 0);
     }
 
     #[tokio::test]
@@ -820,7 +1020,7 @@ mod tests {
             said.starts_with("Posted. The dashboard answered: {\"stored\":1}"),
             "{said}"
         );
-        assert_eq!(t.next().await.1.data.0, json!({"a": 1}));
+        assert_eq!(t.next().await.data.0, json!({"a": 1}));
         let e =
             t.d.tool(chat, "dashboard_post", &json!({"name": "fan-out"}))
                 .await;

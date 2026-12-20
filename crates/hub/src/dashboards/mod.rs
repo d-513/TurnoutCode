@@ -39,7 +39,7 @@ use std::{
     time::Duration,
 };
 use store::Store;
-use tokio::sync::{OwnedMutexGuard, Semaphore};
+use tokio::sync::{AcquireError, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use turnout_protocol::{
     dashboards::{
         BACKEND, CallDashboardRequest, DIR, Dashboard, DashboardInfo, DashboardLogLine,
@@ -48,18 +48,13 @@ use turnout_protocol::{
     },
     events::ServerEvent,
     ids::{BlockId, NodeId, ProjectId},
-    model::Block,
+    model::{Block, BlockStatus},
     now_ms,
 };
 
 /// Lines of log kept per dashboard, and how much text: there may be many dashboards.
 const LOG_LINES: usize = 200;
 const LOG_BYTES: usize = 256 * 1024;
-/// Queued posts of one node that may wait here; a node keeps no more than that itself.
-const MAX_QUEUED: usize = 500;
-/// A queued post that finds its dashboard busy tries again this often, this many times.
-const QUEUED_AGAIN: Duration = Duration::from_millis(500);
-const QUEUED_TRIES: usize = 240;
 
 /// Runs one function of a backend. [`Engine`] is the real one; tests put a fake here.
 #[async_trait::async_trait]
@@ -88,7 +83,8 @@ impl Runner for Engine {
 pub struct Limits {
     /// Calls of one dashboard that may wait for the one that runs.
     pub queue: usize,
-    /// Helpers running at once, all dashboards together.
+    /// Helpers running at once, all dashboards together. One project gets half of them at most, so that
+    /// there is always one for the others.
     pub helpers: usize,
     /// How long a call waits for a helper to be free.
     pub helper_wait: Duration,
@@ -134,13 +130,12 @@ struct Inner {
     net: Arc<dyn net::Net>,
     limits: Limits,
     helpers: Arc<Semaphore>,
+    /// Each project's share of them.
+    shares: Mutex<HashMap<ProjectId, Arc<Semaphore>>>,
     gates: Mutex<HashMap<Key, Arc<Gate>>>,
     logs: Mutex<HashMap<Key, VecDeque<DashboardLogLine>>>,
     errors: Mutex<HashMap<Key, String>>,
     seen: Mutex<HashMap<ProjectId, Arc<rules::Seen>>>,
-    /// Posts from nodes' outboxes, each dashboard's run one after the other; it is in here while
-    /// something does that.
-    queued: Mutex<HashMap<Key, VecDeque<(NodeId, DashboardPost)>>>,
     /// One chat started or message sent at a time, so that the budget holds.
     budget: tokio::sync::Mutex<()>,
     events: tokio::sync::mpsc::UnboundedSender<Fired>,
@@ -152,6 +147,10 @@ struct Inner {
 /// `hub.db`, the files are artifacts and the data is in `<hub data>/dashboards/`.
 #[derive(Clone)]
 pub struct Dashboards(Arc<Inner>);
+
+/// How many times [`Limits::helper_wait`] a timer or an event waits: many dashboards may care for the
+/// same one.
+const PATIENCE: u32 = 30;
 
 impl Dashboards {
     /// The Hub: backends run in helper processes (the Hub's own program).
@@ -181,11 +180,11 @@ impl Dashboards {
             net,
             limits,
             helpers: Arc::new(Semaphore::new(limits.helpers)),
+            shares: Default::default(),
             gates: Default::default(),
             logs: Default::default(),
             errors: Default::default(),
             seen: Default::default(),
-            queued: Default::default(),
             budget: Default::default(),
             events,
             events_rx: Mutex::new(Some(rx)),
@@ -282,32 +281,6 @@ impl Dashboards {
         self.0.errors.lock().unwrap().remove(&key);
     }
 
-    /// Keep a post for later. `true`: nothing runs this dashboard's yet.
-    fn queue(&self, key: &Key, node: NodeId, post: DashboardPost) -> ApiResult<bool> {
-        let mut queued = self.0.queued.lock().unwrap();
-        let of_node = queued.values().flatten().filter(|(n, _)| *n == node);
-        if of_node.count() >= MAX_QUEUED {
-            return Err(ApiErr::Busy(format!(
-                "{MAX_QUEUED} posts of this node are waiting already"
-            )));
-        }
-        let first = !queued.contains_key(key);
-        queued
-            .entry(key.clone())
-            .or_default()
-            .push_back((node, post));
-        Ok(first)
-    }
-
-    fn next_queued(&self, key: &Key) -> Option<(NodeId, DashboardPost)> {
-        let mut queued = self.0.queued.lock().unwrap();
-        let next = queued.get_mut(key)?.pop_front();
-        if next.is_none() {
-            queued.remove(key);
-        }
-        next
-    }
-
     fn say(&self, p: ProjectId, name: &str, error: bool, text: impl Into<String>) {
         let line = DashboardLogLine {
             at: now_ms(),
@@ -343,14 +316,24 @@ impl Dashboards {
         })
     }
 
-    /// One of the helpers that may run at once.
-    async fn helper(&self) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
-        let wait = tokio::time::timeout(
-            self.0.limits.helper_wait,
-            self.0.helpers.clone().acquire_owned(),
-        );
-        match wait.await {
-            Ok(Ok(p)) => Ok(p),
+    /// One of the helpers that may run at once. `patient`: nobody waits for the answer.
+    async fn helper(&self, p: ProjectId, patient: bool) -> ApiResult<[OwnedSemaphorePermit; 2]> {
+        let share = {
+            let mut shares = self.0.shares.lock().unwrap();
+            let share = shares.entry(p);
+            let half = self.0.limits.helpers.div_ceil(2);
+            share
+                .or_insert_with(|| Arc::new(Semaphore::new(half)))
+                .clone()
+        };
+        let both = async {
+            // The share first: who waits for it stands in nobody else's way.
+            let own = share.acquire_owned().await?;
+            Ok::<_, AcquireError>([own, self.0.helpers.clone().acquire_owned().await?])
+        };
+        let wait = self.0.limits.helper_wait * if patient { PATIENCE } else { 1 };
+        match tokio::time::timeout(wait, both).await {
+            Ok(Ok(both)) => Ok(both),
             _ => Err(ApiErr::Busy(
                 "Turnout is running as many dashboards as it may at once. Try again in a moment."
                     .into(),
@@ -370,6 +353,7 @@ impl Dashboards {
     /// The project is gone: so are its dashboards' data.
     pub async fn drop_project(&self, p: ProjectId) {
         self.0.seen.lock().unwrap().remove(&p);
+        self.0.shares.lock().unwrap().remove(&p);
         self.0.gates.lock().unwrap().retain(|k, _| k.0 != p);
         self.0.logs.lock().unwrap().retain(|k, _| k.0 != p);
         self.0.errors.lock().unwrap().retain(|k, _| k.0 != p);
@@ -399,6 +383,20 @@ fn is_function(name: &str) -> bool {
         && c.next()
             .is_some_and(|f| f.is_ascii_alphabetic() || f == '_' || f == '$')
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+/// What the user allows must be what they saw.
+fn saw(f: &rules::Found, now: &Option<String>, seen: &Option<String>) -> ApiResult<()> {
+    if now.is_none() {
+        return Err(ApiErr::Conflict(f.problem().unwrap_or_default()));
+    }
+    if now != seen {
+        return Err(ApiErr::Stale(format!(
+            "{} just changed: look at it again before you allow that",
+            f.name
+        )));
+    }
+    Ok(())
 }
 
 fn check_post(post: &DashboardPost) -> ApiResult<()> {
@@ -435,46 +433,12 @@ impl Scheduler {
 
     // ---- what chats do ---------------------------------------------------------------------
 
-    /// `DaemonEvent::DashboardPost`: a post that waited in a node's outbox. Nobody waits for the answer
-    /// (the dashboard's log has it), so it runs after the dashboard's earlier ones, and
-    /// waits while it is busy.
-    pub(crate) async fn dashboard_post_later(
-        &self,
-        node: NodeId,
-        post: DashboardPost,
-    ) -> ApiResult<()> {
-        let chat = self.chat_of(node, post.block_id).await?;
-        check_post(&post)?;
-        let key = (chat.project_id, post.name.clone());
-        if !self.dashboards().queue(&key, node, post)? {
-            return Ok(());
-        }
-        let me = self.clone();
-        tokio::spawn(async move {
-            while let Some((node, post)) = me.dashboards().next_queued(&key) {
-                for tries in 1.. {
-                    match me.dashboard_post(node, post.clone()).await {
-                        Err(ApiErr::Busy(_)) if tries < QUEUED_TRIES => {
-                            tokio::time::sleep(QUEUED_AGAIN).await;
-                        }
-                        Err(e) => {
-                            tracing::info!(%node, dashboard = post.name, error = %e, "a queued post failed");
-                            break;
-                        }
-                        Ok(_) => break,
-                    }
-                }
-            }
-        });
-        Ok(())
-    }
-
-    /// `DaemonRequest::DashboardPost`, and [`Self::dashboard_post_later`]: run the backend's `post`
-    /// once per post id. `Err(ApiErr::Rejected)`: what the backend threw.
+    /// `DaemonRequest::DashboardPost`: run the backend's `post` once per post id. `Err(Rejected)`: what the
+    /// backend threw. `Err(Busy)`: the node asks again, as it does when it got no answer.
     ///
     /// A node is not trusted (it may be a sandbox): the chat must belong to it, the dashboard must be one
-    /// of the chat's own project, and the chat must count for it. A queued post may come after its turn
-    /// ended, so owning the chat is enough.
+    /// of the chat's own project, and the chat must count for it. A post may come long after its turn
+    /// ended (it waited for the Hub), so owning the chat is enough.
     pub async fn dashboard_post(
         &self,
         node: NodeId,
@@ -534,7 +498,11 @@ impl Scheduler {
         let chat = db::blocks::get(&self.state.db, id)
             .await?
             .ok_or_else(none)?;
-        if !self.owns_block(node, id).await? {
+        // Also while its next turn waits for the branch, when the node may say nothing else about it.
+        let waits = chat.status == BlockStatus::QueuedForLease
+            && chat.target_node_id == Some(node)
+            && db::leases::get_hold(&self.state.db, id).await?.is_none();
+        if !waits && !self.owns_block(node, id).await? {
             tracing::warn!(%node, chat = %id, "refused a dashboard request: the chat is not on that node");
             return Err(none());
         }
@@ -608,7 +576,7 @@ impl Scheduler {
         };
         runnable().await?;
         let _turn = d.enter(p, name).await?;
-        let _helper = d.helper().await?;
+        let _helper = d.helper(p, matches!(function, "timer" | "event")).await?;
         // The files as they are now, not as they were when the wait began; and only those that run are
         // in memory.
         runnable().await?;
@@ -616,13 +584,20 @@ impl Scheduler {
             artifacts::read(&self.state, p, &format!("{DIR}/{name}/{BACKEND}")).await?;
         let source = String::from_utf8(bytes)
             .map_err(|_| ApiErr::Conflict(format!("{BACKEND} is not text")))?;
+        // After the file was read: what a sandbox wrote is noted with the file.
+        let hashes = [&backend.hash];
+        let sandbox = db::artifacts::from_sandbox(&self.state.db, p, &hashes).await?;
+        let running = rules::Running {
+            from_sandbox: !sandbox.is_empty(),
+            hash: backend.hash,
+        };
         let store = d.store(p, name);
         if let Some(dir) = store.path.parent() {
             tokio::fs::create_dir_all(dir)
                 .await
                 .map_err(|e| ApiErr::Internal(e.into()))?;
         }
-        let host = host::HostImpl::new(self.clone(), p, name, backend.hash.to_string());
+        let host = host::HostImpl::new(self.clone(), p, name, running);
         let call = Invocation {
             source,
             function: function.to_owned(),
@@ -685,7 +660,7 @@ impl Scheduler {
     }
 
     /// `PATCH …/dashboards/{name}`: the user's choices. The mode (also a dropped one, restored) and
-    /// *Tell chats* are kept for the files as they are now.
+    /// *Tell chats* are kept for what the user saw; to allow more, that must be what is there now.
     pub async fn dashboard_update(
         &self,
         p: ProjectId,
@@ -695,11 +670,21 @@ impl Scheduler {
         let f = self.dashboard_found(p, name).await?;
         let db = &self.state.db;
         let mut tx = db::begin_write(db).await?;
+        let row = db::dashboards::get(&mut *tx, p, name).await?;
         if let Some(mode) = req.mode {
-            db::dashboards::set_mode(&mut *tx, p, name, mode, f.backend_hash().as_deref()).await?;
+            let now = f.mode_seen();
+            if mode > rules::standing(&f, row.as_ref(), None).mode {
+                saw(&f, &now, &req.mode_seen)?;
+            }
+            let now = now.unwrap_or_default();
+            db::dashboards::set_mode(&mut *tx, p, name, mode, &now).await?;
         }
         if let Some(tell) = req.tell {
-            db::dashboards::set_tell(&mut *tx, p, name, tell, f.told_hash().as_deref()).await?;
+            let now = f.tell_seen();
+            if tell {
+                saw(&f, &now, &req.tell_seen)?;
+            }
+            db::dashboards::set_tell(&mut *tx, p, name, tell, now.as_deref()).await?;
         }
         if req.resume {
             db::dashboards::resume(&mut *tx, p, name).await?;
