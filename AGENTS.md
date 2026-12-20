@@ -663,7 +663,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Daemon restart**: a node never restarts a command. Each running one has a file `<state_dir>/apps/<run>` with its process group; at start
   `Apps::leftovers` + `stop_leftovers` stop what a dead daemon left (only groups whose `TURNOUT_RUN_ID` still matches).
 * **Offline**: page shows the last answer with controls disabled (`NEEDS_HUB`); nodes keep running theirs and agents' tools work.
-* **Page** (`AppsView.tsx`, `RunOutput.tsx`; one branch, the breadcrumb's; also beside a chat, `pane`): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
+* **Page** (`AppsView.tsx`, `RunOutput.tsx`; one branch, the breadcrumb's): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
   `lib/apps.ts` (`runMark`, `runWords`, `runWhen`, `branchSummary`, `errorLine` for red output lines); the output pane uses the terminal's font (`font-code`).
 
 ### 5.19 Computer use (a screen per chat)
@@ -739,7 +739,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   raw Tailwind palette colours. `index.html`, `lib/tauri.ts::setPageBackdrop`, `lib/terminal.ts::terminalGround` and the preview page in `proxy.rs` repeat
   the page colours as hex.
 * Ink interface: colour only says needs you / uncommitted (amber), failed, passed, or which branch. Amber is never a rail colour.
-* No status dots (except the quiet chat dot), pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists. Tabs carry no icon; a button only where it is an action people look for (Commit, Merge, Stop, Push, Bring in: DESIGN.md, Icons), all from `components/icons.tsx`.
+* No status dots (except the quiet chat dot), pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists. Tabs carry no icon (the places are not tabs: a switch with icons, see Places); a button only where it is an action people look for (Commit, Merge, Stop, Push, Bring in: DESIGN.md, Icons), all from `components/icons.tsx`.
 * **Settle is one mark** (`IconSettle`, a check in a circle) everywhere, a toggle held down where a chat is settled (`components/Settle.tsx`: `SETTLE`/`UNSETTLE` words, `settleTone`); the timeline's hide-settled toggle is the same mark. Never the eye, never a text button. Answered has no word (`format.ts::statusWord`; `STATUS_LABEL` only names it for screen readers). Ports in the chat's top bar are a plug + count (`ChatPorts.tsx`), the rest in its panel.
 * Chat status (`status.tsx::StatusMark`): moving bar = working, amber square = **Needs you**, red cross = failed (`marked()`);
   answered, stopped, queued, not started = a small grey dot, plus a word where there is room. Never a check (CI's), dash or open square.
@@ -771,14 +771,16 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   branch…", `MoveControls.tsx::MoveToBranch`). A new chat's composer has its own branch field (`ChatComposer`, an existing branch or a new name).
 * **Places, not tabs** (`lib/places.ts`, pure + tested; `store/remembered.ts`): a branch has four fixed places, Chat · Code · Terminal ·
   App (`BRANCH_PLACES`); a project three, Timeline · Artifacts · Tries. They are the place row under the top bar (desk), never closed and
-  always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). Each branch remembers its last place, chat and Code file (`remember`, localStorage
+  always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). The row is one switch (DESIGN.md, The Place Switch): icon + word segments on a grey track,
+  the current one lifted, words hidden below `@container/places` 34rem. A place's icon is only `components/PlaceIcon.tsx` (row, phone bottom bar,
+  sidebar, palette). Each branch remembers its last place, chat and Code file (`remember`, localStorage
   `turnout.places.<project>`), so `enterBranch` / `placeHref` return you there; `prune` forgets deleted ones. There is no tab strip and
   no open/close state anywhere: don't add one.
-* **What stands beside a chat** (`?side=terminal|app|screen|browser`, `BlockView.tsx::PaneToggles` at the end of the place row via
-  `PaneSlot`; `SidePane.tsx::SidePaneFrame` + `PaneBar`): the branch's Terminal (`TerminalView pane`) or App (`AppsView pane`), the agent's
-  Screen or Browser (only while it has them). One at a time; toggling **replaces** the address (`replaceRoute`) so Back moves between places,
-  not panes. The pane's bar: full size (the Terminal/App place, or `#/blocks/:id/screen|browser`) and close. Below `lg` (phones) it covers the
-  page. Screen and Browser are never places of their own; their full view goes back beside the chat. Code is a place only.
+* **What stands beside a chat** (`?side=screen|browser`, `BlockView.tsx::PaneToggles` at the end of the place row via `PaneSlot`, after the
+  words "Beside the chat"; `SidePane.tsx::SidePaneFrame` + `PaneBar`): the agent's Screen or Browser (only while it has them), or a file
+  (`?artifact=`). One at a time; toggling **replaces** the address (`replaceRoute`) so Back moves between places, not panes. The pane's bar:
+  full size (`#/blocks/:id/screen|browser`) and close. Below `lg` (phones) it covers the page. Screen and Browser are never places of their
+  own; their full view goes back beside the chat. Code, Terminal and App are places only, never beside a chat (the user's call, 2026-12-20).
 * **A chat's facts stay in the top bar.** `BlockView.tsx::ChatFacts` portals them into `HeaderSlot` (before `PageHeader`) and, on a phone,
   into the row under the bar after the chat's title (`PhoneRowSlot`, `order-1`). The chat's node is `MoveControls.tsx::NodePicker` in the
   message bar (`Composer`), name hidden below `@container/run` 20rem.
@@ -816,7 +818,7 @@ actions, needs-you, palette; a row under it with the chat's title and facts and 
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
 `…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/tries` (`features/tasks/TriesView.tsx`, from the chats'
-`task.trial`), `…/tries/:trial`, `#/blocks/:id[/screen|/browser][?side=terminal|app|screen|browser&artifact=&attach=]`, `#/nodes`,
+`task.trial`), `…/tries/:trial`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
 `#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)

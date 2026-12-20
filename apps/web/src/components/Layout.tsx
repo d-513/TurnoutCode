@@ -17,7 +17,7 @@
 //    Terminal · App. Only `main` scrolls, never the page (lib/viewport.ts).
 import { OfflineNote } from "./Offline";
 import { useHubLink } from "../api/hub";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Block, Project } from "../bindings";
 import { href, navigate, parseRoute, type Route } from "../lib/router";
@@ -29,7 +29,7 @@ import { SETTLE, settleTone, UNSETTLE } from "./Settle";
 import { useProjectChats } from "../store/chats";
 import { descendants, shownBelow, spent, subagentWords, summarise, type Family, type Summary } from "../lib/family";
 import { needsYou, projectTree, unfolded, type BranchNode } from "../lib/sidebar";
-import { BRANCH_PLACES, branchOfRoute, enterBranch, isBranchPlace, placeHref, placeKey, placeLabel, placeOfRoute, projectPlaceHref, PROJECT_PLACES, prune, remember, type BranchPlace } from "../lib/places";
+import { BRANCH_PLACES, branchOfRoute, enterBranch, isBranchPlace, placeHref, placeKey, placeLabel, placeOfRoute, projectPlaceHref, PROJECT_PLACES, prune, remember } from "../lib/places";
 import { getMemory, setLastInside, updateMemory, useLastInside, useMemory } from "../store/remembered";
 import { Popover } from "./Popover";
 import { StatusMark, Uncommitted } from "./status";
@@ -39,8 +39,8 @@ import { PageBranch, PaneSlot, PhoneRowSlot, useChatRefs } from "./PageBranch";
 import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
 import { isMac } from "../lib/tauri";
-import { IconArtifacts } from "../features/artifacts/glyphs";
-import { IconApp, IconBack, IconChat, IconCheck, IconChevron, IconChevronUpDown, IconCode, IconGraph, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconTask, IconTerminal, IconX, TurnoutLogo } from "./icons";
+import { PlaceIcon } from "./PlaceIcon";
+import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconX, TurnoutLogo } from "./icons";
 import { BranchName } from "./BranchName";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
 import { requestRename } from "../features/blocks/RenameChat";
@@ -609,13 +609,13 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
   return (
     <>
       <div className="flex flex-col gap-px">
-        <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<IconGraph size={16} />} title={page("Timeline")} onClick={onClose}>
+        <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<PlaceIcon place="timeline" size={16} />} title={page("Timeline")} onClick={onClose}>
           Timeline
         </NavItem>
-        <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<IconArtifacts size={16} />} title={page("Artifacts")} onClick={onClose}>
+        <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<PlaceIcon place="artifacts" size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
         </NavItem>
-        <NavItem to={href({ name: "tries", projectId })} active={here === "tries" || here === "trial"} collapsed={collapsed} icon={<IconTask size={16} />} title={page("Tries")} onClick={onClose}>
+        <NavItem to={href({ name: "tries", projectId })} active={here === "tries" || here === "trial"} collapsed={collapsed} icon={<PlaceIcon place="tries" size={16} />} title={page("Tries")} onClick={onClose}>
           Tries
         </NavItem>
         <NavItem
@@ -1022,10 +1022,12 @@ function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; pr
   }
 
   return (
-    <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
-      <ol className="flex min-w-0 items-center gap-1 text-sm">
+    // Clipped where a narrow window has no room left (the padding keeps the focus ring in).
+    <nav aria-label="Breadcrumb" className="-mx-1 min-w-0 flex-1 overflow-hidden px-1">
+      <ol className="flex min-w-0 items-center gap-1 py-1 text-sm">
         {items.map((it, i) => (
-          <li key={i} className={cx("flex min-w-0 items-center gap-1", i === items.length - 1 ? "shrink" : "shrink-0")}>
+          // The chat (last) gives way first, then the branch's name; the rest keep their size.
+          <li key={i} className={cx("flex min-w-0 items-center gap-1", i === items.length - 1 ? "shrink" : isValidElement(it) && it.key === "branch" ? "shrink-[0.001]" : "shrink-0")}>
             {it}
             {i < items.length - 1 ? sep : null}
           </li>
@@ -1054,26 +1056,31 @@ function PhoneTitle({ route, project, branch, place }: { route: Route; project: 
   );
 }
 
-/** The place row of a desk: a branch's four places, or the project's three; at its end, what stands beside a chat. */
+/** The place row of a desk: a branch's four places, or the project's three, as one switch (icon and word; the icon
+ * alone where the row is narrow); at its end, what stands beside a chat (`PaneSlot`), quieter. */
 function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; branch?: string; place: ReturnType<typeof placeOfRoute>; paneRef: (el: HTMLElement | null) => void }) {
   const mem = useMemory(projectId);
   const refs = useChatRefs(projectId);
   const mac = isMac();
-  const tabs = branch
+  const places = branch
     ? BRANCH_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: placeHref(projectId, branch, p.place, mem, refs), active: place === p.place, n: i + 1 }))
     : PROJECT_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: projectPlaceHref(projectId, p.place), active: place === p.place, n: i + 1 }));
   return (
-    <div className="flex h-9 items-stretch gap-2 border-t border-line pr-2 pl-2 md:pl-3">
-      <nav aria-label={branch ? `Places of ${branch}` : "Places of the project"} className="flex items-stretch gap-0.5">
-        {tabs.map((t) => (
+    <div className="@container/places flex h-10 items-center gap-3 border-t border-line pr-2 pl-2 md:pl-3 pointer-coarse:h-13">
+      <nav aria-label={branch ? `Places of ${branch}` : "Places of the project"} className="flex shrink-0 items-center gap-0.5 rounded-lg bg-fg/[0.05] p-0.5">
+        {places.map((t) => (
           <Tooltip key={t.key} content={t.label} shortcut={`${mac ? "⌘" : "Ctrl+"}${t.n}`} side="bottom">
             <a
               href={t.href}
               aria-current={t.active ? "page" : undefined}
-              className={cx("relative inline-flex h-full items-center px-2.5 text-sm font-medium transition-colors", t.active ? "text-fg" : "text-muted hover:text-fg")}
+              aria-keyshortcuts={`${mac ? "Meta" : "Control"}+${t.n}`}
+              className={cx(
+                "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 select-none @min-[34rem]/places:pr-2.5 pointer-coarse:h-11 pointer-coarse:px-3",
+                t.active ? "bg-overlay text-fg shadow-xs outline -outline-offset-1 outline-line" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
+              )}
             >
-              {t.label}
-              {t.active ? <span className="absolute inset-x-2 bottom-0 h-0.5 bg-fg" /> : null}
+              <PlaceIcon place={t.key} size={15} className={cx("shrink-0", t.active ? "text-fg" : "text-faint")} />
+              <span className="sr-only @min-[34rem]/places:not-sr-only">{t.label}</span>
             </a>
           </Tooltip>
         ))}
@@ -1166,16 +1173,14 @@ function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) 
 const tabCls = (active: boolean) =>
   cx(
     // A phone on its side has no height to spare: icon and word side by side, as iOS does.
-    "relative flex h-14 min-w-0 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-2",
+    "relative flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-1.5",
     active ? "text-fg" : "text-muted",
   );
 
-const PLACE_ICON: Record<BranchPlace, ReactNode> = {
-  chat: <IconChat size={19} />,
-  code: <IconCode size={19} />,
-  terminal: <IconTerminal size={19} />,
-  app: <IconApp size={19} />,
-};
+/** The icon of a bottom-bar entry, on the same lifted segment as the desk's place switch when it is the current one. */
+const tabIcon = (active: boolean, icon: ReactNode) => (
+  <span className={cx("grid h-7 w-12 place-items-center rounded-lg transition-colors short:w-9", active ? "bg-fg/[0.09] text-fg" : "text-muted")}>{icon}</span>
+);
 
 /** Tree (the sidebar as a sheet: projects, the project's places, its branches and chats, Nodes, Settings), then the
  * branch's four places: the page's branch, else the one you were last on, else the project's default. */
@@ -1188,8 +1193,7 @@ function BottomNav({ projectId, branch, place, waiting, onTree, tree }: { projec
     // Under the keyboard while typing, as in a phone's own apps (lib/viewport.ts), not riding on top of it.
     <nav aria-label="Places" className="pb-safe z-30 grid shrink-0 grid-cols-5 border-t border-line bg-surface desk:hidden in-data-[keyboard]:hidden">
       <button type="button" onClick={onTree} aria-expanded={tree} className={tabCls(tree)}>
-        {tree ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
-        <IconProjects size={19} />
+        {tabIcon(tree, <IconProjects size={19} />)}
         {waiting ? (
           <span role="img" aria-label={`${waiting} need${waiting === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
             {waiting}
@@ -1200,13 +1204,14 @@ function BottomNav({ projectId, branch, place, waiting, onTree, tree }: { projec
       {BRANCH_PLACES.map((p) =>
         projectId && b ? (
           <a key={p.place} href={placeHref(projectId, b, p.place, mem, refs)} aria-current={place === p.place ? "page" : undefined} className={tabCls(place === p.place)}>
-            {place === p.place ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
-            {PLACE_ICON[p.place]}
+            {tabIcon(place === p.place, <PlaceIcon place={p.place} size={19} />)}
             {p.label}
           </a>
         ) : (
           <span key={p.place} aria-disabled className={cx(tabCls(false), "text-ghost")}>
-            {PLACE_ICON[p.place]}
+            <span className="grid h-7 w-12 place-items-center short:w-9">
+              <PlaceIcon place={p.place} size={19} />
+            </span>
             {p.label}
           </span>
         ),

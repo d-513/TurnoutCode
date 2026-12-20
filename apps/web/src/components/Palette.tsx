@@ -21,6 +21,7 @@ import { SearchInput } from "./form/text";
 import { IconSearch } from "./icons";
 import { IconButton } from "./ui";
 import { StatusMark } from "./status";
+import { PlaceIcon } from "./PlaceIcon";
 import { BranchName } from "./BranchName";
 
 // --- who answers Ctrl+K -------------------------------------------------------------------
@@ -156,7 +157,7 @@ function PalettePanel({ route, anchor, onClose }: { route: Route; anchor: RefObj
       onClick={() => choose(i)}
       className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:min-h-11", i === cursor && "bg-fg/[0.06]")}
     >
-      <span className="flex w-3 shrink-0 justify-center">{item.status ? <StatusMark status={item.status} label={false} className={item.settled ? "opacity-50" : undefined} /> : null}</span>
+      <span className="flex w-3 shrink-0 justify-center">{item.status ? <StatusMark status={item.status} label={false} className={item.settled ? "opacity-50" : undefined} /> : item.place ? <PlaceIcon place={item.place} size={13} className="text-faint" /> : null}</span>
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
         <Title item={item} ranges={highlight(item.title, query)} />
         {item.detail ? <span className="min-w-0 shrink-[2] truncate text-xs text-faint">{item.detail}</span> : null}
@@ -307,7 +308,7 @@ export function usePaletteItems(route: Route): PaletteItem[] {
     for (const p of projects ?? []) {
       out.push({ id: `project:${p.id}`, kind: "project", title: p.name, href: projectPlaceHref(p.id, "timeline"), keywords: p.repo ?? undefined });
       for (const { place, label } of PROJECT_PLACES)
-        out.push({ id: `place:${p.id}:${place}`, kind: "place", title: label, detail: p.name, href: projectPlaceHref(p.id, place) });
+        out.push({ id: `place:${p.id}:${place}`, kind: "place", place, title: label, detail: p.name, href: projectPlaceHref(p.id, place) });
     }
 
     // The current project's branches and their places.
@@ -326,6 +327,7 @@ export function usePaletteItems(route: Route): PaletteItem[] {
           out.push({
             id: `branch:${l.branch}:${place}`,
             kind: "place",
+            place,
             title: `${l.branch} › ${label}`,
             branch: l.branch,
             detail: pname,

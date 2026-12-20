@@ -2,8 +2,8 @@
 // (status, ports, uncommitted work, Commit, changes); the node is in the message bar. Then the conversation with its
 // in-flow approval + plan gates, and the docked message bar, which also starts, stops and retries.
 // Beside the conversation, one at a time (`?side=`, toggled at the end of the place row, replacing the address so Back
-// moves between places, not panes): the branch's Terminal or App, the agent's Screen or Browser. The pane can be
-// widened, narrowed, taken to full size (the Terminal or App place, the full Screen or Browser view) or closed.
+// moves between places, not panes): the agent's Screen or Browser, or a file. The pane can be widened, narrowed, taken
+// to full size (the full Screen or Browser view) or closed. The branch's Terminal and App are places only.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -17,16 +17,13 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab, type SidePane } from "../../lib/router";
-import { placeHref } from "../../lib/places";
-import { getMemory } from "../../store/remembered";
-import { useChatRefs } from "../../components/PageBranch";
 import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
 import { PaneSlot, PhoneRowSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
 import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconApp, IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconRebase, IconSettle, IconTerminal, IconX } from "../../components/icons";
+import { IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconRebase, IconSettle, IconX } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
@@ -46,8 +43,6 @@ import { DesktopPanel } from "./DesktopPanel";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { SidePaneFrame } from "./SidePane";
-import { TerminalView } from "../terminal/TerminalView";
-import { AppsView } from "../apps/AppsView";
 import { taskState } from "../../lib/tasks";
 
 const EMPTY: never[] = [];
@@ -58,7 +53,6 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
   const family = useFamily(detail?.block.project_id);
   const chats = useProjectChats(detail?.block.project_id);
-  const refs = useChatRefs(detail?.block.project_id);
   const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
@@ -105,13 +99,10 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   const outcomes = b.task || b.reviewer ? undefined : stepOutcomes(stored, working || b.status === "queued_for_lease");
   // Beside the conversation: a file, else what the address asks for (the screen and browser while the agent has them).
   const pane: SidePane | "artifact" | null =
-    tab !== "session" ? null : artifact ? "artifact" : side === "browser" ? (detail.browser ? "browser" : null) : side === "screen" ? (detail.desktop ? "screen" : null) : (side ?? null);
+    tab !== "session" ? null : artifact ? "artifact" : side === "browser" ? (detail.browser ? "browser" : null) : side === "screen" ? (detail.desktop ? "screen" : null) : null;
   // Toggling the pane replaces the address: Back goes to the place before, not the pane before.
   const show = (which: SidePane | null) => replaceRoute({ name: "block", blockId, tab: "session", ...(which ? { side: which } : {}) });
-  const full = (which: SidePane) =>
-    which === "terminal" || which === "app"
-      ? (location.hash = placeHref(b.project_id, b.branch, which, getMemory(b.project_id), refs))
-      : navigate({ name: "block", blockId, tab: which });
+  const full = (which: SidePane) => navigate({ name: "block", blockId, tab: which });
   // The bar of a pane: to full size, or away. The full screen and browser go back beside the chat.
   const paneActions = (which: SidePane) =>
     tab === which ? (
@@ -193,14 +184,6 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
                 quote(blockId, text);
               }}
             />
-          </SidePaneFrame>
-        ) : pane === "terminal" ? (
-          <SidePaneFrame label="Terminal">
-            <TerminalView projectId={b.project_id} branch={b.branch} pane={{ actions: paneActions("terminal") }} />
-          </SidePaneFrame>
-        ) : pane === "app" ? (
-          <SidePaneFrame label="App">
-            <AppsView projectId={b.project_id} branch={b.branch} pane={{ actions: paneActions("app") }} />
           </SidePaneFrame>
         ) : pane === "browser" && detail.browser ? (
           <SidePaneFrame label="Browser">
@@ -295,19 +278,22 @@ function ChatFacts({
 }
 
 const PANES: { which: SidePane; label: string; icon: ReactNode }[] = [
-  { which: "terminal", label: "Terminal", icon: <IconTerminal size={15} /> },
-  { which: "app", label: "App", icon: <IconApp size={15} /> },
   { which: "screen", label: "Screen", icon: <IconMonitor size={15} /> },
   { which: "browser", label: "Browser", icon: <IconGlobe size={15} /> },
 ];
 
 /** What can stand beside the conversation, at the end of the place row (on a phone, of the row under the bar): the
- * branch's Terminal and App, the agent's Screen and Browser while it has them. One at a time; again closes it. */
+ * agent's Screen and Browser while it has them. One at a time; again closes it. */
 function PaneToggles({ side, screen, browser, onShow }: { side: SidePane | null; screen: boolean; browser: boolean; onShow: (which: SidePane | null) => void }) {
   const el = useContext(PaneSlot);
-  const shown = PANES.filter((p) => (p.which === "screen" ? screen : p.which === "browser" ? browser : true));
+  const shown = PANES.filter((p) => (p.which === "screen" ? screen : browser));
+  if (!shown.length) return null;
   const toggles = (
     <span role="group" aria-label="Beside the chat" className="order-2 flex shrink-0 items-center gap-0.5">
+      {/* Says what these are where the place row has room; the place switch on its left goes somewhere, these split. */}
+      <span aria-hidden className="mr-1 hidden text-xs text-faint select-none @min-[40rem]/places:inline">
+        Beside the chat
+      </span>
       {shown.map((p) => (
         <IconButton key={p.which} label={side === p.which ? `Close the ${p.label.toLowerCase()} beside the chat` : `${p.label} beside the chat`} aria-pressed={side === p.which} size="sm" onClick={() => onShow(side === p.which ? null : p.which)} className={side === p.which ? "bg-fg/[0.09] text-fg" : undefined}>
           {p.icon}

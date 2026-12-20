@@ -2,6 +2,19 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **The place row is a switch with icons, not tabs.** The user found the "Chat Code Terminal App" row with its underline odd and
+  tab-like and asked for icons. Now one switch (`Layout.tsx::PlaceRow`, DESIGN.md The Place Switch): icon + word segments on a faint grey
+  track, the current one lifted onto the overlay colour with a hairline and a small shadow; icons alone where the row is under 34rem
+  (`@container/places`), words kept for screen readers; `aria-current`, `aria-keyshortcuts`, the shortcut in the tooltip, 44px segments on
+  coarse pointers. One icon per place in `components/PlaceIcon.tsx` (new `IconTries`: attempts spreading out, one carried on), used by the
+  row, the phone's bottom bar (the current one on a 9% ink segment instead of a line on top), the sidebar's project places and the
+  palette's place entries. The side-pane toggles stay plain icons at the far end after the faint words "Beside the chat". Also fixed: in a
+  narrow window the breadcrumb ran under the chat's facts (the branch now gives way and the crumb clips). Checked in headless Chromium on
+  a scratch Hub, light and dark, desk wide/collapsed/narrow, a side pane, the palette, phone. **Not tested:** a touch tablet at desk width,
+  macOS/WebKitGTK in the desktop app, keyboard focus ring by eye.
+  Same change, the user's call: Terminal and App no longer open beside a chat (`?side=terminal|app`, the `pane` props of `TerminalView`
+  and `AppsView` and their toggles are gone); they are places only. Screen and Browser still stand beside a chat.
+
 * **Sidebar tree: subagents under their parent, archived stays archived, "N settled" is the branch's own.** The user found the new tree
   glitchy. Causes: (1) every branch with any chat became a row, but a branch's list held only chats of its own, so a branch a subagent made
   (`main-rust-demo`) was a row with "No chats" inside, and finished one-shots' branches (kept by `tidy.rs`, or `cleaned_up`) lingered for

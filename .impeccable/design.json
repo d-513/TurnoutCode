@@ -620,9 +620,9 @@
     {
       "name": "Places",
       "kind": "nav",
-      "description": "A branch's four fixed places under the top bar, Chat \u00b7 Code \u00b7 Terminal \u00b7 App (a project's: Timeline \u00b7 Artifacts \u00b7 Tries): words, the current one ink with a 2px line under it. Always there in the same spot; nothing opens or closes. Cmd/Ctrl+1\u20264. Icons to put the Terminal, App, Screen or Browser beside a chat sit at the row's right end.",
-      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Chat</a><a class=\"ds-tab\">Code</a><a class=\"ds-tab\">Terminal</a><a class=\"ds-tab\">App</a></nav>",
-      "css": ".ds-tabs{display:flex;align-items:stretch;gap:4px;height:36px;padding:0 12px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;padding:0 8px;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)}"
+      "description": "A branch's four fixed places under the top bar, Chat \u00b7 Code \u00b7 Terminal \u00b7 App (a project's: Timeline \u00b7 Artifacts \u00b7 Tries), as one switch: icon and word segments on a faint grey track, the current one lifted onto the overlay colour with a hairline and a small shadow; icons only where the row is narrow. Always there in the same spot; nothing opens or closes. Cmd/Ctrl+1\u20264 (in the tooltip). The same icons in the phone's bottom bar and the palette. Toggles to put the agent's Screen or Browser beside a chat sit at the row's right end after the faint words \"Beside the chat\".",
+      "html": "<nav class=\"ds-places\"><a class=\"ds-place ds-on\">\u25a1 Chat</a><a class=\"ds-place\">&lt;/&gt; Code</a><a class=\"ds-place\">&gt;_ Terminal</a><a class=\"ds-place\">\u25b7 App</a></nav>",
+      "css": ".ds-places{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:var(--radius-lg);background:color-mix(in oklab,var(--color-fg) 5%,transparent)} .ds-place{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 8px;border-radius:var(--radius-md);font:500 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-place:hover{color:var(--color-fg);background:color-mix(in oklab,var(--color-fg) 5%,transparent)} .ds-on{color:var(--color-fg);background:var(--color-overlay);outline:1px solid var(--color-line);outline-offset:-1px;box-shadow:0 1px 2px rgb(0 0 0/.05)}"
     },
     {
       "name": "Waiting Row",
@@ -692,7 +692,7 @@
       },
       {
         "name": "The Whole Picture Rule",
-        "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; like the Terminal and App, beside the chat in one resizable pane (full size or closed from its bar), never a place of their own.",
+        "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; beside the chat in one resizable pane (full size or closed from its bar), never a place of their own. The branch's Terminal and App are places only, never beside a chat.",
         "section": "components"
       }
     ],
@@ -700,7 +700,7 @@
       "Do use the tokens in `apps/web/src/index.css`, and check every new screen in light and dark.",
       "Do put \"Needs you\" first, in those words, wherever a chat waits.",
       "Do divide lists with 1px lines (`line`) and group with space.",
-      "Do let text buttons and tabs carry text only; icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), the Code page (The Code Page Exception), and before the names of things.",
+      "Do let text buttons and tabs carry text only (the places are a switch with icons, not tabs); icons are for icon-only controls, menus, the sidebar and the phone navigation, the Application page (The Run Panel Exception), the Code page (The Code Page Exception), and before the names of things.",
       "Do put the branch glyph before every branch name that names a branch as a thing (components/BranchName.tsx, the one way): grey, the lane's colour on the timeline; the glyph never shrinks, the name truncates. Other named things (commands, nodes, ports on the Application page) get their own glyph too.",
       "Do give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.",
       "Do show an action where it applies, and the rest in its menu."

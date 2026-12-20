@@ -6,6 +6,7 @@
 // as the first letters of words ("fl" → "feat/login") or as letters in order; recent things rise, settled chats sink a
 // little, equal ones go newest first.
 import type { BlockStatus } from "../bindings";
+import type { Place } from "./places";
 
 export type PaletteKind = "chat" | "branch" | "place" | "file" | "setting" | "action" | "project";
 
@@ -25,6 +26,8 @@ export type PaletteItem = {
   /** Chats. */
   status?: BlockStatus;
   settled?: boolean;
+  /** Places: which one, for its icon (`components/PlaceIcon.tsx`). */
+  place?: Place;
   /** The branch its title starts with (branches, a branch's places): drawn as a branch name. */
   branch?: string;
   /** Last change, Unix ms; newer first among equals. */

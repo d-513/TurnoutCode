@@ -1,4 +1,4 @@
-// A branch's App place (`#/projects/:id/app?branch=`, or beside a chat with `?side=app`): the commands of its
+// A branch's App place (`#/projects/:id/app?branch=`): the commands of its
 // `.turnout.toml` (`[[commands]]`). The branch is the breadcrumb's (`PageBranch`); this page never picks one.
 // Each command can be started on a node (where the branch is, or one you pick: that moves the branch, after asking),
 // shows its state, output and ports, and stops. `docs/Applications.md` is the whole story.
@@ -7,8 +7,7 @@
 // (kind icon, name, state with how long it has been up, its page, icon actions) that opens into a terminal-like pane.
 // This page may put icons on buttons (DESIGN.md, "Icons"): Start, Stop and Restart are read at a glance.
 import { BranchName } from "../../components/BranchName";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { PaneBar } from "../blocks/SidePane";
+import { useEffect, useMemo, useState } from "react";
 import type { AppCommand, AppRun, BranchApps, CommandKind, Node, NodeId, OpenPort, Project, ProjectId } from "../../bindings";
 import { api, errorMessage, HubError } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
@@ -54,9 +53,8 @@ function useNow(on: boolean): number {
   return now;
 }
 
-/** The App place of a branch (the breadcrumb's, else the default one): its commands. `pane`: beside a chat, with its
- * bar's actions (full size, close). */
-export function AppsView({ projectId, branch: asked, pane }: { projectId: ProjectId; branch?: string; pane?: { actions: ReactNode } }) {
+/** The App place of a branch (the breadcrumb's, else the default one): its commands. */
+export function AppsView({ projectId, branch: asked }: { projectId: ProjectId; branch?: string }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const nodes = useApp((s) => s.nodes);
   const graph = useApp((s) => s.graphs[projectId]);
@@ -85,16 +83,6 @@ export function AppsView({ projectId, branch: asked, pane }: { projectId: Projec
       <NoCommands projectId={projectId} branch={branch} />
     );
 
-  if (pane)
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <PaneBar title="App">{pane.actions}</PaneBar>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-6">
-          <ErrorLine error={error && !apps ? error : null} />
-          {body}
-        </div>
-      </div>
-    );
   return (
     <>
       <PageHeader title="App" />

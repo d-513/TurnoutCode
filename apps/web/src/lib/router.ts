@@ -19,8 +19,8 @@ export type Route =
   | { name: "tries"; projectId: string }
   /** The attempts of a Try, compared. */
   | { name: "trial"; projectId: string; trialId: string }
-  /** `tab`: the chat, or its screen or browser at full size. `side`: what stands beside the conversation (the branch's
-   * terminal or application, the chat's screen or browser).
+  /** `tab`: the chat, or its screen or browser at full size. `side`: what stands beside the conversation (the
+   * chat's screen or browser; the branch's Terminal and App are places only).
    * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
   | { name: "block"; blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }
   | { name: "nodes" }
@@ -45,8 +45,8 @@ const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "
 export type BlockTab = "session" | "screen" | "browser";
 const BLOCK_TABS: BlockTab[] = ["screen", "browser"];
 /** What can stand beside the conversation, one at a time. */
-export type SidePane = "terminal" | "app" | "screen" | "browser";
-export const SIDE_PANES: SidePane[] = ["terminal", "app", "screen", "browser"];
+export type SidePane = "screen" | "browser";
+export const SIDE_PANES: SidePane[] = ["screen", "browser"];
 
 /** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
 function codeQuery({ branch, view, version, path, commit }: CodeLocation): string {
