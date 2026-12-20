@@ -40,6 +40,9 @@ export interface AppState {
   branchRevs: Record<ProjectId, number>;
   /** Version of each project's artifacts the Hub last announced: reload the list when it moves. */
   artifactRevs: Record<ProjectId, number>;
+  /** Goes up when a project's dashboards (files, modes) change; `<project>/<name>` when a dashboard's data does. */
+  dashboardRevs: Record<ProjectId, number>;
+  dashboardDataRevs: Record<string, number>;
   details: Record<BlockId, BlockDetail>;
   /** Session events per block, sorted by `seq`, deduplicated. */
   events: Record<BlockId, SessionEvent[]>;
@@ -82,6 +85,8 @@ export const initialState = (token: string | null = null): AppState => ({
   graphs: {},
   branchRevs: {},
   artifactRevs: {},
+  dashboardRevs: {},
+  dashboardDataRevs: {},
   details: {},
   events: {},
   live: {},
@@ -345,6 +350,12 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
 
     case "artifacts_changed":
       return { ...s, artifactRevs: { ...s.artifactRevs, [ev.project_id]: ev.version } };
+
+    case "dashboard_changed": {
+      const revs = ev.data ? "dashboardDataRevs" : "dashboardRevs";
+      const key = ev.data ? `${ev.project_id}/${ev.name}` : ev.project_id;
+      return { ...s, [revs]: { ...s[revs], [key]: (s[revs][key] ?? 0) + 1 } };
+    }
 
     case "notice":
       return pushNotice(s, ev.level, ev.message);

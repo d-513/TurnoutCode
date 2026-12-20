@@ -483,6 +483,7 @@ impl Scheduler {
                 _ => None,
             }
         };
+        let dashboards = self.dashboard_notes(&block).await?;
         Ok(StartBlockSpec {
             step,
             merge: self.merge_to_start(&block).await?,
@@ -495,6 +496,7 @@ impl Scheduler {
             prompts: Vec::new(),
             again: false,
             turn: None,
+            dashboards,
         })
     }
 

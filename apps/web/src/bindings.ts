@@ -735,6 +735,11 @@ export type BuiltInCapability = {
 	hint?: string | null,
 };
 
+export type CallDashboardRequest = {
+	function: string,
+	args: unknown[],
+};
+
 /**
  *  Monotonic dirty-tree snapshot for `(project, branch)`. Stored as
  *  `cas_snapshots.manifest_json`. Paths are repo-relative, `/`-separated.
@@ -1067,6 +1072,57 @@ export type CredentialUse = {
 	state: GrantState,
 	reason?: string | null,
 	at: number,
+};
+
+/**  A dashboard as the app lists it. */
+export type Dashboard = {
+	project_id: ProjectId,
+	name: string,
+	title: string,
+	description: string,
+	branches: string[],
+	events: DashboardEvent[],
+	timers: { [key in string]: string },
+	/**  What is wrong with its files, in words. */
+	problem?: string | null,
+	has_page: boolean,
+	has_backend: boolean,
+	/**  What it may do now. */
+	mode: DashboardMode,
+	/**  The mode the user chose, which stopped holding when `backend.js` changed. */
+	dropped_from?: DashboardMode | null,
+	/**  Chats are told about it. */
+	tell: boolean,
+	/**  It was told, until its description, prompt or branches changed. */
+	tell_changed: boolean,
+	/**  It used up what it may start or say to chats until the user lets it go on. */
+	paused: boolean,
+	data_bytes: number,
+	/**  The last error of its backend since it last worked. */
+	last_error?: string | null,
+	/**  When its files last changed. */
+	updated_at: number,
+};
+
+export type DashboardEvent = "chat_finished" | "chat_needs_you" | "check_finished" | "branch_merged";
+
+export type DashboardLogLine = {
+	at: number,
+	error: boolean,
+	text: string,
+};
+
+/**  What a dashboard's backend may do. Ordered: each one includes those before it. */
+export type DashboardMode = "own_data" | "read_project" | "start_chats" | "everything";
+
+export type DashboardResult = {
+	value: unknown,
+};
+
+export type DashboardViewUrl = {
+	/**  Path of the shell, ends with `/`. */
+	url: string,
+	expires_at: number,
 };
 
 export type DeleteBranchesRequest = {
@@ -2294,6 +2350,11 @@ export type ServerEvent =
 { type: "branches_changed"; project_id: ProjectId } | 
 /**  Files of a project's artifacts were written, moved or deleted. */
 { type: "artifacts_changed"; project_id: ProjectId; version: number; paths: string[] } | 
+/**
+ *  A dashboard's files, mode or state changed, it appeared or is gone (`data: false`), or a call
+ *  changed its data (`data: true`).
+ */
+{ type: "dashboard_changed"; project_id: ProjectId; name: string; data: boolean } | 
 /**  Generic toast-level notice. */
 { type: "notice"; level: NoticeLevel; message: string };
 
@@ -2777,6 +2838,14 @@ export type UpdateBlockRequest = {
 	target_node_id?: NodeId | null,
 	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
 	effort?: Effort | null,
+};
+
+export type UpdateDashboardRequest = {
+	/**  Also how a dropped mode is restored. */
+	mode?: DashboardMode | null,
+	tell?: boolean | null,
+	/**  Let a paused one go on. */
+	resume?: boolean,
 };
 
 /**  `PATCH /settings`: `None` fields are left unchanged. */

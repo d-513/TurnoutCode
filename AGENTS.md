@@ -67,7 +67,7 @@ Makefile, flake.nix          all commands; Linux dev shell for the desktop app a
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
-docs/                        V1_Blueprint (spec), CONFIG (every option), Install, History, plans: Applications, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
+docs/                        V1_Blueprint (spec), CONFIG (every option), Install, History, plans: Applications, Dashboards, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
 migrations/daemon/NNNN_*.sql the node's <state_dir>/local_cache.db
 crates/

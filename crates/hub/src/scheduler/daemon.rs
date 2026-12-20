@@ -53,6 +53,7 @@ impl Scheduler {
                 ApiErr::NotFound(m)
                 | ApiErr::BadRequest(m)
                 | ApiErr::Conflict(m)
+                | ApiErr::Rejected(m)
                 | ApiErr::Stale(m)
                 | ApiErr::Elsewhere(m)
                 | ApiErr::NodeOffline(m) => m,
@@ -400,6 +401,12 @@ impl Scheduler {
             DaemonEvent::App(_) | DaemonEvent::AppOutput { .. } | DaemonEvent::AppGone { .. } => {
                 self.app_event(node_id, event).await?;
             }
+            DaemonEvent::DashboardPost(post) => {
+                // Nobody waits for the answer: the dashboard's log has it.
+                if let Err(e) = self.dashboard_post(node_id, post).await {
+                    tracing::info!(node = %node_id, error = %e, "a queued dashboard post failed");
+                }
+            }
             DaemonEvent::Terminal(_) | DaemonEvent::TerminalGone { .. } => {
                 self.terminal_event(node_id, event).await?;
             }
@@ -720,6 +727,16 @@ impl Scheduler {
                 .overview(node_id, block_id)
                 .await
                 .map(HubResponse::Overview)
+                .map_err(api_to_rpc),
+            DaemonRequest::DashboardPost(post) => self
+                .dashboard_post(node_id, post)
+                .await
+                .map(|v| HubResponse::DashboardPosted(turnout_protocol::rpc::Json(v)))
+                .map_err(api_to_rpc),
+            DaemonRequest::DashboardInfo { block_id, name } => self
+                .dashboard_info(node_id, block_id, &name)
+                .await
+                .map(HubResponse::DashboardInfo)
                 .map_err(api_to_rpc),
             DaemonRequest::AgentTool {
                 block_id,

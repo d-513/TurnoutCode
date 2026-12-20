@@ -16,6 +16,7 @@ pub mod cas_sync;
 pub mod check;
 mod cleanup;
 pub mod credentials;
+pub mod dashboards;
 pub mod desktop;
 mod edit;
 mod follow;

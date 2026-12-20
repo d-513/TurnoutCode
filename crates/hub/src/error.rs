@@ -20,6 +20,9 @@ pub enum ApiErr {
     /// Written from an older version than the current one.
     #[error("stale: {0}")]
     Stale(String),
+    /// What a dashboard's backend threw.
+    #[error("{0}")]
+    Rejected(String),
     #[error("node offline: {0}")]
     NodeOffline(String),
     /// A command was asked to run on another node than the one that has its branch, without
@@ -50,6 +53,7 @@ impl IntoResponse for ApiErr {
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
             ApiErr::Stale(_) => (StatusCode::CONFLICT, error_codes::STALE),
+            ApiErr::Rejected(_) => (StatusCode::UNPROCESSABLE_ENTITY, error_codes::REJECTED),
             ApiErr::Elsewhere(_) => (StatusCode::CONFLICT, error_codes::BRANCH_ELSEWHERE),
             ApiErr::NodeOffline(_) => (StatusCode::SERVICE_UNAVAILABLE, error_codes::NODE_OFFLINE),
             ApiErr::PortClosed { .. } => {

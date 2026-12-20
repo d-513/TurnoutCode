@@ -156,6 +156,9 @@ pub mod rpc_error_codes {
     pub const UNFINISHED: &str = "unfinished";
     /// A chat is working there. Try again later.
     pub const BUSY: &str = "busy";
+    /// Asked for in a way that can't work; the message is for the agent. Also what a dashboard's
+    /// backend threw.
+    pub const REJECTED: &str = "rejected";
     pub const INTERNAL: &str = "internal";
     /// Target node has no live connection to the Hub.
     pub const NODE_OFFLINE: &str = "node_offline";
@@ -229,6 +232,9 @@ pub type Turn = Option<SessionEventId>;
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonEvent {
+    /// A post made while the Hub couldn't be reached (queued; [`DaemonRequest::DashboardPost`] otherwise).
+    /// The Hub runs each post id once.
+    DashboardPost(crate::dashboards::DashboardPost),
     Heartbeat {
         active_blocks: Vec<BlockId>,
     },
@@ -347,6 +353,11 @@ pub enum DaemonEvent {
 #[allow(clippy::large_enum_variant)] // wire type; boxing buys nothing for postcard
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DaemonRequest {
+    /// A chat posts to a dashboard ([`crate::dashboards`]). Answered with [`HubResponse::DashboardPosted`];
+    /// `REJECTED` with what its backend threw.
+    DashboardPost(crate::dashboards::DashboardPost),
+    /// What a chat reads before it posts. Answered with [`HubResponse::DashboardInfo`].
+    DashboardInfo { block_id: BlockId, name: String },
     /// Upload of all referenced blobs must be complete. Fenced by `lease_epoch`.
     CommitCasSnapshot {
         project_id: ProjectId,
@@ -454,6 +465,9 @@ pub enum DaemonRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HubResponse {
     Ack,
+    /// What the backend's `post` returned.
+    DashboardPosted(Json<serde_json::Value>),
+    DashboardInfo(crate::dashboards::DashboardInfo),
     CasCommitted {
         seq: i64,
     },
@@ -547,6 +561,8 @@ pub struct StartBlockSpec {
     /// The merge this chat is there to finish. Started before the agent is, unless it already is
     /// or has been.
     pub merge: Option<StartMerge>,
+    /// The dashboards this chat is told about, all of them, sorted by name.
+    pub dashboards: Vec<crate::dashboards::DashboardNote>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

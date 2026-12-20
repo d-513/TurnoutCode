@@ -32,6 +32,7 @@ pub mod commands;
 pub mod commit_message;
 pub mod config;
 pub mod credentials;
+pub mod dashboards;
 pub mod desktop;
 pub mod events;
 pub mod framing;
@@ -132,6 +133,15 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<artifacts::ArtifactList>()
         .register_mut::<artifacts::MoveArtifactRequest>()
         .register_mut::<artifacts::ArtifactViewUrl>();
+
+    t.register_mut::<dashboards::DashboardMode>()
+        .register_mut::<dashboards::DashboardEvent>()
+        .register_mut::<dashboards::Dashboard>()
+        .register_mut::<dashboards::UpdateDashboardRequest>()
+        .register_mut::<dashboards::CallDashboardRequest>()
+        .register_mut::<dashboards::DashboardResult>()
+        .register_mut::<dashboards::DashboardViewUrl>()
+        .register_mut::<dashboards::DashboardLogLine>();
 
     t.register_mut::<commands::AgentCommand>()
         .register_mut::<commands::AgentCommands>();

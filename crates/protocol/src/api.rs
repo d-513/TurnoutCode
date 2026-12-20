@@ -64,6 +64,13 @@
 //! | POST   | `/projects/{project_id}/artifacts/move` | `MoveArtifactRequest` | `ArtifactList`        |
 //! | POST   | `/projects/{project_id}/artifacts/view` | –                   | `ArtifactViewUrl`       |
 //! | GET    | `/artifacts/view/{token}/{*path}`      | – (no login: the token) | raw bytes, sandboxed, for frames and new tabs |
+//! | GET    | `/projects/{project_id}/dashboards`    | –                    | `Vec<Dashboard>` ([`crate::dashboards`]) |
+//! | PATCH  | `/projects/{project_id}/dashboards/{name}` | `UpdateDashboardRequest` | `Dashboard`  |
+//! | POST   | `/projects/{project_id}/dashboards/{name}/call` | `CallDashboardRequest` | `DashboardResult` (422: what the backend threw) |
+//! | POST   | `/projects/{project_id}/dashboards/{name}/view` | –           | `DashboardViewUrl`      |
+//! | GET    | `/projects/{project_id}/dashboards/{name}/log` | –            | `Vec<DashboardLogLine>` |
+//! | DELETE | `/projects/{project_id}/dashboards/{name}/data` | –           | – (204; its data, not its files) |
+//! | GET    | `/dashboards/view/{token}/{*path}`     | – (no login: the token) | the shell (empty path) and the files of `web/`, sandboxed |
 //! | GET    | `/projects/{project_id}/apps`          | `?branches=a,b` (more than the usual) | `ProjectApps` (default branch + where something runs or listens: commands, runs, ports) |
 //! | POST   | `/projects/{project_id}/apps/runs`     | `StartAppRequest`    | `AppRun` (409 `branch_elsewhere`: it is on another node and `move_branch` is not set) |
 //! | POST   | `/apps/runs/{run_id}/stop`             | –                    | `AppRun`                |
@@ -245,6 +252,15 @@ pub mod routes {
     pub const PROJECT_ARTIFACT_VIEW: &str = "/projects/{project_id}/artifacts/view";
     /// Public (the token is the permission). Not under the login.
     pub const ARTIFACT_VIEW: &str = "/artifacts/view/{token}/{*path}";
+    pub const PROJECT_DASHBOARDS: &str = "/projects/{project_id}/dashboards";
+    pub const PROJECT_DASHBOARD: &str = "/projects/{project_id}/dashboards/{name}";
+    pub const PROJECT_DASHBOARD_CALL: &str = "/projects/{project_id}/dashboards/{name}/call";
+    pub const PROJECT_DASHBOARD_VIEW: &str = "/projects/{project_id}/dashboards/{name}/view";
+    pub const PROJECT_DASHBOARD_LOG: &str = "/projects/{project_id}/dashboards/{name}/log";
+    pub const PROJECT_DASHBOARD_DATA: &str = "/projects/{project_id}/dashboards/{name}/data";
+    /// No login: the token is the permission, for one dashboard. The shell.
+    pub const DASHBOARD_SHELL: &str = "/dashboards/view/{token}/";
+    pub const DASHBOARD_FILE: &str = "/dashboards/view/{token}/{*path}";
     /// `GET`: what each branch takes up on disk and what deleting it would lose.
     pub const PROJECT_BRANCH_USAGE: &str = "/projects/{project_id}/branches/usage";
     pub const PROJECT_BRANCH_DELETE: &str = "/projects/{project_id}/branches/delete";
@@ -295,6 +311,8 @@ pub mod error_codes {
     pub const CONFLICT: &str = "conflict";
     /// Written from an older version than the current one.
     pub const STALE: &str = "stale";
+    /// What a dashboard's backend threw.
+    pub const REJECTED: &str = "rejected";
     pub const NODE_OFFLINE: &str = "node_offline";
     /// A command was asked to run on another node than the one that has the branch, without
     /// leave to move the branch.

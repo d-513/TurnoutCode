@@ -38,6 +38,7 @@ pub mod collab;
 pub mod config;
 pub mod credentials;
 pub mod crypto;
+pub mod dashboards;
 pub mod db;
 pub mod desktop;
 pub mod edit;

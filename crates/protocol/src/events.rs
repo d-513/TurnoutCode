@@ -165,6 +165,13 @@ pub enum ServerEvent {
         version: i64,
         paths: Vec<String>,
     },
+    /// A dashboard's files, mode or state changed, it appeared or is gone (`data: false`), or a call
+    /// changed its data (`data: true`).
+    DashboardChanged {
+        project_id: ProjectId,
+        name: String,
+        data: bool,
+    },
     /// Generic toast-level notice.
     Notice {
         level: NoticeLevel,

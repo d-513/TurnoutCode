@@ -348,6 +348,7 @@ pub(crate) fn rpc_err(code: &str, message: impl Into<String>) -> RpcError {
 pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
     let code = match &e {
         ApiErr::NotFound(_) => rpc_error_codes::NOT_FOUND,
+        ApiErr::Rejected(_) => rpc_error_codes::REJECTED,
         ApiErr::Unauthorized
         | ApiErr::BadRequest(_)
         | ApiErr::Conflict(_)
