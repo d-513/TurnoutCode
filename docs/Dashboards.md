@@ -91,6 +91,11 @@ Posts are masked like everything a chat emits.
 * **Page** `GET /dashboards/view/{token}/web/…`: CSP `sandbox allow-scripts allow-forms`, everything only from its own path (and
   `data:`/`blob:`/inline), so it has no login, no network and can't take data out by navigating. `Access-Control-Allow-Origin: *`, or module scripts don't load.
 
+**What CSP doesn't govern**: WebRTC, `rel=prerender` (a GET with the target's cookies) and preconnect got out of a page in Chromium. The page's answer therefore
+also carries `Connection-Allowlist` (its own `web/` only), which closed all three in Chromium 159 (measured). It is Chromium's alone and a prototype there: in
+Firefox and Safari (not tested) a hostile page may still get its data out by WebRTC. WebKitGTK, the desktop app, has neither WebRTC nor prerender; a
+preconnect or `window.open` can still look a name up and open a bare connection. Tried without effect: CSP `webrtc 'block'`, `credentialless`, a stricter shell.
+
 `web/turnout.js` is always ours (a reserved name). The page loads it with `<script src="turnout.js"></script>`:
 * `turnout.call(name, ...args)`: a promise of what the backend's function returned.
 * `turnout.onChange(fn)`: after any call that changed data.

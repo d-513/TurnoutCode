@@ -58,6 +58,7 @@ pub async fn shell(
     Ok(respond(
         Part::Shell,
         &csp,
+        "",
         &etag,
         "text/html; charset=utf-8",
         frame::SHELL_HTML.as_bytes().to_vec(),
@@ -73,7 +74,9 @@ pub async fn file(
 ) -> ApiResult<Response> {
     let (p, name) = check(&state.config.secret_key, &token, now_ms()).ok_or_else(expired)?;
     let found = || ApiErr::NotFound(format!("{path} in the page of {name}"));
-    let csp = frame::page_csp(own(&headers, &token).as_ref());
+    let own = own(&headers, &token);
+    let csp = frame::page_csp(own.as_ref());
+    let allow = frame::page_allowlist(own.as_ref());
     // Only `web/…` is a page's: the URL says so, and `resolve` keeps what follows inside it.
     let rel = path
         .strip_prefix("web/")
@@ -95,7 +98,15 @@ pub async fn file(
             (format!("\"{}\"", a.hash), mime_type(&path), bytes)
         }
     };
-    Ok(respond(Part::Page, &csp, &etag, mime, bytes, &headers))
+    Ok(respond(
+        Part::Page,
+        &csp,
+        &allow,
+        &etag,
+        mime,
+        bytes,
+        &headers,
+    ))
 }
 
 fn expired() -> ApiErr {
@@ -123,6 +134,7 @@ fn own(headers: &HeaderMap, token: &str) -> Option<frame::Own> {
 fn respond(
     part: Part,
     csp: &str,
+    allowlist: &str,
     etag: &str,
     mime: &str,
     bytes: Vec<u8>,
@@ -137,7 +149,7 @@ fn respond(
     } else {
         bytes.into_response()
     };
-    for (k, v) in frame::headers(part, csp, etag, mime) {
+    for (k, v) in frame::headers(part, csp, allowlist, etag, mime) {
         if let (Ok(k), Ok(v)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(&v),

@@ -262,6 +262,13 @@ async fn the_page_has_an_origin_of_its_own_and_only_its_own_path() {
         !csp.contains("allow-same-origin") && !csp.contains("'self'") && !csp.contains('*'),
         "{csp}"
     );
+    assert_eq!(
+        index.header("connection-allowlist"),
+        format!(
+            "(\"http://{a}{base}web/*\" \"https://{a}{base}web/*\")",
+            a = r.addr
+        )
+    );
     // Module scripts of an opaque origin need this.
     assert_eq!(index.header("access-control-allow-origin"), "*");
     assert_eq!(index.header("cache-control"), "private, no-cache");

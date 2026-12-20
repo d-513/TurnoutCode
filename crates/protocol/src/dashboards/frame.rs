@@ -189,8 +189,31 @@ pub enum Part {
     Page,
 }
 
-/// The headers of a response for the shell or a file of the page. `csp` is [`shell_csp`] / [`page_csp`].
-pub fn headers(part: Part, csp: &str, etag: &str, mime: &str) -> Vec<(&'static str, String)> {
+/// The page's `Connection-Allowlist` (Chromium; others ignore it): which addresses anything the page
+/// starts may connect to, `web/` of [`Own`] only. A CSP can't say it for what it doesn't govern: WebRTC
+/// (TURN/STUN), `rel=prerender` (sent with the target's cookies, also to the Hub itself) and preconnect
+/// all reach any address under CSP alone, and none does under this header (measured, Chromium 159).
+/// Without an address the page may reach the origin it came from. Not on the shell: a header there
+/// doesn't apply to the frame it embeds.
+pub fn page_allowlist(own: Option<&Own>) -> String {
+    own.map_or_else(
+        || "(response-origin)".to_owned(),
+        |o| {
+            let list: Vec<String> = o.0.iter().map(|w| format!("\"{w}web/*\"")).collect();
+            format!("({})", list.join(" "))
+        },
+    )
+}
+
+/// The headers of a response for the shell or a file of the page. `csp` is [`shell_csp`] / [`page_csp`],
+/// `allowlist` [`page_allowlist`] (only used for the page).
+pub fn headers(
+    part: Part,
+    csp: &str,
+    allowlist: &str,
+    etag: &str,
+    mime: &str,
+) -> Vec<(&'static str, String)> {
     let mut h = vec![
         ("Content-Type", mime.to_owned()),
         ("ETag", etag.to_owned()),
@@ -209,6 +232,7 @@ pub fn headers(part: Part, csp: &str, etag: &str, mime: &str) -> Vec<(&'static s
         // Module scripts and fetches come from the page's opaque origin.
         h.push(("Access-Control-Allow-Origin", "*".to_owned()));
         h.push(("Cross-Origin-Resource-Policy", "cross-origin".to_owned()));
+        h.push(("Connection-Allowlist", allowlist.to_owned()));
     }
     h
 }
@@ -393,7 +417,7 @@ mod tests {
 
     #[test]
     fn headers_say_what_each_response_is() {
-        let h = |part, csp: &str, mime| headers(part, csp, "\"x\"", mime);
+        let h = |part, csp: &str, mime| headers(part, csp, "(response-origin)", "\"x\"", mime);
         let get = |h: &Vec<(&str, String)>, k: &str| {
             h.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
         };
@@ -411,8 +435,19 @@ mod tests {
             Some("nosniff")
         );
         assert_eq!(get(&page, "X-DNS-Prefetch-Control").as_deref(), Some("off"));
+        assert_eq!(
+            get(&page, "Connection-Allowlist").as_deref(),
+            Some("(response-origin)")
+        );
         let shell = h(Part::Shell, "csp", "text/html");
         assert_eq!(get(&shell, "Access-Control-Allow-Origin"), None);
+        assert_eq!(get(&shell, "Connection-Allowlist"), None);
+        let own = Own::new(None, "hub.lan:7878", "/api/v1/dashboards/view/T/").unwrap();
+        assert_eq!(
+            page_allowlist(Some(&own)),
+            "(\"http://hub.lan:7878/api/v1/dashboards/view/T/web/*\" \"https://hub.lan:7878/api/v1/dashboards/view/T/web/*\")"
+        );
+        assert_eq!(page_allowlist(None), "(response-origin)");
         let pdf = h(Part::Page, "csp", "application/pdf");
         assert_eq!(get(&pdf, "Content-Security-Policy"), None);
     }
