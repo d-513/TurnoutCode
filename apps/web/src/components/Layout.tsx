@@ -1070,7 +1070,7 @@ function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; br
               aria-current={t.active ? "page" : undefined}
               aria-keyshortcuts={`${mac ? "Meta" : "Control"}+${t.n}`}
               className={cx(
-                "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 select-none @min-[34rem]/places:pr-2.5 pointer-coarse:h-11 pointer-coarse:px-3",
+                "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap select-none @min-[34rem]/places:pr-2.5 pointer-coarse:h-11 pointer-coarse:px-3",
                 t.active ? "bg-overlay text-fg shadow-xs outline -outline-offset-1 outline-line" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
               )}
             >

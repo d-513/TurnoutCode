@@ -347,7 +347,7 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
             </Mark>
           ) : null}
           <span className={named ? "mb-0.5 block text-sm leading-6 text-muted" : "sr-only"}>{harnessLabel(it.payload.harness)}</span>
-          <Markdown text={it.payload.text} className={aside ? "text-muted transition-colors" : "transition-colors"} />
+          <Markdown text={it.payload.text} className={aside ? "text-muted" : "transition-colors"} />
         </>
       ) : revise === "edit" ? (
         <>
@@ -667,7 +667,7 @@ function Switched({ icon, context, children }: { icon: ReactNode; context: strin
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
           title="What the agent was told"
-          className="flex items-center gap-2 text-left transition-colors hover:text-fg"
+          className="flex items-center gap-2 text-left hover:text-fg"
         >
           <span>{children}</span>
           <IconChevron size={11} className={cx("text-ghost transition-transform duration-150", open && "rotate-90")} />
