@@ -1,12 +1,14 @@
 // What a tab shows: a file in the editor, or two versions of one. Everything in the way of editing is
 // said in one line above the text.
-import { lazy, Suspense, useEffect, useState, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import type { CodeEntry, CodeTree } from "../../bindings";
 import { api } from "../../api/client";
 import { useStore } from "../../store/store";
 import { Button, ButtonLink, cx, EmptyState, Spinner } from "../../components/ui";
 import { isDirty, type Doc } from "./buffers";
 import { findConflicts } from "./conflicts";
+import { MarkdownFrame } from "./MarkdownPreview";
+import { isMarkdown } from "./markdown";
 import { LoadError, plural, sentence, useLoad, useSlow, useTouch } from "./parts";
 import { baseName } from "./tree";
 import type { EditorCommand } from "./editor/Editor";
@@ -144,6 +146,12 @@ function LocalFile(p: PaneProps & { doc: FileDoc }) {
   const [comparing, setComparing] = useState(false);
   useEffect(() => setComparing(false), [path, !buffer?.theirs]);
   const text = buffer?.text ?? "";
+  // A link to a file that isn't in this version is not a link.
+  const known = useMemo(() => {
+    if (!tip || tip.truncated) return undefined;
+    const here = new Set(tip.entries.filter((e) => e.change !== "deleted").map((e) => e.path));
+    return (to: string) => here.has(to);
+  }, [tip]);
   const conflicts = buffer ? findConflicts(text).length : 0;
 
   if (!buffer || skip) {
@@ -217,6 +225,14 @@ function LocalFile(p: PaneProps & { doc: FileDoc }) {
             <DiffEditor path={path} old={buffer.theirs.text ?? ""} text={text} mode={p.mode} readOnly={readOnly} touch={touch} revert onChange={(t) => ws.edit(path, t)} />
           </>
         ) : (
+          <MarkdownOr
+            path={path}
+            where={{ projectId: p.projectId, branch: p.branch, ref: "local" }}
+            text={text}
+            readOnly={readOnly}
+            known={known}
+            open={(to) => ws.open({ kind: "file", ref: "local", path: to })}
+            editor={
           <Editor
             views={ws.views}
             id={`local:${path}`}
@@ -235,10 +251,17 @@ function LocalFile(p: PaneProps & { doc: FileDoc }) {
             onShowDiff={() => ws.open({ kind: "diff", path })}
             commands={p.commands}
           />
+            }
+          />
         )}
       </Suspense>
     </>
   );
+}
+
+/** A Markdown file gets Source and Preview around its editor; any other file just the editor. */
+function MarkdownOr({ editor, path, ...md }: { editor: ReactNode; path: string } & Omit<Parameters<typeof MarkdownFrame>[0], "source" | "path">) {
+  return isMarkdown(path) ? <MarkdownFrame path={path} source={editor} {...md} /> : editor;
 }
 
 /** A file on origin: to read. */
@@ -267,6 +290,13 @@ function OriginFile(p: PaneProps & { doc: FileDoc }) {
       </Bar>
       {withheld(undefined, file.data) ?? (
         <Suspense fallback={<Waiting busy />}>
+          <MarkdownOr
+            path={path}
+            where={{ projectId: p.projectId, branch: p.branch, ref: "origin" }}
+            text={(file.data.text ?? "").replace(/\r\n?/g, "\n")}
+            readOnly
+            open={(to) => ws.open({ kind: "file", ref: "origin", path: to })}
+            editor={
           <Editor
             views={ws.views}
             id={`${ref}:${path}`}
@@ -283,6 +313,8 @@ function OriginFile(p: PaneProps & { doc: FileDoc }) {
             onFit={(fit) => ws.status.set((s) => ({ ...s, ...fit }))}
             onShowDiff={() => {}}
             commands={p.commands}
+          />
+            }
           />
         </Suspense>
       )}

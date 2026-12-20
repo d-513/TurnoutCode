@@ -863,6 +863,12 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
   `editor/lineDiff.ts::byLines`. `VirtualRows` never draws every row per scroll event. Syntax colours: `highlight.ts` (one `Lang` + `BY_EXT` per language). Language servers: §5.17.
   File icons: `FileIcon.tsx` + `iconTheme.ts` (Material Icon Theme, `fileIcons.ts` Vite plugin); completion icons: `lsp/codicons.ts`; colours
   `--symbol-*` in `index.css` (DESIGN.md, The Code Page Exception).
+  **Markdown preview** (`MarkdownPreview.tsx`, pure + tested `markdown.ts`): `.md`/`.markdown`/`.mdx` files in `FilePane.tsx` (`MarkdownOr`) get Source | Preview | Side by side (wide only)
+  around the lazy editor; the editor is mounted only while the source shows. A file opens in the last choice (localStorage `turnout.code.view.<project>`, per path), else Preview when
+  read-only (origin, locked branch) and Source when editable. Mod+Alt+V toggles (Ctrl+Shift+V is the browser's plain paste, Ctrl+Shift+M the lint panel). The renderer is the chat's `blocks/Markdown.tsx`
+  with `components` for `a`/`img`: links resolve against the file's folder (`resolveLink`: repo files open in the workbench in the same version, `#anchors` scroll to GitHub-style heading ids, http(s)/mailto open in a
+  new tab, files not in the local tree and anything leaving the repo are plain text). Repo images come through `api.codeFile` (text only: SVG shows as a data URL in `<img>`, other pictures show their alt text; the
+  Hub sends no bytes); pictures from other sites are never loaded. YAML front matter is shown as a code block. Document type scale is `.prose-doc` in `index.css`.
 * **Terminal** (§5.20; `features/terminal/TerminalPane.tsx` = PTY socket + reconnect; `terminal/open.ts` = the xterm; pure `lib/terminal.ts`: palette,
   font stack, options, keys): feels like Ghostty/Konsole. WebGL renderer (lazy `@xterm/addon-webgl`, DOM on failure or context loss) with
   `customGlyphs` so powerline and box drawing are exact; Unicode 15 graphemes; block cursor (outline when unfocused); padding on `.xterm`

@@ -89,7 +89,7 @@ const requests = (fetch: ReturnType<typeof mockFetch>, route: string) =>
   fetch.mock.calls.map(([u]) => new URL(String(u), "http://hub.test")).filter((u) => u.pathname.endsWith(route)).map((u) => Object.fromEntries(u.searchParams));
 
 const files = () => within(screen.getByRole("tree", { name: "Files" }));
-const tabs = () => screen.queryAllByRole("tab").map((t) => t.textContent);
+const tabs = () => within(screen.getByRole("tablist", { name: "Open files" })).queryAllByRole("tab").map((t) => t.textContent);
 const editor = async () => EditorView.findFromDOM((await screen.findByTestId("editor")).querySelector<HTMLElement>(".cm-editor")!)!;
 // The editor is loaded lazily; the first time, on a busy machine, that takes longer than waitFor's usual second.
 const shown = async (text: string) => waitFor(async () => expect((await editor()).state.doc.toString()).toContain(text), { timeout: 5000 });
@@ -267,6 +267,9 @@ describe("code page: versions", () => {
     expect(location.hash).toContain("version=origin");
     await userEvent.click(files().getByRole("treeitem", { name: "README.md" }));
     expect(await screen.findByText(/Read only: the version on origin/)).toBeTruthy();
+    // A Markdown file that can't be edited opens as a document.
+    expect(await screen.findByTestId("md-preview")).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Source" }));
     expect((await editor()).state.readOnly).toBe(true);
   });
 
