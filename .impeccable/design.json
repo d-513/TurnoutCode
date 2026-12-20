@@ -699,6 +699,11 @@
         "name": "The Whole Picture Rule",
         "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; beside the chat in one resizable pane (full size or closed from its bar), never a place of their own. The branch's Terminal and App are places only, never beside a chat.",
         "section": "components"
+      },
+      {
+        "name": "The Chat Column Rule",
+        "body": "The chat's track, message bar, subagents line, task list and pinned line share one column that grows with the window up to 72rem (9rem margins for a message's actions from 62rem on). Prose keeps a 70ch measure; code, tables, diffs, tool output and the message bar use the whole column. The conversation follows its end in the same frame and lets go at the first move up; what is read stays put; \"Jump to latest\" brings it back.",
+        "section": "layout"
       }
     ],
     "dos": [

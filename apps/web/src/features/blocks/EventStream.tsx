@@ -1,6 +1,6 @@
 // The conversation, drawn as one track (`.track` in index.css): prompts are stops, agent text runs alongside,
 // tool calls are ticks, approvals hold the line. OWNER: W5 (Team B — session workspace).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApprovalKind, BlockId, HarnessKind, ProjectId, Round, SessionEventId, StepKind, Task } from "../../bindings";
 import { stepName, type Outcome } from "../../lib/steps";
 import { blockAction } from "../../store/app";
@@ -30,6 +30,7 @@ import { AgentMessage } from "./AgentMessage";
 import { SendNow } from "./SendNow";
 import { PlanLine } from "./Plan";
 import { StepResult } from "./StepResult";
+import { useFollow } from "./useFollow";
 
 export function EventStream({
   projectId,
@@ -78,42 +79,10 @@ export function EventStream({
   outcomes?: Outcome[];
 }) {
   const view = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
-  const stick = useRef(true);
-  const [detached, setDetached] = useState(false);
-
-  /** To the end of the conversation. Only this list scrolls: `scrollIntoView` would move the page with it, and on a
-   *  phone with its keyboard up that is the whole screen jumping. */
-  const toBottom = (smooth = false) => {
-    const el = view.current;
-    if (!el) return;
-    if (smooth && el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
-  };
-  const changed = useRef(0);
-  useEffect(() => {
-    changed.current = Date.now();
-    if (stick.current) toBottom();
-  }, [items, running, thought]);
-
-  // A growing composer or a smaller window must not push the last thing said (or asked) out of sight. Text is drawn
-  // a little after it came (`Markdown`), so it counts for a moment; a tool call you open does not scroll.
-  useEffect(() => {
-    if (!view.current || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((sizes) => {
-      const ours = sizes.some((s) => s.target === view.current) || Date.now() - changed.current < 2000;
-      if (stick.current && ours) toBottom();
-    });
-    ro.observe(view.current);
-    ro.observe(view.current.firstElementChild!);
-    return () => ro.disconnect();
-  }, []);
-
-  const toEnd = () => {
-    stick.current = true;
-    setDetached(false);
-    toBottom(true);
-  };
+  // Follows the end while the user is there; holds still when they are not (`useFollow`, `lib/follow.ts`).
+  const { jumpShown, toEnd, toElement } = useFollow(view, content, blockId);
 
   const rows = useMemo(() => layout(items, blockId), [items, blockId]);
   const pinned = useMemo(() => {
@@ -130,8 +99,7 @@ export function EventStream({
   const jumpTo = (p: Pin) => {
     const el = [...(list.current?.children ?? [])].find((c) => (c as HTMLElement).dataset.id === p.it.id) as HTMLElement | undefined;
     if (!el) return;
-    stick.current = false;
-    el.scrollIntoView({ block: "start" });
+    toElement(el);
     el.dataset.flash = "";
     setTimeout(() => delete el.dataset.flash, 900);
   };
@@ -208,19 +176,14 @@ export function EventStream({
       <Pins blockId={blockId} pins={pinned} onJump={jumpTo} />
       <div
         ref={view}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          stick.current = near;
-          if (near === detached) setDetached(!near);
-        }}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        // Our own anchoring (useFollow) instead of the browser's, which WebKit lacks and which would fight ours.
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
         aria-live="polite"
         // Read out when it is finished, not word by word.
         aria-busy={running}
         aria-label="Conversation"
       >
-        <div className="mx-auto max-w-[47rem] px-4 pt-8 pb-10 text-[15px] leading-6 md:px-6">
+        <div ref={content} className="chat-col pt-8 pb-10 text-[15px] leading-6">
           {items.length === 0 && !tail && !running ? (
             <div className="flex flex-col items-center gap-1 pt-[12vh] text-center">
               <p className="text-fg">No messages yet</p>
@@ -234,7 +197,7 @@ export function EventStream({
         </div>
       </div>
       <SelectionQuote within={list} onQuote={onQuote} />
-      {detached ? (
+      {jumpShown ? (
         // The conversation fades out under it, so the button never sits on top of words.
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-bg from-55% to-transparent pt-12 pb-3">
           <Button size="sm" onClick={toEnd} className="pointer-events-auto bg-overlay! shadow-pop outline-none! hover:text-fg">

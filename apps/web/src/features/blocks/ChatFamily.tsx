@@ -26,8 +26,8 @@ export function StartedChats({ block, family }: { block: Block; family: Family<B
   const active = stateWords({ ...sum, needsYou: 0 });
   const rest = [active || (sum.needsYou ? "" : `${below.length} in view`), done.length ? `${done.length} finished` : ""].filter(Boolean);
   return (
-    <section aria-label="Subagents" className="shrink-0 px-3 md:px-6">
-      <div className="mx-auto max-w-[44rem]">
+    <section aria-label="Subagents" className="chat shrink-0">
+      <div className="chat-col">
         <button
           type="button"
           aria-expanded={open}

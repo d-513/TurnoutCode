@@ -846,6 +846,10 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
   Nothing appears or disappears in the row as you work; effort is always its own picker before the agent button
   (`RunSettings`: "High" / "Default", at every width and on phones; only an agent without effort steps has none), never nested in the agent button. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
 * `PromptArea` sizes itself (`useAutoGrow`): **never a `flex-1`/`min-h-0` item**.
+* **The chat's column** (`.chat` + `.chat-col`, `--chat-w`/`--chat-measure` in `index.css`; DESIGN.md's Chat Column Rule): track, `Composer`, `ChatFamily`,
+  `Plan`, `Pins` share it, each inside a `.chat` container (cqw); prose is capped at 70ch, wide things use the column. Never a fixed `max-w-[…rem]` there.
+* **Scrolling the conversation** (`blocks/useFollow.ts`, rules pure in `lib/follow.ts`): one ResizeObserver follows the end before paint or keeps an
+  anchor in place (the scroller has `overflow-anchor: none`); any move up stops following. Never write `scrollTop` per chunk or render, never smooth.
 * Chat track (`blocks/EventStream.tsx`, `.track`): no bubbles or cards. Agent text via `Markdown.tsx` (GFM, no raw HTML). Tool calls are
   one closed line each (`ToolCall.tsx`, pure `lib/tools.ts`). `lib/timeline.ts::buildTimeline` reuses unchanged items.
   `MessageActions.tsx` is the only place for message actions. Drafts in `drafts.ts`.

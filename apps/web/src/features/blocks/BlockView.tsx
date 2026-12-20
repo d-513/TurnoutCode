@@ -306,9 +306,9 @@ function PaneToggles({ side, screen, browser, onShow }: { side: SidePane | null;
 
 function Loading({ error }: { error: string | null }) {
   return (
-    <div className="flex h-full flex-col">
+    <div className="chat flex h-full flex-col">
       <div className="h-11 shrink-0 border-b border-line" />
-      <div className="mx-auto w-full max-w-[47rem] px-6 pt-8">
+      <div className="chat-col pt-8">
         {error ? (
           <ErrorLine error={error} />
         ) : (

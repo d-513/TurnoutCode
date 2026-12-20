@@ -2,6 +2,24 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Chat scrolling that lets go, and a column that uses wide windows.** The user: scrolling broke while an agent wrote. Causes in
+  `EventStream.tsx`: every scroll event counted as the user's and re-decided "stick" by distance (< 80px from the end), so a touchpad's
+  or finger's first pixels, or a notch of the wheel, stuck again and the next chunk yanked the view back (measured: 30 touchpad steps
+  of 8px ended 324px *lower*); a scroll event measured after more text had arrived (our own write, a deferred Markdown render) could
+  unstick it for good, so in one run following never started; the ResizeObserver only followed for 2 s after an items change; a held
+  scrollbar was fought; the browser's anchoring (absent in WebKitGTK, the desktop app) was the only thing holding a reader in place.
+  Now `lib/follow.ts` (pure, tested) decides and `blocks/useFollow.ts` does it: one ResizeObserver follows the end before paint or keeps
+  our own anchor (the deepest element at the view's top edge; `overflow-anchor: none`), any move up (wheel, keys, touch, scrollbar
+  held, our own writes recognised) stops following at once, opening a tool call keeps it where it was pressed, "Jump to latest" shows
+  when away and something new came, pins go there by `scrollTop`. Measured in headless Chromium on a scratch Hub with a scripted
+  agent streaming text, code, tables, edits and test output: 0 frames painted off the end while following; after a 40px wheel move,
+  touchpad steps, PageUp, a 40px touch drag, a held scrollbar, 200px of growth above the view and the turn ending, the text read moved
+  0px. Width: track, message bar, subagents line, task list and pins share `.chat-col` (grows with the window, 9rem margins for
+  message actions, at most 72rem; `scrollbar-gutter: stable both-edges` so the track and the bar line up), prose capped at 70ch,
+  code/tables/output use the column (DESIGN.md, The Chat Column Rule; pinned messages go to the left margin from 101rem). **Not
+  tested:** WebKitGTK (the desktop app) and real phones, Safari's momentum scrolling, the scrollbar drag beyond a press-hold-release
+  (headless Chromium's thumb drag didn't move), the Screen/Browser panes (checked with a file pane instead: no screen tools on the
+  scratch node).
 * **Try N× removed.** The user found Tries odd (nothing marked a chat as a try) and wanted steps only. Gone: `POST /projects/{id}/trials`,
   `GET /trials/{id}`, `POST /trials/{id}/keep`, the scheduler's compare/keep code (`scheduler/tasks.rs`; its `Busy` enum is now a set of
   task chats), `Trial*`/`KeepTry*` types, `Task.trial`, `TrialId`, the verdict's `pick` (protocol, daemon `verdict` tool), `db::tasks` trial

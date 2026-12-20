@@ -164,13 +164,13 @@ export function Composer({
 
   return (
     <>
-      <form onSubmit={submit} data-message-bar className="shrink-0 px-3 pt-1 pb-3 md:px-6 md:pb-4">
+      <form onSubmit={submit} data-message-bar className="chat shrink-0 pt-1 pb-3 md:pb-4">
         {waiting ? <Waiting detail={detail} /> : null}
         <div
           {...attach.drop}
           data-bar
           className={cx(
-            "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field",
+            "chat-col relative rounded-lg border border-line-strong bg-field",
             "has-[textarea:focus]:border-faint",
           )}
         >
@@ -352,7 +352,7 @@ function Waiting({ detail }: { detail: BlockDetail }) {
   const { text, unlock } = waitReason(detail, nodes, titles);
 
   return (
-    <div role="status" className="mx-auto flex min-h-9 max-w-[44rem] items-center gap-3 px-1 pb-1 text-[13px] leading-5 text-muted">
+    <div role="status" className="chat-col flex min-h-9 items-center gap-3 px-1 pb-1 text-[13px] leading-5 text-muted">
       <span className="min-w-0 flex-1">{text}</span>
       {unlock ? (
         <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>

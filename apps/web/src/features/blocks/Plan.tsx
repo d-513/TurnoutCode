@@ -95,8 +95,8 @@ export function PlanPanel({ block, events }: { block: Block; events: SessionEven
 
 function Section({ children }: { children: React.ReactNode }) {
   return (
-    <section aria-label="Task list" className="shrink-0 border-t border-line bg-surface">
-      <div className="mx-auto w-full max-w-[47rem] px-4 md:px-6">{children}</div>
+    <section aria-label="Task list" className="chat shrink-0 border-t border-line bg-surface">
+      <div className="chat-col">{children}</div>
     </section>
   );
 }

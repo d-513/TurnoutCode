@@ -896,12 +896,33 @@ input:-webkit-autofill:is(:hover, :focus) {
 
 /* ── Messages ─────────────────────────────────────────────────────────────────────────────
    Their actions sit in the margin to the right (features/blocks/MessageActions.tsx) and stay in
-   view beside a long message. From 64rem the margin holds a row of icons; from 74rem the one on
+   view beside a long message. From 64rem the margin holds a row of icons; from 101rem the one on
    the left holds the pinned messages (Pins.tsx), which are a line on top otherwise.
    ──────────────────────────────────────────────────────────────────────────────────────── */
 @layer components {
+  /* The chat's column: the track, the message bar, the subagents line, the task list and the pinned line share it
+     (`.chat-col`), so their edges line up. It grows with the window: the margins keep room for a message's actions
+     (9rem from 62rem on), then the column stops at 72rem. Prose keeps its measure (`--chat-measure`: 70ch is
+     about 680px at the chat's 15px, some 95 of Atkinson's narrow letters); code, tables, diffs and tool output use
+     the whole column. */
   .chat {
     container: chat / inline-size;
+    --chat-pad: 1rem;
+    --chat-measure: 70ch;
+    --chat-w: min(100cqw - 2 * var(--chat-pad), max(44rem, 100cqw - 18rem), 72rem);
+  }
+  @media (width >= 48rem) {
+    .chat {
+      --chat-pad: 1.5rem;
+    }
+  }
+  .chat-col {
+    width: var(--chat-w);
+    margin-inline: auto;
+  }
+  .chat .prose-chat > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr),
+  .chat .msg-sent {
+    max-width: var(--chat-measure);
   }
   .track > .msg {
     scroll-margin-top: 1rem;
@@ -1001,7 +1022,8 @@ input:-webkit-autofill:is(:hover, :focus) {
   .pins-aside {
     display: none;
   }
-  @container chat (width >= 74rem) {
+  /* From here the left margin holds 12rem (see `.chat`). */
+  @container chat (width >= 101rem) {
     .pins-line {
       display: none;
     }
@@ -1011,7 +1033,7 @@ input:-webkit-autofill:is(:hover, :focus) {
       top: 2rem;
       left: 1.5rem;
       display: block;
-      width: calc((100cqw - 47rem) / 2 - 2.5rem);
+      width: calc((100cqw - var(--chat-w)) / 2 - 2.5rem);
       max-width: 17rem;
       max-height: calc(100% - 4rem);
       overflow-y: auto;
