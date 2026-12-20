@@ -296,7 +296,9 @@ impl Look<'_> {
             return Ok(false);
         }
         tracing::info!(project = %p, %head, %base, commit = %merge.commit, "merge seen");
-        self.state.dashboards.fire(crate::dashboards::merged(p, &merge));
+        self.state
+            .dashboards
+            .fire(crate::dashboards::merged(p, &merge));
         Ok(true)
     }
 }

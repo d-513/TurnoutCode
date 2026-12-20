@@ -16,10 +16,7 @@ use std::str::FromStr;
 use turnout_protocol::{
     dashboards::DashboardMode,
     ids::{BlockId, ProjectId},
-    model::{
-        AgentMessageKind, Block, HarnessKind, PermissionMode, SessionPayload,
-        TitleSource,
-    },
+    model::{AgentMessageKind, Block, HarnessKind, PermissionMode, SessionPayload, TitleSource},
     now_ms,
 };
 
@@ -36,6 +33,8 @@ pub(super) struct HostImpl {
     running: String,
     /// Something it did reaches beyond its data: a chat started or written to, a request that isn't a read.
     effect: std::sync::atomic::AtomicBool,
+    /// A backend may ask up to 100 times in a call: what it reads of the project is read once.
+    read: [tokio::sync::OnceCell<Value>; 3],
 }
 
 impl HostImpl {
@@ -46,6 +45,7 @@ impl HostImpl {
             name: name.to_owned(),
             running,
             effect: false.into(),
+            read: Default::default(),
         }
     }
 
@@ -135,7 +135,12 @@ impl HostImpl {
             .map_err(|e| e.to_string())?;
         let mut names: std::collections::BTreeSet<String> =
             rows.iter().map(|r| r.branch.clone()).collect();
-        names.extend(chats.iter().filter(|b| !b.reviewer).map(|b| b.branch.clone()));
+        names.extend(
+            chats
+                .iter()
+                .filter(|b| !b.reviewer)
+                .map(|b| b.branch.clone()),
+        );
         names.insert(project.default_branch.clone());
         let list: Vec<Value> = names
             .into_iter()
@@ -145,7 +150,10 @@ impl HostImpl {
                     .iter()
                     .find(|r| r.branch == n)
                     .and_then(|r| r.parent_branch.clone());
-                let count = chats.iter().filter(|b| !b.reviewer && b.branch == n).count();
+                let count = chats
+                    .iter()
+                    .filter(|b| !b.reviewer && b.branch == n)
+                    .count();
                 json!({
                     "name": n,
                     "parent": parent,
@@ -214,7 +222,8 @@ impl HostImpl {
             db::dashboards::set_paused(db, self.project, &self.name, true)
                 .await
                 .map_err(|e| e.to_string())?;
-            self.sched.dashboard_changed(self.project, &self.name, false);
+            self.sched
+                .dashboard_changed(self.project, &self.name, false);
             return Err(PAUSED.into());
         }
         Ok(())
@@ -223,11 +232,21 @@ impl HostImpl {
     async fn start_chat(&self, options: &Value) -> Result<Value, String> {
         let state = &self.sched.state;
         let db = &state.db;
-        let o = options.as_object().ok_or("chats.start takes {prompt, branch?, title?, agent?}")?;
-        let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let o = options
+            .as_object()
+            .ok_or("chats.start takes {prompt, branch?, title?, agent?}")?;
+        let text = |k: &str| {
+            o.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
         let prompt = text("prompt").ok_or("chats.start needs a prompt")?;
         if prompt.len() > MAX_TEXT {
-            return Err("the prompt is longer than 60 KB: put the details in a file in the artifacts".into());
+            return Err(
+                "the prompt is longer than 60 KB: put the details in a file in the artifacts"
+                    .into(),
+            );
         }
         let project = db::projects::get(db, self.project)
             .await
@@ -297,7 +316,8 @@ impl HostImpl {
     async fn message_chat(&self, chat: &str, text: &str) -> Result<Value, String> {
         let state = &self.sched.state;
         let db = &state.db;
-        let id = BlockId::from_str(chat.trim()).map_err(|_| format!("{chat:?} is not a chat id"))?;
+        let id =
+            BlockId::from_str(chat.trim()).map_err(|_| format!("{chat:?} is not a chat id"))?;
         let text = text.trim();
         if text.is_empty() {
             return Err("chats.message needs a text".into());
@@ -317,12 +337,16 @@ impl HostImpl {
         let seen = rules::seen(state, self.project)
             .await
             .map_err(|e| e.to_string())?;
-        let found = seen.get(&self.name).ok_or("this dashboard's files are gone")?;
+        let found = seen
+            .get(&self.name)
+            .ok_or("this dashboard's files are gone")?;
         let m = found.manifest.as_ref().map_err(Clone::clone)?;
         let allowed = db::dashboards::started_here(db, id, self.project, &self.name)
             .await
             .map_err(|e| e.to_string())?
-            || rules::counts(state, m, &to).await.map_err(|e| e.to_string())?;
+            || rules::counts(state, m, &to)
+                .await
+                .map_err(|e| e.to_string())?;
         if !allowed {
             return Err(gone());
         }
@@ -345,7 +369,11 @@ impl HostImpl {
             )
             .await
             .map_err(|e| e.to_string())?;
-        let delivery = self.sched.reach(&to, &ev, true).await.map_err(|e| e.to_string())?;
+        let delivery = self
+            .sched
+            .reach(&to, &ev, true)
+            .await
+            .map_err(|e| e.to_string())?;
         use crate::scheduler::Delivery;
         Ok(json!(match delivery {
             Delivery::Started => "started a turn",
@@ -380,30 +408,44 @@ impl Host for HostImpl {
     async fn call(&self, call: HostCall) -> Result<Value, String> {
         match call {
             HostCall::ProjectChats => {
-                self.allow(DashboardMode::ReadProject, "project.chats()").await?;
-                self.chats().await
+                self.allow(DashboardMode::ReadProject, "project.chats()")
+                    .await?;
+                self.read[0].get_or_try_init(|| self.chats()).await.cloned()
             }
             HostCall::ProjectBranches => {
-                self.allow(DashboardMode::ReadProject, "project.branches()").await?;
-                self.branches().await
+                self.allow(DashboardMode::ReadProject, "project.branches()")
+                    .await?;
+                self.read[1]
+                    .get_or_try_init(|| self.branches())
+                    .await
+                    .cloned()
             }
             HostCall::ProjectChecks => {
-                self.allow(DashboardMode::ReadProject, "project.checks()").await?;
-                self.checks().await
+                self.allow(DashboardMode::ReadProject, "project.checks()")
+                    .await?;
+                self.read[2]
+                    .get_or_try_init(|| self.checks())
+                    .await
+                    .cloned()
             }
             HostCall::StartChat(options) => {
-                self.allow(DashboardMode::StartChats, "chats.start()").await?;
+                self.allow(DashboardMode::StartChats, "chats.start()")
+                    .await?;
                 self.did();
                 self.start_chat(&options).await
             }
             HostCall::MessageChat { chat, text } => {
-                self.allow(DashboardMode::StartChats, "chats.message()").await?;
+                self.allow(DashboardMode::StartChats, "chats.message()")
+                    .await?;
                 self.did();
                 self.message_chat(&chat, &text).await
             }
             HostCall::Fetch { url, options } => {
                 self.allow(DashboardMode::Everything, "fetch()").await?;
-                let method = options.get("method").and_then(Value::as_str).unwrap_or("GET");
+                let method = options
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("GET");
                 if !["GET", "HEAD"].contains(&method.to_ascii_uppercase().as_str()) {
                     self.did();
                 }
@@ -412,4 +454,3 @@ impl Host for HostImpl {
         }
     }
 }
-

@@ -195,7 +195,9 @@ impl Scheduler {
             for f in seen.items.values() {
                 let Ok(m) = f.runnable() else { continue };
                 for (timer, every) in &m.timers {
-                    let Some(secs) = parse_every(every) else { continue };
+                    let Some(secs) = parse_every(every) else {
+                        continue;
+                    };
                     let key = (project.id, f.name.clone(), timer.clone());
                     live.insert(key.clone());
                     if !d.0.timers.lock().unwrap().start(&key, secs, now) {
@@ -264,10 +266,17 @@ impl Scheduler {
                     continue;
                 }
             }
-            let (me, name, payload, p) = (self.clone(), found.name.clone(), f.payload.clone(), f.project);
+            let (me, name, payload, p) = (
+                self.clone(),
+                found.name.clone(),
+                f.payload.clone(),
+                f.project,
+            );
             let what = format!("event {}", event_name(f.event));
             tokio::spawn(async move {
-                let r = me.dashboard_run(p, &name, "event", vec![payload], None).await;
+                let r = me
+                    .dashboard_run(p, &name, "event", vec![payload], None)
+                    .await;
                 me.ran(p, &name, &what, r);
             });
         }
@@ -281,6 +290,10 @@ impl Scheduler {
         match db::dashboards::gone_before(db, now - KEEP_MS).await {
             Ok(gone) => {
                 for (p, name) in gone {
+                    // Never while a call of it runs; next time then.
+                    let Ok(_turn) = d.enter(p, &name).await else {
+                        continue;
+                    };
                     d.remove_data(p, &name).await;
                     if let Err(e) = db::dashboards::delete(db, p, &name).await {
                         tracing::warn!(error = %e, "forgetting a dashboard failed");

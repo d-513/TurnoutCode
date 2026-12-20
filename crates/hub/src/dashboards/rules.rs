@@ -14,9 +14,7 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 use turnout_protocol::{
     cas::BlobHash,
-    dashboards::{
-        BACKEND, DIR, Dashboard, DashboardMode, MANIFEST, Manifest, WEB, valid_name,
-    },
+    dashboards::{BACKEND, DIR, Dashboard, DashboardMode, MANIFEST, Manifest, WEB, valid_name},
     ids::{BlockId, ProjectId},
     model::Block,
 };
@@ -213,12 +211,7 @@ pub fn standing(f: &Found, row: Option<&State>, running: Option<&str>) -> Standi
 }
 
 /// How the app lists a dashboard.
-pub async fn describe(
-    state: &AppState,
-    p: ProjectId,
-    f: &Found,
-    row: Option<&State>,
-) -> Dashboard {
+pub async fn describe(state: &AppState, p: ProjectId, f: &Found, row: Option<&State>) -> Dashboard {
     let s = standing(f, row, None);
     let m = f.manifest.as_ref().ok();
     let data_bytes = state.dashboards.data_bytes(p, &f.name).await;
@@ -324,7 +317,10 @@ mod tests {
         let r = row(DashboardMode::Everything, &f);
         assert_eq!(standing(&f, Some(&r), None).mode, DashboardMode::Everything);
         let h = f.backend_hash().unwrap();
-        assert_eq!(standing(&f, Some(&r), Some(&h)).mode, DashboardMode::Everything);
+        assert_eq!(
+            standing(&f, Some(&r), Some(&h)).mode,
+            DashboardMode::Everything
+        );
         // The file changed.
         let g = found(Some("two"));
         let s = standing(&g, Some(&r), None);

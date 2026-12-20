@@ -43,8 +43,8 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use turnout_protocol::{
     dashboards::{
         BACKEND, CallDashboardRequest, DIR, Dashboard, DashboardInfo, DashboardLogLine,
-        DashboardNote, DashboardPost, DashboardResult, DashboardViewUrl, MAX_ARGS_BYTES,
-        RESERVED, UpdateDashboardRequest, valid_name,
+        DashboardNote, DashboardPost, DashboardResult, DashboardViewUrl, MAX_ARGS_BYTES, RESERVED,
+        UpdateDashboardRequest, valid_name,
     },
     events::ServerEvent,
     ids::{BlockId, NodeId, ProjectId},
@@ -144,10 +144,13 @@ pub struct Dashboards(Arc<Inner>);
 impl Dashboards {
     /// The Hub: backends run in helper processes (the Hub's own program).
     pub fn new(dir: PathBuf) -> Self {
-        let helper = std::env::current_exe().unwrap_or_default();
+        let engine = Engine::this_program().unwrap_or_else(|e| {
+            tracing::error!(error = %e, "dashboards can't find the program to run backends with");
+            Engine::Process(PathBuf::new())
+        });
         Self::with(
             dir,
-            Arc::new(Engine::Process(helper)),
+            Arc::new(engine),
             Arc::new(net::SystemNet),
             Limits::default(),
         )
@@ -196,18 +199,19 @@ impl Dashboards {
         self.0.seen.lock().unwrap().insert(p, s);
     }
 
+    /// Calls of the dashboard that run or wait.
+    pub fn waiting(&self, p: ProjectId, name: &str) -> usize {
+        self.0
+            .gates
+            .lock()
+            .unwrap()
+            .get(&(p, name.to_owned()))
+            .map_or(0, |g| g.inside.load(Ordering::SeqCst))
+    }
+
     /// What its data takes up on disk.
     pub async fn data_bytes(&self, p: ProjectId, name: &str) -> i64 {
-        let path = self.store(p, name).path;
-        let mut total = 0;
-        for ext in ["", "-wal"] {
-            let mut f = path.clone().into_os_string();
-            f.push(ext);
-            if let Ok(m) = tokio::fs::metadata(&f).await {
-                total += m.len() as i64;
-            }
-        }
-        total
+        self.store(p, name).bytes().await as i64
     }
 
     pub fn last_error(&self, p: ProjectId, name: &str) -> Option<String> {
@@ -319,15 +323,8 @@ impl Dashboards {
 
     /// Remove the data files of one dashboard.
     async fn remove_data(&self, p: ProjectId, name: &str) {
-        let path = self.store(p, name).path;
-        for ext in ["", "-wal", "-shm", "-journal"] {
-            let mut f = path.clone().into_os_string();
-            f.push(ext);
-            if let Err(e) = tokio::fs::remove_file(&f).await
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(dashboard = name, error = %e, "removing a dashboard's data failed");
-            }
+        if let Err(e) = self.store(p, name).delete().await {
+            tracing::warn!(dashboard = name, error = %e, "removing a dashboard's data failed");
         }
     }
 
@@ -373,7 +370,10 @@ impl Scheduler {
         let state = &self.state;
         let chat = self.chat_of(node, post.block_id).await?;
         if !valid_name(&post.name) {
-            return Err(ApiErr::BadRequest(format!("{:?} is not a dashboard", post.name)));
+            return Err(ApiErr::BadRequest(format!(
+                "{:?} is not a dashboard",
+                post.name
+            )));
         }
         if post.id.is_empty() || post.id.len() > 100 {
             return Err(ApiErr::BadRequest("a post needs an id".into()));
@@ -417,7 +417,10 @@ impl Scheduler {
     ) -> ApiResult<DashboardInfo> {
         let chat = self.chat_of(node, chat).await?;
         let (found, _) = rules::for_chat(&self.state, &chat, name).await?;
-        let m = found.manifest.as_ref().map_err(|e| ApiErr::Conflict(e.clone()))?;
+        let m = found
+            .manifest
+            .as_ref()
+            .map_err(|e| ApiErr::Conflict(e.clone()))?;
         Ok(DashboardInfo {
             name: found.name.clone(),
             title: m.title.clone(),
@@ -429,7 +432,9 @@ impl Scheduler {
     /// The chat, if it belongs to the node that asks.
     async fn chat_of(&self, node: NodeId, id: BlockId) -> ApiResult<Block> {
         let none = || ApiErr::NotFound(format!("chat {id}"));
-        let chat = db::blocks::get(&self.state.db, id).await?.ok_or_else(none)?;
+        let chat = db::blocks::get(&self.state.db, id)
+            .await?
+            .ok_or_else(none)?;
         if !self.owns_block(node, id).await? {
             tracing::warn!(%node, chat = %id, "refused a dashboard request: the chat is not on that node");
             return Err(none());
@@ -617,7 +622,9 @@ impl Scheduler {
             )));
         }
         if serde_json::to_vec(&req.args).map_or(usize::MAX, |b| b.len()) > MAX_ARGS_BYTES {
-            return Err(ApiErr::BadRequest("the arguments are longer than 256 KiB".into()));
+            return Err(ApiErr::BadRequest(
+                "the arguments are longer than 256 KiB".into(),
+            ));
         }
         let (value, changed) = self
             .dashboard_ran(p, name, &req.function, req.args, None)
@@ -629,13 +636,19 @@ impl Scheduler {
     pub async fn dashboard_view(&self, p: ProjectId, name: &str) -> ApiResult<DashboardViewUrl> {
         let f = self.dashboard_found(p, name).await?;
         if !f.has_page {
-            return Err(ApiErr::Conflict(format!("{name} has no page (web/index.html)")));
+            return Err(ApiErr::Conflict(format!(
+                "{name} has no page (web/index.html)"
+            )));
         }
         Ok(view::url(&self.state.config.secret_key, p, name, now_ms()))
     }
 
     /// `GET …/dashboards/{name}/log`.
-    pub async fn dashboard_log(&self, p: ProjectId, name: &str) -> ApiResult<Vec<DashboardLogLine>> {
+    pub async fn dashboard_log(
+        &self,
+        p: ProjectId,
+        name: &str,
+    ) -> ApiResult<Vec<DashboardLogLine>> {
         self.dashboard_found(p, name).await?;
         Ok(self.dashboards().log(p, name))
     }

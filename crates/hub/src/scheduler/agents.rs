@@ -68,9 +68,9 @@ pub(super) fn told(
     let title = truncate(title, 100);
     let lead = match kind {
         // No chat writes to itself: this is a dashboard's message (`dashboards::host`).
-        AgentMessageKind::Message if from == to => format!(
-            "[Message from \"{title}\", a program of this project. Not from the user.]"
-        ),
+        AgentMessageKind::Message if from == to => {
+            format!("[Message from \"{title}\", a program of this project. Not from the user.]")
+        }
         AgentMessageKind::Message => {
             format!("[Message from the chat \"{title}\" ({from}). Not from the user.]")
         }

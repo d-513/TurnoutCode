@@ -135,7 +135,10 @@ enum Host {
 
 /// The host of an address: an IP (any spelling of one, which the URL parser has normalized) or a name.
 fn host_of(url: &reqwest::Url) -> Result<Host, String> {
-    let h = url.host_str().filter(|h| !h.is_empty()).ok_or("the address has no host")?;
+    let h = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or("the address has no host")?;
     let bare = h.trim_start_matches('[').trim_end_matches(']');
     Ok(match bare.parse::<IpAddr>() {
         Ok(ip) => Host::Ip(ip),
@@ -174,12 +177,13 @@ fn public_v4(a: Ipv4Addr) -> bool {
 
 fn public_v6(a: Ipv6Addr) -> bool {
     let s = a.segments();
-    let embedded = |hi: u16, lo: u16| {
-        Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
-    };
+    let embedded =
+        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
     // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (the old "compatible" form) are that IPv4 address.
     if s[..5] == [0; 5] && (s[5] == 0xffff || s[5] == 0) {
-        return public_v4(embedded(s[6], s[7])) && a != Ipv6Addr::UNSPECIFIED && a != Ipv6Addr::LOCALHOST;
+        return public_v4(embedded(s[6], s[7]))
+            && a != Ipv6Addr::UNSPECIFIED
+            && a != Ipv6Addr::LOCALHOST;
     }
     // NAT64 (64:ff9b::/96): the IPv4 address it reaches. The local-use range (/48) is never public.
     if s[0] == 0x64 && s[1] == 0xff9b {
@@ -194,9 +198,9 @@ fn public_v6(a: Ipv6Addr) -> bool {
     if s[0] == 0x2002 {
         return public_v4(embedded(s[1], s[2]));
     }
-    !((s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23: Teredo, benchmarking, ORCHID, ...
-        || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
-        || (s[0] == 0x3fff && s[1] < 0x1000)) // 3fff::/20 documentation
+    let protocol_assignments = s[0] == 0x2001 && s[1] < 0x0200; // 2001::/23: Teredo, ORCHID, ...
+    let documentation = (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && s[1] < 0x1000);
+    !(protocol_assignments || documentation)
 }
 
 // ---- fetch ------------------------------------------------------------------------------------
@@ -264,7 +268,8 @@ async fn fetch_inner(net: &dyn Net, url: &str, options: &Value) -> Result<Value,
         return Err(format!("fetch: {method} has no body"));
     }
 
-    let mut url = reqwest::Url::parse(url.trim()).map_err(|_| format!("fetch: {url:?} is not a URL"))?;
+    let mut url =
+        reqwest::Url::parse(url.trim()).map_err(|_| format!("fetch: {url:?} is not a URL"))?;
     for hop in 0..=REDIRECTS {
         let pinned = check_url(net, &url).await?;
         let req = Hop {
@@ -273,7 +278,10 @@ async fn fetch_inner(net: &dyn Net, url: &str, options: &Value) -> Result<Value,
             headers: headers.clone(),
             body: body.clone(),
         };
-        let reply = net.send(&req, &pinned).await.map_err(|e| format!("fetch: {e}"))?;
+        let reply = net
+            .send(&req, &pinned)
+            .await
+            .map_err(|e| format!("fetch: {e}"))?;
         let location = reply
             .headers
             .iter()
@@ -290,9 +298,7 @@ async fn fetch_inner(net: &dyn Net, url: &str, options: &Value) -> Result<Value,
                 .map_err(|_| "fetch: the redirect goes nowhere".to_owned())?;
             // Like browsers: these turn into a GET without the body; 307 and 308 keep both.
             if matches!(reply.status, 301..=303) && method != "HEAD" {
-                if !(method == "GET") {
-                    method = "GET".into();
-                }
+                method = "GET".into();
                 body = None;
                 headers.retain(|(k, _)| k != "content-type");
             }
@@ -329,7 +335,10 @@ async fn check_url(net: &dyn Net, url: &reqwest::Url) -> Result<Vec<SocketAddr>,
         .ok_or("fetch: the address has no port")?;
     let ips: Vec<IpAddr> = match host_of(url).map_err(|e| format!("fetch: {e}"))? {
         Host::Ip(a) => vec![a],
-        Host::Domain(d) => net.resolve(&d, port).await?,
+        Host::Domain(d) => net
+            .resolve(&d, port)
+            .await
+            .map_err(|e| format!("fetch: {e}"))?,
     };
     if ips.is_empty() {
         return Err("fetch: that name has no address".into());
@@ -339,7 +348,10 @@ async fn check_url(net: &dyn Net, url: &reqwest::Url) -> Result<Vec<SocketAddr>,
             "fetch: {bad} is not a public address: dashboards may reach the internet, never this network"
         ));
     }
-    Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+    Ok(ips
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip, port))
+        .collect())
 }
 
 #[cfg(test)]

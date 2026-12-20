@@ -113,11 +113,13 @@ pub async fn resume(
     p: ProjectId,
     name: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE dashboard_state SET turns = 0, paused = 0 WHERE project_id = ? AND name = ?")
-        .bind(p.to_string())
-        .bind(name)
-        .execute(e)
-        .await?;
+    sqlx::query(
+        "UPDATE dashboard_state SET turns = 0, paused = 0 WHERE project_id = ? AND name = ?",
+    )
+    .bind(p.to_string())
+    .bind(name)
+    .execute(e)
+    .await?;
     Ok(())
 }
 
@@ -271,7 +273,6 @@ pub async fn started_here(
         .await?
         .is_some_and(|(pp, n)| pp == p && n == name))
 }
-
 
 /// Its folder vanished (the first time only counts: 30 days later its data goes).
 pub async fn mark_gone(

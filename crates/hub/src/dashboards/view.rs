@@ -14,7 +14,10 @@ fn mac(secret: &str, p: ProjectId, name: &str, expires: i64) -> String {
 
 pub fn url(secret: &str, p: ProjectId, name: &str, now: i64) -> DashboardViewUrl {
     let expires_at = (now / TTL_MS + 2) * TTL_MS;
-    let token = format!("{p}.{name}.{expires_at}.{}", mac(secret, p, name, expires_at));
+    let token = format!(
+        "{p}.{name}.{expires_at}.{}",
+        mac(secret, p, name, expires_at)
+    );
     DashboardViewUrl {
         url: format!("{API_PREFIX}/dashboards/view/{token}/"),
         expires_at,
@@ -40,7 +43,12 @@ mod tests {
     fn an_address_opens_one_dashboard_until_it_expires() {
         let p = ProjectId::new();
         let u = url("secret", p, "fan-out", 1_000);
-        let token = u.url.split("/dashboards/view/").nth(1).unwrap().trim_end_matches('/');
+        let token = u
+            .url
+            .split("/dashboards/view/")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('/');
         assert_eq!(check("secret", token, 2_000), Some((p, "fan-out".into())));
         assert_eq!(check("other", token, 2_000), None);
         assert_eq!(check("secret", token, u.expires_at), None);
