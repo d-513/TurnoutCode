@@ -1117,6 +1117,8 @@ export type DashboardMode = "own_data" | "read_project" | "start_chats" | "every
 
 export type DashboardResult = {
 	value: unknown,
+	/**  The call changed data, so its answer is not one to show again without the Hub. */
+	changed: boolean,
 };
 
 export type DashboardViewUrl = {

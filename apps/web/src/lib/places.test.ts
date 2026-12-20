@@ -23,6 +23,7 @@ describe("places", () => {
     expect(placeOfRoute({ name: "new-chat", projectId: "p" })).toBeNull();
     expect(placeOfRoute({ name: "new-chat", projectId: "p", branch: "x" })).toBe("chat");
     expect(placeOfRoute({ name: "artifacts", projectId: "p" })).toBe("artifacts");
+    expect(placeOfRoute({ name: "dashboards", projectId: "p", dashboard: "x" })).toBe("dashboards");
     expect(placeOfRoute({ name: "settings" })).toBeNull();
   });
 
@@ -36,6 +37,15 @@ describe("places", () => {
     // Nothing new: the same object.
     expect(remember(m, { name: "code", projectId: "p", branch: "feat/x" }, "feat/x")).toBe(m);
     expect(remember(m, { name: "project", projectId: "p" }, undefined)).toBe(m);
+  });
+
+  it("remembers the project's last dashboard, whatever happens to its branches", () => {
+    const m = remember(EMPTY_MEMORY, { name: "dashboards", projectId: "p", dashboard: "fan-out" }, undefined);
+    expect(m).toEqual({ dashboard: "fan-out", branches: {} });
+    expect(remember(m, { name: "dashboards", projectId: "p" }, undefined)).toBe(m);
+    const on = remember(m, { name: "app", projectId: "p", branch: "main" }, "main");
+    expect(on.dashboard).toBe("fan-out");
+    expect(prune(on, { branches: new Set(), chats: new Set() })).toEqual({ dashboard: "fan-out", branches: {} });
   });
 
   it("opens a branch's chat: the last one, else the newest not settled and not a subagent", () => {
@@ -54,6 +64,8 @@ describe("places", () => {
     expect(placeHref("p", "feat/x", "app", m, chats)).toBe("#/projects/p/app?branch=feat%2Fx");
     expect(enterBranch("p", "feat/x", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&path=src%2Fa.ts");
     expect(enterBranch("p", "main", m, chats)).toBe("#/blocks/e");
+    expect(projectPlaceHref("p", "timeline")).toBe("#/projects/p");
+    expect(projectPlaceHref("p", "dashboards")).toBe("#/projects/p/dashboards");
     expect(projectPlaceHref("p", "artifacts")).toBe("#/projects/p/artifacts");
   });
 

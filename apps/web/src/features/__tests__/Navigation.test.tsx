@@ -66,7 +66,14 @@ describe("navigation: project › branch › place", () => {
     expect(row().getByRole("link", { name: "Code" }).getAttribute("aria-current")).toBe("page");
     expect(row().getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("#/blocks/c-b");
     go({ name: "artifacts", projectId: "p1" });
-    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts"]);
+    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Dashboards"]);
+    expect(row().getByRole("link", { name: "Dashboards" }).getAttribute("href")).toBe("#/projects/p1/dashboards");
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    expect(location.hash).toBe("#/projects/p1/dashboards");
+    go({ name: "dashboards", projectId: "p1", dashboard: "fan-out" });
+    expect(crumbs().getByText("Dashboards").getAttribute("aria-current")).toBe("page");
+    expect(within(document.querySelector("aside")!).getByRole("link", { name: "Dashboards" }).getAttribute("aria-current")).toBe("page");
+    expect(getMemory("p1").dashboard).toBe("fan-out");
   });
 
   it("switching branch keeps the place, and the file you had there", async () => {

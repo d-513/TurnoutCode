@@ -3,7 +3,7 @@ import type { Block, BranchGraph, SessionEvent } from "../bindings";
 import { api, isOffline } from "./client";
 import { hubLink, onHubBack, ping } from "./hub";
 import { mergeEvents, mergeGraph, mergeProjects, type LocalProject } from "./offline";
-import { keyOf, save, saved } from "./snapshot";
+import { keepCall, keyOf, save, saved, type KeptCall } from "./snapshot";
 import { offlineWords } from "../components/Offline";
 import { mockFetch } from "../test/fixtures";
 
@@ -103,5 +103,57 @@ describe("the offline note", () => {
       "Offline, showing what's on this computer. Hub last seen 12m ago.",
     );
     expect(offlineWords({ state: "offline", seen: null }, false)!.long).toBe("Offline, showing what this device saved. Hub not reached yet.");
+  });
+});
+
+describe("a dashboard's calls", () => {
+  const call = (fn: string, ...args: unknown[]) => api.callDashboard("p1", "fan-out", { function: fn, args });
+
+  it("gives the last answer to the same call, and says from when", async () => {
+    let n = 0;
+    const fetch = mockFetch({
+      "POST /projects/p1/dashboards/fan-out/call": (body) => ({ value: [(body as { function: string }).function, ++n], changed: false }),
+      "DELETE /projects/p1/dashboards/fan-out/data": () => new Response(null, { status: 204 }),
+    });
+    await call("list", { ok: true });
+    expect(await call("list", { ok: true })).toEqual({ value: ["list", 2], changed: false });
+    await call("list", { ok: false });
+
+    const online = fetch.getMockImplementation()!;
+    fetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    const kept = await call("list", { ok: true });
+    expect(kept.value).toEqual(["list", 2]);
+    expect(Date.now() - kept.kept_at!).toBeLessThan(10_000);
+    expect(isOffline(await call("list").catch((e) => e))).toBe(true);
+    expect(isOffline(await api.updateDashboard("p1", "fan-out", { tell: true }).catch((e) => e))).toBe(true);
+
+    // Its data deleted: so are the copies.
+    fetch.mockImplementation(online);
+    await ping();
+    await api.deleteDashboardData("p1", "fan-out");
+    fetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(isOffline(await call("list", { ok: true }).catch((e) => e))).toBe(true);
+  });
+
+  it("never lets a change seem to work without the Hub", async () => {
+    let changed = false;
+    const fetch = mockFetch({ "POST /projects/p1/dashboards/fan-out/call": () => ({ value: "done", changed }) });
+    await call("toggle", 1);
+    changed = true;
+    await call("toggle", 1);
+    fetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(isOffline(await call("toggle", 1).catch((e) => e))).toBe(true);
+  });
+
+  it("keeps only so much: the oldest of the dashboard go first, then the oldest of all", () => {
+    const limits = { count: 2, bytes: 100, total: 150, key: 99 };
+    const kept = (key: string, at: number, bytes = 10, of = "a"): KeptCall => ({ key, of, bytes, at });
+    const full = [kept("1", 1), kept("2", 2), kept("x", 0, 10, "b")];
+    expect(keepCall(full, kept("3", 3), limits)).toMatchObject({ drop: ["1"], index: [{ key: "3" }, { key: "2" }, { key: "x" }] });
+    // The same call again takes its own place.
+    expect(keepCall(full, kept("1", 3), limits).drop).toEqual([]);
+    expect(keepCall(full, kept("3", 3, 95), limits).drop).toEqual(["2", "1"]);
+    expect(keepCall(full, kept("3", 3, 101), limits).drop).toEqual(["3"]);
+    expect(keepCall([kept("x", 1, 90, "b")], kept("3", 3, 90), limits).drop).toEqual(["x"]);
   });
 });

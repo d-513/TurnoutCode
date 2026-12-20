@@ -6,8 +6,10 @@
 //   artifacts folder and the chats it ran. Files, diffs and commits come from the folders (they
 //   are the truth); projects, the timeline, chats and conversations are the last copy from the
 //   Hub with what this computer knows laid over it.
-// * Everywhere: the last answers saved by `snapshot.ts`.
+// * Everywhere: the last answers saved by `snapshot.ts`. A dashboard's page gets the last answer to the same call, with
+//   `kept_at` saying from when.
 import type {
+  CallDashboardRequest,
   ArtifactList,
   Block,
   BlockDetail,
@@ -21,7 +23,7 @@ import type {
 } from "../bindings";
 import { localView, type LocalQuery } from "../lib/tauri";
 import { onThisComputer } from "./hub";
-import { saved, save } from "./snapshot";
+import { saved, savedCall, save } from "./snapshot";
 
 /** `crates/daemon/src/local_view.rs` */
 export type LocalBranch = { branch: string; path: string; exists: boolean; tip: CommitInfo | null; uncommitted: number };
@@ -130,6 +132,7 @@ export function blockDetail(block: Block): BlockDetail {
 // --- routes -----------------------------------------------------------------------------------
 
 const PROJECT = /^\/projects\/([^/?]+)(\/[^?]*)?(?:\?(.*))?$/;
+const CALL = /^\/projects\/[^/?]+\/dashboards\/[^/?]+\/call$/;
 const BLOCK = /^\/blocks\/([^/?]+)(\/[^?]*)?(?:\?(.*))?$/;
 
 /** Key under which one lane's commits are kept (`POST …/graph/commits` answers several). */
@@ -151,6 +154,10 @@ async function find(method: string, path: string, body?: unknown): Promise<unkno
   if (path === "/projects") {
     const [kept, local] = await Promise.all([savedValue<Project[]>(path), localOverview()]);
     return kept || local ? mergeProjects(kept, local?.projects ?? []) : undefined;
+  }
+  if (CALL.test(path)) {
+    const kept = await savedCall(path, body as CallDashboardRequest);
+    return kept && { ...(kept.value as object), kept_at: kept.at };
   }
   const p = PROJECT.exec(path);
   if (p) {

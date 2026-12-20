@@ -1,5 +1,5 @@
 // The command palette (Ctrl+K / ⌘K): one search over chats of every project (settled ones too), projects and their
-// places, the current project's branches and their places, the current branch's files, settings and a few actions.
+// places, the current project's dashboards, branches and their places, the current branch's files, settings and a few actions.
 // The order is `lib/palette.ts`; addresses visited lately are `store/recent.ts`. On a desk it hangs under its trigger in
 // the top bar; on a phone it takes the whole screen.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
@@ -15,6 +15,8 @@ import { isArchived } from "../lib/graph/branches";
 import { highlight, KIND_WORD, rankPalette, recentIndex, type PaletteItem, type Range } from "../lib/palette";
 import { isMac } from "../lib/tauri";
 import { cx } from "../lib/cx";
+import { useDashboards } from "../features/dashboards/data";
+import { titleOf } from "../features/dashboards/words";
 import { SETTINGS, TAB_LABEL } from "../features/settings/searchIndex";
 import { Popover, sheetsHere } from "./Popover";
 import { SearchInput } from "./form/text";
@@ -283,6 +285,7 @@ export function usePaletteItems(route: Route): PaletteItem[] {
           ? route.branch
           : undefined;
 
+  const dashboards = useDashboards(projectId).list;
   const files = useBranchFiles(projectId, branch, route.name === "code" && route.commit ? undefined : "local");
 
   return useMemo(() => {
@@ -335,6 +338,20 @@ export function usePaletteItems(route: Route): PaletteItem[] {
           });
       }
     }
+
+    // The current project's dashboards.
+    if (projectId)
+      for (const d of dashboards ?? [])
+        out.push({
+          id: `dashboard:${d.name}`,
+          kind: "dashboard",
+          place: "dashboards",
+          title: titleOf(d),
+          detail: nameOf(projectId),
+          keywords: d.name,
+          href: href({ name: "dashboards", projectId, dashboard: d.name }),
+          at: d.updated_at,
+        });
 
     // The current branch's files.
     if (projectId && branch)
@@ -400,7 +417,7 @@ export function usePaletteItems(route: Route): PaletteItem[] {
       });
     }
     return out;
-  }, [projects, graphs, settled, projectId, branch, files, here, blockId]);
+  }, [projects, graphs, settled, projectId, branch, files, dashboards, here, blockId]);
 }
 
 /** The branch's files (local version), fetched once per branch while the palette is open; nothing offline or on error. */

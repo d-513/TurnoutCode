@@ -175,6 +175,11 @@ export function localView<T>(query: LocalQuery): Promise<T> {
   return invoke<T>("local_view", { query });
 }
 
+/** Where the app shows this dashboard from the files on this computer (its shell, as the Hub's `…/view`); `null`: it isn't here. */
+export async function dashboardFrameUrl(_projectId: string, _name: string): Promise<string | null> {
+  return null;
+}
+
 /** Native folder picker; resolves `null` when cancelled. */
 export function pickFolder(title?: string): Promise<string | null> {
   return invoke<string | null>("pick_folder", { title: title ?? null });

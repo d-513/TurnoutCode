@@ -8,7 +8,7 @@
 import type { BlockStatus } from "../bindings";
 import type { Place } from "./places";
 
-export type PaletteKind = "chat" | "branch" | "place" | "file" | "setting" | "action" | "project";
+export type PaletteKind = "chat" | "branch" | "place" | "file" | "setting" | "action" | "project" | "dashboard";
 
 export type PaletteItem = {
   /** Unique in the list. */
@@ -42,6 +42,7 @@ export const KIND_WORD: Record<PaletteKind, string> = {
   setting: "Setting",
   action: "Action",
   project: "Project",
+  dashboard: "Dashboard",
 };
 
 /** Half-open `[start, end)` ranges of a text. */
