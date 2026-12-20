@@ -441,16 +441,26 @@ describe("size", () => {
     for (const a of l.lanes.slice(1)) for (const b of l.lanes.slice(1)) if (a !== b && a.track === b.track) expect(a.spanEnd <= b.spanStart || b.spanEnd <= a.spanStart).toBe(true);
   });
 
-  it("lays out 200 branches with 2,000 chats well within a frame", () => {
-    const m = model([lane({ branch: "main" }), ...Array.from({ length: 200 }, (_, i) => lane({ branch: `b/${i}`, parent_branch: "main", blocks: Array.from({ length: 10 }, (_, j) => chat(`b/${i}`, 100 - i / 2 - j / 10)) }))]);
-    layout(m);
-    // The median of the zooms: a busy computer (a GC, other test files) stretches some of them, not most.
-    const took = Array.from({ length: 20 }, (_, i) => {
-      const t = performance.now();
-      layout(m, { zoom: ZOOM_START / (i + 1) });
-      return performance.now() - t;
-    }).sort((a, b) => a - b);
-    expect(took[10]).toBeLessThan(16);
+  it("lays out 200 branches with 2,000 chats well within a frame, and grows with them linearly", () => {
+    const busy = (n: number) => model([lane({ branch: "main" }), ...Array.from({ length: n }, (_, i) => lane({ branch: `b/${i}`, parent_branch: "main", blocks: Array.from({ length: 10 }, (_, j) => chat(`b/${i}`, 100 - (i * 100) / n - j / 10)) }))]);
+    const [small, big] = [busy(50), busy(200)];
+    layout(small);
+    layout(big);
+    // Wall-clock time only says something about the code when nothing else runs: the fastest of
+    // many runs is the one a busy computer (other tests, a GC) didn't stretch. Both sizes take
+    // turns, so they see the same computer.
+    const fastest = [Infinity, Infinity];
+    for (let i = 0; i < 30; i++)
+      [small, big].forEach((m, k) => {
+        const t = performance.now();
+        layout(m, { zoom: ZOOM_START / ((i % 10) + 1) });
+        fastest[k] = Math.min(fastest[k], performance.now() - t);
+      });
+    // About 4 ms here; a frame is 16.
+    expect(fastest[1]).toBeLessThan(16);
+    // Four times the branches, about four times the work (16 if it were quadratic). A ratio
+    // doesn't care how fast the computer is.
+    expect(fastest[1] / fastest[0]).toBeLessThan(8);
   });
 });
 

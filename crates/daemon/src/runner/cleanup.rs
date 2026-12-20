@@ -690,18 +690,6 @@ impl CasSync {
         }
     }
 
-    async fn fresh_manifest(
-        &self,
-        branch: &str,
-        dir: &Path,
-        seq: i64,
-    ) -> anyhow::Result<CasManifest> {
-        let cfg = read_repo_config(dir).await.unwrap_or_default();
-        let snap =
-            turnout_cas::snapshot::snapshot_worktree(dir, &self.store, branch, seq, &cfg).await?;
-        Ok(snap.manifest)
-    }
-
     /// Without a lease nothing is synced. Is the folder still as it was when it was?
     async fn nothing_new(&self, p: ProjectId, branch: &str, dir: &Path) -> anyhow::Result<bool> {
         let head = head_commit(dir).await?;
@@ -768,13 +756,7 @@ impl CasSync {
             base_commit: None,
             offline: true,
         });
-        lease.latest_seq += 1;
         lease.offline = true;
-        let m = self.fresh_manifest(branch, dir, lease.latest_seq).await?;
-        let json = serde_json::to_string(&m)?;
-        self.cache
-            .meta_set(&last_manifest_key(p, branch), &json)
-            .await?;
         self.cache.upsert_lease(&lease).await?;
         self.reconcile(&lease, dir).await
     }

@@ -631,12 +631,11 @@ impl CasSync {
             let push = ["push", "--quiet", "--no-verify", TURNOUT_REMOTE, &spec];
             git(wt, &push).await?;
         }
-        let manifest = self.last_manifest(p, branch).await?;
-        if let Some(m) = &manifest {
-            push_unfinished(wt, m).await?;
-            let hashes: Vec<BlobHash> = m.blob_hashes().into_iter().cloned().collect();
-            self.upload_missing(&hashes).await?;
-        }
+        let manifest = self.offline_manifest(lease, wt).await?;
+        push_unfinished(wt, &manifest).await?;
+        let hashes: Vec<BlobHash> = manifest.blob_hashes().into_iter().cloned().collect();
+        self.upload_missing(&hashes).await?;
+        let manifest = Some(manifest);
         let resp = self
             .link
             .request(DaemonRequest::ReconcileOffline {
@@ -665,6 +664,40 @@ impl CasSync {
             outcome => tracing::info!(?outcome, %branch, "offline work reconciled"),
         }
         Ok(())
+    }
+
+    /// What the folder has now, which goes with its `HEAD`. The last manifest recorded offline
+    /// may be older: the folder changes while this node is stopped too, or the node stopped in
+    /// the middle of a sync. Recorded as the last one, so the folder isn't handed over twice.
+    async fn offline_manifest(&self, lease: &LocalLease, wt: &Path) -> anyhow::Result<CasManifest> {
+        let (p, branch) = (lease.project_id, lease.branch.as_str());
+        let last = self.last_manifest(p, branch).await?;
+        let now = self
+            .fresh_manifest(branch, wt, lease.latest_seq + 1)
+            .await?;
+        if let Some(last) = last
+            && same_tree(&last, &now)
+        {
+            return Ok(last);
+        }
+        let json = serde_json::to_string(&now)?;
+        self.cache
+            .meta_set(&last_manifest_key(p, branch), &json)
+            .await?;
+        Ok(now)
+    }
+
+    /// A snapshot of `dir`, the folder of `branch`.
+    pub(super) async fn fresh_manifest(
+        &self,
+        branch: &str,
+        dir: &Path,
+        seq: i64,
+    ) -> anyhow::Result<CasManifest> {
+        let cfg = read_repo_config(dir).await.unwrap_or_default();
+        let snap =
+            turnout_cas::snapshot::snapshot_worktree(dir, &self.store, branch, seq, &cfg).await?;
+        Ok(snap.manifest)
     }
 
     /// Start a debounced filesystem watcher that calls [`Self::sync_now`].

@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Offline hand-over sends the folder as it is; the timeline's speed test measures code, not the computer.** Two tests that failed
+  under load. (1) `cleanup_tests::deleting_on_a_node_that_is_offline` (6 of 25 runs with 30 busy loops): a node stopped while a sync
+  was on its way records it offline (`SyncOutcome::Offline`) with the manifest of that moment; at the next start
+  `CasSync::reconcile` sent that **stale** manifest with the folder's **new** `HEAD`, so work made while the node was down (a commit and
+  a new file) arrived as an old file list on the wrong base, and the deleted branch's folder was handed over a second time
+  (`…-offline-laptop-2`). A product bug: `reconcile` now snapshots the folder itself (`CasSync::offline_manifest`, kept as the last
+  manifest), `hand_over` no longer makes its own; the test also checks the snapshot's base is the folder's `HEAD`. After: 0 of 30 under
+  the same load. (2) `graph.test.ts` "200 branches … within a frame": the median of runs still stretched past 16 ms on a loaded
+  computer. Now the fastest of 30 interleaved runs of 50 and 200 branches: under 16 ms, and 4× the branches under 8× the time (an
+  injected quadratic loop that stayed under 16 ms failed the ratio). **Not tested:** the old graph test never failed here even with 40
+  busy loops, so its failure was not reproduced, only made less likely.
+
 * **One navigator per level: the sidebar tree, fixed places, a side pane, Ctrl+K.** The user's call (2026-12-20), after a three-member
   design council: the tab strip duplicated the sidebar (four navigators for the same places) and is gone, with preview tabs, `handOverTab`,
   the tab keys, `turnout.tabs.*`, `lib/tabs.ts`, `store/tabs.ts`, `PlaceTabs.tsx` and the phone's title sheet. Now: the **sidebar is the

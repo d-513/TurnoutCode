@@ -451,9 +451,12 @@ async fn on_a_node_that_is_offline() {
     assert!(!refs.contains("refs/heads/feat/y"), "{refs}");
     // What it had that nobody knew about is safe.
     let kept = "feat/y-offline-laptop";
-    assert_eq!(w.tip(kept).await, Some(unseen));
+    assert_eq!(w.tip(kept).await.as_ref(), Some(&unseen));
     let snapshot = db::leases::latest_snapshot(&w.state.db, p, kept).await;
     let (_, snapshot) = snapshot.unwrap().unwrap();
+    // As the folder was when it came back, even if the node stopped in the middle of a sync of
+    // what it had before.
+    assert_eq!(snapshot.base_commit, unseen);
     assert_eq!(
         snapshot.files.keys().collect::<Vec<_>>(),
         ["later.txt"],
