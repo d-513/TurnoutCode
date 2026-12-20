@@ -1,5 +1,5 @@
 // App shell. Where you are is project › branch › place, and each level has one navigator:
-//  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts) and New chat, then
+//  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts, Dashboards) and New chat, then
 //    its branches (the newest work first), each folding open to its chats (subagents under the chat that started
 //    them, wherever their branch is; "N settled" at the end), archived branches in a group of their own; Nodes and
 //    Settings at the bottom. The rules of the tree are in `lib/sidebar.ts`.
@@ -9,7 +9,7 @@
 //    (`HeaderSlot`, `PageHeader`), how many chats need you (a list across every project, `N` goes to the next), and
 //    the palette (Ctrl/Cmd+K).
 //  * Under it on a desk, the place row: a branch's four places (Chat, Code, Terminal, App), fixed and never closed, or
-//    at project level its three (Timeline, Artifacts), so nothing jumps; Cmd/Ctrl+1…4 picks one. Its end is
+//    at project level its three (Timeline, Artifacts, Dashboards), so nothing jumps; Cmd/Ctrl+1…4 picks one. Its end is
 //    `PaneSlot` (what can stand beside a chat). On Settings and Nodes it is a labelled way back to where you were.
 //    Each branch remembers its last place, chat and Code file (`store/remembered.ts`).
 //  * A phone: the top bar is Back, the branch (its switcher) and the needs-you count; a row under it carries the
@@ -615,6 +615,9 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<PlaceIcon place="artifacts" size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
         </NavItem>
+        <NavItem to={href({ name: "dashboards", projectId })} active={here === "dashboards"} collapsed={collapsed} icon={<PlaceIcon place="dashboards" size={16} />} title={page("Dashboards")} onClick={onClose}>
+          Dashboards
+        </NavItem>
         <NavItem
           to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}
@@ -1080,7 +1083,7 @@ function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; br
           </Tooltip>
         ))}
       </nav>
-      <div ref={paneRef} className="ml-auto flex min-w-0 items-center gap-1" />
+      <div ref={paneRef} className="flex min-w-0 flex-1 items-center justify-end gap-1" />
     </div>
   );
 }

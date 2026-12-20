@@ -320,8 +320,10 @@ impl Scheduler {
         self.state.emit(ServerEvent::ArtifactsChanged {
             project_id: p,
             version,
-            paths,
+            paths: paths.clone(),
         });
+        // Whatever the source: the app, a node, an agent.
+        self.dashboards_files_changed(p, &paths).await;
         if let Some(b) = &who.block {
             for op in &ops {
                 self.tell_chat(b.id, op.path(), matches!(op, Op::Delete(_)))

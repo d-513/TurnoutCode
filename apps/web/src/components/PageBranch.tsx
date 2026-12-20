@@ -5,7 +5,7 @@
 // Moving a chat to another branch is the chat's own action (its ⋯ menu).
 //
 // Also the slots `Layout` gives pages for things that belong in its bars: the phone's row under the top bar (a chat's
-// title and facts) and the end of the place row (what can stand beside a chat).
+// title and facts) and the end of the place row (what can stand beside a chat, a dashboard's controls).
 import { createContext } from "react";
 import type { Route } from "../lib/router";
 import { switchBranch, type ChatRef } from "../lib/places";
@@ -22,7 +22,8 @@ import { cx } from "./ui";
 
 /** The phone shell's row under the top bar (null on a desk). */
 export const PhoneRowSlot = createContext<HTMLElement | null>(null);
-/** The end of the place row on a desk, the end of the phone's row: the toggles of what stands beside a chat. */
+/** The rest of the place row on a desk, the end of the phone's row: the toggles of what stands beside a chat; the
+ * dashboard shown and its controls. */
 export const PaneSlot = createContext<HTMLElement | null>(null);
 
 /** Chats as `lib/places.ts` needs them. */

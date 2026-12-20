@@ -160,6 +160,8 @@ pub struct CallDashboardRequest {
 pub struct DashboardResult {
     #[specta(type = specta_typescript::Unknown)]
     pub value: serde_json::Value,
+    /// The call changed data, so its answer is not one to show again without the Hub.
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -250,14 +252,43 @@ pub fn glob_matches(glob: &str, branch: &str) -> bool {
     reach[text.len()]
 }
 
+/// A character that breaks a line or that the user can't see but an agent can read: what the user
+/// allows is what they saw.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}' | '\u{200e}'
+            | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
 impl Manifest {
-    /// Read and check it; the error is for the user and the agent that wrote it.
+    /// Read and check it; the error is for the user and the agent that wrote it, in one line: it may
+    /// name what is in the file.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::checked(text).map_err(|e| {
+            let line = e.chars().map(|c| if hidden(c) { ' ' } else { c });
+            line.take(400).collect()
+        })
+    }
+
+    fn checked(text: &str) -> Result<Self, String> {
         let m: Self = toml::from_str(text).map_err(|e| format!("{MANIFEST}: {}", e.message()))?;
         if m.title.trim().is_empty() {
             return Err(format!("{MANIFEST}: title is missing"));
         }
-        if m.description.contains('\n') || m.description.len() > 300 {
+        if m.title.chars().any(hidden) || m.title.chars().count() > 100 {
+            return Err(format!(
+                "{MANIFEST}: title must be one line of at most 100 characters, none of them invisible"
+            ));
+        }
+        if m.description.chars().any(hidden) {
+            return Err(format!(
+                "{MANIFEST}: description must be one line without invisible characters"
+            ));
+        }
+        if m.description.len() > 300 {
             return Err(format!(
                 "{MANIFEST}: description must be one line of at most 300 characters"
             ));
@@ -328,9 +359,21 @@ mod tests {
             "title = \"T\"\n[timers]\na = \"5s\"",
             "title = \"T\"\n[timers]\na = \"é\"",
             "title = \"T\"\ndescription = \"a\\nb\"",
+            "title = \"T\"\ndescription = \"a\\rb\"",
+            "title = \"T\"\ndescription = \"a\\u2028b\"",
+            // Read by a model, not seen by the user.
+            "title = \"T\"\ndescription = \"a\\U000E0041\"",
+            "title = \"T\\nU\"",
+            "title = \"T\\u202EU\"",
         ] {
             assert!(Manifest::parse(bad).is_err(), "{bad}");
         }
+        assert!(Manifest::parse(&format!("title = \"{}\"", "x".repeat(101))).is_err());
+        assert!(Manifest::parse("title = \"größe 👩‍💻\"\ndescription = \"✔️ → ok\"").is_ok());
+        // What is wrong names what is in the file: one line, not a page.
+        let e = Manifest::parse(&format!("title = \"T\"\n\"a\\nb{}\" = 1", "x".repeat(5000)));
+        let e = e.unwrap_err();
+        assert!(!e.contains('\n') && e.len() <= 400, "{e}");
     }
 
     #[test]

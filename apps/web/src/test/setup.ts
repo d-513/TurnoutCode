@@ -8,6 +8,7 @@ import { resetArtifactFiles } from "../features/blocks/artifactFiles";
 import { resetHubLink } from "../api/hub";
 import { resetSnapshots } from "../api/snapshot";
 import { forgetOverview } from "../api/offline";
+import { resetDashboards } from "../features/dashboards/data";
 import { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 afterEach(() => {
@@ -21,6 +22,7 @@ afterEach(() => {
   resetHubLink();
   resetSnapshots();
   forgetOverview();
+  resetDashboards();
   localStorage.clear();
   location.hash = "";
 });

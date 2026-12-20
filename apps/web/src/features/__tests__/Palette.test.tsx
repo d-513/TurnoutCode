@@ -7,7 +7,7 @@ import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import { isSettled, settleChat } from "../../store/settled";
 import { getRecent } from "../../store/recent";
-import { block, graph, lane, mockFetch, project } from "../../test/fixtures";
+import { block, dashboard, graph, lane, mockFetch, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -125,5 +125,15 @@ describe("command palette", () => {
     await userEvent.type(screen.getByRole("combobox"), "settle this");
     await userEvent.keyboard("{Enter}");
     expect(isSettled("c-a")).toBe(true);
+  });
+
+  it("finds the project's dashboards by title and folder", async () => {
+    mockFetch({ "GET /projects/p1/dashboards": () => [dashboard({ name: "fan-out", title: "Test runs" })] });
+    mount();
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await userEvent.type(screen.getByRole("combobox", { name: /Search chats/ }), "fan-out");
+    await waitFor(() => expect(options()[0].textContent).toContain("Test runs"));
+    await userEvent.keyboard("{Enter}");
+    expect(location.hash).toBe("#/projects/p1/dashboards?name=fan-out");
   });
 });

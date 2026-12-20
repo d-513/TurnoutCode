@@ -41,6 +41,7 @@ import type {
   BranchLane,
   BranchLease,
   BranchUsage,
+  CallDashboardRequest,
   CodeDiff,
   CodeFile,
   BranchSyncView,
@@ -58,6 +59,10 @@ import type {
   SaveCredentialRequest,
   CreateJoinTokenRequest,
   CreateProjectRequest,
+  Dashboard,
+  DashboardLogLine,
+  DashboardResult,
+  DashboardViewUrl,
   DeleteBranchesRequest,
   DeleteBranchesResponse,
   EditSession,
@@ -105,6 +110,7 @@ import type {
   StepKind,
   UpdateAgentAccessRequest,
   UpdateBlockRequest,
+  UpdateDashboardRequest,
   UpdateHubSettingsRequest,
   UpdateProjectRequest,
   UpsertGitHostRequest,
@@ -116,7 +122,7 @@ import type {
 } from "../bindings";
 import { hubOffline, hubUrl, locateHub, markOffline, markOnline, unreachable } from "./hub";
 import { answer as offlineAnswer, NotHere, saveLaneCommits } from "./offline";
-import { forgetAll, save } from "./snapshot";
+import { forgetAll, forgetCalls, save, saveCall } from "./snapshot";
 
 export const API_PREFIX = "/api/v1";
 const TOKEN_KEY = "turnout.token";
@@ -173,8 +179,10 @@ export function offlineError(message = "This needs the Hub, which can't be reach
 
 export const isOffline = (e: unknown) => e instanceof HubError && e.body.code === OFFLINE;
 
-/** POSTs that only read; answered from this device while the Hub can't be reached. */
-const READS = /\/graph\/commits$/;
+/** POSTs answered from this device while the Hub can't be reached: one that only reads, and a dashboard's calls (the last
+ * answer to the same one). */
+const COMMITS = /\/graph\/commits$/;
+const CALL = /\/dashboards\/[^/]+\/call$/;
 
 /**
  * Every request goes through here, and this is the one place that decides where its answer comes
@@ -183,7 +191,7 @@ const READS = /\/graph\/commits$/;
  */
 async function through(method: string, path: string, init: RequestInit): Promise<Response> {
   await locateHub();
-  const read = method === "GET" || READS.test(path);
+  const read = method === "GET" || COMMITS.test(path) || CALL.test(path);
   const fallback = async (): Promise<Response> => {
     if (!read) throw offlineError();
     try {
@@ -207,9 +215,10 @@ async function through(method: string, path: string, init: RequestInit): Promise
 }
 
 /** Keep a read's answer for when the Hub can't be reached. */
-function keep(method: string, path: string, value: unknown) {
+function keep(method: string, path: string, value: unknown, body: unknown) {
   if (method === "GET") void save(path, value);
-  else if (READS.test(path)) saveLaneCommits(decodeURIComponent(path.split("/")[2]), value as LaneCommits[]);
+  else if (CALL.test(path)) void saveCall(path, body as CallDashboardRequest, value as DashboardResult);
+  else if (COMMITS.test(path)) saveLaneCommits(decodeURIComponent(path.split("/")[2]), value as LaneCommits[]);
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -230,7 +239,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   const value = (text ? JSON.parse(text) : undefined) as T;
-  if (!res.headers.get("X-Turnout-Offline") && value !== undefined) keep(method, path, value);
+  if (!res.headers.get("X-Turnout-Offline") && value !== undefined) keep(method, path, value, body);
   return value;
 }
 
@@ -269,6 +278,8 @@ function query(params: Record<string, string | number | null | undefined>): stri
     .join("&");
   return q ? `?${q}` : "";
 }
+
+const dashboard = (id: ProjectId, name: string) => `/projects/${enc(id)}/dashboards/${enc(name)}`;
 
 export const api = {
   health: () => request<HealthResponse>("GET", "/health"),
@@ -338,6 +349,18 @@ export const api = {
   /** A file a chat's agent showed (`SessionPayload` `media`), by its hash. */
   blockMedia: (blockId: BlockId, hash: string) => fetchRaw(`/blocks/${enc(blockId)}/media/${enc(hash)}`),
   artifactViewUrl: (id: ProjectId) => request<ArtifactViewUrl>("POST", `/projects/${enc(id)}/artifacts/view`),
+  listDashboards: (id: ProjectId) => request<Dashboard[]>("GET", `/projects/${enc(id)}/dashboards`),
+  updateDashboard: (id: ProjectId, name: string, req: UpdateDashboardRequest) => request<Dashboard>("PATCH", dashboard(id, name), req),
+  /** `kept_at`: the Hub can't be reached, this is its last answer to the same call, from then. */
+  callDashboard: (id: ProjectId, name: string, req: CallDashboardRequest) =>
+    request<DashboardResult & { kept_at?: number }>("POST", `${dashboard(id, name)}/call`, req),
+  dashboardView: (id: ProjectId, name: string) => request<DashboardViewUrl>("POST", `${dashboard(id, name)}/view`),
+  dashboardLog: (id: ProjectId, name: string) => request<DashboardLogLine[]>("GET", `${dashboard(id, name)}/log`),
+  /** What it stored, here too; its files stay. */
+  deleteDashboardData: async (id: ProjectId, name: string) => {
+    await request<void>("DELETE", `${dashboard(id, name)}/data`);
+    await forgetCalls(`${dashboard(id, name)}/call`);
+  },
   listBlocks: (id: ProjectId, cursor?: string | null, limit?: number) =>
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>

@@ -2,7 +2,7 @@
 import { vi } from "vitest";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Block, BranchGraph, BranchLane, PullRequest, HarnessKind, Node, Project, SessionEvent, SessionPayload, Work } from "../bindings";
+import type { Block, BranchGraph, BranchLane, Dashboard, PullRequest, HarnessKind, Node, Project, SessionEvent, SessionPayload, Work } from "../bindings";
 
 let n = 0;
 const id = (p: string) => `${p}-${String(++n).padStart(4, "0")}`;
@@ -86,6 +86,28 @@ export const node = (o: Partial<Node> = {}): Node => ({
   provider_instance: null,
   status: "online",
   last_seen_at: Date.now(),
+  ...o,
+});
+
+export const dashboard = (o: Partial<Dashboard> = {}): Dashboard => ({
+  project_id: "p1",
+  name: "fan-out",
+  title: "Fan-out",
+  description: "One post per finished test",
+  branches: [],
+  events: [],
+  timers: {},
+  problem: null,
+  has_page: true,
+  has_backend: true,
+  mode: "read_project",
+  dropped_from: null,
+  tell: false,
+  tell_changed: false,
+  paused: false,
+  data_bytes: 2048,
+  last_error: null,
+  updated_at: 1000,
   ...o,
 });
 

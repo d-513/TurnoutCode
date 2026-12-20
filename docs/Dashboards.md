@@ -103,7 +103,7 @@ The app accepts them only from its own frame's window and validates every field.
 
 ## Offline
 The desktop app shows the page from the files on this computer (its own address scheme, same CSP and shell) with the last answer of each call,
-kept in `turnout-offline`, and says when that was. Calls without a kept answer fail; controls are disabled (`NEEDS_HUB`). A browser without the Hub can't load the page and
+kept in `turnout-offline`, and says when that was. Answers of calls that changed data (`DashboardResult.changed`) are never kept: a change can't seem to work without the Hub. Calls without a kept answer fail; controls are disabled (`NEEDS_HUB`). A browser without the Hub can't load the page and
 says so. Posts wait in the node's outbox.
 
 ## Where the code is

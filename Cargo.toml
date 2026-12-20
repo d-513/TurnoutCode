@@ -95,6 +95,8 @@ rand = "0.10"
 hex = "0.4"
 subtle = "2"
 tempfile = "3"
+# Dashboards' `backend.js` (hub `dashboards/engine/`): QuickJS alone, none of its std/os/loader modules.
+rquickjs = { version = "0.15", default-features = false }
 
 [profile.dev]
 # Line numbers in backtraces, no variable info: much less to generate and link.

@@ -32,9 +32,13 @@ use turnout_protocol::{
     rpc::{DaemonRequest, HubResponse},
 };
 
-/// Told to every agent: [`AGENT_NOTE`] about `dir`.
-pub fn note(dir: &Path) -> String {
-    AGENT_NOTE.replace("{dir}", &dir.display().to_string())
+/// Told to every agent: [`AGENT_NOTE`] about `dir`, and where the guide to dashboards is.
+pub fn note(dir: &Path, skill: Option<&Path>) -> String {
+    let note = AGENT_NOTE.replace("{dir}", &dir.display().to_string());
+    match skill {
+        Some(skill) => format!("{note}\n\n{}", super::dashboards::skill_line(skill)),
+        None => note,
+    }
 }
 
 /// Text files embedded in a prompt, at most.

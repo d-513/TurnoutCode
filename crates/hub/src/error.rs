@@ -20,6 +20,9 @@ pub enum ApiErr {
     /// Written from an older version than the current one.
     #[error("stale: {0}")]
     Stale(String),
+    /// Too much to do just now: the same may work in a moment.
+    #[error("{0}")]
+    Busy(String),
     /// What a dashboard's backend threw.
     #[error("{0}")]
     Rejected(String),
@@ -52,6 +55,7 @@ impl IntoResponse for ApiErr {
             ApiErr::NotFound(_) => (StatusCode::NOT_FOUND, error_codes::NOT_FOUND),
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
+            ApiErr::Busy(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
             ApiErr::Stale(_) => (StatusCode::CONFLICT, error_codes::STALE),
             ApiErr::Rejected(_) => (StatusCode::UNPROCESSABLE_ENTITY, error_codes::REJECTED),
             ApiErr::Elsewhere(_) => (StatusCode::CONFLICT, error_codes::BRANCH_ELSEWHERE),

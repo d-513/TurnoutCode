@@ -111,6 +111,10 @@ pub struct Runner {
     lsp: lsp::Lsps,
     /// Turnout's own tools, for the agents.
     tools: tools::ToolServer,
+    /// Where chats post to dashboards ([`dashboards`]).
+    dashboards: dashboards::Dashboards,
+    /// The guide to dashboards, written at start (agents are pointed to it).
+    skill: Option<PathBuf>,
     /// One change of branch at a time ([`switch`]).
     switching: tokio::sync::Mutex<()>,
     /// Folders of other branches that chats have open ([`open`]).
@@ -204,7 +208,15 @@ impl Runner {
         let (turn_tx, turn_rx) = mpsc::unbounded_channel();
         // It has to exist for the tools to call it, and they to be one of its fields.
         let (handle, weak) = tokio::sync::oneshot::channel();
-        let tools = tools::ToolServer::start(weak, shutdown.clone()).await?;
+        let dashboards = dashboards::Dashboards::new(link.clone());
+        let tools = tools::ToolServer::start(weak, dashboards.clone(), shutdown.clone()).await?;
+        let skill = match dashboards::write_skill(&cfg.state_dir()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!(error = %e, "writing the guide to dashboards failed");
+                None
+            }
+        };
         let debounce = Duration::from_millis(cfg.cas_debounce_ms);
         let artifacts = artifacts::Artifacts::new(
             store.clone(),
@@ -253,6 +265,8 @@ impl Runner {
             lsp: lsp::Lsps::new(nix.clone()),
             nix: nix.clone(),
             tools,
+            dashboards,
+            skill,
             switching: Default::default(),
             opened: Default::default(),
             strays: Default::default(),
@@ -294,7 +308,9 @@ impl Runner {
         // A chat whose agent failed is done with its browser and its screen.
         let browsers = Arc::downgrade(&runner.browsers);
         let desktops = Arc::downgrade(&runner.desktops);
+        let dashboards = runner.dashboards.clone();
         runner.acp.on_failed(move |id| {
+            dashboards.close(id);
             if let Some(b) = browsers.upgrade() {
                 b.close(id, false);
             }
@@ -584,7 +600,7 @@ impl Runner {
             secret.files.extend(l.files);
         }
         let mode = ProfileMode::for_tier(self.tier);
-        let note = artifacts::note(artifacts);
+        let note = artifacts::note(artifacts, self.skill.as_deref());
         let p = tokio::task::spawn_blocking(move || {
             profile::materialize(&secret, harness, mode, &home, &note)
         })
@@ -601,6 +617,8 @@ impl Runner {
         env.extend(self.credentials.env(id));
         // GUI apps open on the chat's own screen, never on the user's.
         env.extend(self.desktops.env(id));
+        // Where to post to dashboards, for every agent whatever it supports.
+        env.extend(self.dashboards.env(id, self.tools.port()));
         env
     }
 
@@ -742,6 +760,7 @@ impl Runner {
             again: spec.again,
             turn: spec.turn,
             missed: None,
+            dashboards: Some(spec.dashboards.clone()),
         };
         let news = self.credentials.take_news(block.id);
         if let Some(last) = input.messages.last_mut().filter(|_| !news.is_empty()) {
@@ -817,6 +836,7 @@ impl Runner {
                     .grant(block.id, !questions::asks_by_itself(block.harness)),
             ),
             artifacts: Some(ws.artifacts.clone()),
+            skill: self.skill.clone(),
         };
         self.blocks.lock().unwrap().insert(
             block.id,
@@ -1069,6 +1089,7 @@ impl Runner {
         self.blocks.lock().unwrap().remove(&block_id);
         self.opened.lock().unwrap().remove(&block_id);
         self.credentials.close(block_id);
+        self.dashboards.close(block_id);
     }
 
     /// Have the block's live session, if it has one, work like this from its next turn on.

@@ -306,6 +306,12 @@ export const IconApp = (p: P) => (
     <path d="M10 9.5v5l4.5-2.5z" />
   </Svg>
 );
+/** Dashboards: tiles of different sizes. */
+export const IconDashboard = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 4h7v9H4zM15 4h5v5h-5zM15 13h5v7h-5zM4 17h7v3H4z" />
+  </Svg>
+);
 export const IconFolder = IconProjects;
 export const IconServer = (p: P) => (
   <Svg {...p}>

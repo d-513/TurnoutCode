@@ -1,8 +1,14 @@
 //! `turnout-hub` binary. Loads `.env`, parses config, runs the Hub.
 //! OWNER: W2 (hub core).
 
+fn main() -> anyhow::Result<()> {
+    // Started to run a dashboard's backend: that and nothing else, so before `.env`, logs and threads.
+    turnout_hub::dashboards::engine::helper_if_asked();
+    hub()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn hub() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(

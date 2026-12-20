@@ -60,7 +60,53 @@ fn open_end(text: &str, secrets: &[String]) -> usize {
     best
 }
 
+fn mask_value(v: &mut serde_json::Value, secrets: &[String]) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => match mask_known(s, secrets) {
+            Some(m) => {
+                *s = m;
+                true
+            }
+            None => false,
+        },
+        Value::Number(n) => match mask_known(&n.to_string(), secrets) {
+            Some(m) => {
+                *v = Value::String(m);
+                true
+            }
+            None => false,
+        },
+        Value::Array(a) => a.iter_mut().fold(false, |h, x| mask_value(x, secrets) | h),
+        Value::Object(o) => {
+            let mut hit = false;
+            let old = std::mem::take(o);
+            for (k, mut x) in old {
+                hit |= mask_value(&mut x, secrets);
+                let key = match mask_known(&k, secrets) {
+                    Some(m) => {
+                        hit = true;
+                        m
+                    }
+                    None => k,
+                };
+                // Two names that became one keep the first.
+                o.entry(key).or_insert(x);
+            }
+            hit
+        }
+        Value::Bool(_) | Value::Null => false,
+    }
+}
+
 impl Masker {
+    /// Hide known values in a dashboard post's data. Strings and names are masked as they are; a
+    /// number that is one is replaced by the text. `true`: something was hidden.
+    pub fn mask_json(&self, v: &mut serde_json::Value) -> bool {
+        let all = self.0.secrets.read().unwrap();
+        !all.is_empty() && mask_value(v, &all)
+    }
+
     pub fn add(&self, secrets: impl IntoIterator<Item = String>) {
         let mut all = self.0.secrets.write().unwrap();
         for s in secrets {
@@ -92,6 +138,10 @@ impl Masker {
                 {
                     e.0.payload = p;
                 }
+                true
+            }
+            DaemonEvent::DashboardPost(p) => {
+                mask_value(&mut p.data.0, &all);
                 true
             }
             // A value can be split between two pieces: the end of a piece that could be its

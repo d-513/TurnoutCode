@@ -11,6 +11,8 @@ export type Route =
   | ({ name: "code"; projectId: string } & CodeLocation)
   /** `path`: a file or folder of the project's artifacts. */
   | { name: "artifacts"; projectId: string; path?: string }
+  /** `dashboard`: the folder's name of the one to show (`?name=`), else the last one shown. */
+  | { name: "dashboards"; projectId: string; dashboard?: string }
   /** The project's applications: commands of `.turnout.toml` running on its branches; `branch` = the one in view. */
   | { name: "app"; projectId: string; branch?: string }
   /** A shell in a branch's folder, on `node` (else the node that holds the branch). */
@@ -92,6 +94,10 @@ export function parseRoute(full: string): Route {
     const path = new URLSearchParams(search).get("path");
     return { name: "artifacts", projectId: parts[1], ...(path ? { path } : {}) };
   }
+  if (parts[0] === "projects" && parts[1] && parts[2] === "dashboards") {
+    const dashboard = new URLSearchParams(search).get("name");
+    return { name: "dashboards", projectId: parts[1], ...(dashboard ? { dashboard } : {}) };
+  }
   if (parts[0] === "projects" && parts[1]) {
     const branch = new URLSearchParams(search).get("branch");
     return { name: "project", projectId: parts[1], ...(branch ? { branch } : {}) };
@@ -124,6 +130,8 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/code${codeQuery(r)}`;
     case "artifacts":
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
+    case "dashboards":
+      return `#/projects/${e(r.projectId)}/dashboards${search([["name", r.dashboard]])}`;
     case "app":
       return `#/projects/${e(r.projectId)}/app${search([["branch", r.branch]])}`;
     case "terminal":

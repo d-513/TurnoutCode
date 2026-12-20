@@ -57,7 +57,7 @@ pub(super) fn message(e: SessionEvent) -> Option<UserMessage> {
             ..
         } if to == e.block_id => Some(UserMessage {
             event_id: e.id,
-            text: super::agents::told(from, &from_title, kind, &text),
+            text: super::agents::told(from, to, &from_title, kind, &text),
             said: None,
             attachments: Vec::new(),
         }),

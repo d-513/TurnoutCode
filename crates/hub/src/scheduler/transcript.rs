@@ -251,7 +251,7 @@ fn entries(
             } => {
                 if *to == e.block_id {
                     if !next.contains(&e.id) {
-                        let told = super::agents::told(*from, from_title, *kind, text);
+                        let told = super::agents::told(*from, *to, from_title, *kind, text);
                         push(Speaker::User, told, false, pinned || Some(e.id) == first);
                     }
                 } else {

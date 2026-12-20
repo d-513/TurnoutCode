@@ -1,14 +1,14 @@
 // Where you are, as project › branch › place, and where a branch takes you back to.
 //
 // A branch has four fixed places, the same on every branch and never closed: Chat, Code, Terminal, App. The project
-// has two: Timeline (its home), Artifacts. Screen and Browser are not places: they stand beside a chat
+// has three: Timeline (its home), Artifacts, Dashboards. Screen and Browser are not places: they stand beside a chat
 // (`?side=`), with a full view of their own. Each branch remembers its last place, its last chat and Code's open
 // file, so going to a branch (sidebar, breadcrumb, palette) returns you where you were (`store/remembered.ts` keeps
-// it per project in localStorage). Pure and tested (`places.test.ts`).
+// it per project in localStorage); the project remembers the dashboard last shown. Pure and tested (`places.test.ts`).
 import { href, type Route } from "./router";
 
 export type BranchPlace = "chat" | "code" | "terminal" | "app";
-export type ProjectPlace = "timeline" | "artifacts";
+export type ProjectPlace = "timeline" | "artifacts" | "dashboards";
 export type Place = BranchPlace | ProjectPlace;
 
 export const BRANCH_PLACES: { place: BranchPlace; label: string }[] = [
@@ -21,14 +21,15 @@ export const BRANCH_PLACES: { place: BranchPlace; label: string }[] = [
 export const PROJECT_PLACES: { place: ProjectPlace; label: string }[] = [
   { place: "timeline", label: "Timeline" },
   { place: "artifacts", label: "Artifacts" },
+  { place: "dashboards", label: "Dashboards" },
 ];
 
 export const placeLabel = (p: Place): string => [...BRANCH_PLACES, ...PROJECT_PLACES].find((x) => x.place === p)!.label;
 
 /** What a branch remembers: the place you were last in, the chat you last had open, Code's open file. */
 export type BranchMemory = { place?: BranchPlace; chat?: string; path?: string };
-/** A project's memory: per branch, and the branch you were last on. */
-export type ProjectMemory = { branch?: string; branches: Record<string, BranchMemory> };
+/** A project's memory: per branch, the branch you were last on, and the dashboard last shown. */
+export type ProjectMemory = { branch?: string; dashboard?: string; branches: Record<string, BranchMemory> };
 export const EMPTY_MEMORY: ProjectMemory = { branches: {} };
 
 /** The place a route's page is, if it is one. A new chat counts as the branch's Chat when it names a branch. */
@@ -48,6 +49,8 @@ export function placeOfRoute(route: Route): Place | null {
       return "timeline";
     case "artifacts":
       return "artifacts";
+    case "dashboards":
+      return "dashboards";
     default:
       return null;
   }
@@ -73,6 +76,7 @@ export function branchOfRoute(route: Route, o: { chatBranch?: string; defaultBra
 
 /** Memory after being at `route` on `branch` (unchanged, the same object, when there is nothing new). */
 export function remember(mem: ProjectMemory, route: Route, branch: string | undefined): ProjectMemory {
+  if (route.name === "dashboards") return !route.dashboard || route.dashboard === mem.dashboard ? mem : { ...mem, dashboard: route.dashboard };
   const place = placeOfRoute(route);
   if (!branch || !isBranchPlace(place)) return mem;
   const was = mem.branches[branch] ?? {};
@@ -80,7 +84,7 @@ export function remember(mem: ProjectMemory, route: Route, branch: string | unde
   if (route.name === "block") next.chat = route.blockId;
   if (route.name === "code" && route.path && !route.commit) next.path = route.path;
   if (mem.branch === branch && was.place === next.place && was.chat === next.chat && was.path === next.path) return mem;
-  return { branch, branches: { ...mem.branches, [branch]: next } };
+  return { ...mem, branch, branches: { ...mem.branches, [branch]: next } };
 }
 
 /** A chat as `placeHref` needs it. */
@@ -117,7 +121,7 @@ export function enterBranch(projectId: string, branch: string, mem: ProjectMemor
 }
 
 export function projectPlaceHref(projectId: string, place: ProjectPlace): string {
-  return href(place === "timeline" ? { name: "project", projectId } : { name: "artifacts", projectId });
+  return href({ name: place === "timeline" ? "project" : place, projectId });
 }
 
 /** Cmd/Ctrl+1…4: the place of that number, in the order of the switch. */
@@ -145,7 +149,8 @@ export function prune(mem: ProjectMemory, o: { branches: ReadonlySet<string>; ch
   }
   const branch = mem.branch && o.branches.has(mem.branch) ? mem.branch : undefined;
   if (branch !== mem.branch) changed = true;
-  return changed ? { ...(branch ? { branch } : {}), branches } : mem;
+  const { dashboard } = mem;
+  return changed ? { ...(branch ? { branch } : {}), ...(dashboard ? { dashboard } : {}), branches } : mem;
 }
 
 export function parseMemory(raw: string | null): ProjectMemory {
