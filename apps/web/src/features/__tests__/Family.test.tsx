@@ -57,7 +57,7 @@ describe("chats that agents started", () => {
     expect(section.textContent).toContain("1 running");
     fireEvent.click(within(section).getByRole("button", { expanded: false }));
     const rows = within(section).getAllByRole("link");
-    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("Write the parser"), expect.stringContaining("Check the fixtures")]);
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("Write the parser"), expect.stringContaining("Check the fixtures"), expect.stringContaining("Read the spec")]);
     expect(rows[0].getAttribute("href")).toBe("#/blocks/h1");
     // What runs says so, the branch of one that is elsewhere is named, a detached chat is not among them.
     expect(section.textContent).toContain("1 running");
@@ -65,10 +65,9 @@ describe("chats that agents started", () => {
     expect(within(section).queryByText("Update the docs")).toBeNull();
     expect(section.querySelector(".shimmer")?.textContent).toBe("Write the parser");
     expect(screen.queryByTestId("started-by")).toBeNull();
-    // A finished one-shot is not listed, but can still be reached.
-    expect(within(section).queryByText("Read the spec")).toBeNull();
-    await userEvent.click(within(section).getByRole("button", { name: /Finished \(1\)/ }));
-    expect(within(section).getByRole("link", { name: /Read the spec/ }).getAttribute("href")).toBe("#/blocks/f1");
+    // A finished one-shot is counted on the line and follows the others in the open list.
+    expect(section.textContent).toContain("1 finished");
+    expect(rows[2].getAttribute("href")).toBe("#/blocks/f1");
   });
 
   it("is gone once every subagent finished its one task and reported back", async () => {

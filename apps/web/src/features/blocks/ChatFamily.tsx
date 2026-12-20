@@ -1,7 +1,6 @@
-// What a chat started: its subagents, below the conversation, so that it is clear which chat is the parent. Each row
-// opens the chat of the subagent. Finished one-shot subagents are not listed: each reported back into the conversation,
-// and that report is where they are opened from; a quiet "Finished" line keeps them reachable. A subagent says who
-// started it under its title (`StartedBy`).
+// What a chat started: its subagents, as one line in the message bar's width above it. Each row opens the chat of the
+// subagent. Finished one-shot subagents each reported back into the conversation; they are counted on the line and
+// follow the others, muted, once it is open. A subagent says who started it under its title (`StartedBy`).
 import { useState } from "react";
 import type { Block } from "../../bindings";
 import { oneShot, shownBelow, spent, spentBelow, stateWords, summarise, type Family } from "../../lib/family";
@@ -13,62 +12,46 @@ import { StatusMark } from "../../components/status";
 import { IconChevron } from "../../components/icons";
 import { BranchName } from "../../components/BranchName";
 
-/** The subagents of `block` that are still in view, however deep, in a list that starts closed: its line says in words
- *  what needs you and what runs. Nothing at all once every one of them has finished and reported back. */
+/** The subagents of `block` that are still in view, however deep, as one quiet line above the message bar, in its
+ *  width: what needs you, what runs, how many finished. It opens into the rows; finished ones follow the others, muted.
+ *  Nothing at all once every one of them has finished and reported back and none is left to open. */
 export function StartedChats({ block, family }: { block: Block; family: Family<Block> }) {
-  const [shown, setOpen] = useState(false);
-  const [showDone, setShowDone] = useState(false);
+  const [open, setOpen] = useState(false);
   const below = shownBelow(family, block.id);
   if (!below.length) return null;
   const listed = new Set(below.map((d) => d.block.id));
   const done = spentBelow(family, block.id).filter((b) => !listed.has(b.id));
   const sum = summarise(below.map((d) => d.block));
+  // The rest (answered, stopped, queued) is neither of these: it still counts as a subagent in view.
+  const active = stateWords({ ...sum, needsYou: 0 });
+  const rest = [active || (sum.needsYou ? "" : `${below.length} in view`), done.length ? `${done.length} finished` : ""].filter(Boolean);
   return (
-    <section aria-label="Subagents" className="shrink-0 border-t border-line bg-surface">
-      <div className="mx-auto w-full max-w-[47rem] px-4 md:px-6">
+    <section aria-label="Subagents" className="shrink-0 px-3 md:px-6">
+      <div className="mx-auto max-w-[44rem]">
         <button
           type="button"
-          aria-expanded={shown}
-          onClick={() => setOpen(!shown)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 text-left text-xs transition-colors hover:text-fg pointer-coarse:h-11"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="group/fam flex h-8 w-full min-w-0 items-center gap-1.5 px-1 text-left text-[13px] text-muted transition-colors hover:text-fg focus-visible:text-fg pointer-coarse:h-11"
         >
-          <IconChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", shown && "rotate-90")} />
+          <IconChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+          <StatusMark status={sum.needsYou ? "needs_approval" : sum.running ? "running" : sum.failed ? "failed" : "completed"} />
           <span className="shrink-0 font-medium text-fg">Subagents</span>
-          <span className="min-w-0 truncate text-muted">
-            {/* Amber is for what needs you only. */}
+          <span className="min-w-0 truncate">
             {sum.needsYou ? <span className="text-warn">{stateWords({ ...sum, running: 0, failed: 0 })}</span> : null}
-            {sum.needsYou && (sum.running || sum.failed) ? ", " : null}
-            {stateWords({ ...sum, needsYou: 0 }) || (sum.needsYou ? null : below.length)}
+            {sum.needsYou && rest.length ? " · " : null}
+            {rest.join(" · ")}
           </span>
         </button>
-        {shown ? (
-          <div className="max-h-56 overflow-y-auto border-t border-line pb-1.5">
-            <ul>
-              {below.map(({ block: b, depth }) => (
-                <Row key={b.id} b={b} depth={depth} above={family.parent.get(b.id) ?? block} />
-              ))}
-            </ul>
-            {done.length ? (
-              <>
-                <button
-                  type="button"
-                  aria-expanded={showDone}
-                  onClick={() => setShowDone(!showDone)}
-                  className="flex h-8 w-full items-center gap-1.5 text-left text-xs text-faint transition-colors hover:text-muted pointer-coarse:h-11"
-                >
-                  Finished ({done.length})
-                  <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", showDone && "rotate-90")} />
-                </button>
-                {showDone ? (
-                  <ul>
-                    {done.map((b) => (
-                      <Row key={b.id} b={b} depth={1} above={family.parent.get(b.id) ?? block} />
-                    ))}
-                  </ul>
-                ) : null}
-              </>
-            ) : null}
-          </div>
+        {open ? (
+          <ul className="mb-1 max-h-56 overflow-y-auto">
+            {below.map(({ block: b, depth }) => (
+              <Row key={b.id} b={b} depth={depth} above={family.parent.get(b.id) ?? block} />
+            ))}
+            {done.map((b) => (
+              <Row key={b.id} b={b} depth={1} above={family.parent.get(b.id) ?? block} />
+            ))}
+          </ul>
         ) : null}
       </div>
     </section>
@@ -84,15 +67,15 @@ function Row({ b, depth, above }: { b: Block; depth: number; above: Block }) {
     <li>
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
-        className="-mx-2 flex h-8 min-w-0 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors hover:bg-fg/[0.045] pointer-coarse:h-11"
+        className="flex h-8 min-w-0 items-center gap-2.5 rounded-md py-0 pr-1 pl-[21px] text-[13px] transition-colors hover:bg-fg/[0.045] focus-visible:bg-fg/[0.045] pointer-coarse:h-11"
       >
         {/* Under the chat that started it, in steps of the width of the mark. */}
         {depth > 1 ? <span aria-hidden className="shrink-0" style={{ width: Math.min(depth - 1, 3) * 16 - 10 }} /> : null}
         <StatusMark status={b.status} />
         <span className={cx("min-w-0 truncate", working ? "shimmer" : finished ? "text-muted" : "text-fg")}>{b.title || "Untitled chat"}</span>
         {b.harness !== above.harness ? <AgentLogo agent={b.harness} size={12} mono title className="shrink-0 text-faint" /> : null}
+        {b.branch === above.branch ? null : <BranchName name={b.branch} iconClassName="text-ghost" className="max-w-[35%]! shrink-[2] text-2xs text-faint" />}
         <span className="flex-1" />
-        {b.branch === above.branch ? null : <BranchName name={b.branch} iconClassName="text-ghost" className="max-w-[35%]! shrink text-2xs text-faint" />}
         {word ? <span className={cx("shrink-0 text-xs tabular-nums", needs ? "text-warn" : b.status === "failed" ? "text-err" : "text-faint")}>{word}</span> : null}
       </a>
     </li>
