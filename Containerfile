@@ -59,11 +59,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git openssh-client ca-certificates curl tini gzip \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /var/lib/turnout --shell /usr/sbin/nologin turnout \
- && install -d -o turnout -g turnout -m 0700 /var/lib/turnout
+ && install -d -o turnout -g turnout -m 0700 /var/lib/turnout \
+ && install -d /etc/turnout && touch /etc/turnout/hub.toml
 # turnoutd sits next to the Hub: sandboxes download it from there.
 COPY --from=rust /w/target/release/turnout-hub /w/target/release/turnoutd /usr/local/bin/
 COPY --from=web /src/apps/web/dist /usr/share/turnout/web
-ENV TURNOUT_HUB_HTTP_ADDR=0.0.0.0:7878 \
+# Options (docs/CONFIG.md): mount your own /etc/turnout/hub.toml, or pass TURNOUT_* variables (they win).
+ENV TURNOUT_HUB_CONFIG=/etc/turnout/hub.toml \
+    TURNOUT_HUB_HTTP_ADDR=0.0.0.0:7878 \
     TURNOUT_HUB_DATA_DIR=/var/lib/turnout \
     TURNOUT_HUB_IROH_PORT=7879 \
     TURNOUT_WEB_DIST=/usr/share/turnout/web \

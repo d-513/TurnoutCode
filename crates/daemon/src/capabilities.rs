@@ -157,7 +157,7 @@ pub async fn runner_capabilities() -> RunnerCapabilities {
 /// Full handshake capabilities. `built_in` comes from `executor::detect()`.
 pub async fn detect(cfg: &DaemonConfig, built_in: Vec<BuiltInCapability>) -> NodeCapabilities {
     NodeCapabilities {
-        runner: if cfg.no_runner {
+        runner: if !cfg.run_chats {
             None
         } else {
             Some(runner_capabilities().await)
@@ -206,7 +206,7 @@ mod tests {
     #[tokio::test]
     async fn no_runner_omits_runner_caps() {
         let mut cfg = DaemonConfig::for_home("/tmp/x");
-        cfg.no_runner = true;
+        cfg.run_chats = false;
         let caps = detect(&cfg, Vec::new()).await;
         assert!(caps.runner.is_none());
         assert!(caps.built_in.is_empty());

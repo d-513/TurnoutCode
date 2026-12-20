@@ -71,8 +71,8 @@ turnout-code/
 
 **Deployment Profiles:**
 *   **Workstation / Laptop:** `runner` + `executor` (default).
-*   **Sandbox host:** `--no-runner` (built-in sandboxes only: Firecracker, containers). Incus and Proxmox are driven by the Hub itself (sandbox backends), directly or through a node that forwards to them (route; needs no role).
-*   **Spawned VM / Container / MicroVM:** `--no-executor` (runner only).
+*   **Sandbox host:** `--run-chats off` (built-in sandboxes only: Firecracker, containers). Incus and Proxmox are driven by the Hub itself (sandbox backends), directly or through a node that forwards to them (route; needs no role).
+*   **Spawned VM / Container / MicroVM:** `--host-sandboxes off` (runner only).
 
 ### Node Tree (`parent_node_id`) & Isolation Tiers
 *   **Root Nodes (`parent_node_id IS NULL`, `isolation_tier = 'host'`):** Persistent personal machines and hypervisor hosts.

@@ -59,7 +59,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Foundation implementation (W3 may extend: relay config, metrics, ...).
 pub async fn bind_endpoint(cfg: &HubConfig) -> anyhow::Result<iroh::Endpoint> {
-    let key_path = cfg.data_dir.join("hub.key");
+    let key_path = cfg.hub_data_dir.join("hub.key");
     let secret = match tokio::fs::read(&key_path).await {
         Ok(bytes) => {
             let arr: [u8; 32] = bytes
@@ -79,21 +79,28 @@ pub async fn bind_endpoint(cfg: &HubConfig) -> anyhow::Result<iroh::Endpoint> {
         .secret_key(secret)
         .alpns(vec![turnout_protocol::rpc::ALPN.to_vec()])
         .transport_config(transport_config());
-    if cfg.iroh_port != 0 {
+    if cfg.hub_iroh_port != 0 {
         // A fixed port on both families (a firewall rule can name it); IPv6 may be missing.
         builder = builder
-            .bind_addr(std::net::SocketAddr::from(([0, 0, 0, 0], cfg.iroh_port)))?
+            .bind_addr(std::net::SocketAddr::from((
+                [0, 0, 0, 0],
+                cfg.hub_iroh_port,
+            )))?
             .bind_addr_with_opts(
-                std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, cfg.iroh_port)),
+                std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, cfg.hub_iroh_port)),
                 iroh::endpoint::BindOpts::default().set_is_required(false),
             )?;
     }
     let endpoint = builder.bind().await?;
-    tokio::fs::write(cfg.data_dir.join("hub.endpoint"), endpoint.id().to_string()).await?;
+    tokio::fs::write(
+        cfg.hub_data_dir.join("hub.endpoint"),
+        endpoint.id().to_string(),
+    )
+    .await?;
     // Direct-address hints for daemons on this machine (read by turnoutd next to
     // `hub.endpoint`), so local dials don't depend on relay/DNS discovery.
     let hints = local_addr_hints(&endpoint.bound_sockets());
-    tokio::fs::write(cfg.data_dir.join("hub.addrs"), hints.join("\n")).await?;
+    tokio::fs::write(cfg.hub_data_dir.join("hub.addrs"), hints.join("\n")).await?;
     tracing::info!(endpoint_id = %endpoint.id(), addrs = ?hints, "iroh endpoint bound");
     Ok(endpoint)
 }

@@ -76,6 +76,9 @@ impl Spec {
         if let Some(dir) = &cfg.runtime_dir {
             env.push(("TURNOUT_RUNTIME_DIR".to_owned(), dir.display().to_string()));
         }
+        if let Some(file) = &cfg.node_config {
+            env.push(("TURNOUT_NODE_CONFIG".to_owned(), file.display().to_string()));
+        }
         for key in PASSED {
             if let Some(v) = std::env::var_os(key).and_then(|v| v.into_string().ok())
                 && Path::new(&v).is_absolute()

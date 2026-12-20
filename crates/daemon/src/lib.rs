@@ -95,7 +95,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         settings = %cfg.settings_path().display(),
         socket = %cfg.socket_path().display(),
         %endpoint_id,
-        runner = !cfg.no_runner,
+        runner = cfg.run_chats,
         executors = executors.len(),
         harnesses = ?capabilities.runner.as_ref().map(|r| &r.harnesses),
         cpus = host.cpus,
@@ -103,7 +103,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     );
 
     let link = hub_client::HubLink::new(cache.clone());
-    let runner = if cfg.no_runner {
+    let runner = if !cfg.run_chats {
         None
     } else {
         Some(runner::Runner::start(&cfg, link.clone(), cache.clone(), shutdown.clone()).await?)
@@ -118,7 +118,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
             if let Some(r) = weak.upgrade() {
                 r.workspaces
                     .set_roots(c.code_root.clone(), c.worktree_root.clone());
-                r.browsers.set_configured(c.browser.clone());
+                r.browsers.set_configured(c.browser_path.clone());
                 r.ports.isolate(c.isolate_network);
                 tracing::info!(code_root = %c.code_root.display(),
                     worktree_root = ?c.worktree_root, "workspace roots updated from settings");
@@ -214,11 +214,11 @@ mod tests {
     async fn in_process_daemon_serves_status_and_settings() {
         let home = tempfile::tempdir().unwrap();
         let mut cfg = DaemonConfig::for_home(home.path());
-        cfg.hub = None;
+        cfg.hub_endpoint_id = None;
         cfg.hub_endpoint_file = None;
         cfg.hub_url = None;
         cfg.api_token = None;
-        cfg.no_executor = true;
+        cfg.host_sandboxes = false;
         cfg.code_root = home.path().join("code");
 
         let handle = attach::start_in_process(cfg.clone()).await.unwrap();

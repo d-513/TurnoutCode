@@ -255,7 +255,7 @@ impl Runner {
             reviewing: Default::default(),
             browsers: browser::Browsers::new(
                 cfg.state_dir().join("browser"),
-                cfg.browser.clone(),
+                cfg.browser_path.clone(),
                 cfg.isolation_tier == IsolationTier::Sandboxed,
                 link.clone(),
                 shutdown.clone(),

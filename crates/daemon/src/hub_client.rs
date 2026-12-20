@@ -631,7 +631,7 @@ pub async fn run(
                 warned_no_token = true;
                 tracing::error!(
                     "this node has never joined the hub and has no join token: run \
-                     `turnoutd join <hub-url> --token <token>` (Nodes -> Add computer, or `turnout \
+                     `turnoutd join <hub-url> --join-token <token>` (Nodes -> Add computer, or `turnout \
                      join-token create <name>`), or set TURNOUT_HUB_URL + TURNOUT_API_TOKEN to auto-enroll"
                 );
             }
@@ -726,7 +726,10 @@ async fn resolve_hub(
     let mut id = cfg.resolve_hub_endpoint().await?;
     // `hub.addrs` belongs to the endpoint file, not to an id given by hand.
     if id.is_some()
-        && cfg.hub.as_deref().is_none_or(|s| s.trim().is_empty())
+        && cfg
+            .hub_endpoint_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
         && let Some(path) = cfg.hub_addrs_file()
     {
         addrs = crate::enroll::read_addr_hints(&path).await;

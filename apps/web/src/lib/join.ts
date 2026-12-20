@@ -27,13 +27,13 @@ const quote = (s: string) => (/^[\w.@/:+-]+$/.test(s) ? s : `'${s.replace(/'/g, 
 /** The Hub's address as the command shows it: a placeholder when this page reaches it as localhost. */
 export const hubAddressForCommand = (url: string) => (isLoopback(url) ? "<hub-url>" : url);
 
-/** `turnoutd join <hub-url> --token <token> [--name n] [--no-runner] [--no-executor]` */
+/** `turnoutd join <hub-url> --join-token <token> [--node-name n] [--run-chats off] [--host-sandboxes off]` */
 export function joinCommand(t: JoinTokenResponse, name: string, roles: NodeRolesChoice, hub: string = hubAddress()): string {
   return [
-    `turnoutd join ${quote(hubAddressForCommand(hub.replace(/\/+$/, "")))} --token ${t.token}`,
-    name ? `--name ${quote(name)}` : "",
-    roles.chats ? "" : "--no-runner",
-    roles.executors ? "" : "--no-executor",
+    `turnoutd join ${quote(hubAddressForCommand(hub.replace(/\/+$/, "")))} --join-token ${t.token}`,
+    name ? `--node-name ${quote(name)}` : "",
+    roles.chats ? "" : "--run-chats off",
+    roles.executors ? "" : "--host-sandboxes off",
   ]
     .filter(Boolean)
     .join(" ");

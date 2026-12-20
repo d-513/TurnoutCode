@@ -1229,7 +1229,7 @@ export type ForgeKind = "github" | "gitlab" | "gitea";
 
 /**  An account on a Git host. The token is never sent back, only whether there is one. */
 export type GitHost = {
-	/**  `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub. */
+	/**  `env:github.com` for the account that `TURNOUT_GITHUB_TOKEN` gives the Hub. */
 	id: string,
 	kind: ForgeKind,
 	/**  Web address, e.g. `https://gitlab.example.com` (may have a port or a path). */
@@ -1237,7 +1237,7 @@ export type GitHost = {
 	/**  Host name that origins are matched against. */
 	host: string,
 	token_set: boolean,
-	/**  Comes from the Hub's environment (`GITHUB_TOKEN`); can't be changed here. */
+	/**  Comes from the Hub's configuration (`github_token`); can't be changed here. */
 	from_env: boolean,
 };
 
@@ -1431,7 +1431,7 @@ export type IsolationTier = "host" | "sandboxed";
 
 export type JoinTokenResponse = {
 	node_id: NodeId,
-	/**  One-time secret; pass to `turnoutd join <hub-url> --token`. */
+	/**  One-time secret; pass to `turnoutd join <hub-url> --join-token`. */
 	token: string,
 	hub_endpoint_id: string,
 	expires_at: number,
@@ -1690,11 +1690,11 @@ export type Node = {
 
 /**  Stored as `nodes.capabilities_json`. Advertised by `turnoutd` on handshake. */
 export type NodeCapabilities = {
-	/**  `None` when started with `--no-runner`. */
+	/**  `None` when `run_chats` is off. */
 	runner?: RunnerCapabilities | null,
 	/**
 	 *  Built-in sandbox types this computer knows (Firecracker, OCI), available or not. Empty
-	 *  when started with `--no-executor` and on sandboxes.
+	 *  when `host_sandboxes` is off and on sandboxes.
 	 */
 	built_in: BuiltInCapability[],
 	/**  The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page. */

@@ -332,7 +332,7 @@ async fn block_action(c: &HubClient, id: BlockId, action: BlockAction) -> anyhow
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    let c = HubClient::new(&cli.hub_url, cli.token.clone())?;
+    let c = HubClient::new(&cli.hub_url, cli.api_token.clone())?;
     let json = cli.json;
     let now = output::now_ms();
     match cli.cmd {
@@ -719,8 +719,12 @@ mod tests {
         assert!(c.json);
         assert_eq!(c.hub_url, "http://x:1");
         assert!(matches!(c.cmd, Cmd::Nodes(NodesCmd::List)));
-        let c = parse(&["--token", "t", "status"]);
-        assert_eq!(c.token.as_deref(), Some("t"));
+        let c = parse(&["--api-token", "t", "status"]);
+        assert_eq!(c.api_token.as_deref(), Some("t"));
+        assert_eq!(
+            turnout_protocol::layered::misnamed(&<Cli as clap::CommandFactory>::command()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

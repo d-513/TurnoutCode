@@ -4,7 +4,7 @@
 //!
 //! | Field | Default | Applies |
 //! |---|---|---|
-//! | `node` (`auto` \| `external` \| `off`) | `TURNOUT_DESKTOP_NODE`, else `auto` | next start of the app |
+//! | `desktop_node` (`auto` \| `external` \| `off`; `node` in the UI) | `TURNOUT_DESKTOP_NODE`, else `auto` | next start of the app |
 //! | `close_to_tray` | `true` | live |
 //! | `start_hidden` | `false` | next start at login |
 //! | `autostart` (not stored here: the login item itself, [`crate::autostart`]) | off | live |
@@ -21,7 +21,7 @@ pub const FILE: &str = "desktop.json";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeMode>,
+    pub desktop_node: Option<NodeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,10 +68,18 @@ pub struct Prefs {
     pub started_with: NodeMode,
 }
 
+/// `TURNOUT_DESKTOP_URL`: show the UI from there (development) instead of the bundled one.
+pub fn desktop_url() -> Option<String> {
+    std::env::var("TURNOUT_DESKTOP_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+}
+
 impl Prefs {
     pub fn load(config_dir: &Path) -> Self {
         let env_node = std::env::var("TURNOUT_DESKTOP_NODE")
             .ok()
+            .filter(|v| !v.trim().is_empty())
             .and_then(|v| {
                 v.parse()
                     .map_err(|e| tracing::warn!(error = %e, "ignoring TURNOUT_DESKTOP_NODE"))
@@ -83,7 +91,7 @@ impl Prefs {
 
     fn load_with(config_dir: &Path, env_node: NodeMode) -> Self {
         let saved = read(&config_dir.join(FILE));
-        let started_with = saved.node.unwrap_or(env_node);
+        let started_with = saved.desktop_node.unwrap_or(env_node);
         Self {
             dir: config_dir.to_path_buf(),
             env_node,
@@ -106,7 +114,7 @@ impl Prefs {
 
     pub fn get(&self) -> AppSettings {
         let saved = self.saved();
-        let node = saved.node.unwrap_or(self.env_node);
+        let node = saved.desktop_node.unwrap_or(self.env_node);
         let login = crate::autostart::status();
         AppSettings {
             node,
@@ -128,7 +136,7 @@ impl Prefs {
             // Start from the file: another instance (another TURNOUT_HOME) may share it.
             let mut next = read(&self.dir.join(FILE));
             if let Some(n) = patch.node {
-                next.node = (n != self.env_node).then_some(n);
+                next.desktop_node = (n != self.env_node).then_some(n);
             }
             if let Some(v) = patch.close_to_tray {
                 next.close_to_tray = (!v).then_some(false);
@@ -193,7 +201,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE)).unwrap()).unwrap();
         assert_eq!(
             file,
-            serde_json::json!({"node": "off", "close_to_tray": false, "start_hidden": true})
+            serde_json::json!({"desktop_node": "off", "close_to_tray": false, "start_hidden": true})
         );
 
         // The next start begins with what was saved.

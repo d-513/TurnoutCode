@@ -1,5 +1,5 @@
-# Turnout Hub with podman-compose / docker compose. Secrets: copy .env.example to hub.env and fill in the three
-# TURNOUT_* secrets (`openssl rand -hex 32` for the key); the file is read at run time and never baked in.
+# Turnout Hub with podman-compose / docker compose. Secrets: hub.env with TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN
+# and TURNOUT_SECRET_KEY (`openssl rand -hex 32`); read at run time, never baked in. Other options: docs/CONFIG.md.
 services:
   hub:
     build:
@@ -16,6 +16,7 @@ services:
       - "7879:7879/udp"   # iroh/QUIC: nodes dial the Hub here
     volumes:
       - turnout-data:/var/lib/turnout
+      # - ./hub.toml:/etc/turnout/hub.toml:ro   # options as a file (the variables above win)
     stop_grace_period: 20s
     restart: unless-stopped
 

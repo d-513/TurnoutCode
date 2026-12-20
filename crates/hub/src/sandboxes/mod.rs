@@ -189,19 +189,19 @@ pub fn open_secrets(
 /// The Hub's address for guests of this backend.
 pub fn guest_url(state: &AppState, backend_hub_url: Option<&str>) -> Result<String, Problem> {
     if let Some(u) = backend_hub_url
-        .or(state.config.guest_url.as_deref())
+        .or(state.config.hub_guest_url.as_deref())
         .map(str::trim)
         .filter(|u| !u.is_empty())
     {
         return Ok(u.trim_end_matches('/').to_owned());
     }
-    let addr: Option<std::net::SocketAddr> = state.config.http_addr.parse().ok();
+    let addr: Option<std::net::SocketAddr> = state.config.hub_http_addr.parse().ok();
     match addr {
         Some(a) if !a.ip().is_loopback() && !a.ip().is_unspecified() => Ok(format!("http://{a}")),
         _ => Err(Problem::misconfigured(format!(
             "sandboxes can't reach the Hub at {}: set TURNOUT_HUB_GUEST_URL (or the backend's \
              hub_url) to the Hub's address as guests see it",
-            state.config.http_addr
+            state.config.hub_http_addr
         ))),
     }
 }

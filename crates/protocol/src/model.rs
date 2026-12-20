@@ -281,10 +281,10 @@ pub struct Project {
 /// Stored as `nodes.capabilities_json`. Advertised by `turnoutd` on handshake.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct NodeCapabilities {
-    /// `None` when started with `--no-runner`.
+    /// `None` when `run_chats` is off.
     pub runner: Option<RunnerCapabilities>,
     /// Built-in sandbox types this computer knows (Firecracker, OCI), available or not. Empty
-    /// when started with `--no-executor` and on sandboxes.
+    /// when `host_sandboxes` is off and on sandboxes.
     pub built_in: Vec<crate::sandboxes::BuiltInCapability>,
     /// The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page.
     #[serde(default)]

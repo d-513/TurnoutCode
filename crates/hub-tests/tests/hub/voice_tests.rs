@@ -72,8 +72,9 @@ async fn fake_provider() -> (String, Seen) {
 async fn hub(base: String) -> (SocketAddr, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let config = HubConfig {
-        http_addr: "127.0.0.1:0".into(),
-        data_dir: dir.path().to_path_buf(),
+        hub_config: None,
+        hub_http_addr: "127.0.0.1:0".into(),
+        hub_data_dir: dir.path().to_path_buf(),
         database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: "pw".into(),
@@ -84,8 +85,8 @@ async fn hub(base: String) -> (SocketAddr, tempfile::TempDir) {
         web_dist: None,
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],
-        iroh_port: 0,
-        guest_url: None,
+        hub_iroh_port: 0,
+        hub_guest_url: None,
         guest_daemon_dir: None,
     };
     let (events, _) = tokio::sync::broadcast::channel(16);

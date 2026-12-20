@@ -558,7 +558,7 @@ pub struct CreateJoinTokenRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct JoinTokenResponse {
     pub node_id: NodeId,
-    /// One-time secret; pass to `turnoutd join <hub-url> --token`.
+    /// One-time secret; pass to `turnoutd join <hub-url> --join-token`.
     pub token: String,
     pub hub_endpoint_id: String,
     #[specta(type = specta_typescript::Number)]
@@ -1276,7 +1276,7 @@ pub struct UpdateHubSettingsRequest {
 /// An account on a Git host. The token is never sent back, only whether there is one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct GitHost {
-    /// `env:github.com` for the account that `GITHUB_TOKEN` gives the Hub.
+    /// `env:github.com` for the account that `TURNOUT_GITHUB_TOKEN` gives the Hub.
     pub id: String,
     pub kind: ForgeKind,
     /// Web address, e.g. `https://gitlab.example.com` (may have a port or a path).
@@ -1284,7 +1284,7 @@ pub struct GitHost {
     /// Host name that origins are matched against.
     pub host: String,
     pub token_set: bool,
-    /// Comes from the Hub's environment (`GITHUB_TOKEN`); can't be changed here.
+    /// Comes from the Hub's configuration (`github_token`); can't be changed here.
     pub from_env: bool,
 }
 

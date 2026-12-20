@@ -48,17 +48,18 @@ fn search_path(path: &str, shipped: Option<&str>) -> String {
 }
 
 impl Options {
+    /// `lsp_idle_secs`, `lsp_cmd_<kind>`, `lsp_path` (env or `node.toml`).
     pub fn from_env() -> Self {
+        use crate::config::{var, var_by_env};
         Self {
-            idle: std::env::var("TURNOUT_LSP_IDLE_SECS")
-                .ok()
+            idle: var("lsp_idle_secs")
                 .and_then(|s| s.parse().ok())
                 .map_or(IDLE_AFTER, Duration::from_secs),
             commands: LspServer::ALL
                 .into_iter()
-                .filter_map(|k| Some((k, std::env::var(table::override_var(k)).ok()?)))
+                .filter_map(|k| Some((k, var_by_env(&table::override_var(k))?)))
                 .collect(),
-            shipped: std::env::var("TURNOUT_LSP_PATH").ok(),
+            shipped: var("lsp_path"),
         }
     }
 }

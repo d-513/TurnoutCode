@@ -34,7 +34,7 @@ Subagents get their own. Flags: `--headless`, `--remote-debugging-pipe` (fds 3/4
 downloads denied, all permission prompts denied (`Browser.setPermission`), `file:` and `chrome:` blocked. Chrome's own sandbox stays on; `--no-sandbox` only
 when running as root on a sandbox node (the VM is the boundary).
 
-**Finding Chrome:** `browser_path` in `settings.json` / `TURNOUT_BROWSER`, else `chrome-headless-shell`, `chromium`, `google-chrome-stable` on PATH. No automatic
+**Finding Chrome:** `browser_path` in `settings.json` / `TURNOUT_BROWSER_PATH`, else `chrome-headless-shell`, `chromium`, `google-chrome-stable` on PATH. No automatic
 download on computers (on NixOS downloaded binaries do not run: use `nix shell nixpkgs#chromium` or put it in the user's profile). No browser = the tools are not
 listed and `status` says so. Sandboxes: `guest.rs::bootstrap_script` / the Debian image installs `chromium` (apt). Later, `turnoutd browser install` for non-Nix
 Linux and macOS from the Chrome for Testing manifest (`chrome-headless-shell`).
@@ -117,7 +117,7 @@ socket (`local` op) so the user's own computer still shows it. Settings say so: 
 3. `browser/policy.rs`: filtering proxy + launch flags; tests: loopback port outside the range, 10.x, metadata IP, rebinding name, allowed workspace port, public.
 4. `browser/tools.rs`: definitions + calls; `tools.rs`: content blocks result type, conditional listing, `INSTRUCTIONS` sentence (use the browser for the app on `$PORT`, never to log in with real accounts); `status` says whether a browser exists.
 5. Media for `browser_screenshot` (`media::keep`); chat UI needs nothing new.
-6. Config: `browser_path` in `LocalSettings`, `TURNOUT_BROWSER`, Settings -> This computer shows what was found; Hub `StartBlockSpec` unchanged.
+6. Config: `browser_path` in `LocalSettings`, `TURNOUT_BROWSER_PATH`, Settings -> This computer shows what was found; Hub `StartBlockSpec` unchanged.
 7. Sandboxes: `chromium` in `guest.rs::bootstrap_script` and the Debian templates; test in an Incus container.
 8. View: `StreamHeader::Browser` (`protocol/rpc.rs`), `hub/src/proxy.rs` route, `browser/view.rs` screencast, `features/blocks/BrowserPanel.tsx` + header line, then take over; IPC op for the offline desktop. `make bindings`.
 9. Optional: WebMCP pass-through (`--enable-features` once Chrome ships it; list `navigator.modelContext` tools the page registers in the snapshot; `browser_page_tool {name, args}`), and `turnoutd browser install`.

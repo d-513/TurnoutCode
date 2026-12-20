@@ -1,9 +1,60 @@
-//! `turnoutd` configuration. OWNER: W4. Keep in sync with `.env.example` / AGENTS.md.
+//! `turnoutd` configuration: built-in default < `node.toml` < `TURNOUT_*` < flags < `settings.json`
+//! (what the app and `turnoutd join` saved). Each field's name is its file key; env and flag are
+//! derived from it (`turnout_protocol::layered`). Options without a flag ([`EXTRA`]) are read with
+//! [`var`]. Keep in sync with `docs/CONFIG.md`, `.env.example` and `nix/daemon-options.nix`.
 
+use clap::{CommandFactory, FromArgMatches};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use turnout_protocol::layered::{self, Lookup, parse_switch};
 use turnout_protocol::model::IsolationTier;
+
+/// File name of the node's config file in its config dir.
+pub const FILE: &str = "node.toml";
+
+/// Options read where they are used ([`var`]), from `TURNOUT_<NAME>` or `node.toml`, without a
+/// flag. A name ending in `_` is a family (`harness_cmd_codex`, `lsp_cmd_rust`).
+pub const EXTRA: &[&str] = &[
+    "fc_kernel",
+    "fc_rootfs",
+    "fc_bin",
+    "fc_jailer",
+    "fc_use_jailer",
+    "fc_uid",
+    "fc_gid",
+    "fc_chroot_base",
+    "fc_vcpus",
+    "fc_mem_mib",
+    "oci_runtime",
+    "oci_image",
+    "oci_cpus",
+    "oci_mem_mib",
+    "oci_network",
+    "lsp_idle_secs",
+    "lsp_path",
+    "harness_cmd_",
+    "lsp_cmd_",
+];
+
+/// Only the environment or a flag can set these (they say where the file is).
+const NOT_IN_FILE: &[&str] = &["home", "node_config"];
+
+static FILE_VALUES: OnceLock<Lookup> = OnceLock::new();
+
+/// Option `name` of [`EXTRA`]: a non-empty `TURNOUT_<NAME>`, else `node.toml`'s value.
+pub fn var(name: &str) -> Option<String> {
+    match FILE_VALUES.get() {
+        Some(l) => l.get(name),
+        None => Lookup::default().get(name),
+    }
+}
+
+/// [`var`] by the variable's name (`TURNOUT_FC_KERNEL` -> `fc_kernel`).
+pub fn var_by_env(env: &str) -> Option<String> {
+    var(&env.strip_prefix(layered::ENV_PREFIX)?.to_ascii_lowercase())
+}
 
 #[derive(Clone, Debug, clap::Parser)]
 #[command(
@@ -17,13 +68,18 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_HOME")]
     pub home: Option<PathBuf>,
 
+    /// The config file (TOML, keys = these options' names). Default `<config_dir>/node.toml`,
+    /// which may be missing; a file named here must exist.
+    #[arg(long, env = "TURNOUT_NODE_CONFIG")]
+    pub node_config: Option<PathBuf>,
+
     /// Directory of `daemon.sock`. System services set `/run/turnout` (FHS).
     #[arg(long, env = "TURNOUT_RUNTIME_DIR")]
     pub runtime_dir: Option<PathBuf>,
 
     /// Hub iroh EndpointId to dial.
     #[arg(long, env = "TURNOUT_HUB_ENDPOINT_ID")]
-    pub hub: Option<String>,
+    pub hub_endpoint_id: Option<String>,
 
     /// Read the Hub EndpointId from a file (dev: `.dev/hub/hub.endpoint`).
     #[arg(long, env = "TURNOUT_HUB_ENDPOINT_FILE")]
@@ -46,20 +102,22 @@ pub struct DaemonConfig {
 
     /// Display name (default: hostname).
     #[arg(long, env = "TURNOUT_NODE_NAME")]
-    pub name: Option<String>,
+    pub node_name: Option<String>,
 
     /// `host` for persistent machines, `sandboxed` inside sandboxes.
     #[arg(long, env = "TURNOUT_ISOLATION_TIER", default_value = "host", value_parser = parse_tier)]
     pub isolation_tier: IsolationTier,
 
-    /// Never run chats on this node itself (it may still run sandboxes or be a route).
-    #[arg(long, env = "TURNOUT_NO_RUNNER", value_parser = parse_switch)]
-    pub no_runner: bool,
+    /// Run chats on this node (off: it may still run sandboxes or be a route).
+    #[arg(long, env = "TURNOUT_RUN_CHATS", value_parser = parse_switch, action = clap::ArgAction::Set,
+          default_value = "on", num_args = 0..=1, default_missing_value = "on")]
+    pub run_chats: bool,
 
-    /// Never run sandboxes here (Firecracker). Always on inside sandboxes. A computer is a route
-    /// to Incus/Proxmox for the Hub either way.
-    #[arg(long, env = "TURNOUT_NO_EXECUTOR", value_parser = parse_switch)]
-    pub no_executor: bool,
+    /// Run built-in sandboxes here (Firecracker, Podman/Docker). Always off inside sandboxes. A
+    /// computer is a route to Incus/Proxmox for the Hub either way.
+    #[arg(long, env = "TURNOUT_HOST_SANDBOXES", value_parser = parse_switch, action = clap::ArgAction::Set,
+          default_value = "on", num_args = 0..=1, default_missing_value = "on")]
+    pub host_sandboxes: bool,
 
     /// Anchor repos root on persistent hosts: anchors `~/code/<repo>`, agent worktrees in
     /// sibling `~/code/<repo>-turnout/<branch-slug>`.
@@ -73,13 +131,14 @@ pub struct DaemonConfig {
 
     /// The browser for agents' `browser_*` tools. Unset = the first of `chrome-headless-shell`,
     /// `chromium`, `google-chrome-stable` on `PATH`.
-    #[arg(long, env = "TURNOUT_BROWSER")]
-    pub browser: Option<PathBuf>,
+    #[arg(long, env = "TURNOUT_BROWSER_PATH")]
+    pub browser_path: Option<PathBuf>,
 
     /// Linux: every chat that starts gets a network of its own (its own loopback, the internet
     /// through pasta), so ports it hard-codes don't collide with other chats'. Needs bwrap,
     /// pasta and nsenter on `PATH` (`runner/netns.rs`).
-    #[arg(long, env = "TURNOUT_ISOLATE_NETWORK", value_parser = parse_switch)]
+    #[arg(long, env = "TURNOUT_ISOLATE_NETWORK", value_parser = parse_switch, action = clap::ArgAction::Set,
+          default_value = "off", num_args = 0..=1, default_missing_value = "on")]
     pub isolate_network: bool,
 
     /// PTY scrollback ring buffer size in bytes (replayed when a terminal re-attaches).
@@ -109,22 +168,7 @@ fn parse_tier(s: &str) -> Result<IsolationTier, String> {
         .map_err(|e: turnout_protocol::model::ParseEnumError| e.to_string())
 }
 
-/// On/off env values. clap's own bool parser rejects `1` and an empty `VAR=` line, and its
-/// lenient one reads typos as "on".
-fn parse_switch(s: &str) -> Result<bool, String> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "" | "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err("use 1 or 0".into()),
-    }
-}
-
-/// `$HOME`, else the home directory from the user database.
-fn home_dir() -> PathBuf {
-    std::env::home_dir()
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
+use layered::home_dir;
 
 /// Our directories under the XDG base directories, on every OS.
 #[derive(Debug, PartialEq)]
@@ -195,6 +239,15 @@ pub fn absolutize(base: &Path, p: &Path) -> PathBuf {
     out
 }
 
+/// The folder relative paths resolve against: the loaded `.env`'s, else the current directory.
+pub fn env_base(dotenv_path: Option<&Path>) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    dotenv_path
+        .and_then(Path::parent)
+        .map(|p| absolutize(&cwd, p))
+        .unwrap_or(cwd)
+}
+
 impl DaemonConfig {
     /// Resolve relative `home`, `code_root` and `hub_endpoint_file` against `base`
     /// (the directory of the loaded `.env`, else the current directory). Call once
@@ -208,28 +261,60 @@ impl DaemonConfig {
         self.runtime_dir = self.runtime_dir.take().map(|p| absolutize(&base, &p));
         self.code_root = absolutize(&base, &self.code_root);
         self.worktree_root = self.worktree_root.take().map(|p| absolutize(&base, &p));
-        self.browser = self.browser.take().map(|p| absolutize(&base, &p));
+        self.node_config = self.node_config.take().map(|p| absolutize(&base, &p));
+        self.browser_path = self.browser_path.take().map(|p| absolutize(&base, &p));
         self.hub_endpoint_file = self.hub_endpoint_file.take().map(|p| absolutize(&base, &p));
         self
     }
 
-    /// [`Self::resolve_paths`] against the dir of `dotenv_path` (if a `.env` was loaded)
-    /// or the current directory.
-    pub fn resolve_paths_from_env_file(self, dotenv_path: Option<&Path>) -> Self {
-        let base = dotenv_path
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("/"));
-        self.resolve_paths(&base)
+    /// `node.toml` (`--node-config`, else in the config dir). `args` (program name first) only say
+    /// where it is (`--home`, `--node-config`); relative paths resolve against `base`. Keeps the
+    /// file for [`var`].
+    pub fn read_file(args: &[OsString], base: &Path) -> Result<toml::Table, clap::Error> {
+        let at =
+            |id: &str| layered::pre_scan(Self::command(), args, id).map(|p| absolutize(base, &p));
+        let named = at("node_config");
+        let path = named.clone().unwrap_or_else(|| {
+            at("home")
+                .unwrap_or_else(|| XdgDirs::from_env().config)
+                .join(FILE)
+        });
+        let file = layered::read_file(&path, named.is_some())
+            .map_err(|e| Self::command().error(clap::error::ErrorKind::InvalidValue, e))?;
+        // Unknown keys are an error here already, before anything reads the file.
+        layered::apply_file(Self::command(), &file, EXTRA, NOT_IN_FILE).map_err(|e| {
+            Self::command().error(
+                clap::error::ErrorKind::InvalidValue,
+                format!("{}: {e}", path.display()),
+            )
+        })?;
+        let _ = FILE_VALUES.set(Lookup::new(file.clone()));
+        Ok(file)
     }
 
-    /// Env/CLI config (`TURNOUT_*` + defaults, relative paths resolved against the `.env`
-    /// dir) with `<config_dir>/settings.json` overlaid. Used by the Desktop app.
+    /// `cmd` (`run`'s arguments) with `file`'s values as defaults, so env and flags still win.
+    pub fn with_file(cmd: clap::Command, file: &toml::Table) -> clap::Command {
+        layered::apply_file(cmd.clone(), file, EXTRA, NOT_IN_FILE).unwrap_or(cmd)
+    }
+
+    /// `node.toml`, environment and `args`, relative paths resolved against `base`.
+    pub fn load(args: &[OsString], base: &Path) -> Result<Self, clap::Error> {
+        let cmd = Self::with_file(Self::command(), &Self::read_file(args, base)?);
+        Ok(Self::from_arg_matches(&cmd.try_get_matches_from(args)?)?.resolve_paths(base))
+    }
+
+    /// `node.toml` and environment (relative paths against the `.env` dir) with
+    /// `<config_dir>/settings.json` overlaid: `join`, `status`, `leave` and the desktop app. A
+    /// broken `node.toml` is logged and left out, so they still work.
     pub fn from_env(dotenv_path: Option<&Path>) -> Self {
         use clap::Parser;
-        Self::parse_from(["turnoutd"])
-            .resolve_paths_from_env_file(dotenv_path)
+        let base = env_base(dotenv_path);
+        Self::load(&["turnoutd".into()], &base)
+            .unwrap_or_else(|e| {
+                tracing::error!(error = %e, "ignoring node.toml");
+                eprintln!("turnoutd: ignoring node.toml: {e}");
+                Self::parse_from(["turnoutd"]).resolve_paths(&base)
+            })
             .with_saved_settings()
     }
 
@@ -253,18 +338,18 @@ impl DaemonConfig {
         let base = self
             .settings_base
             .get_or_insert_with(|| SettingsBase {
-                name: self.name.clone(),
+                node_name: self.node_name.clone(),
                 code_root: self.code_root.clone(),
                 worktree_root: self.worktree_root.clone(),
                 hub_url: self.hub_url.clone(),
-                browser: self.browser.clone(),
+                browser_path: self.browser_path.clone(),
                 isolate_network: self.isolate_network,
                 cas_debounce_ms: self.cas_debounce_ms,
-                no_runner: self.no_runner,
-                no_executor: self.no_executor,
+                run_chats: self.run_chats,
+                host_sandboxes: self.host_sandboxes,
             })
             .clone();
-        self.name = saved.node_name.clone().or(base.name);
+        self.node_name = saved.node_name.clone().or(base.node_name);
         self.code_root = saved
             .code_root
             .as_deref()
@@ -276,20 +361,20 @@ impl DaemonConfig {
             .map(PathBuf::from)
             .or(base.worktree_root);
         self.hub_url = saved.hub_url.clone().or(base.hub_url);
-        self.browser = saved
+        self.browser_path = saved
             .browser_path
             .as_deref()
             .map(PathBuf::from)
-            .or(base.browser);
+            .or(base.browser_path);
         self.cas_debounce_ms = saved.cas_debounce_ms.unwrap_or(base.cas_debounce_ms);
         self.isolate_network = saved.isolate_network.unwrap_or(base.isolate_network);
-        (self.no_runner, self.no_executor) = if self.isolation_tier == IsolationTier::Sandboxed {
+        (self.run_chats, self.host_sandboxes) = if self.isolation_tier == IsolationTier::Sandboxed {
             // A sandbox exists to run chats, whatever its flags or settings say.
-            (false, true)
+            (true, false)
         } else {
             (
-                saved.run_chats.map_or(base.no_runner, |on| !on),
-                saved.host_sandboxes.map_or(base.no_executor, |on| !on),
+                saved.run_chats.unwrap_or(base.run_chats),
+                saved.host_sandboxes.unwrap_or(base.host_sandboxes),
             )
         };
     }
@@ -372,9 +457,14 @@ impl DaemonConfig {
             .filter(|s| !s.is_empty())
     }
 
-    /// Hub EndpointId: `--hub` wins, else the contents of `--hub-endpoint-file`.
+    /// Hub EndpointId: `--hub-endpoint-id` wins, else the contents of `--hub-endpoint-file`.
     pub async fn resolve_hub_endpoint(&self) -> anyhow::Result<Option<String>> {
-        if let Some(h) = self.hub.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(h) = self
+            .hub_endpoint_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Ok(Some(h.to_owned()));
         }
         if let Some(path) = &self.hub_endpoint_file {
@@ -388,9 +478,9 @@ impl DaemonConfig {
         Ok(None)
     }
 
-    /// Display name: `--name` or the hostname.
+    /// Display name: `node_name` or the hostname.
     pub fn display_name(&self) -> String {
-        if let Some(n) = self.name.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(n) = self.node_name.as_deref().filter(|s| !s.is_empty()) {
             return n.to_owned();
         }
         std::env::var("HOSTNAME")
@@ -421,8 +511,7 @@ impl DaemonConfig {
 // In-app Local Daemon settings (`<config_dir>/settings.json`)
 // ---------------------------------------------------------------------------------------
 
-/// Our directory inside each XDG base directory.
-const APP_DIR: &str = "turnout";
+use layered::APP_DIR;
 
 /// File name of the persisted in-app settings inside the config dir.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -433,15 +522,15 @@ const MAX_DEBOUNCE_MS: u64 = 600_000;
 /// Env/CLI values captured before the `settings.json` overlay.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsBase {
-    pub name: Option<String>,
+    pub node_name: Option<String>,
     pub code_root: PathBuf,
     pub worktree_root: Option<PathBuf>,
     pub hub_url: Option<String>,
-    pub browser: Option<PathBuf>,
+    pub browser_path: Option<PathBuf>,
     pub isolate_network: bool,
     pub cas_debounce_ms: u64,
-    pub no_runner: bool,
-    pub no_executor: bool,
+    pub run_chats: bool,
+    pub host_sandboxes: bool,
 }
 
 /// Overrides persisted in `<config_dir>/settings.json`. `None` = use env/CLI/default.
@@ -458,13 +547,13 @@ pub struct SavedSettings {
     pub hub_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cas_debounce_ms: Option<u64>,
-    /// The browser for agents (overrides `TURNOUT_BROWSER`).
+    /// The browser for agents (overrides `TURNOUT_BROWSER_PATH`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_path: Option<String>,
-    /// Runner role: chats run on this node (overrides `--no-runner`).
+    /// Runner role: chats run on this node (overrides `TURNOUT_RUN_CHATS`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_chats: Option<bool>,
-    /// Executor role: this node runs sandboxes (overrides `--no-executor`).
+    /// Executor role: this node runs sandboxes (overrides `TURNOUT_HOST_SANDBOXES`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_sandboxes: Option<bool>,
     /// Each chat gets a network of its own (overrides `TURNOUT_ISOLATE_NETWORK`).
@@ -519,7 +608,7 @@ pub struct LocalSettings {
     pub worktree_pattern: String,
     pub hub_url: Option<String>,
     pub cas_debounce_ms: u64,
-    /// The configured browser for agents (settings or `TURNOUT_BROWSER`), `None` = look on `PATH`.
+    /// The configured browser for agents (settings or `TURNOUT_BROWSER_PATH`), `None` = look on `PATH`.
     pub browser_path: Option<String>,
     /// The browser agents get, as found now (`None`: no browser tools on this node).
     pub browser: Option<String>,
@@ -690,8 +779,8 @@ struct RestartFields {
     name: String,
     hub_url: Option<String>,
     cas_debounce_ms: u64,
-    no_runner: bool,
-    no_executor: bool,
+    run_chats: bool,
+    host_sandboxes: bool,
 }
 
 impl RestartFields {
@@ -700,8 +789,8 @@ impl RestartFields {
             name,
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
-            no_runner: cfg.no_runner,
-            no_executor: cfg.no_executor,
+            run_chats: cfg.run_chats,
+            host_sandboxes: cfg.host_sandboxes,
         }
     }
 }
@@ -767,8 +856,8 @@ impl SettingsStore {
             patch.apply_to(&mut saved)?;
             if let Some(base) = &g.cfg.settings_base {
                 // A switch has no "clear": putting it back where env/CLI has it drops the override.
-                saved.run_chats = saved.run_chats.filter(|on| *on == base.no_runner);
-                saved.host_sandboxes = saved.host_sandboxes.filter(|on| *on == base.no_executor);
+                saved.run_chats = saved.run_chats.filter(|on| *on != base.run_chats);
+                saved.host_sandboxes = saved.host_sandboxes.filter(|on| *on != base.host_sandboxes);
                 saved.isolate_network = saved
                     .isolate_network
                     .filter(|on| *on != base.isolate_network);
@@ -808,12 +897,12 @@ impl SettingsStore {
             worktree_pattern,
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
-            browser_path: cfg.browser.as_deref().map(path_string),
-            browser: crate::runner::browser::find(cfg.browser.as_deref())
+            browser_path: cfg.browser_path.as_deref().map(path_string),
+            browser: crate::runner::browser::find(cfg.browser_path.as_deref())
                 .as_deref()
                 .map(path_string),
-            run_chats: !cfg.no_runner,
-            host_sandboxes: !cfg.no_executor,
+            run_chats: cfg.run_chats,
+            host_sandboxes: cfg.host_sandboxes,
             isolate_network: cfg.isolate_network,
             isolate_network_unavailable: crate::runner::netns::unavailable(),
             state_dir: path_string(&cfg.state_dir()),
@@ -859,7 +948,7 @@ mod tests {
             "--hub-endpoint-file",
             ".dev/hub/hub.endpoint",
         ])
-        .resolve_paths_from_env_file(Some(Path::new("/repo/.env")));
+        .resolve_paths(Path::new("/repo"));
         assert_eq!(cfg.home, Some(PathBuf::from("/repo/.dev/daemon")));
         assert_eq!(cfg.code_root, PathBuf::from("/repo/.dev/code"));
         assert_eq!(
@@ -901,7 +990,7 @@ mod tests {
 
     fn test_cfg(home: &Path) -> DaemonConfig {
         let mut cfg = DaemonConfig::for_home(home);
-        cfg.name = Some("env-name".into());
+        cfg.node_name = Some("env-name".into());
         cfg.hub_url = Some("http://env:7878".into());
         cfg.code_root = home.join("env-code");
         cfg.worktree_root = None;
@@ -935,7 +1024,7 @@ mod tests {
             SavedSettings::default()
         );
         let cfg = test_cfg(&home).with_saved_settings();
-        assert_eq!(cfg.name.as_deref(), Some("env-name"));
+        assert_eq!(cfg.node_name.as_deref(), Some("env-name"));
 
         let saved = SavedSettings {
             node_name: Some("laptop".into()),
@@ -962,13 +1051,16 @@ mod tests {
         }
 
         let cfg = test_cfg(&home).with_saved_settings();
-        assert_eq!(cfg.name.as_deref(), Some("laptop"));
+        assert_eq!(cfg.node_name.as_deref(), Some("laptop"));
         assert_eq!(cfg.code_root, tmp.path().join("c"));
         assert_eq!(cfg.worktree_root, Some(tmp.path().join("w")));
         assert_eq!(cfg.hub_url.as_deref(), Some("https://hub.example"));
         assert_eq!(cfg.cas_debounce_ms, 500);
-        assert_eq!(cfg.browser, Some(PathBuf::from("/opt/chromium/chrome")));
-        assert!(cfg.no_runner && !cfg.no_executor);
+        assert_eq!(
+            cfg.browser_path,
+            Some(PathBuf::from("/opt/chromium/chrome"))
+        );
+        assert!(!cfg.run_chats && cfg.host_sandboxes);
         assert!(cfg.isolate_network);
         // Idempotent; base keeps the env values.
         let again = cfg.clone().with_saved_settings();
@@ -982,7 +1074,7 @@ mod tests {
         std::fs::write(home.join(SETTINGS_FILE), "{not json").unwrap();
         assert!(SavedSettings::load(&home).is_err());
         let cfg = test_cfg(&home).with_saved_settings();
-        assert_eq!(cfg.name.as_deref(), Some("env-name"));
+        assert_eq!(cfg.node_name.as_deref(), Some("env-name"));
     }
 
     #[test]
@@ -1101,29 +1193,84 @@ mod tests {
         assert!(!cleared.restart_required);
     }
 
-    #[test]
-    fn role_flags_and_env() {
-        use clap::CommandFactory;
-        let cfg = DaemonConfig::parse_from(["turnoutd", "--no-runner"]);
-        assert!(cfg.no_runner && !cfg.no_executor);
-        let cfg = DaemonConfig::parse_from(["turnoutd", "--no-executor"]);
-        assert!(!cfg.no_runner && cfg.no_executor);
+    /// nextest runs each test in its own process; `make` exports `.env`.
+    fn without_turnout_env() {
+        for (k, _) in std::env::vars_os() {
+            if k.to_str()
+                .is_some_and(|k| k.starts_with(layered::ENV_PREFIX))
+            {
+                unsafe { std::env::remove_var(k) };
+            }
+        }
+    }
 
-        let cmd = DaemonConfig::command();
-        for (id, env) in [
-            ("no_runner", "TURNOUT_NO_RUNNER"),
-            ("no_executor", "TURNOUT_NO_EXECUTOR"),
-        ] {
-            let arg = cmd.get_arguments().find(|a| a.get_id() == id).unwrap();
-            assert_eq!(arg.get_env().and_then(|e| e.to_str()), Some(env));
+    #[test]
+    fn role_switches() {
+        without_turnout_env();
+        let cfg = DaemonConfig::parse_from(["turnoutd", "--run-chats", "off"]);
+        assert!(!cfg.run_chats && cfg.host_sandboxes);
+        let cfg = DaemonConfig::parse_from(["turnoutd", "--host-sandboxes=0"]);
+        assert!(cfg.run_chats && !cfg.host_sandboxes);
+        let cfg = DaemonConfig::parse_from(["turnoutd", "--isolate-network"]);
+        assert!(cfg.isolate_network);
+        assert!(!DaemonConfig::parse_from(["turnoutd"]).isolate_network);
+    }
+
+    #[test]
+    fn names_follow_the_rule() {
+        assert_eq!(
+            layered::misnamed(&DaemonConfig::command()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn node_toml_sits_below_env_and_flags() {
+        without_turnout_env();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(FILE),
+            "node_name = \"from-file\"\ncas_debounce_ms = 300\nrun_chats = false\n\
+             code_root = \"code\"\noci_cpus = 3\nharness_cmd_codex = \"x\"\n",
+        )
+        .unwrap();
+        let home = tmp.path().display().to_string();
+        let args = |extra: &[&str]| -> Vec<OsString> {
+            ["turnoutd", "--home", home.as_str()]
+                .iter()
+                .chain(extra)
+                .map(OsString::from)
+                .collect()
+        };
+        let cfg = DaemonConfig::load(&args(&[]), Path::new("/base")).unwrap();
+        assert_eq!(cfg.node_name.as_deref(), Some("from-file"));
+        assert_eq!(cfg.cas_debounce_ms, 300);
+        assert!(!cfg.run_chats);
+        assert_eq!(cfg.code_root, Path::new("/base/code"));
+        assert_eq!(var("oci_cpus").as_deref(), Some("3"));
+        assert_eq!(
+            var_by_env("TURNOUT_HARNESS_CMD_CODEX").as_deref(),
+            Some("x")
+        );
+        let cfg = DaemonConfig::load(
+            &args(&["--node-name", "flag", "--run-chats"]),
+            Path::new("/b"),
+        )
+        .unwrap();
+        assert_eq!(cfg.node_name.as_deref(), Some("flag"));
+        assert!(cfg.run_chats);
+
+        for bad in ["home = \"/x\"", "nope = 1"] {
+            std::fs::write(tmp.path().join(FILE), bad).unwrap();
+            assert!(
+                DaemonConfig::load(&args(&[]), Path::new("/b")).is_err(),
+                "{bad}"
+            );
         }
-        for on in ["1", "true", "YES", " on "] {
-            assert_eq!(parse_switch(on), Ok(true), "{on:?}");
-        }
-        for off in ["", "0", "false", "No", "off"] {
-            assert_eq!(parse_switch(off), Ok(false), "{off:?}");
-        }
-        assert!(parse_switch("flase").is_err());
+        let named: Vec<OsString> = ["turnoutd", "--node-config", "/nonexistent/node.toml"]
+            .map(OsString::from)
+            .to_vec();
+        assert!(DaemonConfig::load(&named, Path::new("/b")).is_err());
     }
 
     #[test]
@@ -1188,7 +1335,7 @@ mod tests {
         assert!(!s.run_chats && s.host_sandboxes && s.restart_required);
         assert_eq!(s.saved.run_chats, Some(false));
         let next_boot = test_cfg(tmp.path()).with_saved_settings();
-        assert!(next_boot.no_runner && !next_boot.no_executor);
+        assert!(!next_boot.run_chats && next_boot.host_sandboxes);
 
         // Both off: only a route.
         let s = set(None, Some(false)).unwrap();
@@ -1217,13 +1364,13 @@ mod tests {
         .save(tmp.path())
         .unwrap();
         let mut host = test_cfg(tmp.path());
-        host.no_executor = true;
+        host.host_sandboxes = false;
         let mut guest = host.clone();
         guest.isolation_tier = IsolationTier::Sandboxed;
         let host = host.with_saved_settings();
-        assert!(host.no_runner && !host.no_executor);
+        assert!(!host.run_chats && host.host_sandboxes);
         let guest = guest.with_saved_settings();
-        assert!(!guest.no_runner && guest.no_executor);
+        assert!(guest.run_chats && !guest.host_sandboxes);
     }
 
     #[test]

@@ -1,16 +1,18 @@
 //! `turnoutd`'s command line: one verb to add this computer to a Hub, one to run it.
 //!
 //! ```text
-//! turnoutd join <hub-url> --token <token>   add this computer, run turnoutd in the background
-//! turnoutd status                           what is registered, what runs, which Hub
-//! turnoutd leave [--forget]                 stop the background service and remove it
-//! turnoutd run                              run in the foreground (what the service runs)
+//! turnoutd join <hub-url> --join-token <token>   add this computer, run turnoutd in the background
+//! turnoutd status                                what is registered, what runs, which Hub
+//! turnoutd leave [--forget]                      stop the background service and remove it
+//! turnoutd run                                   run in the foreground (what the service runs)
 //! ```
 //!
-//! Without a verb, `turnoutd [flags]` is `turnoutd run [flags]`.
+//! Without a verb, `turnoutd [flags]` is `turnoutd run [flags]`. `run`'s options also come from
+//! `node.toml` and the environment (`config.rs`).
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::ffi::OsString;
+use std::path::Path;
 
 use crate::config::DaemonConfig;
 use crate::join::JoinOptions;
@@ -20,7 +22,7 @@ const ABOUT: &str = "Turnout Code node daemon: runs agents, terminals and sandbo
 
 const EXAMPLES: &str = "\
 Add this computer to a Hub (in Nodes -> Add computer, the Hub shows this command with a token):
-  turnoutd join https://turnout.example.com --token <token>
+  turnoutd join https://turnout.example.com --join-token <token>
 Look at it, or take it off:
   turnoutd status
   turnoutd leave
@@ -57,7 +59,7 @@ pub struct JoinArgs {
     /// One-time join token (Nodes -> Add computer in the Hub, or `turnout join-token create`).
     /// Used once, never saved. Not needed to join again from a computer the Hub knows.
     #[arg(long, env = "TURNOUT_JOIN_TOKEN", hide_env_values = true)]
-    pub token: Option<String>,
+    pub join_token: Option<String>,
 
     /// The Hub's API token, to make the join token itself. Never saved.
     #[arg(long, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
@@ -65,15 +67,15 @@ pub struct JoinArgs {
 
     /// The name the Hub shows (default: the host name).
     #[arg(long, env = "TURNOUT_NODE_NAME")]
-    pub name: Option<String>,
+    pub node_name: Option<String>,
 
-    /// Don't run chats on this computer (it may still host sandboxes or be a route).
-    #[arg(long)]
-    pub no_runner: bool,
+    /// `off`: don't run chats on this computer (it may still host sandboxes or be a route).
+    #[arg(long, value_name = "on|off", value_parser = turnout_protocol::layered::parse_switch)]
+    pub run_chats: Option<bool>,
 
-    /// Don't host sandboxes (Firecracker) on this computer.
-    #[arg(long)]
-    pub no_executor: bool,
+    /// `off`: don't host built-in sandboxes (Firecracker, Podman/Docker) on this computer.
+    #[arg(long, value_name = "on|off", value_parser = turnout_protocol::layered::parse_switch)]
+    pub host_sandboxes: Option<bool>,
 
     /// Join and save the settings, but register no background service: start it with `turnoutd run`.
     #[arg(long)]
@@ -84,11 +86,11 @@ impl JoinArgs {
     pub fn options(&self) -> JoinOptions {
         JoinOptions {
             hub_url: self.hub_url.clone(),
-            token: self.token.clone(),
+            join_token: self.join_token.clone(),
             api_token: self.api_token.clone(),
-            name: self.name.clone(),
-            no_runner: self.no_runner,
-            no_executor: self.no_executor,
+            node_name: self.node_name.clone(),
+            run_chats: self.run_chats,
+            host_sandboxes: self.host_sandboxes,
         }
     }
 }
@@ -101,8 +103,9 @@ pub struct LeaveArgs {
     pub forget: bool,
 }
 
-/// Parse `args` (the program name first). No verb means `run`.
-pub fn parse_from<I, T>(args: I) -> Result<Cli, clap::Error>
+/// Parse `args` (the program name first). No verb means `run`, whose options also come from
+/// `node.toml`; relative paths resolve against `base` (the `.env`'s folder).
+pub fn parse_from<I, T>(args: I, base: &Path) -> Result<Cli, clap::Error>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
@@ -126,7 +129,18 @@ where
     if !has_verb {
         args.insert(1, "run".into());
     }
-    Cli::try_parse_from(args)
+    let mut cli = Cli::command();
+    if args.get(1).and_then(|a| a.to_str()) == Some("run") {
+        // `run`'s own arguments (program name first) say where node.toml is.
+        let run_args: Vec<OsString> = args[..1].iter().chain(&args[2..]).cloned().collect();
+        let file = DaemonConfig::read_file(&run_args, base)?;
+        cli = cli.mut_subcommand("run", |run| DaemonConfig::with_file(run, &file));
+    }
+    let mut cli = Cli::from_arg_matches(&cli.try_get_matches_from(args)?)?;
+    if let Command::Run(cfg) = &mut cli.command {
+        **cfg = (**cfg).clone().resolve_paths(base);
+    }
+    Ok(cli)
 }
 
 #[cfg(test)]
@@ -134,21 +148,24 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Command {
-        parse_from(args.iter().copied()).unwrap().command
+        parse_from(args.iter().copied(), Path::new("/nonexistent"))
+            .unwrap()
+            .command
     }
 
     #[test]
     fn no_verb_runs() {
         assert!(matches!(parse(&["turnoutd"]), Command::Run(_)));
-        let Command::Run(cfg) = parse(&["turnoutd", "--no-executor", "--name", "x"]) else {
+        let Command::Run(cfg) = parse(&["turnoutd", "--host-sandboxes", "off", "--node-name", "x"])
+        else {
             panic!()
         };
-        assert!(cfg.no_executor);
-        assert_eq!(cfg.name.as_deref(), Some("x"));
-        let Command::Run(cfg) = parse(&["turnoutd", "run", "--no-runner"]) else {
+        assert!(!cfg.host_sandboxes);
+        assert_eq!(cfg.node_name.as_deref(), Some("x"));
+        let Command::Run(cfg) = parse(&["turnoutd", "run", "--run-chats=off"]) else {
             panic!()
         };
-        assert!(cfg.no_runner);
+        assert!(!cfg.run_chats);
     }
 
     #[test]
@@ -157,21 +174,22 @@ mod tests {
             "turnoutd",
             "join",
             "https://hub.example.com",
-            "--token",
+            "--join-token",
             "t0k",
-            "--name",
+            "--node-name",
             "my box",
-            "--no-runner",
+            "--run-chats",
+            "off",
         ]) else {
             panic!()
         };
         assert_eq!(a.hub_url, "https://hub.example.com");
-        assert_eq!(a.token.as_deref(), Some("t0k"));
-        assert_eq!(a.name.as_deref(), Some("my box"));
-        assert!(a.no_runner && !a.no_executor && !a.no_service);
+        assert_eq!(a.join_token.as_deref(), Some("t0k"));
+        assert_eq!(a.node_name.as_deref(), Some("my box"));
+        assert!(a.run_chats == Some(false) && a.host_sandboxes.is_none() && !a.no_service);
         let o = a.options();
         assert_eq!(o.hub_url, "https://hub.example.com");
-        assert!(o.no_runner);
+        assert_eq!(o.run_chats, Some(false));
     }
 
     #[test]
@@ -179,7 +197,7 @@ mod tests {
         // `make test` exports the checkout's .env, which may name a Hub; nextest runs each test in its own process.
         // SAFETY: no other thread of this test process reads the environment.
         unsafe { std::env::remove_var("TURNOUT_HUB_URL") };
-        let e = parse_from(["turnoutd", "join", "--token", "x"]).unwrap_err();
+        let e = parse_from(["turnoutd", "join", "--join-token", "x"], Path::new("/")).unwrap_err();
         assert!(e.to_string().contains("HUB_URL"), "{e}");
     }
 
@@ -202,9 +220,15 @@ mod tests {
         for verb in ["join", "status", "leave", "run"] {
             assert!(help.contains(verb), "{help}");
         }
-        let e = parse_from(["turnoutd", "--help"]).unwrap_err();
+        let e = parse_from(["turnoutd", "--help"], Path::new("/")).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::DisplayHelp);
-        let e = parse_from(["turnoutd", "--version"]).unwrap_err();
+        let e = parse_from(["turnoutd", "--version"], Path::new("/")).unwrap_err();
+        assert_eq!(e.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            turnout_protocol::layered::misnamed(&Cli::command()),
+            Vec::<String>::new()
+        );
+        let e = parse_from(["turnoutd", "--version"], Path::new("/")).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::DisplayVersion);
     }
 }

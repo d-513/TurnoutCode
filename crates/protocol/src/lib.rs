@@ -10,6 +10,7 @@
 //! | [`model`]   | Domain enums + row structs mirroring `migrations/hub/*.sql`               |
 //! | [`cas`]     | BLAKE3 CAS manifest (`CasManifest`) + `BlobHash`                          |
 //! | [`config`]  | `.turnout.toml` repo config (`RepoConfig`)                                |
+//! | [`layered`] | Naming and precedence of Turnout's own options (env, config file, flags)  |
 //! | [`ports`]   | Per-chat port blocks from each node's pool, ports found open              |
 //! | [`apps`]    | Commands of `.turnout.toml` run in the background: runs, output, page DTOs |
 //! | [`api`]     | Hub HTTP/JSON API DTOs + route path constants (`/api/v1/...`)             |
@@ -34,6 +35,7 @@ pub mod credentials;
 pub mod events;
 pub mod framing;
 pub mod ids;
+pub mod layered;
 pub mod link;
 pub mod lsp;
 pub mod media;

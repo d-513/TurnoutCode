@@ -93,7 +93,7 @@ export function GitHosts() {
                 <span className="min-w-0 basis-full truncate font-mono text-xs text-fg sm:flex-1 sm:basis-0" title={h.base_url}>
                   {h.base_url}
                 </span>
-                <span className="text-xs text-muted">{h.from_env ? "From GITHUB_TOKEN" : h.token_set ? "Token set" : "No token"}</span>
+                <span className="text-xs text-muted">{h.from_env ? "From TURNOUT_GITHUB_TOKEN" : h.token_set ? "Token set" : "No token"}</span>
                 <span className="flex shrink-0 items-center gap-1">
                   <Button size="sm" busy={c === "busy"} disabled={!h.token_set} onClick={() => void check(h)}>
                     Check

@@ -115,9 +115,9 @@ fn join_with_a_token_enrolls_registers_and_leave_undoes_it() {
             pc.cfg(),
             JoinOptions {
                 hub_url: format!("{}/", address(&hub)),
-                token: Some(token.clone()),
-                name: Some("laptop".into()),
-                no_executor: true,
+                join_token: Some(token.clone()),
+                node_name: Some("laptop".into()),
+                host_sandboxes: Some(false),
                 ..Default::default()
             },
             Some(&pc.service(&ctl)),
@@ -236,8 +236,8 @@ fn join_with_the_api_token_and_without_a_service() {
             JoinOptions {
                 hub_url: address(&hub),
                 api_token: Some(TOKEN.into()),
-                name: Some("server".into()),
-                no_runner: true,
+                node_name: Some("server".into()),
+                run_chats: Some(false),
                 ..Default::default()
             },
             None,
@@ -281,13 +281,13 @@ fn join_errors_say_what_to_do() {
         .unwrap_err()
         .to_string();
         assert!(e.contains("needs a join token"), "{e}");
-        assert!(e.contains("--token"), "{e}");
+        assert!(e.contains("--join-token"), "{e}");
 
         // A used token.
         let token = hub.sched_join_token("a").await;
         let opts = |t: &str| JoinOptions {
             hub_url: address(&hub),
-            token: Some(t.to_owned()),
+            join_token: Some(t.to_owned()),
             ..Default::default()
         };
         join::join(pc.cfg(), opts(&token), None).await.unwrap();
@@ -332,7 +332,7 @@ fn a_unit_from_a_module_is_left_alone() {
             pc.cfg(),
             JoinOptions {
                 hub_url: address(&hub),
-                token: Some(hub.sched_join_token("nix").await),
+                join_token: Some(hub.sched_join_token("nix").await),
                 ..Default::default()
             },
             Some(&pc.service(&ctl)),

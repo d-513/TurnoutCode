@@ -29,7 +29,7 @@ pub async fn effective(state: &AppState) -> Result<HubSettings, sqlx::Error> {
     let o = db::settings::all(&state.db).await?;
     let cfg = &state.config;
     Ok(HubSettings {
-        hub_data_dir: cfg.data_dir.display().to_string(),
+        hub_data_dir: cfg.hub_data_dir.display().to_string(),
         preview_domain: o
             .get(PREVIEW_DOMAIN)
             .cloned()

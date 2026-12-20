@@ -411,7 +411,7 @@ pub fn systemd_unit() -> String {
          [Service]\n\
          Environment=HOME=/root IS_SANDBOX=1\n\
          EnvironmentFile={GUEST_ENV_FILE}\n\
-         ExecStart=/usr/local/bin/turnoutd --no-executor\n\
+         ExecStart=/usr/local/bin/turnoutd --host-sandboxes off\n\
          RuntimeDirectory=turnout\n\
          RuntimeDirectoryMode=0700\n\
          Restart=always\n\
@@ -620,7 +620,7 @@ mod tests {
         assert!(s.contains("api/v1/guest/turnoutd?arch=$(uname -m)"));
         assert!(s.ends_with("systemctl enable --now turnoutd.service\n"));
         assert!(!bootstrap_script(&g, GuestStart::Caller).contains("systemctl"));
-        assert!(systemd_unit().contains("--no-executor"));
+        assert!(systemd_unit().contains("--host-sandboxes off"));
     }
 
     #[test]

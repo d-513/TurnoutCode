@@ -143,12 +143,12 @@ describe("node map", () => {
     ]);
     expect(m.get("c1")).toEqual([run]);
   });
-  it("joinCommand is `turnoutd join <hub> --token`, quotes names and switches off the roles not wanted", () => {
+  it("joinCommand is `turnoutd join <hub> --join-token`, quotes names and switches off the roles not wanted", () => {
     const t = { node_id: "n", token: "tok", hub_endpoint_id: "ep", expires_at: 0 };
     const hub = "https://turnout.example.com/";
-    expect(joinCommand(t, "my box", { chats: true, executors: true }, hub)).toBe("turnoutd join https://turnout.example.com --token tok --name 'my box'");
-    expect(joinCommand(t, "a", { chats: true, executors: false }, hub)).toBe("turnoutd join https://turnout.example.com --token tok --name a --no-executor");
-    expect(joinCommand(t, "a", { chats: false, executors: true }, hub)).toBe("turnoutd join https://turnout.example.com --token tok --name a --no-runner");
+    expect(joinCommand(t, "my box", { chats: true, executors: true }, hub)).toBe("turnoutd join https://turnout.example.com --join-token tok --node-name 'my box'");
+    expect(joinCommand(t, "a", { chats: true, executors: false }, hub)).toBe("turnoutd join https://turnout.example.com --join-token tok --node-name a --host-sandboxes off");
+    expect(joinCommand(t, "a", { chats: false, executors: true }, hub)).toBe("turnoutd join https://turnout.example.com --join-token tok --node-name a --run-chats off");
   });
   it("joinCommand doesn't point another computer at localhost", () => {
     for (const url of ["http://localhost:7878", "http://127.0.0.1:7878", "http://[::1]:7878", "http://turnout.localhost:7878"]) {
@@ -156,7 +156,7 @@ describe("node map", () => {
     }
     expect(hubAddressForCommand("http://192.168.1.5:7878")).toBe("http://192.168.1.5:7878");
     const t = { node_id: "n", token: "tok", hub_endpoint_id: "ep", expires_at: 0 };
-    expect(joinCommand(t, "", { chats: true, executors: true }, "http://localhost:7878")).toBe("turnoutd join '<hub-url>' --token tok");
+    expect(joinCommand(t, "", { chats: true, executors: true }, "http://localhost:7878")).toBe("turnoutd join '<hub-url>' --join-token tok");
   });
 });
 
@@ -434,7 +434,7 @@ describe("NodesView", () => {
     await userEvent.click(get);
     expect(await screen.findByText("Connect vm-1")).toBeTruthy();
     expect((await screen.findByTestId("join-command")).textContent?.replace(/^\$ /, "")).toBe(
-      "turnoutd join '<hub-url>' --token jt-secret --name vm-1 --no-runner",
+      "turnoutd join '<hub-url>' --join-token jt-secret --node-name vm-1 --run-chats off",
     );
     expect(callBody(fetch, "POST /nodes/join-tokens")).toEqual({ name: "vm-1", parent_node_id: null });
   });

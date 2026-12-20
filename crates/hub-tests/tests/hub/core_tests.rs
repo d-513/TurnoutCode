@@ -176,8 +176,9 @@ struct H {
 async fn harness() -> H {
     let dir = tempfile::tempdir().unwrap();
     let config = HubConfig {
-        http_addr: "127.0.0.1:0".into(),
-        data_dir: dir.path().to_path_buf(),
+        hub_config: None,
+        hub_http_addr: "127.0.0.1:0".into(),
+        hub_data_dir: dir.path().to_path_buf(),
         database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: ADMIN_PW.into(),
@@ -188,8 +189,8 @@ async fn harness() -> H {
         web_dist: None,
         preview_domain: "turnout.local".into(),
         cors_origins: vec!["http://localhost:5173".into()],
-        iroh_port: 0,
-        guest_url: Some("http://10.0.0.1:7878".into()),
+        hub_iroh_port: 0,
+        hub_guest_url: Some("http://10.0.0.1:7878".into()),
         guest_daemon_dir: None,
     };
     let (events, _) = tokio::sync::broadcast::channel(1024);
@@ -873,7 +874,7 @@ async fn settings_get_and_patch() {
     assert_eq!(
         s,
         json!({
-            "hub_data_dir": h.state.config.data_dir.display().to_string(),
+            "hub_data_dir": h.state.config.hub_data_dir.display().to_string(),
             "preview_domain": "turnout.local",
             "origin_poll_secs": 45,
             "default_branch": "main",

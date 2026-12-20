@@ -58,10 +58,7 @@ pub async fn local_view(
 
 /// `TURNOUT_DESKTOP_URL`: show the UI from there (development) instead of the bundled one.
 pub fn use_dev_ui(app: &AppHandle) -> Result<(), String> {
-    let Some(raw) = std::env::var("TURNOUT_DESKTOP_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty())
-    else {
+    let Some(raw) = crate::prefs::desktop_url() else {
         return Ok(());
     };
     let url = parse(&raw)?;

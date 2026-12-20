@@ -327,9 +327,9 @@ fn init_params(harness: HarnessKind) -> serde_json::Value {
 // Harness command resolution
 // ---------------------------------------------------------------------------
 
+/// `harness_cmd_<kind>` (`TURNOUT_HARNESS_CMD_<KIND>` or `node.toml`).
 pub fn configured_command(kind: HarnessKind) -> Option<String> {
-    let var = format!("TURNOUT_HARNESS_CMD_{}", kind.as_str().to_ascii_uppercase());
-    std::env::var(&var).ok().filter(|c| !c.trim().is_empty())
+    crate::config::var(&format!("harness_cmd_{}", kind.as_str()))
 }
 
 /// Command line for a harness (`TURNOUT_HARNESS_CMD_<KIND>` override, else defaults).

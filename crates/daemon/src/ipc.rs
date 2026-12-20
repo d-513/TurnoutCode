@@ -588,7 +588,7 @@ mod tests {
         let home = dir.path().join("home");
         let sock = dir.path().join("daemon.sock");
         let mut cfg = crate::config::DaemonConfig::for_home(&home);
-        cfg.name = Some("node-a".into());
+        cfg.node_name = Some("node-a".into());
         cfg.code_root = dir.path().join("code");
         cfg.worktree_root = None;
         let store = Arc::new(SettingsStore::new(&cfg, true));

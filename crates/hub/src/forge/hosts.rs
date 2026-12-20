@@ -1,5 +1,5 @@
-//! Accounts on Git hosts: one per host name, token sealed with `TURNOUT_SECRET_KEY`. `GITHUB_TOKEN`
-//! from the Hub's environment is the github.com account unless one is configured here.
+//! Accounts on Git hosts: one per host name, token sealed with `TURNOUT_SECRET_KEY`. `TURNOUT_GITHUB_TOKEN`
+//! from the Hub's configuration is the github.com account unless one is configured here.
 //!
 //! The Hub's own `git` (fetch, push to origin) authenticates with them over https through
 //! `http.<base_url>/.extraHeader`, passed in the environment ([`crate::git::RepoStore`]).
@@ -17,7 +17,7 @@ use turnout_protocol::{
     now_ms,
 };
 
-/// Id of the account that `GITHUB_TOKEN` gives the Hub.
+/// Id of the account that `TURNOUT_GITHUB_TOKEN` gives the Hub.
 pub const ENV_GITHUB: &str = "env:github.com";
 
 /// An account with its token in the clear. Never logged, never sent.
@@ -173,7 +173,7 @@ pub async fn delete(state: &AppState, id: &str) -> ApiResult<GitHost> {
     let account = get(state, id).await?;
     if account.from_env {
         return Err(ApiErr::Conflict(
-            "this account comes from GITHUB_TOKEN in the Hub's environment".into(),
+            "this account comes from the Hub's github_token (TURNOUT_GITHUB_TOKEN)".into(),
         ));
     }
     db::git_hosts::delete(&state.db, id).await?;

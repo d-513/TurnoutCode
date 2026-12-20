@@ -1,7 +1,7 @@
 # AGENTS.md: Turnout Code
 
 The map of the code for agents. Product behaviour: [`docs/V1_Blueprint.md`](docs/V1_Blueprint.md) wins. Implementation layout: this file wins.
-Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md). Look and feel: [`DESIGN.md`](DESIGN.md) and [`PRODUCT.md`](PRODUCT.md). What was done when, and what was not tested: [`docs/History.md`](docs/History.md).
+Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md); every option: [`docs/CONFIG.md`](docs/CONFIG.md). Look and feel: [`DESIGN.md`](DESIGN.md) and [`PRODUCT.md`](PRODUCT.md). What was done when, and what was not tested: [`docs/History.md`](docs/History.md).
 
 ## Rules
 
@@ -67,7 +67,7 @@ Makefile, flake.nix          all commands; Linux dev shell for the desktop app a
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
-docs/                        V1_Blueprint (spec), History, plans: Applications, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
+docs/                        V1_Blueprint (spec), CONFIG (every option), Install, History, plans: Applications, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
 migrations/daemon/NNNN_*.sql the node's <state_dir>/local_cache.db
 crates/
@@ -173,7 +173,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   and the PTY/VNC/TCP/browser sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session`
   cookie). **`proxy::preview_routes()` owns the root fallback** (previews, else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
-* `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
+* `config.rs` = `HubConfig` (defaults < `hub.toml` < env < flags, §8); `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
   branch, `sync_mode`, `agent_limits`, `helper_agent`).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
 * `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch).
@@ -182,9 +182,9 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.3 Nodes
 
-* **Command line** (`daemon/src/cli.rs`, `main.rs`): `turnoutd join <hub-url> [--token T | --api-token T] [--name] [--no-runner] [--no-executor]
-  [--no-service]`, `status` (exit 0 = running and connected), `leave [--forget]`, `run` (foreground; no verb = `run`, so `turnoutd --no-executor`
-  still works for guests and the Nix modules). A new verb or flag goes in `cli.rs` with its parse test.
+* **Command line** (`daemon/src/cli.rs`, `main.rs`): `turnoutd join <hub-url> [--join-token T | --api-token T] [--node-name N] [--run-chats off]
+  [--host-sandboxes off] [--no-service]`, `status` (exit 0 = running and connected), `leave [--forget]`, `run` (foreground; no verb = `run`, so
+  `turnoutd --host-sandboxes off` still works for guests). `main` loads `.env` before parsing; `run` reads `node.toml` (§8). A new verb or flag goes in `cli.rs` with its parse test.
 * **Adding a computer** (`daemon/src/join.rs`, `service.rs`; test `hub-tests/.../join_tests.rs`): `join` = `GET /health` → hold `daemon.lock`
   → connect once with the token (`run_session` with a handler that serves nothing) until `Welcome` (the node id lands in `local_cache.db`)
   → write `hub_url` (+ `node_name`, `run_chats`, `host_sandboxes` when given) into `settings.json` → register the service. **A token is
@@ -205,21 +205,21 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   is direct from the first packet and works without internet; with the id only it starts through a relay. `transport_config()` raises
   bi-streams to `MAX_STREAMS` (1024) on both ends (every PTY, preview connection, forward, Git and blob transfer is one). `GET /nodes/links`
   → `NodeLink {path: direct|relay, rtt_ms}`. `TURNOUT_HUB_IROH_PORT` fixes the UDP port (v4 + v6).
-* **Roles**: `--no-runner` / `--no-executor`, or `run_chats` / `host_sandboxes` in `settings.json` (settings win; sandboxes are
+* **Roles**: `run_chats` / `host_sandboxes` (`--run-chats off`, `TURNOUT_RUN_CHATS=0`, `node.toml`, `settings.json`; settings win; sandboxes are
   runner-only). Neither = route only. `pick_node` ignores a pin to a node without a runner.
-* **Paths** (`config.rs`, XDG everywhere): `config_dir()` (`settings.json`), `state_dir()` (`node.key`, `local_cache.db`, `blobs/`,
+* **Paths** (`config.rs`, XDG everywhere): `config_dir()` (`node.toml`, `settings.json`), `state_dir()` (`node.key`, `local_cache.db`, `blobs/`,
   `profiles/`, `browser/`, `daemon.lock`), `runtime_dir()` (`daemon.sock`). `TURNOUT_HOME` puts all three in one folder (dev, sandboxes),
   `TURNOUT_RUNTIME_DIR` moves the socket. Use these methods, never `cfg.home`. `daemon.lock` = one daemon per state dir; its holder
   writes `attach::LockInfo {pid, socket, build}` into it (a second daemon exits naming it), so a daemon on another socket is still found.
 * **Local settings** (`config.rs::{LocalSettings, SettingsStore}`, `<config_dir>/settings.json`): `node_name`, `code_root`,
-  `worktree_root`, `hub_url`, `cas_debounce_ms`, `browser_path`, `isolate_network`. Folders, `browser_path`, `isolate_network` apply
+  `worktree_root`, `hub_url`, `cas_debounce_ms`, `browser_path`, `isolate_network`, `run_chats`, `host_sandboxes` (same names as the options). Folders, `browser_path`, `isolate_network` apply
   live; the rest set `restart_required`. `LocalSettings.browser` = the browser found now.
 * **IPC** (`ipc.rs`, `daemon.sock`): `ping` → `{pid, version, state_dir, socket}` (`version` = `turnout_daemon::BUILD`, version +
   commit from `daemon/build.rs`; Nix builds pass `TURNOUT_COMMIT`), `get_settings`, `update_settings {patch}` (empty string / `0` clears), `inspect_local_dir`, `status`,
   `local {query}` (read-only view of this computer for offline: `local_view.rs::LocalQuery` = `overview`, `events`, `tree|file|diff`,
   `commits`, `artifacts`, `artifact_file`).
 * **Child processes** (`child_env.rs`): agents, terminals, setup and checks never inherit `TURNOUT_*` or Turnout's own `.env` entries
-  (`GITHUB_TOKEN`, `DATABASE_URL`, `RUST_LOG`). A new kind of child process must do the same.
+  (`RUST_LOG`). A new kind of child process must do the same.
 * **Workspaces** (`runner/workspace.rs`): the anchor clone `<code_root>/<repo>` keeps a detached HEAD; every branch has its own worktree
   `<code_root>/<repo>-turnout/<slug>` (or `<worktree_root>/<repo>/<slug>`). If `<repo>` is another project's or the user's folder, the
   folders are named `<repo>-<end of id>` (`dir_name`); what's in the way is moved aside, never deleted. Before a folder is moved or
@@ -253,7 +253,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   with backoff (10 s doubling to 5 min). `daemon_status` → `DaemonStatusView {mode, pid, socket, state_dir, build, problem, warnings,
   hub_online, node_id}`; the tray's status line says the same, Settings → This computer shows it. Every IPC call goes to the node in use
   (`DaemonState::socket`), else falls back to the files.
-* **App settings** (`prefs.rs`, `<config_dir>/desktop.json`, `get_app_settings` / `update_app_settings`): `node` (default
+* **App settings** (`prefs.rs`, `<config_dir>/desktop.json`, `get_app_settings` / `update_app_settings`): `node` (file key `desktop_node`, default
   `TURNOUT_DESKTOP_NODE`, else `auto`; next start), `close_to_tray` (default on; live; off = closing the window quits), `start_hidden`
   (default off; started with `--autostart` it stays in the tray), `autostart` (live; the login item itself, `autostart.rs`: XDG
   `autostart/dev.turnout.code.desktop` or `~/Library/LaunchAgents/dev.turnout.code.plist`, run with `--autostart`; one the app didn't write
@@ -522,7 +522,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 `docs/Browser.md`, contract `protocol/src/browser.rs`.
 * **Daemon** (`runner/browser/`): one headless Chromium per chat, started by the first `browser_*` call, own process group and profile
-  `<state_dir>/browser/<chat>`. Found via `browser_path` / `TURNOUT_BROWSER`, else `chrome-headless-shell`, `chromium`,
+  `<state_dir>/browser/<chat>`. Found via `browser_path` / `TURNOUT_BROWSER_PATH`, else `chrome-headless-shell`, `chromium`,
   `google-chrome-stable` on PATH (tools listed only if found). CDP over `--remote-debugging-pipe` (`cdp.rs`), no TCP port.
 * **Policy** (`policy.rs`): Chrome's proxy is in the daemon and connects only to the chat's port block, open ports of chats of the same
   project on this node, or public addresses.
@@ -800,31 +800,22 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   `-c commit.gpgsign=false -c tag.gpgsign=false`.
 * **Commits** are signed through an SSH agent; when `ssh-add -l` fails, commit with `git -c commit.gpgsign=false commit`. Never change the git config.
 
-## 8. Configuration (`.env`)
+## 8. Configuration
 
-`.env` at the repo root (gitignored, `chmod 600`; quote values with spaces, or dotenvy silently drops that line and the rest). Template
-and docs: `.env.example`. Regenerate with `rm .env && make env`.
+**Every option, default and path: [`docs/CONFIG.md`](docs/CONFIG.md).** One rule everywhere, later wins: built-in default < config file
+(`hub.toml` / `node.toml`) < environment (`TURNOUT_*`, `.env`) < flag < saved in the app (`hub_settings`, `settings.json`, `desktop.json`).
+Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespace for Hub, node, desktop and CLI (`turnout_protocol::layered`).
+
+* **Where options are read**: Hub `hub/src/config.rs` (`HubConfig::load`), node `daemon/src/config.rs` (`DaemonConfig`, flags of `run`;
+  `EXTRA` options without a flag via `config::var`), desktop `desktop/src/prefs.rs`, CLI `cli/src/args.rs`. Nowhere else reads `TURNOUT_*`
+  for configuration. A config file's values become clap defaults (`layered::apply_file`); unknown keys are an error.
+* **A new option**: a field (or `EXTRA` name) whose env is `TURNOUT_<FIELD>` (`names_follow_the_rule` tests check it), a row in
+  `docs/CONFIG.md`, a line in `.env.example`, and a Nix option where worth setting at install (§4 Packaging).
+* `.env` at the repo root (gitignored, `chmod 600`; quote values with spaces, or dotenvy silently drops that line and the rest): template
+  `.env.example`, regenerate with `rm .env && make env`. Dev: Hub data in `.dev/hub`, node `TURNOUT_HOME=.dev/daemon`. `DATABASE_URL` is
+  only sqlx's compile-time database (the Makefile sets it); the Hub reads `TURNOUT_DATABASE_URL`.
 
 | Variable | Purpose |
 |---|---|
-| `TURNOUT_ADMIN_USER` / `TURNOUT_ADMIN_PASSWORD` | Hub login |
-| `TURNOUT_API_TOKEN` | static bearer token (CLI, curl, daemon auto-enroll) |
-| `TURNOUT_SECRET_KEY` | 32-byte hex key sealing secrets; also keys artifact view tokens |
-| `GITHUB_TOKEN` | optional, Hub only |
-| `DATABASE_URL` | Hub SQLite; default `sqlite:<data dir>/hub.db` (Makefile forces `.dev/hub/hub.db`, also for sqlx macros) |
-| `TURNOUT_HUB_HTTP_ADDR`, `TURNOUT_HUB_DATA_DIR`, `TURNOUT_WEB_DIST`, `TURNOUT_PREVIEW_DOMAIN`, `TURNOUT_CORS_ORIGINS`, `TURNOUT_ORIGIN_POLL_SECS`, `TURNOUT_HUB_IROH_PORT` | Hub (`hub/src/config.rs`) |
-| `TURNOUT_HUB_GUEST_URL`, `TURNOUT_GUEST_DAEMON_DIR` | Hub: the address guests reach it at; `turnoutd` per arch for guests |
-| `TURNOUT_HOME`, `TURNOUT_RUNTIME_DIR`, `TURNOUT_NODE_NAME`, `TURNOUT_ISOLATION_TIER`, `TURNOUT_CODE_ROOT`, `TURNOUT_WORKTREE_ROOT` | daemon (`daemon/src/config.rs`; `settings.json` wins; relative paths resolve against the `.env`'s folder) |
-| `TURNOUT_HUB_URL`, `TURNOUT_HUB_ENDPOINT_ID`, `TURNOUT_HUB_ENDPOINT_FILE`, `TURNOUT_JOIN_TOKEN` | daemon: finding and joining the Hub; also the CLI's and desktop's Hub |
-| `TURNOUT_NO_RUNNER`, `TURNOUT_NO_EXECUTOR` | daemon role (`1` = off) |
-| `TURNOUT_ISOLATE_NETWORK` | daemon, Linux: a network per chat (needs `bwrap`, `pasta`, `nsenter`) |
-| `TURNOUT_BROWSER` | daemon: Chromium for `browser_*` tools |
-| `TURNOUT_HARNESS_CMD_<KIND>` | override an agent's ACP command |
-| `TURNOUT_LSP_CMD_<KIND>`, `TURNOUT_LSP_IDLE_SECS`, `TURNOUT_LSP_PATH` | daemon: a language server's own command line (e.g. `rust`); idle stop (600); folders of shipped servers, searched after `PATH` (the Nix packages set it) |
-| `TURNOUT_PTY_RING_BYTES`, `TURNOUT_CAS_DEBOUNCE_MS`, `TURNOUT_HEARTBEAT_SECS`, `TURNOUT_RECONNECT_MAX_SECS` | daemon tuning (64 KiB / 2000 / 15 / 60) |
-| `TURNOUT_FC_{KERNEL,ROOTFS,BIN,JAILER,USE_JAILER,UID,GID,CHROOT_BASE,VCPUS,MEM_MIB}` | built-in Firecracker sandboxes (KERNEL + ROOTFS required) |
-| `TURNOUT_OCI_{RUNTIME,IMAGE,CPUS,MEM_MIB,NETWORK}` | built-in container sandboxes: `podman`\|`docker`\|path\|`off` (default Podman, else Docker), image (Debian 13), limits (2 / 4096), network (not `host`) |
-| `TURNOUT_DESKTOP_URL` | desktop: load the UI from here (Vite) |
-| `TURNOUT_DESKTOP_NODE` | desktop: `auto` \| `external` \| `off`, default of the app setting `node` (`desktop.json` wins) |
 | `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |
 | *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_VNC_PORT`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER` | per chat / internal, never configured |

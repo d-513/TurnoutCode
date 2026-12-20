@@ -10,11 +10,13 @@ use turnout_daemon::service::{self, Service, System};
 async fn main() -> ExitCode {
     // Started as a chat network's helper (`runner/netns.rs`)?
     turnout_daemon::runner::netns::helper_if_asked();
-    let cli = match parse_from(std::env::args_os()) {
+    // `.env` first: its variables are the environment layer of every option.
+    let dotenv_path = dotenvy::dotenv().ok();
+    let base = turnout_daemon::config::env_base(dotenv_path.as_deref());
+    let cli = match parse_from(std::env::args_os(), &base) {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
-    let dotenv_path = dotenvy::dotenv().ok();
     match go(cli.command, dotenv_path).await {
         Ok(code) => code,
         Err(e) => {
@@ -27,9 +29,7 @@ async fn main() -> ExitCode {
 async fn go(command: Command, dotenv_path: Option<std::path::PathBuf>) -> anyhow::Result<ExitCode> {
     match command {
         Command::Run(cfg) => {
-            let cfg = *cfg;
-            let cfg = cfg.resolve_paths_from_env_file(dotenv_path.as_deref());
-            run(cfg, dotenv_path).await?;
+            run(*cfg, dotenv_path).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Join(args) => {

@@ -1,0 +1,112 @@
+# Configuration
+
+## Precedence
+
+Later wins: **built-in default < config file < environment variable < command-line flag < saved in the app**.
+
+* Option `x` is `x` in a config file (TOML), `TURNOUT_X` in the environment (also `.env`, loaded from the current folder or a
+  parent), `--x` with `-` for `_` as a flag. One name per option across all components; a shared name means the same thing.
+* Saved in the app: Hub `hub_settings` (Settings → Hub), node `settings.json` (Settings → This computer, `turnoutd join`), desktop
+  `desktop.json`. Only the options marked *app* below; clearing one there falls back to the layers below it.
+* Unknown keys in a config file are an error. `—` = no such layer. Relative node paths resolve against the `.env`'s folder.
+* Agents, terminals and other child processes never see `TURNOUT_*`.
+
+## Default paths
+
+| What | Path | Moved by |
+|---|---|---|
+| Hub config file | `$XDG_CONFIG_HOME/turnout/hub.toml` (may be missing) | `hub_config` |
+| Hub data (`hub.db`, `repos/`, `vault/`, `hub.key`, `hub.endpoint`, `hub.addrs`) | `$XDG_DATA_HOME/turnout/hub` | `hub_data_dir` |
+| Node config dir (`node.toml`, `settings.json`, `desktop.json`) | `$XDG_CONFIG_HOME/turnout` | `home`, `node_config` (file only) |
+| Node state (`node.key`, `local_cache.db`, `blobs/`, `profiles/`, `browser/`, `nixenv/`, `apps/`, `daemon.lock`) | `$XDG_STATE_HOME/turnout` | `home` |
+| Node socket (`daemon.sock`), desktop lock | `$XDG_RUNTIME_DIR/turnout`, else the state dir | `runtime_dir`, `home` |
+
+XDG defaults: `~/.config`, `~/.local/share`, `~/.local/state`. Services: Hub `/var/lib/turnout` (NixOS module, container); the
+container reads `/etc/turnout/hub.toml`. A config file named by `hub_config` / `node_config` must exist.
+
+## Hub (`turnout-hub`)
+
+| Option | Default | App | Meaning |
+|---|---|---|---|
+| `hub_config` | see paths | — | config file (env/flag only) |
+| `hub_http_addr` | `127.0.0.1:7878` | | HTTP/WS listen address (API, web UI, previews) |
+| `hub_data_dir` | see paths | | data folder |
+| `hub_iroh_port` | `0` (random) | | UDP port nodes dial (v4 + v6) |
+| `hub_guest_url` | `http://<hub_http_addr>` unless loopback | | address sandboxes reach the Hub at |
+| `database_url` | `sqlite:<hub_data_dir>/hub.db` | | SQLite URL |
+| `admin_user` | `admin` | | login name |
+| `admin_password` | required | | login password |
+| `api_token` | none | | static bearer token (CLI, scripts, node auto-enrol) |
+| `secret_key` | required | | 32-byte hex key sealing every stored secret |
+| `github_token` | none | | github.com account (Settings → Hub → Git hosts can add more) |
+| `origin_poll_secs` | `45` | yes | how often origins, PRs and CI are checked (≥ 10) |
+| `preview_domain` | `turnout.local` | yes | previews at `<port>-<branch>.<project>.<domain>` |
+| `cors_origins` | `http://localhost:5173` | | browser origins allowed (list; env comma-separated); desktop's always allowed |
+| `web_dist` | none | | built web UI served at `/` |
+| `guest_daemon_dir` | `turnoutd` next to the Hub | | `turnoutd` per arch for sandboxes: `<dir>/<arch>/turnoutd` or `<dir>/turnoutd-<arch>` |
+
+App only (`hub_settings`): `default_branch`, `sync_mode`, `agent_limits`, `helper_agent`.
+
+## Node (`turnoutd`, and the desktop app's own node)
+
+Flags belong to `turnoutd run`. Options marked *no flag* are read where they are used.
+
+| Option | Default | App | Meaning |
+|---|---|---|---|
+| `home` | none (XDG) | — | one folder for config, state and socket (env/flag only) |
+| `node_config` | `<config dir>/node.toml` | — | config file (env/flag only) |
+| `runtime_dir` | see paths | | folder of `daemon.sock` |
+| `hub_url` | none | yes | Hub's HTTP address (finds its iroh id; auto-enrol) |
+| `hub_endpoint_id` | from `hub_url` | | Hub's iroh id |
+| `hub_endpoint_file` | none | | file holding the Hub's iroh id (`hub.addrs` next to it) |
+| `join_token` | none | | one-time join token, first connection only |
+| `api_token` | none | | Hub API token: makes a join token when needed, never stored |
+| `node_name` | hostname | yes | name shown in the app |
+| `isolation_tier` | `host` | | `host` or `sandboxed` (inside sandboxes) |
+| `run_chats` | `on` | yes | run chats here |
+| `host_sandboxes` | `on` | yes | run built-in sandboxes here (always off in sandboxes) |
+| `code_root` | `~/code` | yes | project folders `<code_root>/<repo>` |
+| `worktree_root` | `<code_root>/<repo>-turnout` | yes | branch worktrees `<root>/<repo>/<branch>` |
+| `browser_path` | first of `chrome-headless-shell`, `chromium`, `google-chrome-stable` | yes | Chrome for `browser_*` tools |
+| `isolate_network` | `off` | yes | a network per chat (Linux; bwrap, pasta, nsenter) |
+| `cas_debounce_ms` | `2000` | yes | debounce of file-change snapshots |
+| `pty_ring_bytes` | `65536` | | terminal scrollback replayed on re-attach |
+| `heartbeat_secs` | `15` | | control-channel heartbeat |
+| `reconnect_max_secs` | `60` | | max reconnect backoff |
+| `harness_cmd_<kind>` | built in | | agent's ACP command (`harness_cmd_claude_code`, `…_codex`, …); no flag |
+| `lsp_cmd_<kind>` | table | | language server command (`lsp_cmd_rust`, …); no flag |
+| `lsp_path` | none (Nix packages set it) | | folders of shipped language servers, after `PATH`; no flag |
+| `lsp_idle_secs` | `600` | | stop a language server this long after its last viewer; no flag |
+| `fc_kernel`, `fc_rootfs` | none | | Firecracker guest kernel and rootfs (both required); no flag |
+| `fc_bin`, `fc_jailer` | `firecracker`, `jailer` on `PATH` | | Firecracker programs; no flag |
+| `fc_use_jailer` | `off` | | start VMs through the Jailer (root); no flag |
+| `fc_uid`, `fc_gid` | `10000` | | Jailer ids; no flag |
+| `fc_chroot_base` | `/var/lib/turnout/jailer` | | Jailer chroot base; no flag |
+| `fc_vcpus`, `fc_mem_mib` | `2`, `2048` | | VM size; no flag |
+| `oci_runtime` | Podman, else Docker | | `podman`, `docker`, a path, or `off`; no flag |
+| `oci_image` | `docker.io/library/debian:trixie` | | container sandbox image; no flag |
+| `oci_cpus`, `oci_mem_mib` | `2`, `4096` | | container limits; no flag |
+| `oci_network` | its own per container | | runtime network (never `host`); no flag |
+
+`turnoutd join <hub_url> [--join-token T | --api-token T] [--node-name N] [--run-chats off] [--host-sandboxes off] [--no-service]`
+saves `hub_url`, `node_name` and the roles in `settings.json`.
+
+## Desktop app (`turnout-desktop`)
+
+Reads the node's options (above) for its own node, and:
+
+| Option | Default | App | Meaning |
+|---|---|---|---|
+| `desktop_node` | `auto` | yes | `auto` (a running `turnoutd`, else in the app), `external` (only a separate `turnoutd`), `off` |
+| `desktop_url` | none | | load the UI from here (Vite) instead of the bundled one; env only |
+
+App only (`desktop.json`): `close_to_tray` (on), `start_hidden` (off). Flags: `--hidden`, `--autostart`.
+
+## CLI (`turnout`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `hub_url` | `http://127.0.0.1:7878` | Hub address |
+| `api_token` | none | bearer token |
+
+Environment and flags only.

@@ -4,7 +4,8 @@ There are no releases: everything is built from this repository's `main` (the fl
 built from). Replace `github:you/TurnoutCode` below with where you host it, or use a path (`path:/home/you/code/TurnoutCode`).
 
 What runs where: one **Hub** (a server: state, Git mirrors, web UI), and a **node daemon** (`turnoutd`) on every computer that runs
-chats. The **desktop app** embeds a daemon and also works without the Hub.
+chats. The **desktop app** embeds a daemon and also works without the Hub. Every option, where its files live and which setting wins:
+[`CONFIG.md`](CONFIG.md).
 
 ## NixOS: the Hub
 
@@ -31,11 +32,12 @@ services.turnout-hub = {
 TURNOUT_ADMIN_PASSWORD=...
 TURNOUT_API_TOKEN=...
 TURNOUT_SECRET_KEY=<openssl rand -hex 32>
-# GITHUB_TOKEN=...
+# TURNOUT_GITHUB_TOKEN=...
 ```
 
-Keep `TURNOUT_SECRET_KEY` with the data: it seals every stored secret. Data lives in `/var/lib/turnout` (database, Git mirrors, vault,
-keys): back it up. The service runs as user `turnout-hub` with `ProtectSystem=strict`, `ProtectHome` and no capabilities. A project
+The module writes the other options into a `hub.toml` (`TURNOUT_HUB_CONFIG`); `settings = { … }` adds any option of
+[`CONFIG.md`](CONFIG.md). Keep `TURNOUT_SECRET_KEY` with the data: it seals every stored secret. Data lives in `/var/lib/turnout`
+(database, Git mirrors, vault, keys): back it up. The service runs as user `turnout-hub` with `ProtectSystem=strict`, `ProtectHome` and no capabilities. A project
 made from a local folder under `/home` needs `systemd.services.turnout-hub.serviceConfig.ProtectHome = lib.mkForce false` and a
 readable folder. Check: `curl http://127.0.0.1:7878/api/v1/health`. Then open the address in a browser or the desktop app.
 
@@ -45,7 +47,7 @@ On any computer that should run chats, with `turnoutd` on its PATH (`nix run git
 package):
 
 ```
-turnoutd join https://turnout.example.com --token <token>     # the Hub's Nodes page, Add computer, shows this line
+turnoutd join https://turnout.example.com --join-token <token>  # the Hub's Nodes page, Add computer, shows this line
 turnoutd status                                               # registered? running? which Hub? connected?
 turnoutd leave                                                # stop the background service and remove it
 turnoutd leave --forget                                       # also drop the Hub and this computer's identity
@@ -54,7 +56,7 @@ turnoutd run                                                  # in the foregroun
 
 `join` reaches the Hub, connects once with the one-time token (or with `--api-token` / `TURNOUT_API_TOKEN`, which makes the token itself)
 until the Hub welcomes the computer, then writes down only what a later start needs: the Hub's address in `~/.config/turnout/settings.json`
-(and `--name`, `--no-runner`, `--no-executor` there), the node's identity in `~/.local/state/turnout/node.key`. **No token is stored.**
+(and `--node-name`, `--run-chats off`, `--host-sandboxes off` there), the node's identity in `~/.local/state/turnout/node.key`. **No token is stored.**
 It then registers `turnoutd run` as a background service of your user and starts it: a systemd user unit
 (`~/.config/systemd/user/turnoutd.service`, `systemctl --user enable` + `restart`) on Linux, a LaunchAgent
 (`~/Library/LaunchAgents/dev.turnout.node.plist`) on macOS, pointing at this binary (a Nix profile path rather than a store path, so it
@@ -82,8 +84,8 @@ programs.turnout-desktop = {
     hubUrl = "https://turnout.example.com";
     nodeName = "laptop";
     codeRoot = "~/code";
-    runner = true;                   # run chats here
-    executor = false;                # no built-in sandboxes (Firecracker, containers) here
+    runChats = true;                 # run chats here
+    hostSandboxes = false;           # no built-in sandboxes (Firecracker, containers) here
     isolateNetwork = false;          # a network per chat (bubblewrap + passt)
     extraPackages = [ pkgs.claude-code pkgs.nodejs ];   # agent CLIs and tools the chats use
     # Language servers for the Code page (this daemon and the app's own). Default: the packages' set
@@ -91,16 +93,17 @@ programs.turnout-desktop = {
     # repo's Nix environment or on PATH wins. [ ] = none.
     languageServers = turnout.packages.${pkgs.system}.turnout-language-servers.servers ++ [ pkgs.clang-tools ];
     environmentFile = "%h/.config/turnout/daemon.env";  # TURNOUT_API_TOKEN=... (auto-enrol)
+    settings = { fc_vcpus = 4; };    # any other node option (CONFIG.md), as a node.toml
   };
 };
 ```
 
 The first time, the daemon joins the Hub with `TURNOUT_API_TOKEN` (or a one-time `TURNOUT_JOIN_TOKEN`), both from
-`environmentFile` (or run `turnoutd join <hub-url> --token …` once: the module's unit is left alone and the settings are saved). After that `node.key` in `~/.local/state/turnout` is enough. The desktop app attaches to the running daemon: with the service on and `daemon.autostart`, the module sets
+`environmentFile` (or run `turnoutd join <hub-url> --join-token …` once: the module's unit is left alone and the settings are saved). After that `node.key` in `~/.local/state/turnout` is enough. The desktop app attaches to the running daemon: with the service on and `daemon.autostart`, the module sets
 `TURNOUT_DESKTOP_NODE=external` for the session (values `auto` | `external` | `off`; `~/.config/turnout/desktop.json` wins), because an
 app that started its own node first would make the service exit with "another turnoutd already using". `programs.turnout-desktop.autostart
 = true` adds the app's own login entry (`turnout-desktop --autostart`).
-`settings.json` (Settings -> This computer) wins over the options for folders and the browser.
+`settings.json` (Settings -> This computer) wins over the module's options for what it holds (name, folders, roles, browser).
 
 ## home-manager
 
@@ -121,10 +124,10 @@ Nix needs `TURNOUT_GUEST_DAEMON_DIR` pointed at a generic Linux build.
 
 ```
 make container                     # builds localhost/turnout-hub:latest from the Containerfile
-cp .env.example hub.env            # keep only TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN, TURNOUT_SECRET_KEY, GITHUB_TOKEN
+# hub.env: TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN, TURNOUT_SECRET_KEY (and TURNOUT_GITHUB_TOKEN)
 podman run -d --name turnout-hub --env-file hub.env \
   -p 7878:7878 -p 7879:7879/udp -v turnout-data:/var/lib/turnout \
-  localhost/turnout-hub:latest
+  localhost/turnout-hub:latest       # other options: -v ./hub.toml:/etc/turnout/hub.toml:ro, or more TURNOUT_* variables
 curl http://127.0.0.1:7878/api/v1/health
 ```
 

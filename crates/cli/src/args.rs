@@ -21,9 +21,9 @@ pub struct Cli {
         default_value = "http://127.0.0.1:7878"
     )]
     pub hub_url: String,
-    /// Bearer token (static `TURNOUT_API_TOKEN` or a login session token).
+    /// Bearer token (the Hub's `api_token` or a login session token).
     #[arg(long, global = true, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
-    pub token: Option<String>,
+    pub api_token: Option<String>,
     /// Print raw JSON responses instead of tables.
     #[arg(long, global = true)]
     pub json: bool,

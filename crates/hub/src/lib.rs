@@ -73,13 +73,13 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         tracing::warn!("TURNOUT_ADMIN_PASSWORD is empty; password login is disabled");
     }
     let cfg = Arc::new(cfg);
-    tokio::fs::create_dir_all(&cfg.data_dir).await?;
+    tokio::fs::create_dir_all(&cfg.hub_data_dir).await?;
 
     let db = db::connect(&cfg.database_url()).await?;
     db::migrate(&db).await?;
 
-    let vault = turnout_cas::BlobStore::open(cfg.data_dir.join("vault")).await?;
-    let repos = git::RepoStore::new(cfg.data_dir.join("repos"));
+    let vault = turnout_cas::BlobStore::open(cfg.hub_data_dir.join("vault")).await?;
+    let repos = git::RepoStore::new(cfg.hub_data_dir.join("repos"));
     let (events, _) = tokio::sync::broadcast::channel(8192);
 
     let endpoint = transport::bind_endpoint(&cfg).await?;
@@ -110,8 +110,8 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     tokio::spawn(gc::run_background(state.clone()));
 
     let app = api::router_with(state.clone(), sched);
-    let listener = tokio::net::TcpListener::bind(&cfg.http_addr).await?;
-    tracing::info!(addr = %cfg.http_addr, "turnout-hub HTTP listening");
+    let listener = tokio::net::TcpListener::bind(&cfg.hub_http_addr).await?;
+    tracing::info!(addr = %cfg.hub_http_addr, "turnout-hub HTTP listening");
 
     // Graceful shutdown on SIGINT/SIGTERM: stop accepting HTTP, give in-flight requests
     // (and long-lived WebSockets) a short grace period, then close iroh + the DB pool.

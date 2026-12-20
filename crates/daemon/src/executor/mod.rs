@@ -73,10 +73,10 @@ pub struct Detected {
     pub capabilities: Vec<BuiltInCapability>,
 }
 
-/// Detect the built-in backends on this host. Probes nothing and finds nothing with `--no-executor`
+/// Detect the built-in backends on this host. Probes nothing and finds nothing with `host_sandboxes` off
 /// (and on sandboxes, which never run sandboxes).
 pub async fn detect(cfg: &DaemonConfig) -> Detected {
-    if cfg.no_executor {
+    if !cfg.host_sandboxes {
         return Detected::default();
     }
     let mut out = Detected::default();
@@ -128,7 +128,7 @@ mod tests {
     #[tokio::test]
     async fn switched_off_finds_nothing() {
         let mut cfg = DaemonConfig::for_home("/tmp/x");
-        cfg.no_executor = true;
+        cfg.host_sandboxes = false;
         let d = detect(&cfg).await;
         assert!(d.executors.is_empty() && d.capabilities.is_empty());
     }

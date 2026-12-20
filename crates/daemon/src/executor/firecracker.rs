@@ -83,7 +83,8 @@ impl FirecrackerConfig {
             jailer_bin: get("TURNOUT_FC_JAILER")
                 .map(PathBuf::from)
                 .or_else(|| find_bin("jailer")),
-            use_jailer: get("TURNOUT_FC_USE_JAILER").is_some_and(|v| v == "1" || v == "true"),
+            use_jailer: get("TURNOUT_FC_USE_JAILER")
+                .is_some_and(|v| turnout_protocol::layered::parse_switch(&v) == Ok(true)),
             kernel: PathBuf::from(get("TURNOUT_FC_KERNEL")?),
             rootfs: PathBuf::from(get("TURNOUT_FC_ROOTFS")?),
             state_dir: state.join("firecracker"),
@@ -253,7 +254,7 @@ impl FirecrackerProvider {
     /// Linux + `/dev/kvm` + firecracker binary + kernel/rootfs configured and present.
     /// `Err` names the first missing piece.
     pub async fn detect(state: &Path) -> Result<Self, Unavailable> {
-        let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let set = crate::config::var_by_env;
         if !cfg!(target_os = "linux") || !Path::new("/dev/kvm").exists() {
             return Err(Unavailable::absent(
                 "Needs a Linux host with hardware virtualization (/dev/kvm)",
@@ -281,7 +282,7 @@ impl FirecrackerProvider {
                  `turnoutd` with the settings it reads from MMDS.",
             ));
         }
-        FirecrackerConfig::from_lookup(|k| std::env::var(k).ok(), which, state)
+        FirecrackerConfig::from_lookup(crate::config::var_by_env, which, state)
             .map(Self::new)
             .ok_or_else(|| Unavailable::broken("Firecracker configuration is incomplete", ""))
     }

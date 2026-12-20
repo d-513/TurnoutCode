@@ -65,9 +65,10 @@ impl World {
         let data_dir = dir.path().join("hub");
         std::fs::create_dir(&data_dir).unwrap();
         let config = HubConfig {
-            http_addr: "127.0.0.1:0".into(),
+            hub_config: None,
+            hub_http_addr: "127.0.0.1:0".into(),
             database_url: None,
-            data_dir: data_dir.clone(),
+            hub_data_dir: data_dir.clone(),
             admin_user: "admin".into(),
             admin_password: "pw".into(),
             api_token: None,
@@ -77,8 +78,8 @@ impl World {
             web_dist: None,
             preview_domain: "turnout.local".into(),
             cors_origins: vec![],
-            iroh_port: 0,
-            guest_url: None,
+            hub_iroh_port: 0,
+            hub_guest_url: None,
             guest_daemon_dir: None,
         };
         let endpoint = transport::bind_endpoint(&config).await.unwrap();
@@ -129,15 +130,15 @@ impl World {
 
     async fn start_daemon(&mut self) {
         let mut cfg = DaemonConfig::for_home(self.dir.path().join("node"));
-        cfg.name = Some("laptop".into());
-        cfg.hub = None;
+        cfg.node_name = Some("laptop".into());
+        cfg.hub_endpoint_id = None;
         cfg.hub_url = None;
         cfg.api_token = None;
         cfg.hub_endpoint_file = Some(self.dir.path().join("hub/hub.endpoint"));
         cfg.code_root = self.dir.path().join("code");
         cfg.worktree_root = None;
-        cfg.no_runner = false;
-        cfg.no_executor = true;
+        cfg.run_chats = true;
+        cfg.host_sandboxes = false;
         let nodes = db::nodes::list(&self.state.db).await.unwrap();
         cfg.join_token = match nodes.is_empty() {
             true => Some(

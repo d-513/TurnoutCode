@@ -207,7 +207,7 @@ fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    // Env + `.env` + in-app overrides from `settings.json`.
+    // node.toml < env (+ `.env`) < in-app overrides from `settings.json`.
     let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
     let prefs = Prefs::load(&daemon_cfg.config_dir());
     let args: Vec<String> = std::env::args().skip(1).collect();

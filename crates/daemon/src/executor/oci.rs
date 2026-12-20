@@ -179,7 +179,7 @@ if [ ! -e {DONE_MARKER} ]; then
 fi
 set -a; . {GUEST_ENV_FILE}; set +a
 export HOME=/root IS_SANDBOX=1
-exec /usr/local/bin/turnoutd --no-executor
+exec /usr/local/bin/turnoutd --host-sandboxes off
 "#
     ))
 }
@@ -360,7 +360,7 @@ struct Output {
 impl OciProvider {
     /// A runtime that answers `version` and `info`. `Err` says what is missing.
     pub async fn detect() -> Result<Self, Unavailable> {
-        let cfg = match OciConfig::from_lookup(|k| std::env::var(k).ok(), which) {
+        let cfg = match OciConfig::from_lookup(crate::config::var_by_env, which) {
             Ok(Some(c)) => c,
             Ok(None) => {
                 return Err(Unavailable::absent(
@@ -714,7 +714,7 @@ mod tests {
         assert!(s.contains("if [ ! -e /var/lib/turnout/.bootstrapped ]"));
         assert!(
             s.trim_end()
-                .ends_with("exec /usr/local/bin/turnoutd --no-executor")
+                .ends_with("exec /usr/local/bin/turnoutd --host-sandboxes off")
         );
         let syntax = std::process::Command::new("sh")
             .args(["-n", "-c", &s])

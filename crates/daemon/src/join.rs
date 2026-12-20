@@ -36,13 +36,14 @@ pub struct JoinOptions {
     /// The Hub's address, as it is opened in a browser (`https://turnout.example.com`).
     pub hub_url: String,
     /// A one-time join token (Nodes -> Add computer, or `turnout join-token create`).
-    pub token: Option<String>,
+    pub join_token: Option<String>,
     /// Instead of a token: the Hub's API token, to make one. Never stored.
     pub api_token: Option<String>,
     /// The name the Hub shows (default: the host name).
-    pub name: Option<String>,
-    pub no_runner: bool,
-    pub no_executor: bool,
+    pub node_name: Option<String>,
+    /// Saved in `settings.json` when given.
+    pub run_chats: Option<bool>,
+    pub host_sandboxes: Option<bool>,
 }
 
 /// What happened to the service.
@@ -119,15 +120,15 @@ pub async fn join(
 ) -> anyhow::Result<Joined> {
     let hub_url = normalize_hub_url(&opts.hub_url)?;
     if let Some(n) = opts
-        .name
+        .node_name
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
-        cfg.name = Some(n.to_owned());
+        cfg.node_name = Some(n.to_owned());
     }
-    cfg.no_runner |= opts.no_runner;
-    cfg.no_executor |= opts.no_executor;
+    cfg.run_chats = opts.run_chats.unwrap_or(cfg.run_chats);
+    cfg.host_sandboxes = opts.host_sandboxes.unwrap_or(cfg.host_sandboxes);
     let name = cfg.display_name();
 
     let health = crate::enroll::discover(&hub_url).await.map_err(|e| {
@@ -149,7 +150,7 @@ pub async fn join(
         .to_owned();
 
     let token = opts
-        .token
+        .join_token
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -202,7 +203,7 @@ pub async fn join(
             (None, None, Some(_)) => None,
             (None, None, None) => anyhow::bail!(
                 "this computer has not joined {hub_url} yet and needs a join token: \
-                 `turnoutd join {hub_url} --token <token>` (get one with Nodes -> Add computer in \
+                 `turnoutd join {hub_url} --join-token <token>` (get one with Nodes -> Add computer in \
                  the Hub, or `turnout join-token create <name>`). With the Hub's API token \
                  (`--api-token`, or TURNOUT_API_TOKEN) turnoutd makes one itself"
             ),
@@ -218,19 +219,15 @@ pub async fn join(
     let mut saved = SavedSettings::load(&cfg.config_dir())?;
     saved.hub_url = Some(hub_url.clone());
     if let Some(n) = opts
-        .name
+        .node_name
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
         saved.node_name = Some(n.to_owned());
     }
-    if opts.no_runner {
-        saved.run_chats = Some(false);
-    }
-    if opts.no_executor {
-        saved.host_sandboxes = Some(false);
-    }
+    saved.run_chats = opts.run_chats.or(saved.run_chats);
+    saved.host_sandboxes = opts.host_sandboxes.or(saved.host_sandboxes);
     saved.save(&cfg.config_dir())?;
 
     let service = match service {
@@ -274,7 +271,7 @@ fn explain(e: anyhow::Error, hub_url: &str, with_token: bool) -> anyhow::Error {
     } else {
         anyhow::anyhow!(
             "the Hub no longer knows this computer: {reason}\nJoin again with a new token \
-             (`turnoutd join {hub_url} --token <token>`)"
+             (`turnoutd join {hub_url} --join-token <token>`)"
         )
     }
 }
@@ -458,7 +455,7 @@ impl Status {
             "Hub",
             match (&self.hub_url, &self.hub) {
                 (None, _) => format!(
-                    "not set. Join one: `turnoutd join <hub-url> --token <token>` ({})",
+                    "not set. Join one: `turnoutd join <hub-url> --join-token <token>` ({})",
                     self.settings_path.display()
                 ),
                 (Some(u), Some(Ok(v))) => format!("{u} (answers, version {v})"),
@@ -852,7 +849,7 @@ mod tests {
             cfg(dir.path()),
             JoinOptions {
                 hub_url: "http://127.0.0.1:9".into(),
-                token: Some("t".into()),
+                join_token: Some("t".into()),
                 ..Default::default()
             },
             None,

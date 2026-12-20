@@ -1,8 +1,6 @@
 //! `turnout-hub` binary. Loads `.env`, parses config, runs the Hub.
 //! OWNER: W2 (hub core).
 
-use clap::Parser;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
@@ -12,6 +10,6 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "info,turnout_hub=debug".into()),
         )
         .init();
-    let cfg = turnout_hub::config::HubConfig::parse();
+    let cfg = turnout_hub::config::HubConfig::load();
     turnout_hub::run(cfg).await
 }

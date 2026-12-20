@@ -356,11 +356,11 @@ mod tests {
 
     fn quiet_cfg(home: &Path) -> DaemonConfig {
         let mut cfg = DaemonConfig::for_home(home);
-        cfg.hub = None;
+        cfg.hub_endpoint_id = None;
         cfg.hub_endpoint_file = None;
         cfg.hub_url = None;
         cfg.api_token = None;
-        cfg.no_executor = true;
+        cfg.host_sandboxes = false;
         cfg.code_root = home.join("code");
         cfg
     }

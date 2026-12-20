@@ -19,6 +19,19 @@ What each larger piece of work did, newest first, including what was not tested.
   it, which the next fetch never redoes. Tests: `hub-tests` `sync_tests` (real Hub and node; the harness's `Node::drop_link`/`relink`),
   `offline_reconciliation_outcomes`, `hub_client` handshake test. **Not tested:** a real network drop (the tests stop streams and sessions),
   Hub process restart mid-push, the manual sync mode after a reconnect (it keeps waiting for the user, by design).
+* **One configuration rule everywhere.** Built-in default < config file < environment < flag < saved in the app, for Hub, node, desktop
+  and CLI (`turnout_protocol::layered`, `docs/CONFIG.md`). Option `x` = file key `x` = `TURNOUT_X` = `--x`; tests check every option's
+  names. The Hub got a config file (`$XDG_CONFIG_HOME/turnout/hub.toml`, `TURNOUT_HUB_CONFIG`) and an XDG data dir by default
+  (`$XDG_DATA_HOME/turnout/hub`, was `/var/lib/turnout`); the node a `node.toml` beside `settings.json` (`TURNOUT_NODE_CONFIG`); options without a
+  flag (`fc_*`, `oci_*`, `lsp_*`, `harness_cmd_*`) are read through `config::var` only. Renamed: `DATABASE_URL` → `TURNOUT_DATABASE_URL`,
+  `GITHUB_TOKEN` → `TURNOUT_GITHUB_TOKEN`, `TURNOUT_BROWSER` → `TURNOUT_BROWSER_PATH`, `TURNOUT_NO_RUNNER`/`TURNOUT_NO_EXECUTOR` →
+  `TURNOUT_RUN_CHATS`/`TURNOUT_HOST_SANDBOXES` (on by default; flags `--run-chats off`), Hub flags `--http-addr` etc. → `--hub-http-addr`,
+  node flags `--hub`/`--name`/`--browser` → `--hub-endpoint-id`/`--node-name`/`--browser-path`, `turnoutd join --token/--name` →
+  `--join-token/--node-name`, CLI `--token` → `--api-token`, `desktop.json` key `node` → `desktop_node`. `turnoutd` now loads `.env` before
+  parsing its flags (it didn't for `run`). The Hub's NixOS module writes a `hub.toml` (+ freeform `settings`), the daemon modules take
+  `settings` as a `node.toml`, the container reads `/etc/turnout/hub.toml`. **Not tested:** the NixOS VM test (`checks.hub-service`), a
+  home-manager switch, the container build, the desktop app with a `node.toml`; an existing `.env` with `GITHUB_TOKEN` is now ignored
+  (rename it).
 
 * **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
   `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the

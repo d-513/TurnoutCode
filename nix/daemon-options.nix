@@ -1,5 +1,6 @@
 # Options and the systemd user service for the node daemon (`turnoutd`), shared by the NixOS desktop module and
-# the home-manager module. Every option maps to an env var or a setting that exists (AGENTS.md section 8).
+# the home-manager module. Every option maps to a TURNOUT_* variable (docs/CONFIG.md); `settings` becomes a
+# node.toml below them. What the app saves (settings.json, Settings -> This computer) wins over both.
 { lib, pkgs, self }:
 let
   inherit (lib) mkOption mkEnableOption types;
@@ -11,9 +12,19 @@ let
       ""
     else
       "${self.packages.${pkgs.stdenv.hostPlatform.system}.turnout-language-servers.env cfg.languageServers}/bin";
+
+  # Variables the desktop app's own node needs too (session variables in the modules).
+  sessionEnvironment =
+    cfg:
+    {
+      TURNOUT_LSP_PATH = languageServerPath cfg;
+    }
+    // lib.optionalAttrs (cfg.settings != { }) {
+      TURNOUT_NODE_CONFIG = "${(pkgs.formats.toml { }).generate "node.toml" cfg.settings}";
+    };
 in
 {
-  inherit languageServerPath;
+  inherit languageServerPath sessionEnvironment;
 
   options =
     { prefix }:
@@ -73,16 +84,16 @@ in
         description = "TURNOUT_WORKTREE_ROOT: optional root for branch worktrees.";
       };
 
-      runner = mkOption {
+      runChats = mkOption {
         type = types.bool;
         default = true;
-        description = "Run chats (agents, terminals) on this computer. Off sets TURNOUT_NO_RUNNER=1.";
+        description = "TURNOUT_RUN_CHATS: run chats (agents, terminals) on this computer.";
       };
 
-      executor = mkOption {
+      hostSandboxes = mkOption {
         type = types.bool;
         default = true;
-        description = "Run built-in sandboxes here (Firecracker microVMs, Podman/Docker containers). Off sets TURNOUT_NO_EXECUTOR=1.";
+        description = "TURNOUT_HOST_SANDBOXES: run built-in sandboxes here (Firecracker microVMs, Podman/Docker containers).";
       };
 
       oci = {
@@ -131,7 +142,7 @@ in
         type = types.nullOr types.package;
         default = null;
         example = lib.literalExpression "pkgs.chromium";
-        description = "Browser for the agents' browser_* tools (TURNOUT_BROWSER). Null: whatever is on PATH, else no browser tools.";
+        description = "Browser for the agents' browser_* tools (TURNOUT_BROWSER_PATH). Null: whatever is on PATH, else no browser tools.";
       };
 
       environmentFile = mkOption {
@@ -141,6 +152,19 @@ in
         description = ''
           File with `KEY=value` lines for secrets that must stay out of the Nix store: `TURNOUT_API_TOKEN`
           (auto-enrol with the Hub) or `TURNOUT_JOIN_TOKEN`. `%h` is the home folder.
+        '';
+      };
+
+      settings = mkOption {
+        type = (pkgs.formats.toml { }).type;
+        default = { };
+        example = {
+          harness_cmd_codex = "codex-acp";
+          fc_vcpus = 4;
+        };
+        description = ''
+          Any other node option (docs/CONFIG.md) as a node.toml, read by this service and the desktop app's own
+          node (TURNOUT_NODE_CONFIG). The options above and `extraEnvironment` win over it. Not secrets.
         '';
       };
 
@@ -219,18 +243,16 @@ in
       // lib.optionalAttrs (cfg.worktreeRoot != null) {
         TURNOUT_WORKTREE_ROOT = lib.replaceStrings [ "~" ] [ "%h" ] cfg.worktreeRoot;
       }
-      // lib.optionalAttrs (!cfg.runner) { TURNOUT_NO_RUNNER = "1"; }
-      // lib.optionalAttrs (!cfg.executor) { TURNOUT_NO_EXECUTOR = "1"; }
+      // lib.optionalAttrs (!cfg.runChats) { TURNOUT_RUN_CHATS = "0"; }
+      // lib.optionalAttrs (!cfg.hostSandboxes) { TURNOUT_HOST_SANDBOXES = "0"; }
       // lib.optionalAttrs cfg.isolateNetwork { TURNOUT_ISOLATE_NETWORK = "1"; }
       // lib.optionalAttrs (cfg.oci.runtime != null) { TURNOUT_OCI_RUNTIME = cfg.oci.runtime; }
       // lib.optionalAttrs (cfg.oci.image != null) { TURNOUT_OCI_IMAGE = cfg.oci.image; }
       // lib.optionalAttrs (cfg.oci.cpus != null) { TURNOUT_OCI_CPUS = toString cfg.oci.cpus; }
       // lib.optionalAttrs (cfg.oci.memMib != null) { TURNOUT_OCI_MEM_MIB = toString cfg.oci.memMib; }
       // lib.optionalAttrs (cfg.oci.network != null) { TURNOUT_OCI_NETWORK = cfg.oci.network; }
-      // lib.optionalAttrs (cfg.browser != null) { TURNOUT_BROWSER = lib.getExe cfg.browser; }
-      // {
-        TURNOUT_LSP_PATH = languageServerPath cfg;
-      }
+      // lib.optionalAttrs (cfg.browser != null) { TURNOUT_BROWSER_PATH = lib.getExe cfg.browser; }
+      // sessionEnvironment cfg
       // cfg.extraEnvironment;
       serviceConfig = {
         ExecStart = lib.getExe cfg.package;

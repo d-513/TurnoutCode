@@ -121,7 +121,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
             />
           </div>
         </Field>
-        <Field label="Name" hint="Shown on the Nodes page. Passed to the command as --name.">
+        <Field label="Name" hint="Shown on the Nodes page. Passed to the command as --node-name.">
           <TextField autoFocus placeholder="workstation" autoComplete="off" spellCheck={false} value={name} onValue={setName} />
         </Field>
       </form>

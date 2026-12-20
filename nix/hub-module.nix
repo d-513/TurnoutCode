@@ -1,6 +1,8 @@
 # NixOS module: the Turnout Code Hub as a system service. `nixosModules.hub`.
-# Secrets (TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN, TURNOUT_SECRET_KEY, GITHUB_TOKEN) go in `environmentFile`,
-# a file outside the Nix store (systemd reads it as root before dropping to the service user).
+# The options below and `settings` become the Hub's hub.toml (TURNOUT_HUB_CONFIG, docs/CONFIG.md); variables
+# (`environmentFile`, `extraEnvironment`) win over it. Secrets (TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN,
+# TURNOUT_SECRET_KEY, TURNOUT_GITHUB_TOKEN) go in `environmentFile`, a file outside the Nix store (systemd reads it as
+# root before dropping to the service user).
 self:
 {
   config,
@@ -12,6 +14,20 @@ let
   cfg = config.services.turnout-hub;
   inherit (lib) mkOption mkEnableOption mkIf types;
   dataDir = "/var/lib/${cfg.stateDirectory}";
+  toml = pkgs.formats.toml { };
+  hubToml = toml.generate "hub.toml" (
+    {
+      hub_http_addr = "${cfg.listenAddress}:${toString cfg.port}";
+      hub_data_dir = dataDir;
+      hub_iroh_port = cfg.irohPort;
+      preview_domain = cfg.previewDomain;
+      origin_poll_secs = cfg.originPollSeconds;
+      admin_user = cfg.adminUser;
+    }
+    // lib.optionalAttrs (cfg.corsOrigins != [ ]) { cors_origins = cfg.corsOrigins; }
+    // lib.optionalAttrs (cfg.guestUrl != null) { hub_guest_url = cfg.guestUrl; }
+    // cfg.settings
+  );
 in
 {
   options.services.turnout-hub = {
@@ -112,6 +128,18 @@ in
       description = "Address sandboxes (Incus, Proxmox, Firecracker, containers) reach the Hub at, when not the listen address.";
     };
 
+    settings = mkOption {
+      type = toml.type;
+      default = { };
+      example = {
+        guest_daemon_dir = "/srv/turnoutd";
+      };
+      description = ''
+        More hub.toml options (docs/CONFIG.md), on top of the ones above. Not secrets: they end up in the Nix
+        store.
+      '';
+    };
+
     environmentFile = mkOption {
       type = types.nullOr types.path;
       default = null;
@@ -119,7 +147,7 @@ in
       description = ''
         File with `KEY=value` lines, kept out of the Nix store: `TURNOUT_ADMIN_PASSWORD`, `TURNOUT_API_TOKEN`,
         `TURNOUT_SECRET_KEY` (32-byte hex, `openssl rand -hex 32`; seals every stored secret, so keep it with
-        the data), and optionally `GITHUB_TOKEN`.
+        the data), and optionally `TURNOUT_GITHUB_TOKEN`.
       '';
     };
 
@@ -129,7 +157,7 @@ in
       example = {
         RUST_LOG = "info";
       };
-      description = "More environment variables (not secrets: these end up in the Nix store).";
+      description = "More environment variables; they win over hub.toml (not secrets: these end up in the Nix store).";
     };
 
     extraPackages = mkOption {
@@ -167,19 +195,10 @@ in
       wants = [ "network-online.target" ];
 
       environment = {
-        TURNOUT_HUB_HTTP_ADDR = "${cfg.listenAddress}:${toString cfg.port}";
-        TURNOUT_HUB_DATA_DIR = dataDir;
-        TURNOUT_HUB_IROH_PORT = toString cfg.irohPort;
-        TURNOUT_PREVIEW_DOMAIN = cfg.previewDomain;
-        TURNOUT_ORIGIN_POLL_SECS = toString cfg.originPollSeconds;
-        TURNOUT_ADMIN_USER = cfg.adminUser;
+        TURNOUT_HUB_CONFIG = "${hubToml}";
         # git needs a home for its config; nothing else is writable.
         HOME = dataDir;
       }
-      // lib.optionalAttrs (cfg.corsOrigins != [ ]) {
-        TURNOUT_CORS_ORIGINS = lib.concatStringsSep "," cfg.corsOrigins;
-      }
-      // lib.optionalAttrs (cfg.guestUrl != null) { TURNOUT_HUB_GUEST_URL = cfg.guestUrl; }
       // cfg.extraEnvironment;
 
       path = cfg.extraPackages;

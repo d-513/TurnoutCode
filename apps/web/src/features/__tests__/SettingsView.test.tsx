@@ -348,7 +348,7 @@ describe("SettingsView — Hub", () => {
     });
     render(<SettingsView tab="hub" />);
     const list = await screen.findByRole("region", { name: "Git hosts" });
-    expect(await within(list).findByText("From GITHUB_TOKEN")).toBeTruthy();
+    expect(await within(list).findByText("From TURNOUT_GITHUB_TOKEN")).toBeTruthy();
     expect(within(list).queryByRole("button", { name: "Remove" })).toBeNull();
     await userEvent.click(within(list).getByRole("button", { name: "Check" }));
     expect(await within(list).findByText("Works, signed in as octo.")).toBeTruthy();
