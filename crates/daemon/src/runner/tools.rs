@@ -4,13 +4,15 @@
 //! Stateless: every request is answered with one JSON body.
 
 use super::Runner;
+use super::dashboards::{self, Dashboards};
 use crate::hub_client::HubRpcError;
 use axum::{
     Json, Router,
-    extract::State,
+    body::Body,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -82,12 +84,14 @@ pub struct ToolServer {
 struct Shared {
     addr: SocketAddr,
     chats: Chats,
+    dashboards: Dashboards,
     runner: OnceLock<Weak<Runner>>,
 }
 
 impl ToolServer {
     pub async fn start(
         runner: oneshot::Receiver<Weak<Runner>>,
+        dashboards: Dashboards,
         shutdown: CancellationToken,
     ) -> anyhow::Result<Self> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -96,10 +100,14 @@ impl ToolServer {
         let shared = Arc::new(Shared {
             addr,
             chats: chats.clone(),
+            dashboards,
             runner: OnceLock::new(),
         });
+        // `/dashboards` has tokens of its own (`Dashboards`): the MCP token opens `/mcp` only.
         let app = Router::new()
             .route("/mcp", post(rpc))
+            .route("/dashboards/{name}/post", post(dashboard_post))
+            .route("/dashboards/{name}", get(dashboard_info))
             .with_state(shared.clone());
         tokio::spawn(async move {
             if let Ok(r) = runner.await {
@@ -135,15 +143,52 @@ impl ToolServer {
     }
 }
 
-async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
-    let get = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
-    // A web page must not get here, not even with a name that resolves to this computer.
-    let local = get(header::HOST)
+/// Not from a web page, not even with a name that resolves to this computer.
+fn from_here(s: &Shared, headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let local = host
         .is_some_and(|h| h == s.addr.to_string() || h == format!("localhost:{}", s.addr.port()));
-    if !local || headers.contains_key(header::ORIGIN) {
+    local && !headers.contains_key(header::ORIGIN)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let a = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    a.strip_prefix("Bearer ")
+}
+
+fn forbidden() -> Response {
+    let error = "this is only for programs on this computer, not for web pages";
+    (StatusCode::FORBIDDEN, Json(json!({"error": error}))).into_response()
+}
+
+async fn dashboard_post(
+    State(s): State<Arc<Shared>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !from_here(&s, &headers) {
+        return forbidden();
+    }
+    dashboards::http_post(&s.dashboards, bearer(&headers), &name, body).await
+}
+
+async fn dashboard_info(
+    State(s): State<Arc<Shared>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !from_here(&s, &headers) {
+        return forbidden();
+    }
+    dashboards::http_info(&s.dashboards, bearer(&headers), &name).await
+}
+
+async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    if !from_here(&s, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let token = get(header::AUTHORIZATION).and_then(|a| a.strip_prefix("Bearer "));
+    let token = bearer(&headers);
     let chat = token.and_then(|t| s.chats.lock().unwrap().get(t).copied());
     let Some((chat, ask)) = chat else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -157,10 +202,11 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
             "instructions": format!(
-                "{INSTRUCTIONS} {} {} {}",
+                "{INSTRUCTIONS} {} {} {} {}",
                 super::agents::INSTRUCTIONS,
                 super::apps::INSTRUCTIONS,
-                super::credentials::INSTRUCTIONS
+                super::credentials::INSTRUCTIONS,
+                dashboards::INSTRUCTIONS
             ),
         })),
         "ping" => Ok(json!({})),
@@ -229,6 +275,7 @@ fn tools(ask: bool, browser: bool, desktop: bool) -> Value {
         list.extend(super::credentials::definitions());
         list.extend(super::agents::definitions());
         list.extend(super::apps::definitions());
+        list.extend(dashboards::definitions());
     }
     for t in all.as_array_mut().into_iter().flatten() {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
@@ -444,6 +491,7 @@ async fn call_text(
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
         n if super::apps::is_tool(n) => r.app_tool(chat, n, args).await,
+        n if dashboards::is_tool(n) => r.dashboard_tool(chat, n, args).await,
         n => anyhow::bail!("there is no tool {n:?}"),
     }
 }
@@ -451,10 +499,12 @@ async fn call_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{hub_client::HubLink, local_cache::LocalCache};
 
     #[tokio::test]
     async fn only_the_chats_agent_gets_in() {
-        let s = ToolServer::start(oneshot::channel().1, CancellationToken::new())
+        let d = Dashboards::new(HubLink::new(LocalCache::in_memory().await.unwrap()));
+        let s = ToolServer::start(oneshot::channel().1, d, CancellationToken::new())
             .await
             .unwrap();
         let id = BlockId::new();
@@ -497,13 +547,14 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         // No runner here, so no browser tools.
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 25);
         assert!(!names.iter().any(|n| n.starts_with("browser_")));
         assert!(names.contains(&"spawn"));
         assert!(names.contains(&"verdict"));
         assert!(names.contains(&"archive_branch") && names.contains(&"unarchive_branch"));
         assert!(names.contains(&"ask"));
         assert!(names.contains(&"app_start") && names.contains(&"app_logs"));
+        assert!(names.contains(&"dashboard_post") && names.contains(&"dashboard_info"));
         let other = s.grant(BlockId::new(), false);
         let v: Value = ask(&other.token, "tools/list")
             .send()
@@ -514,7 +565,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            22,
+            24,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.
@@ -526,6 +577,81 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v["error"]["code"], -32601);
+    }
+
+    /// The dashboards' token opens `/dashboards` of its chat and nothing else, and the MCP token
+    /// doesn't open it.
+    #[tokio::test]
+    async fn dashboard_tokens_are_apart_from_the_tool_token() {
+        let link = HubLink::new(LocalCache::in_memory().await.unwrap());
+        let d = Dashboards::new(link);
+        let s = ToolServer::start(oneshot::channel().1, d.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+        let chat = BlockId::new();
+        let mcp = s.grant(chat, false);
+        let base = format!("http://127.0.0.1:{}", s.port());
+        let env = d.env(chat, s.port());
+        let (url, token) = (env[0].1.clone(), env[1].1.clone());
+        assert_eq!(url, format!("{base}/dashboards"));
+        assert_ne!(token, mcp.token);
+        let http = crate::tls::http().build().unwrap();
+        let go = |r: reqwest::RequestBuilder| async move {
+            let r = r.send().await.unwrap();
+            (
+                r.status().as_u16(),
+                r.json::<Value>().await.unwrap_or_default(),
+            )
+        };
+        let post = |t: &str| {
+            http.post(format!("{url}/fan-out/post"))
+                .bearer_auth(t)
+                .body(r#"{"test":"login","ok":true}"#)
+        };
+        // The Hub is not there: a post waits. Only this chat's token does that.
+        assert_eq!(go(post(&token)).await, (202, json!({"queued": true})));
+        let (code, body) = go(post(&mcp.token)).await;
+        assert_eq!(code, 401, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("TURNOUT_DASHBOARDS_TOKEN")
+        );
+        assert_eq!(go(http.post(format!("{url}/fan-out/post"))).await.0, 401);
+        // The dashboards' token is no key to the tools.
+        let tools = http
+            .post(&mcp.url)
+            .bearer_auth(&token)
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        assert_eq!(go(tools).await.0, 401);
+        // Words, not a bare status.
+        let (code, body) = go(post(&token).body("not json")).await;
+        assert_eq!(code, 400);
+        assert!(
+            body["error"].as_str().unwrap().contains("must be JSON"),
+            "{body}"
+        );
+        let (code, _) =
+            go(post(&token).body(vec![b' '; turnout_protocol::dashboards::MAX_ARGS_BYTES + 1]))
+                .await;
+        assert_eq!(code, 413);
+        let (code, body) = go(http
+            .post(format!("{url}/Bad_Name/post"))
+            .bearer_auth(&token)
+            .body("{}"))
+        .await;
+        assert_eq!(code, 400, "{body}");
+        // Like /mcp: no web pages, no names that only resolve here.
+        let page = post(&token).header("origin", "http://evil.example");
+        assert_eq!(go(page).await.0, 403);
+        let rebound = post(&token).header("host", "evil.example");
+        assert_eq!(go(rebound).await.0, 403);
+        let (code, _) = go(http.get(format!("{url}/fan-out")).bearer_auth(&token)).await;
+        assert_eq!(code, 503, "the Hub can't be reached");
+        // The chat is over.
+        d.close(chat);
+        assert_eq!(go(post(&token)).await.0, 401);
     }
 
     #[test]

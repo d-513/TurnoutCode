@@ -14,6 +14,7 @@ use crate::{
 };
 use std::sync::{Arc, Mutex};
 use turnout_protocol::{
+    dashboards::DashboardNote,
     ids::{BlockId, SessionEventId},
     model::HarnessKind,
     rpc::{DaemonRequest, HubResponse, Turn, UserMessage},
@@ -29,6 +30,9 @@ pub struct Input {
     pub turn: Turn,
     /// What its session has to be told first.
     pub missed: Option<String>,
+    /// The dashboards this chat is told about as of this message (`None`: nothing new is said about
+    /// them). They go before the prompt when they differ from what the session was last told.
+    pub dashboards: Option<Vec<DashboardNote>>,
 }
 
 impl Input {
@@ -252,6 +256,20 @@ impl AgentMemory {
         Ok(())
     }
 
+    /// The dashboards this session was last told about.
+    pub async fn told_dashboards(&self) -> anyhow::Result<Vec<DashboardNote>> {
+        self.cache
+            .told_dashboards(self.block_id, self.harness)
+            .await
+    }
+
+    /// The session is given the note about `dashboards` with the message it is asked now.
+    pub async fn tell_dashboards(&self, dashboards: &[DashboardNote]) -> anyhow::Result<()> {
+        self.cache
+            .set_told_dashboards(self.block_id, self.harness, dashboards)
+            .await
+    }
+
     /// The agent says something or does something.
     pub async fn answering(&self) -> anyhow::Result<()> {
         let before = std::mem::replace(&mut *self.now.lock().unwrap(), Now::End(None));
@@ -299,6 +317,7 @@ mod tests {
     use std::{collections::HashSet, path::PathBuf, time::Duration};
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
+    use turnout_protocol::dashboards::DashboardNote;
     use turnout_protocol::{
         PROTOCOL_VERSION,
         framing::{read_frame, write_frame},
@@ -501,6 +520,7 @@ mod tests {
                     self.dir.path().display()
                 )),
                 tools: None,
+                skill: None,
             };
             self.acp.start(start).await.unwrap();
         }
@@ -646,6 +666,73 @@ mod tests {
             .unwrap();
         d.until(BlockStatus::Completed).await;
         assert_eq!(d.asked(), ["prompt new /usr/bin/env is broken"]);
+    }
+
+    fn told(mut input: Input, list: &[(&str, &str)]) -> Input {
+        input.dashboards = Some(
+            list.iter()
+                .map(|(n, d)| DashboardNote {
+                    name: (*n).into(),
+                    description: (*d).into(),
+                })
+                .collect(),
+        );
+        input
+    }
+
+    #[tokio::test]
+    async fn dashboards_are_told_only_when_they_changed_and_never_with_a_command() {
+        let mut d = desk(false).await;
+        let said = |a: &[String], at: usize| a[at].clone();
+        let one = [("fan-out", "One post per test")];
+        // New session: the instructions and the note, then the message.
+        d.turn(told(message("one"), &one)).await;
+        let a = d.asked();
+        assert!(said(&a, 1).contains("these dashboards of the project take data from this chat"));
+        assert!(said(&a, 1).contains("`fan-out`: \"One post per test\""));
+        assert!(said(&a, 1).ends_with("one"));
+        // The same again: nothing.
+        d.acp.prompt(d.id, told(message("two"), &one)).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new two"]);
+        // Another description; and a message with no word of them changes nothing.
+        let changed = [("fan-out", "One post per run")];
+        d.acp
+            .prompt(d.id, told(message("three"), &changed))
+            .unwrap();
+        d.until(BlockStatus::Completed).await;
+        let a = d.asked();
+        assert!(
+            a[0].contains("One post per run") && a[0].ends_with("three"),
+            "{a:?}"
+        );
+        d.acp.prompt(d.id, message("four")).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new four"]);
+        // A command is the whole text; the note waits for the next message.
+        let two = [("fan-out", "One post per run"), ("speed", "ms per test")];
+        d.acp.prompt(d.id, told(message("/compact"), &two)).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new /compact"]);
+        d.acp.prompt(d.id, told(message("five"), &two)).unwrap();
+        d.until(BlockStatus::Completed).await;
+        let a = d.asked();
+        assert!(a[0].contains("`speed`") && a[0].ends_with("five"), "{a:?}");
+        // The agent's process goes, its session stays, and so does what it was told.
+        d.acp.stop_and_wait(d.id).await;
+        d.turn(told(message("six"), &two)).await;
+        assert_eq!(d.asked(), ["resume new", "prompt new six"]);
+        // Gone: said once.
+        d.acp.prompt(d.id, told(message("seven"), &[])).unwrap();
+        d.until(BlockStatus::Completed).await;
+        let a = d.asked();
+        assert!(
+            a[0].contains("no dashboards are on") && a[0].ends_with("seven"),
+            "{a:?}"
+        );
+        d.acp.prompt(d.id, told(message("eight"), &[])).unwrap();
+        d.until(BlockStatus::Completed).await;
+        assert_eq!(d.asked(), ["prompt new eight"]);
     }
 
     #[tokio::test]
