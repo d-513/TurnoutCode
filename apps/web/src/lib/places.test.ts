@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { branchOfRoute, branchPlaces } from "./places";
+import { branchOfRoute, chatOf, EMPTY_MEMORY, enterBranch, parseMemory, placeHref, placeKey, placeOfRoute, projectPlaceHref, prune, remember, switchBranch, type ChatRef } from "./places";
 
-describe("places of a branch", () => {
+const chats: ChatRef[] = [
+  { id: "a", branch: "feat/x", at: 1 },
+  { id: "b", branch: "feat/x", at: 3, settled: true },
+  { id: "c", branch: "feat/x", at: 2 },
+  { id: "d", branch: "feat/x", at: 9, child: true },
+  { id: "e", branch: "main", at: 5 },
+];
+
+describe("places", () => {
   it("knows the branch a page is about", () => {
     expect(branchOfRoute({ name: "block", blockId: "a", tab: "session" }, { chatBranch: "feat/x" })).toBe("feat/x");
     expect(branchOfRoute({ name: "code", projectId: "p1" }, { defaultBranch: "main" })).toBe("main");
@@ -10,21 +18,68 @@ describe("places of a branch", () => {
     expect(branchOfRoute({ name: "project", projectId: "p1" }, { defaultBranch: "main" })).toBeUndefined();
   });
 
-  it("offers the open chat's screen and browser first, then the branch's places", () => {
-    const p = branchPlaces({ projectId: "p1", branch: "feat/x", route: { name: "block", blockId: "b", tab: "screen" }, screen: "Screen: Notes", browser: "example.com" });
-    expect(p.map((x) => x.kind)).toEqual(["screen", "browser", "new-chat", "code", "terminal", "app"]);
-    expect(p[0]).toMatchObject({ current: true, href: "#/blocks/b/screen", hint: "Screen: Notes" });
-    expect(p.slice(2).map((x) => x.href)).toEqual([
-      "#/projects/p1/new?branch=feat%2Fx",
-      "#/projects/p1/code?branch=feat%2Fx",
-      "#/projects/p1/terminal?branch=feat%2Fx",
-      "#/projects/p1/app?branch=feat%2Fx",
-    ]);
+  it("names the place of a page", () => {
+    expect(placeOfRoute({ name: "block", blockId: "a", tab: "screen" })).toBe("chat");
+    expect(placeOfRoute({ name: "new-chat", projectId: "p" })).toBeNull();
+    expect(placeOfRoute({ name: "new-chat", projectId: "p", branch: "x" })).toBe("chat");
+    expect(placeOfRoute({ name: "trial", projectId: "p", trialId: "t" })).toBe("tries");
+    expect(placeOfRoute({ name: "settings" })).toBeNull();
   });
 
-  it("has no screen or browser for a chat without one", () => {
-    const p = branchPlaces({ projectId: "p1", branch: "feat/x", route: { name: "terminal", projectId: "p1", branch: "feat/x" } });
-    expect(p.map((x) => x.kind)).toEqual(["new-chat", "code", "terminal", "app"]);
-    expect(p.find((x) => x.current)?.label).toBe("Terminal");
+  it("remembers a branch's place, chat and Code file", () => {
+    let m = remember(EMPTY_MEMORY, { name: "block", blockId: "c", tab: "session" }, "feat/x");
+    expect(m).toEqual({ branch: "feat/x", branches: { "feat/x": { place: "chat", chat: "c" } } });
+    m = remember(m, { name: "code", projectId: "p", branch: "feat/x", path: "src/a.ts" }, "feat/x");
+    expect(m.branches["feat/x"]).toEqual({ place: "code", chat: "c", path: "src/a.ts" });
+    // A commit's file is not where you were in the branch's files.
+    expect(remember(m, { name: "code", projectId: "p", branch: "feat/x", path: "b.ts", commit: "abc" }, "feat/x").branches["feat/x"].path).toBe("src/a.ts");
+    // Nothing new: the same object.
+    expect(remember(m, { name: "code", projectId: "p", branch: "feat/x" }, "feat/x")).toBe(m);
+    expect(remember(m, { name: "project", projectId: "p" }, undefined)).toBe(m);
+  });
+
+  it("opens a branch's chat: the last one, else the newest not settled and not a subagent", () => {
+    expect(chatOf("feat/x", { chat: "a" }, chats)).toBe("a");
+    expect(chatOf("feat/x", { chat: "gone" }, chats)).toBe("c");
+    expect(chatOf("feat/x", undefined, chats.filter((c) => c.id !== "a" && c.id !== "c"))).toBe("b");
+    expect(chatOf("fix/y", undefined, chats)).toBeUndefined();
+  });
+
+  it("builds the address of each place, where you were", () => {
+    const m = { branches: { "feat/x": { place: "code" as const, path: "src/a.ts", chat: "a" } } };
+    expect(placeHref("p", "feat/x", "chat", m, chats)).toBe("#/blocks/a");
+    expect(placeHref("p", "fix/y", "chat", m, chats)).toBe("#/projects/p/new?branch=fix%2Fy");
+    expect(placeHref("p", "feat/x", "code", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&path=src%2Fa.ts");
+    expect(placeHref("p", "feat/x", "terminal", m, chats)).toBe("#/projects/p/terminal?branch=feat%2Fx");
+    expect(placeHref("p", "feat/x", "app", m, chats)).toBe("#/projects/p/app?branch=feat%2Fx");
+    expect(enterBranch("p", "feat/x", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&path=src%2Fa.ts");
+    expect(enterBranch("p", "main", m, chats)).toBe("#/blocks/e");
+    expect(projectPlaceHref("p", "tries")).toBe("#/projects/p/tries");
+  });
+
+  it("keeps the place when switching branch", () => {
+    const m = { branches: { "feat/x": { place: "chat" as const, path: "src/a.ts" } } };
+    expect(switchBranch({ name: "code", projectId: "p", branch: "main", path: "x" }, "p", "feat/x", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&path=src%2Fa.ts");
+    expect(switchBranch({ name: "code", projectId: "p", branch: "main", view: "changes" }, "p", "feat/x", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&view=changes");
+    expect(switchBranch({ name: "block", blockId: "e", tab: "session" }, "p", "feat/x", m, chats)).toBe("#/blocks/c");
+    expect(switchBranch({ name: "new-chat", projectId: "p", branch: "main" }, "p", "feat/x", m, chats)).toBe("#/projects/p/new?branch=feat%2Fx");
+    expect(switchBranch({ name: "project", projectId: "p" }, "p", "main", m, chats)).toBe("#/blocks/e");
+  });
+
+  it("takes Cmd+1…4 on a Mac and Ctrl+1…4 elsewhere", () => {
+    const k = (key: string, o: Partial<KeyboardEvent> = {}) => ({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...o });
+    expect(placeKey(k("2", { metaKey: true }), true)).toBe(1);
+    expect(placeKey(k("2", { ctrlKey: true }), true)).toBeNull();
+    expect(placeKey(k("4", { ctrlKey: true }), false)).toBe(3);
+    expect(placeKey(k("5", { ctrlKey: true }), false)).toBeNull();
+    expect(placeKey(k("1"), false)).toBeNull();
+  });
+
+  it("forgets deleted branches and chats", () => {
+    const m = { branch: "gone", branches: { gone: { place: "app" as const }, "feat/x": { place: "chat" as const, chat: "zz" } } };
+    expect(prune(m, { branches: new Set(["feat/x"]), chats: new Set(["a"]) })).toEqual({ branches: { "feat/x": { place: "chat" } } });
+    const ok = { branches: { "feat/x": { place: "chat" as const, chat: "a" } } };
+    expect(prune(ok, { branches: new Set(["feat/x"]), chats: new Set(["a"]) })).toBe(ok);
+    expect(parseMemory("nonsense")).toBe(EMPTY_MEMORY);
   });
 });

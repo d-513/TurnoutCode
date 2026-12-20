@@ -1,94 +1,83 @@
-// App shell. OWNER: W5 (design system) / Team 1 (navigation hierarchy).
-//  One sidebar that stays the same everywhere: the Turnout mark and Projects on top, Nodes and Settings at
-//  the bottom, and one project in between: its switcher, Timeline, Code, New chat, its chats (newest
-//  first, settle on hover) and a collapsed "Settled (N)" group. Outside a project that is the last one
-//  you were in (`useShownProject`). Chats of other projects only show up when they need you.
-//  The Hub is only mentioned while it is not connected. Its version and signing out are in Settings > Hub.
-//  `desk:` (wide): collapsible left sidebar + one top bar: breadcrumbs, the view's actions (`PageHeader`), and
-//  in the desktop app the window buttons. Both bars move the window. Toggle the sidebar with `[`.
-//  Otherwise (narrow, or a phone on its side): top bar (menu + breadcrumb) + bottom tab bar; the menu opens a
-//  drawer with the same sidebar. Only `main` scrolls, never the page (see lib/viewport.ts).
-//  The branch a page is about (`PageBranch`) sits right after the project in the bar ("api › feat/x ›
-//  Code"), in the phone shell in a row under the bar. Pages without a single branch leave it empty.
-//  Under the bar, the project's open tabs (`PlaceTabs.tsx`); on a phone the title opens them as a sheet.
+// App shell. Where you are is project › branch › place, and each level has one navigator:
+//  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts, Tries) and New chat, then
+//    its branches (the newest work first), each folding open to its chats (subagents under the chat that started
+//    them, "N settled" at the end), archived branches in a group of their own; Nodes and Settings at the bottom.
+//    "Needs you" rolls up: a folded branch and the project switcher say so too (`lib/sidebar.ts`).
+//  * The top bar (also the window's title bar): back and forward, the breadcrumb (project › branch ▾ › place › chat,
+//    the branch being `PageBranch`, which switches branch and keeps the place), the page's facts and actions
+//    (`HeaderSlot`, `PageHeader`), how many chats need you (a list across every project, `N` goes to the next), and
+//    the palette (Ctrl/Cmd+K).
+//  * Under it on a desk, the place row: a branch's four places (Chat, Code, Terminal, App), fixed and never closed, or
+//    at project level its three (Timeline, Artifacts, Tries), so nothing jumps; Cmd/Ctrl+1…4 picks one. Its end is
+//    `PaneSlot` (what can stand beside a chat). On Settings and Nodes it is a labelled way back to where you were.
+//    Each branch remembers its last place, chat and Code file (`store/remembered.ts`).
+//  * A phone: the top bar is Back, the branch (its switcher) and the needs-you count; a row under it carries the
+//    chat's title and facts (`PhoneRowSlot`); the bottom bar is Tree (this sidebar as a sheet) · Chat · Code ·
+//    Terminal · App. Only `main` scrolls, never the page (lib/viewport.ts).
 import { OfflineNote } from "./Offline";
 import { useHubLink } from "../api/hub";
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { Block, Project, UncommittedInfo } from "../bindings";
-import { href, navigate, type Route } from "../lib/router";
-import { inInk, relativeTime, STATUS_LABEL, statusWord } from "../lib/format";
+import type { Block, Project } from "../bindings";
+import { href, navigate, parseRoute, type Route } from "../lib/router";
+import { relativeTime, STATUS_LABEL } from "../lib/format";
 import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
 import { SETTLE, settleTone, UNSETTLE } from "./Settle";
 import { useProjectChats } from "../store/chats";
-import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
-import { isArchived } from "../lib/graph";
+import { descendants, shownBelow, spent, subagentWords, summarise, type Family, type Summary } from "../lib/family";
+import { needsYou, projectTree, unfolded, type BranchNode } from "../lib/sidebar";
+import { BRANCH_PLACES, branchOfRoute, enterBranch, isBranchPlace, placeHref, placeKey, placeLabel, placeOfRoute, projectPlaceHref, PROJECT_PLACES, prune, remember, type BranchPlace } from "../lib/places";
+import { getMemory, setLastInside, updateMemory, useLastInside, useMemory } from "../store/remembered";
 import { Popover } from "./Popover";
-import { AgentLogo } from "./AgentLogo";
 import { StatusMark, Uncommitted } from "./status";
 import { cx, IconButton, Kbd, ProjectLogo, Tooltip } from "./ui";
-import { fraction } from "../lib/plans";
 import { dragRegion, useWindowButtons, WindowControls } from "./WindowChrome";
-import { BranchSlot, barSlotClass, rowSlotClass } from "./PageBranch";
+import { PageBranch, PaneSlot, PhoneRowSlot, useChatRefs } from "./PageBranch";
+import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
+import { isMac } from "../lib/tauri";
 import { IconArtifacts } from "../features/artifacts/glyphs";
-import {
-  IconChat,
-  IconCheck,
-  IconChevron,
-  IconChevronUpDown,
-  IconApp,
-  IconBack,
-  IconCode,
-  IconSettle,
-  IconGraph,
-  IconMenu,
-  IconNodes,
-  IconPlus,
-  IconProjects,
-  IconSettings,
-  IconSidebar,
-  IconTerminal,
-  IconX,
-  TurnoutLogo,
-} from "./icons";
+import { IconApp, IconBack, IconChat, IconCheck, IconChevron, IconChevronUpDown, IconCode, IconGraph, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconTask, IconTerminal, IconX, TurnoutLogo } from "./icons";
 import { BranchName } from "./BranchName";
-import { keepOnWork, PlaceMenu, TabStrip, useTabKeys, useTabs } from "./PlaceTabs";
-import { updateStrip } from "../store/tabs";
-import { keep } from "../lib/tabs";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
-
-export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode; /** Double click renames (a chat's title). */ onRename?: () => void };
+import { requestRename } from "../features/blocks/RenameChat";
 
 // --- active project + new chat --------------------------------------------------------------
 
-/** Open the full-page composer, where branch, mode, agent and node are picked in the message bar. */
-export function requestNewChat(projectId: string) {
-  navigate({ name: "new-chat", projectId });
+/** Open the full-page composer for a new chat, on `branch` if given (its own branch field can change it). */
+export function requestNewChat(projectId: string, branch?: string) {
+  navigate({ name: "new-chat", projectId, ...(branch ? { branch } : {}) });
 }
 
 /** True while typing somewhere, so single-key shortcuts stay out of the way. */
 export function isTyping(e: KeyboardEvent): boolean {
-  const t = e.target as HTMLElement | null;
+  const t = e.target instanceof HTMLElement ? e.target : null;
   return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest(".xterm,[role=dialog],[role=listbox],[role=menu]"));
 }
 
-function graphProjectOf(s: AppState, blockId: string): string | undefined {
-  for (const [pid, g] of Object.entries(s.graphs)) {
-    if (g.lanes.some((l) => l.blocks.some((b) => b.id === blockId))) return pid;
+function graphBlock(s: AppState, blockId: string): Block | undefined {
+  for (const g of Object.values(s.graphs)) {
+    for (const l of g.lanes) {
+      const b = l.blocks.find((x) => x.id === blockId);
+      if (b) return b;
+    }
   }
   return undefined;
 }
 
-/** The project the route is "inside" (project timeline or one of its chats), if any. */
+/** The project the route is "inside" (one of its places or chats), if any. */
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
-  const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "app" || route.name === "terminal" || route.name === "trial"
-    ? route.projectId
-    : fromBlock;
+  const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphBlock(s, blockId)?.project_id) : undefined));
+  return "projectId" in route ? route.projectId : fromBlock;
+}
+
+/** The chat a route shows, from its detail or the project's graph. */
+function useRouteChat(route: Route): Block | undefined {
+  const blockId = route.name === "block" ? route.blockId : null;
+  return useApp((s) => (blockId ? (s.details[blockId]?.block ?? graphBlock(s, blockId)) : undefined));
 }
 
 const COLLAPSE_KEY = "turnout.sidebar.collapsed";
@@ -149,42 +138,43 @@ function useShownProject(current: string | undefined): Project | undefined {
   return projects?.find((p) => p.id === id) ?? projects?.[0];
 }
 
-/** Where `PageHeader` puts the page's actions: the right side of the top bar. */
+/** Every chat that waits for the user, in every project whose graph is loaded: project by project, oldest wait first. */
+export function useWaitingChats(): Block[] {
+  const graphs = useApp((s) => s.graphs);
+  const projects = useApp((s) => s.projects);
+  return useMemo(() => {
+    const order = new Map((projects ?? []).map((p, i) => [p.id, i]));
+    const out: Block[] = [];
+    for (const [pid, g] of Object.entries(graphs)) {
+      for (const l of g.lanes) for (const b of l.blocks) if (b.status === "needs_approval" || (b.family_paused && !b.started_by)) out.push({ ...b, project_id: b.project_id ?? pid });
+    }
+    return out.sort((a, b) => (order.get(a.project_id) ?? 99) - (order.get(b.project_id) ?? 99) || (a.updated_at || a.created_at) - (b.updated_at || b.created_at));
+  }, [graphs, projects]);
+}
+
 /** Where `PageHeader` puts a page's actions: the right end of the top bar. */
 export const HeaderSlot = createContext<HTMLElement | null>(null);
 
-export function Layout({
-  route,
-  title,
-  crumbs,
-  actions,
-  children,
-}: {
-  route: Route;
-  /** Mobile title fallback (legacy). Prefer `crumbs`. */
-  title?: ReactNode;
-  crumbs?: Crumb[];
-  /** Right side of the top bar (contextual, global-ish actions). */
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
+/** The phone shell is everything that is not `desk:` (index.css), also a phone on its side. */
+function usePhone(): boolean {
+  return !useMedia("(width >= 48rem) and (pointer: fine), (width >= 48rem) and (pointer: none), (width >= 48rem) and (height >= 30rem)");
+}
+
+export function Layout({ route, children }: { route: Route; children: ReactNode }) {
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [drawer, setDrawer] = useState(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  // Where `PageBranch` goes: after the project in the bar, on a phone a row under it.
-  const [branchBar, setBranchBar] = useState<HTMLElement | null>(null);
-  const [branchRow, setBranchRow] = useState<HTMLElement | null>(null);
-  // The phone shell is everything that is not `desk:` (index.css), also a phone on its side.
-  const phone = !useMedia("(width >= 48rem) and (pointer: fine), (width >= 48rem) and (pointer: none), (width >= 48rem) and (height >= 30rem)");
-  const branchSlot = useMemo(() => ({ el: phone ? branchRow : branchBar, phone }), [phone, branchBar, branchRow]);
-  const trail = crumbs?.length ? crumbs : title ? [{ label: title }] : [];
+  const [paneEl, setPaneEl] = useState<HTMLElement | null>(null);
+  const [phoneRow, setPhoneRow] = useState<HTMLElement | null>(null);
+  const phone = usePhone();
   const projectId = useActiveProjectId(route);
-
   const shown = useShownProject(projectId);
-  // The project's open tabs (a strip under the bar; on a phone a sheet from the title) and the branch the page is about.
-  const tabs = useTabs(route, projectId);
-  useTabKeys(projectId);
+  const project = useApp((s) => (projectId ? s.projects?.find((p) => p.id === projectId) : undefined));
+  const chat = useRouteChat(route);
+  const branch = branchOfRoute(route, { chatBranch: chat?.branch, defaultBranch: project?.default_branch });
+  const place = placeOfRoute(route);
   const steps = useHistorySteps();
+  const waiting = useWaitingChats();
 
   // Every project's graph, so that a chat that needs you is noticed wherever you are.
   const projects = useApp((s) => s.projects);
@@ -200,6 +190,22 @@ export function Layout({
     if (!hasNodes) void loadNodes().catch(() => {});
   }, [hasNodes]);
 
+  // Each branch remembers where you were in it; Settings and Nodes remember where you came from.
+  const at = href(route);
+  useEffect(() => {
+    if (!projectId) return;
+    updateMemory(projectId, (m) => remember(m, parseRoute(at), branch));
+    setLastInside(location.hash || at);
+  }, [projectId, at, branch]);
+  // A deleted branch or chat is forgotten (once the project's graph says what there is).
+  const graph = useApp((s) => (projectId ? s.graphs[projectId] : undefined));
+  const chats = useProjectChats(projectId);
+  useEffect(() => {
+    if (!projectId || !graph) return;
+    const branches = new Set([...graph.lanes.map((l) => l.branch), ...(graph.branches ?? [])]);
+    updateMemory(projectId, (m) => prune(m, { branches, chats: new Set(chats.map((c) => c.id)) }));
+  }, [projectId, graph, chats]);
+
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDrawer(false);
@@ -207,36 +213,58 @@ export function Layout({
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer]);
 
-  // `C`: new chat, from anywhere inside a project.
+  // The bar's keys: `C` a new chat (on the page's branch), `N` the next chat that needs you, Cmd/Ctrl+1…4 a place.
+  const refs = useChatRefs(projectId);
+  const keys = useRef({ projectId, branch, waiting, refs, route, defaultBranch: project?.default_branch });
+  keys.current = { projectId, branch, waiting, refs, route, defaultBranch: project?.default_branch };
   useEffect(() => {
-    if (!projectId) return;
+    const mac = isMac();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "c" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isTyping(e)) return;
-      e.preventDefault();
-      requestNewChat(projectId);
+      const k = keys.current;
+      const n = placeKey(e, mac);
+      if (n !== null && k.projectId) {
+        const b = k.branch;
+        if (b) {
+          e.preventDefault();
+          location.hash = placeHref(k.projectId, b, BRANCH_PLACES[n].place, getMemory(k.projectId), k.refs);
+        } else if (PROJECT_PLACES[n]) {
+          e.preventDefault();
+          location.hash = projectPlaceHref(k.projectId, PROJECT_PLACES[n].place);
+        }
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isTyping(e)) return;
+      const key = e.key.toLowerCase();
+      if (key === "c" && k.projectId) {
+        e.preventDefault();
+        requestNewChat(k.projectId, k.branch);
+      } else if (key === "n" && k.waiting.length) {
+        e.preventDefault();
+        const here = k.route.name === "block" ? k.waiting.findIndex((b) => b.id === (k.route as { blockId: string }).blockId) : -1;
+        const next = k.waiting[(here + 1) % k.waiting.length];
+        navigate({ name: "block", blockId: next.id, tab: "session" });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [projectId]);
+  }, []);
 
-  // Close the mobile drawer on navigation (route objects are rebuilt per render; key by href).
-  const routeKey = href(route);
-  useEffect(() => setDrawer(false), [routeKey]);
+  // Close the phone's tree on navigation.
+  useEffect(() => setDrawer(false), [at]);
   const { left, right, leftWidth } = useWindowButtons();
+  const away = route.name === "settings" || route.name === "nodes";
 
   return (
     // Fixed to what can be seen (above an iPhone's keyboard), clear of a notch on the side. Only `main` and the
     // lists inside it scroll; the bars never move.
     <div className="inset-view px-safe flex overflow-hidden bg-bg">
       <aside
-        // Double click on a chat or a page keeps the tab its first click opened.
-        onDoubleClick={(e) => projectId && (e.target as HTMLElement).closest("a") && updateStrip(projectId, (s) => keep(s))}
         className={cx(
           "hidden shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-snappy desk:flex",
           collapsed ? "w-[var(--sidebar-w-collapsed)]" : "w-[var(--sidebar-w)]",
         )}
       >
-        <SidebarContent route={route} project={shown} branch={tabs.branch} collapsed={collapsed} onToggle={toggleCollapsed} />
+        <SidebarContent route={route} project={shown} branch={branch} collapsed={collapsed} onToggle={toggleCollapsed} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -245,12 +273,9 @@ export function Layout({
           <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-4">
             {/* Narrow windows have no sidebar, so what sits in its corner sits here. */}
             {left.length ? <WindowControls buttons={left} className="-ml-3 desk:hidden" /> : leftWidth ? <span className="shrink-0 desk:hidden" style={{ width: leftWidth - 12 }} /> : null}
-            <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="-ml-1.5 desk:hidden">
-              <IconMenu size={17} />
-            </IconButton>
             {/* A phone (and the installed app) has no browser bar: Back is here once there is a step to go back to. */}
             {steps.back ? (
-              <IconButton label="Back" tooltip={false} onClick={goBack} className="-ml-1 desk:hidden">
+              <IconButton label="Back" tooltip={false} onClick={goBack} className="-ml-1.5 desk:hidden">
                 <IconBack size={18} />
               </IconButton>
             ) : (
@@ -266,47 +291,51 @@ export function Layout({
               </span>
             ) : null}
             <HistoryButtons back={steps.back} forward={steps.forward} />
-            <Breadcrumbs
-              trail={trail}
-              chat={route.name === "block"}
-              branchRef={setBranchBar}
-              place={
-                phone && projectId && (tabs.views.length || tabs.places)
-                  ? (label) => (
-                      <PlaceMenu projectId={projectId} strip={tabs.strip} views={tabs.views} branch={tabs.branch} places={tabs.places}>
-                        {label}
-                      </PlaceMenu>
-                    )
-                  : undefined
-              }
-            />
+            {phone ? (
+              <PhoneTitle route={route} project={project} branch={branch} place={place} />
+            ) : (
+              <Breadcrumbs route={route} project={project} branch={branch} place={place} chat={chat} />
+            )}
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
-              {actions}
               <OfflineNote />
+              <NeedsYou waiting={waiting} current={route.name === "block" ? route.blockId : undefined} />
+              <PaletteButton route={route} />
             </div>
             {right.length ? <WindowControls buttons={right} className="-ml-1" /> : <span className="w-1 md:w-2" />}
           </div>
-          <div ref={setBranchRow} className={rowSlotClass} />
+          {phone ? (
+            <div ref={setPhoneRow} className="flex min-h-9 items-center gap-3 border-t border-line px-3 py-0.5 empty:hidden">
+              {route.name === "block" && chat ? <span className="min-w-0 shrink truncate text-sm font-medium text-fg">{chat.title || "Untitled chat"}</span> : null}
+              {away ? <ReturnLink /> : null}
+            </div>
+          ) : projectId ? (
+            <PlaceRow projectId={projectId} branch={branch} place={place} paneRef={setPaneEl} />
+          ) : away ? (
+            <div className="flex h-9 items-center border-t border-line px-3">
+              <ReturnLink />
+            </div>
+          ) : null}
         </header>
-        {projectId && !phone ? <TabStrip projectId={projectId} strip={tabs.strip} views={tabs.views} /> : null}
 
-        <main {...keepOnWork(projectId)} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+        <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           <HeaderSlot.Provider value={slot}>
-            <BranchSlot.Provider value={branchSlot}>{children}</BranchSlot.Provider>
+            <PhoneRowSlot.Provider value={phone ? phoneRow : null}>
+              <PaneSlot.Provider value={phone ? phoneRow : paneEl}>{children}</PaneSlot.Provider>
+            </PhoneRowSlot.Provider>
           </HeaderSlot.Provider>
         </main>
 
-        <BottomNav route={route} onOpenChats={() => setDrawer(true)} />
+        <BottomNav projectId={projectId ?? shown?.id} branch={branch} place={place} waiting={waiting.length} onTree={() => setDrawer(true)} tree={drawer} />
       </div>
 
       {drawer ? (
         <div className="inset-view z-40 animate-fade-in bg-scrim desk:hidden" onClick={() => setDrawer(false)}>
           <div
-            className="pt-safe pb-safe flex h-full w-[min(calc(18rem+env(safe-area-inset-left)),85vw)] animate-slide-in-left flex-col overscroll-contain border-r border-line bg-surface pl-[env(safe-area-inset-left)] shadow-modal"
+            className="pt-safe pb-safe flex h-full w-[min(calc(20rem+env(safe-area-inset-left)),88vw)] animate-slide-in-left flex-col overscroll-contain border-r border-line bg-surface pl-[env(safe-area-inset-left)] shadow-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <SidebarContent route={route} project={shown} branch={tabs.branch} collapsed={false} onClose={() => setDrawer(false)} />
+            <SidebarContent route={route} project={shown} branch={branch} collapsed={false} onClose={() => setDrawer(false)} />
           </div>
         </div>
       ) : null}
@@ -319,7 +348,7 @@ export function Layout({
 type SidebarProps = {
   route: Route;
   project: Project | undefined;
-  /** The branch the page is about: Code, Terminal and Application open on it. */
+  /** The branch the page is about. */
   branch?: string;
   collapsed: boolean;
   onToggle?: () => void;
@@ -369,12 +398,7 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
     <>
       <WindowButtonStrip collapsed={collapsed} />
       <div {...dragRegion()} className={cx("flex h-[var(--header-h)] shrink-0 items-center gap-2", collapsed ? "justify-center px-2" : "px-3")}>
-        <a
-          href="#/projects"
-          onClick={onClose}
-          className="flex min-w-0 items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-90"
-          aria-label="Turnout home"
-        >
+        <a href="#/projects" onClick={onClose} className="flex min-w-0 items-center gap-2.5 rounded-md px-1 py-1 transition-opacity hover:opacity-90" aria-label="Turnout home">
           <TurnoutLogo size={22} />
           {!collapsed ? <span className="truncate text-sm font-semibold tracking-tight text-fg">Turnout</span> : null}
         </a>
@@ -382,28 +406,26 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
       </div>
 
       <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col">
-        <div className={cx("shrink-0 pt-1", collapsed ? "px-2" : "px-2.5")}>
-          <NavItem to="#/projects" active={route.name === "projects"} collapsed={collapsed} icon={<IconProjects size={16} />} onClick={onClose}>
-            Projects
-          </NavItem>
-        </div>
         {projects === null ? (
           <div className="flex-1 px-4 pt-6" aria-busy="true">
             <div className="skeleton h-5 rounded-md" />
           </div>
         ) : project ? (
-          <div role="group" aria-label={project.name} className={cx("mt-2 flex min-h-0 flex-1 flex-col border-t border-line pt-2", collapsed ? "px-2" : "px-2.5")}>
+          <div role="group" aria-label={project.name} className={cx("flex min-h-0 flex-1 flex-col pt-1", collapsed ? "px-2" : "px-2.5")}>
             <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
             <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pt-1 pb-3">
-              {/* Keyed: an open Settled group belongs to one project. */}
+              {/* Keyed: what is folded belongs to one project. */}
               <ProjectContents key={project.id} route={route} project={project} branch={branch} collapsed={collapsed} onClose={onClose} />
             </div>
           </div>
         ) : (
-          <div className="flex-1" />
+          <div className={cx("flex-1 pt-1", collapsed ? "px-2" : "px-2.5")}>
+            <NavItem to="#/projects" active={route.name === "projects"} collapsed={collapsed} icon={<IconProjects size={16} />} onClick={onClose}>
+              Projects
+            </NavItem>
+          </div>
         )}
 
-        <WaitingElsewhere shownId={project?.id} collapsed={collapsed} onOpen={onClose} />
         <div className={cx("flex shrink-0 flex-col gap-px border-t border-line", collapsed ? "p-2" : "px-2.5 py-2")}>
           <NavItem
             to="#/nodes"
@@ -425,11 +447,19 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
   );
 }
 
-/** The project's logo and name; opens a menu of all projects. */
+/** Whether chats of a project wait for the user. */
+function useProjectsWaiting(): Set<string> {
+  const waiting = useWaitingChats();
+  return useMemo(() => new Set(waiting.map((b) => b.project_id)), [waiting]);
+}
+
+/** The project's logo and name; opens a menu of all projects (those with a chat that needs you say so) and the list. */
 function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Project; projects: Project[]; collapsed: boolean; onPick?: () => void }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const waiting = useProjectsWaiting();
+  const elsewhere = projects.some((p) => p.id !== project.id && waiting.has(p.id));
   useEffect(() => {
     if (open) menu.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
   }, [open]);
@@ -441,6 +471,7 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
     const i = els.indexOf(document.activeElement as HTMLElement);
     els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
   };
+  const item = "flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11";
 
   return (
     <>
@@ -449,25 +480,29 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Switch project (current: ${project.name})`}
+        aria-label={`Switch project (current: ${project.name})${elsewhere ? ", another project needs you" : ""}`}
         title={collapsed ? project.name : undefined}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11",
+          "relative mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11",
           collapsed ? "justify-center" : "pr-2 pl-1.5",
           open && "bg-fg/[0.05]",
         )}
       >
         <ProjectLogo name={project.name} size={22} />
-        {collapsed ? null : (
+        {collapsed ? (
+          elsewhere ? <span className="absolute top-1 right-1 size-2 bg-warn" /> : null
+        ) : (
           <>
             <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-fg">{project.name}</span>
+            {/* Another project has a chat that needs you: the mark rolls up to here. */}
+            {elsewhere ? <StatusMark status="needs_approval" label={false} /> : null}
             <IconChevronUpDown size={14} className="shrink-0 text-faint" />
           </>
         )}
       </button>
       {open ? (
-        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-[220px]">
+        <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-[240px]">
           <div ref={menu} role="menu" aria-label="Projects" onKeyDown={onKey}>
             {projects.map((p) => (
               <a
@@ -479,13 +514,27 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
                   setOpen(false);
                   onPick?.();
                 }}
-                className="flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11"
+                className={item}
               >
                 <ProjectLogo name={p.name} size={20} />
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                {waiting.has(p.id) ? <StatusMark status="needs_approval" /> : null}
                 {p.id === project.id ? <IconCheck size={14} className="shrink-0 text-muted" /> : null}
               </a>
             ))}
+            <div className="my-1 border-t border-line" />
+            <a
+              role="menuitem"
+              href="#/projects"
+              onClick={() => {
+                setOpen(false);
+                onPick?.();
+              }}
+              className={item}
+            >
+              <IconProjects size={16} className="mx-0.5 text-faint" />
+              <span className="min-w-0 flex-1 truncate">All projects</span>
+            </a>
           </div>
         </Popover>
       ) : null}
@@ -493,141 +542,80 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
   );
 }
 
-/** One line for all other projects with chats that need you; gone when there are none. */
-function WaitingElsewhere({ shownId, collapsed, onOpen }: { shownId?: string; collapsed: boolean; onOpen?: () => void }) {
-  const projects = useApp((s) => s.projects);
-  const graphs = useApp((s) => s.graphs);
-  const waiting = (projects ?? [])
-    .filter((p) => p.id !== shownId)
-    .map((p) => ({ project: p, chats: (graphs[p.id]?.lanes ?? []).flatMap((l) => l.blocks).filter((b) => b.status === "needs_approval") }))
-    .filter((w) => w.chats.length);
-  if (!waiting.length) return null;
+const FOLDS = (p: string) => `turnout.sidebar.folds.${p}`;
 
-  const [{ project, chats }] = waiting;
-  const many = waiting.length > 1;
-  const name = many ? `${waiting.length} projects` : project.name;
-  const need = many ? "need you" : chats.length > 1 ? `${chats.length} need you` : "Needs you";
-  // As close to the question as one link can get.
-  const to = many ? href({ name: "projects" }) : chats.length > 1 ? href({ name: "project", projectId: project.id }) : href({ name: "block", blockId: chats[0].id, tab: "session" });
-  return (
-    <div className={cx("shrink-0 py-2", collapsed ? "px-2" : "px-2.5")}>
-      <a
-        href={to}
-        onClick={onOpen}
-        aria-label={`${name}: ${need}`}
-        title={collapsed ? `${name}: ${need}` : many ? undefined : chats[0].title}
-        className={cx("flex h-8 items-center gap-2.5 rounded-md bg-warn/10 text-sm transition-colors hover:bg-warn/15 pointer-coarse:h-11", collapsed ? "justify-center" : "px-2")}
-      >
-        <StatusMark status="needs_approval" label={false} className="w-4!" />
-        {collapsed ? null : (
-          <>
-            <span className="min-w-0 flex-1 truncate font-medium text-fg">{name}</span>
-            <span className="shrink-0 text-2xs text-warn">{need}</span>
-          </>
-        )}
-      </a>
-    </div>
-  );
+/** Branches the user folded or unfolded, kept per project. */
+function useFolds(projectId: string): [Record<string, boolean>, (branch: string, open: boolean) => void] {
+  const [folds, setFolds] = useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(FOLDS(projectId)) ?? "{}") as Record<string, boolean>;
+    } catch {
+      return {};
+    }
+  });
+  const set = (branch: string, open: boolean) =>
+    setFolds((f) => {
+      const next = { ...f, [branch]: open };
+      try {
+        localStorage.setItem(FOLDS(projectId), JSON.stringify(next));
+      } catch {
+        /* not kept */
+      }
+      return next;
+    });
+  return [folds, set];
 }
 
-const ts = (b: Block) => b.updated_at || b.created_at;
-
-/** A project's pages, then its chats. */
+/** A project's places, New chat, then its branches with their chats. */
 function ProjectContents({ route, project, branch, collapsed, onClose }: { route: Route; project: Project; branch?: string; collapsed: boolean; onClose?: () => void }) {
   const projectId = project.id;
   const graphLoaded = useApp((s) => !!s.graphs[projectId]);
-  const chats = useProjectChats(projectId);
-  const { settled, settle, unsettle } = useSettled();
   const lanes = useApp((s) => s.graphs[projectId]?.lanes);
-  const [showSettled, setShowSettled] = useState(false);
+  const chats = useProjectChats(projectId);
+  const { settled } = useSettled();
+  const mem = useMemory(projectId);
+  const refs = useChatRefs(projectId);
+  const [folds, setFold] = useFolds(projectId);
   const [showArchived, setShowArchived] = useState(false);
-  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
-  const here = "projectId" in route && route.projectId === projectId ? route.name : null;
-
-  // Subagents go with the chat that started them: into its settled state too, and under it.
-  const family = useMemo(() => buildFamily(chats), [chats]);
-  // The chats of archived branches are put away with them: a group of their own, closed until asked for.
-  const archivedOn = new Set((lanes ?? []).filter(isArchived).map((l) => l.branch));
-  const allTops = chats.filter((b) => !family.parent.has(b.id));
-  const archivedChats = allTops.filter((b) => archivedOn.has(b.branch));
-  const tops = allTops.filter((b) => !archivedOn.has(b.branch));
-  const activeChats = tops.filter((b) => !settled.has(b.id));
-  // Uncommitted work belongs to the branch, so only its newest chat says so.
-  const dirtyOn = new Map<string, UncommittedInfo>();
-  for (const l of lanes ?? []) {
-    const newest = l.dirty?.files ? activeChats.find((b) => b.branch === l.branch) : undefined;
-    if (newest) dirtyOn.set(newest.id, l.dirty!);
-  }
-  const settledChats = tops.filter((b) => settled.has(b.id));
+  const inProject = "projectId" in route && route.projectId === projectId;
+  const here = inProject ? route.name : null;
+  const place = placeOfRoute(route);
+  const current = inProject || route.name === "block" ? branch : undefined;
+  const tree = useMemo(() => projectTree({ lanes: lanes ?? [], chats, settled, defaultBranch: project.default_branch, current }), [lanes, chats, settled, project.default_branch, current]);
   const currentBlock = route.name === "block" ? route.blockId : null;
-  // Folded unless asked, or the chat that is open is one of them.
-  const shown = (b: Block) => unfolded.has(b.id) || (!!currentBlock && descendants(family, b.id).some((d) => d.block.id === currentBlock));
-  const toggle = (id: string) =>
-    setUnfolded((o) => {
-      const next = new Set(o);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  const rowsOf = (b: Block, inSettled: boolean, grouped = false) => {
-    // Finished one-shot subagents are not listed (their reports are in the parent's chat), unless one is open.
-    const below = shownBelow(family, b.id, currentBlock);
-    const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
-    const lifted = family.children.has(b.id) ? needsYouInFamily(family, b) : false;
-    const open = shown(b);
-    return (
-      <Fragment key={b.id}>
-        <ChatRow
-          block={b}
-          dirty={inSettled ? undefined : dirtyOn.get(b.id)}
-          active={b.id === currentBlock}
-          collapsed={collapsed && !inSettled}
-          settled={inSettled}
-          onOpen={onClose}
-          onSettle={() => settle(b.id)}
-          onRestore={() => unsettle(b.id)}
-          family={below.length ? { summary: sum, open, onToggle: () => toggle(b.id) } : undefined}
-          lifted={lifted}
-          grouped={grouped}
-        />
-        {open && !collapsed
-          ? below.map((d) => (
-              <ChatRow
-                key={d.block.id}
-                block={d.block}
-                depth={d.depth}
-                sameBranch={family.parent.get(d.block.id)?.branch === d.block.branch}
-                active={d.block.id === currentBlock}
-                collapsed={false}
-                settled={inSettled}
-                onOpen={onClose}
-              />
-            ))
-          : null}
-      </Fragment>
-    );
-  };
-
   const page = (name: string) => (collapsed ? `${name}, ${project.name}` : undefined);
+  const archivedOpen = showArchived || tree.archived.some((n) => n.branch === current);
+
+  const branchRow = (n: BranchNode) => (
+    <BranchRow
+      key={n.branch}
+      node={n}
+      family={tree.family}
+      open={unfolded(n, { current, chosen: folds[n.branch] })}
+      onFold={(open) => setFold(n.branch, open)}
+      to={enterBranch(projectId, n.branch, mem, refs)}
+      // On a branch's Code, Terminal or App, the branch is where you are; on a chat, the chat is.
+      active={n.branch === current && isBranchPlace(place) && place !== "chat"}
+      currentBlock={currentBlock}
+      collapsed={collapsed}
+      onOpen={onClose}
+    />
+  );
+
   return (
     <>
       <div className="flex flex-col gap-px">
         <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<IconGraph size={16} />} title={page("Timeline")} onClick={onClose}>
           Timeline
         </NavItem>
-        <NavItem to={href({ name: "code", projectId, branch })} active={here === "code"} collapsed={collapsed} icon={<IconCode size={16} />} title={page("Code")} onClick={onClose}>
-          Code
-        </NavItem>
         <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<IconArtifacts size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
         </NavItem>
-        <NavItem to={href({ name: "terminal", projectId, branch })} active={here === "terminal"} collapsed={collapsed} icon={<IconTerminal size={16} />} title={page("Terminal")} onClick={onClose}>
-          Terminal
-        </NavItem>
-        <NavItem to={href({ name: "app", projectId, branch })} active={here === "app"} collapsed={collapsed} icon={<IconApp size={16} />} title={page("Application")} onClick={onClose}>
-          Application
+        <NavItem to={href({ name: "tries", projectId })} active={here === "tries" || here === "trial"} collapsed={collapsed} icon={<IconTask size={16} />} title={page("Tries")} onClick={onClose}>
+          Tries
         </NavItem>
         <NavItem
-          to={href({ name: "new-chat", projectId })}
+          to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}
           collapsed={collapsed}
           icon={<IconPlus size={16} />}
@@ -640,139 +628,190 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         </NavItem>
       </div>
 
-      {chats.length || !graphLoaded ? (
-        <section className="mt-2" aria-label="Chats">
-          {!graphLoaded && !chats.length ? (
-            !collapsed ? (
-              <div className="flex flex-col gap-1.5 px-2 pt-1" aria-busy="true">
-                <div className="skeleton h-8 rounded-md" />
-                <div className="skeleton h-8 w-4/5 rounded-md" />
-              </div>
-            ) : null
-          ) : activeChats.length ? (
-            // Project › branch › chats: the branches with the newest work first, each with its chats under it.
-            <div className="flex flex-col gap-2">
-              {byBranch(activeChats).map(([branch, list]) => (
-                <BranchGroup
-                  key={branch}
-                  branch={branch}
-                  dirty={(lanes ?? []).find((l) => l.branch === branch)?.dirty ?? undefined}
-                  projectId={projectId}
-                  collapsed={collapsed}
-                >
-                  {list.map((b) => rowsOf(b, false, true))}
-                </BranchGroup>
-              ))}
+      <section className="mt-3" aria-label="Branches">
+        {!collapsed ? <h2 className="px-2 pb-1 text-2xs font-medium text-faint">Branches</h2> : null}
+        {!graphLoaded && !chats.length ? (
+          !collapsed ? (
+            <div className="flex flex-col gap-1.5 px-2 pt-1" aria-busy="true">
+              <div className="skeleton h-7 rounded-md" />
+              <div className="skeleton h-7 w-4/5 rounded-md" />
             </div>
-          ) : null}
+          ) : null
+        ) : (
+          <div className={cx("flex flex-col", collapsed ? "gap-2" : "gap-0.5")}>{tree.branches.map(branchRow)}</div>
+        )}
 
-          {settledChats.length && !collapsed ? (
-            <div className="mt-1">
-              <button
-                type="button"
-                aria-expanded={showSettled}
-                onClick={() => setShowSettled((v) => !v)}
-                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted"
-              >
-                <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", showSettled && "rotate-90")} />
-                <IconSettle size={12} className="shrink-0" />
-                Settled ({settledChats.length})
-              </button>
-              {showSettled ? (
-                <ul className="flex flex-col gap-px">
-                  {settledChats.map((b) => rowsOf(b, true))}
-                </ul>
-              ) : null}
-            </div>
-          ) : null}
-
-          {archivedChats.length && !collapsed ? (
-            <div className="mt-1">
-              <button
-                type="button"
-                aria-expanded={showArchived || archivedChats.some((b) => b.id === currentBlock)}
-                onClick={() => setShowArchived((v) => !v)}
-                className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted"
-              >
-                <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", (showArchived || archivedChats.some((b) => b.id === currentBlock)) && "rotate-90")} />
-                Archived ({archivedChats.length})
-              </button>
-              {showArchived || archivedChats.some((b) => b.id === currentBlock) ? (
-                <ul className="flex flex-col gap-px">
-                  {archivedChats.map((b) => rowsOf(b, true))}
-                </ul>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+        {tree.archived.length && !collapsed ? (
+          <div className="mt-2">
+            <button
+              type="button"
+              aria-expanded={archivedOpen}
+              onClick={() => setShowArchived((v) => !v)}
+              className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted pointer-coarse:h-11"
+            >
+              <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", archivedOpen && "rotate-90")} />
+              Archived ({tree.archived.length})
+            </button>
+            {archivedOpen ? <div className="flex flex-col gap-0.5">{tree.archived.map(branchRow)}</div> : null}
+          </div>
+        ) : null}
+      </section>
     </>
   );
 }
 
-/** The chats of one branch in the sidebar: the branch's name, then its chats without it. */
-function BranchGroup({ branch, dirty, projectId, collapsed, children }: { branch: string; dirty?: UncommittedInfo; projectId: string; collapsed: boolean; children: ReactNode }) {
-  if (collapsed) return <ul className="flex flex-col gap-px border-t border-line pt-2 first:border-t-0 first:pt-0">{children}</ul>;
-  return (
-    <section aria-label={branch} className="flex flex-col gap-px">
-      <a
-        href={href({ name: "code", projectId, branch })}
-        title={`Code on ${branch}`}
-        className="flex h-6 min-w-0 items-center gap-2 rounded-md px-2 text-2xs text-faint transition-colors hover:text-fg"
+const ts = (b: Block) => b.updated_at || b.created_at;
+
+/** One branch: its name (goes to where you were on it), a fold, and when unfolded its chats and "N settled". */
+function BranchRow({
+  node: n,
+  family,
+  open,
+  onFold,
+  to,
+  active,
+  currentBlock,
+  collapsed,
+  onOpen,
+}: {
+  node: BranchNode;
+  family: Family<Block>;
+  open: boolean;
+  onFold: (open: boolean) => void;
+  to: string;
+  active: boolean;
+  currentBlock: string | null;
+  collapsed: boolean;
+  onOpen?: () => void;
+}) {
+  const { settle, unsettle } = useSettled();
+  const [showSettled, setShowSettled] = useState(false);
+  const [unfoldedKids, setUnfoldedKids] = useState<ReadonlySet<string>>(new Set());
+  const settledOpen = showSettled || n.settled.some((b) => b.id === currentBlock || descendants(family, b.id).some((d) => d.block.id === currentBlock));
+  const toggleKids = (id: string) =>
+    setUnfoldedKids((o) => {
+      const next = new Set(o);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const rows = (b: Block, inSettled: boolean) => {
+    // Finished one-shot subagents are not listed (their reports are in the parent's chat), unless one is open.
+    const below = shownBelow(family, b.id, currentBlock);
+    const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
+    const kidsOpen = unfoldedKids.has(b.id) || (!!currentBlock && descendants(family, b.id).some((d) => d.block.id === currentBlock));
+    return (
+      <ChatRow
+        key={b.id}
+        block={b}
+        needs={needsYou(family, b)}
+        active={b.id === currentBlock}
+        collapsed={collapsed}
+        settled={inSettled}
+        onOpen={onOpen}
+        onSettle={() => settle(b.id)}
+        onRestore={() => unsettle(b.id)}
+        family={below.length ? { summary: sum, open: kidsOpen, onToggle: () => toggleKids(b.id) } : undefined}
       >
-        <BranchName name={branch} iconClassName="text-ghost" className="min-w-0" />
-        <Uncommitted dirty={dirty} projectId={projectId} branch={branch} size="count" link={false} />
-      </a>
-      <ul className="flex flex-col gap-px">{children}</ul>
+        {kidsOpen && !collapsed
+          ? below.map((d) => (
+              <ChatRow key={d.block.id} block={d.block} needs={d.block.status === "needs_approval"} depth={d.depth} active={d.block.id === currentBlock} collapsed={false} settled={inSettled} onOpen={onOpen} />
+            ))
+          : null}
+      </ChatRow>
+    );
+  };
+
+  if (collapsed) {
+    // The narrow sidebar: the chats' marks, branch by branch.
+    return n.chats.length ? <ul className="flex flex-col gap-px border-t border-line pt-2 first:border-t-0 first:pt-0">{n.chats.map((b) => rows(b, false))}</ul> : null;
+  }
+
+  const rollup = !open && (n.needs || n.working);
+  return (
+    <section aria-label={n.branch} className="flex flex-col">
+      <div className={cx("group flex h-8 min-w-0 items-center rounded-md transition-colors pointer-coarse:h-11", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={`${open ? "Fold" : "Unfold"} ${n.branch}`}
+          onClick={() => onFold(!open)}
+          className="flex h-full w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:text-fg pointer-coarse:w-9"
+        >
+          <IconChevron size={12} className={cx("transition-transform duration-150", open && "rotate-90")} />
+        </button>
+        <a
+          href={to}
+          onClick={() => {
+            if (!open) onFold(true);
+            onOpen?.();
+          }}
+          aria-current={active ? "page" : undefined}
+          className={cx("flex h-full min-w-0 flex-1 items-center gap-2 pr-2 text-sm", active || n.needs || n.working ? "text-fg" : "text-muted group-hover:text-fg")}
+        >
+          <BranchName name={n.branch} iconClassName="text-faint" className="min-w-0" />
+          {/* Folded, what goes on under it still shows: needs you before working. */}
+          {rollup ? <StatusMark status={n.needs ? "needs_approval" : "running"} className="ml-auto" /> : null}
+          <Uncommitted dirty={n.lane?.dirty ?? undefined} projectId={n.lane?.blocks[0]?.project_id ?? ""} branch={n.branch} size="count" link={false} className={rollup ? "" : "ml-auto"} />
+        </a>
+      </div>
+      {open ? (
+        <ul className="flex flex-col gap-px pl-3">
+          {n.chats.map((b) => rows(b, false))}
+          {n.settled.length ? (
+            <li>
+              <button
+                type="button"
+                aria-expanded={settledOpen}
+                onClick={() => setShowSettled((v) => !v)}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-2xs font-medium text-faint transition-colors hover:text-muted pointer-coarse:h-11"
+              >
+                <IconSettle size={12} className="shrink-0" />
+                {n.settled.length} settled
+                <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", settledOpen && "rotate-90")} />
+              </button>
+              {settledOpen ? <ul className="flex flex-col gap-px">{n.settled.map((b) => rows(b, true))}</ul> : null}
+            </li>
+          ) : null}
+          {!n.chats.length && !n.settled.length ? <li className="py-1 pl-2 text-2xs text-faint">No chats</li> : null}
+        </ul>
+      ) : null}
     </section>
   );
 }
 
-/** Chats by branch: each branch where its newest chat is, the chats in their own order. */
-export function byBranch(chats: Block[]): [string, Block[]][] {
-  const groups = new Map<string, Block[]>();
-  for (const b of chats) groups.set(b.branch, [...(groups.get(b.branch) ?? []), b]);
-  return [...groups];
-}
-
 function ChatRow({
   block: b,
-  dirty,
+  needs,
   active,
   collapsed,
   settled,
   depth = 0,
-  sameBranch,
   family,
-  lifted,
-  grouped,
   onOpen,
   onSettle,
   onRestore,
+  children,
 }: {
   block: Block;
-  dirty?: UncommittedInfo;
+  needs: boolean;
   active: boolean;
   collapsed: boolean;
   settled?: boolean;
   /** How far below the chat that started it (0: a chat of its own). */
   depth?: number;
-  /** A subagent on the branch of the chat that started it: one line, the branch is the one above. */
-  sameBranch?: boolean;
   /** Its subagents, folded under it. */
   family?: { summary: Summary; open: boolean; onToggle: () => void };
-  /** A subagent (or the pause of its family) needs the user: so does this one, which is what is opened. */
-  lifted?: boolean;
-  /** Under its branch's name: the branch is not repeated, nor its uncommitted work. */
-  grouped?: boolean;
   onOpen?: () => void;
   onSettle?: () => void;
   onRestore?: () => void;
+  /** Its subagents' rows, when unfolded. */
+  children?: ReactNode;
 }) {
   const title = b.title || "Untitled chat";
-  const needs = b.status === "needs_approval" || !!lifted || (b.family_paused && !depth);
-  // Collapsed, the link says everything: a tooltip on the mark would hide which chat it is.
   const shown = needs ? "needs_approval" : b.status;
+  const state = needs ? "Needs you" : STATUS_LABEL[b.status];
+  const age = relativeTime(ts(b));
   const mark = <StatusMark status={shown} label={!collapsed} className={cx("w-4!", settled && "opacity-60")} />;
 
   if (collapsed) {
@@ -781,12 +820,9 @@ function ChatRow({
         <a
           href={href({ name: "block", blockId: b.id, tab: "session" })}
           aria-current={active ? "page" : undefined}
-          aria-label={`${title}, ${needs ? "Needs you" : STATUS_LABEL[b.status]}`}
-          title={`${title}, on ${b.branch}.${needs ? " Needs you" : statusWord(b.status) ? ` ${statusWord(b.status)}` : ""}`}
-          className={cx(
-            "flex h-8 items-center justify-center rounded-md transition-colors",
-            active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
-          )}
+          aria-label={`${title}, ${state}`}
+          title={`${title}, on ${b.branch}. ${state}, ${age}`}
+          className={cx("flex h-8 items-center justify-center rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
         >
           {mark}
         </a>
@@ -794,86 +830,56 @@ function ChatRow({
     );
   }
 
-  // The settle mark; held down on a settled (or archived) chat, where pressing it brings the chat back.
-  const action = (
-    <button
-      type="button"
-      aria-label={settled ? UNSETTLE : SETTLE}
-      title={settled ? "Bring this chat back among the others" : "Done with it: take this chat out of the sidebar"}
-      onClick={settled ? onRestore : onSettle}
-      className={cx(
-        "flex size-6 shrink-0 items-center justify-center rounded-[5px] opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100",
-        settleTone(!!settled),
-      )}
-    >
-      <IconSettle size={13} />
-    </button>
-  );
-
   return (
-    <li
-      className={cx(
-        "group relative flex items-center rounded-md pr-1 transition-colors",
-        active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
-      )}
-      // Under the chat that started it, in steps of the width of the mark.
-      style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
-      data-depth={depth || undefined}
-    >
-      <a
-        href={href({ name: "block", blockId: b.id, tab: "session" })}
-        onClick={onOpen}
-        aria-current={active ? "page" : undefined}
-        title={title}
-        className="flex min-w-0 flex-1 items-start gap-2.5 rounded-md py-1.5 pr-1 pl-2 outline-none"
+    <li className="flex flex-col" data-depth={depth || undefined}>
+      <div
+        className={cx("group relative flex items-start rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+        // Under the chat that started it, in steps of the width of the mark.
+        style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
-        <span className="flex h-[18px] shrink-0 items-center">{mark}</span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className={cx("min-w-0 flex-1 truncate text-sm leading-[18px]", active || (!settled && (needs || inInk(b.status))) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
-              {title}
-            </span>
-            {grouped && !family ? <AgentLogo agent={b.harness} size={12} mono title className="shrink-0 self-center text-ghost group-hover:text-faint" /> : null}
-            {/* Makes room for the button that appears here. */}
-            <span className="shrink-0 text-2xs group-focus-within:invisible group-hover:invisible [@media(pointer:coarse)]:pr-6">
-              {needs ? (
-                <span className="text-warn">Needs you</span>
-              ) : b.status === "failed" && !settled ? (
-                <span className="text-err">Failed</span>
-              ) : b.status === "running" ? (
-                b.plan ? <span className="text-faint tabular-nums" title={b.plan.current ?? "Plan"}>{fraction(b.plan)}</span> : <span className="inline-block w-4" />
-              ) : b.status === "planned" || b.status === "blocked" || b.status === "queued_for_lease" ? (
-                // Without a mark, the word says it hasn't begun.
-                <span className="text-faint">{STATUS_LABEL[b.status]}</span>
-              ) : (
-                <span className="text-faint tabular-nums">{relativeTime(ts(b)).replace(" ago", "").replace("just now", "now")}</span>
-              )}
-            </span>
-          </span>
-          {sameBranch || (grouped && !family) ? null : (
-            <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
-              {grouped ? null : <BranchName name={b.branch} iconClassName="text-ghost" className="text-2xs leading-4 text-faint" />}
-              {grouped ? null : <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />}
-              {/* Which agent: the logos are told apart at a glance, where names would be read. */}
-              <AgentLogo agent={b.harness} size={12} mono title className="ml-auto shrink-0 text-ghost group-hover:text-faint" />
-            </span>
-          )}
-        </span>
-      </a>
-      <span className="absolute top-1 right-1">{depth ? null : action}</span>
-      {family ? (
-        <button
-          type="button"
-          aria-expanded={family.open}
-          aria-label={`${subagentWords(family.summary)}`}
-          onClick={family.onToggle}
-          className="absolute right-1 bottom-1 flex h-5 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
+        <a
+          href={href({ name: "block", blockId: b.id, tab: "session" })}
+          onClick={onOpen}
+          aria-current={active ? "page" : undefined}
+          // The title has the room; what it is and when go on hover.
+          title={`${title}\n${state}, ${age}`}
+          className={cx("flex min-w-0 flex-1 items-start gap-2 rounded-md py-1.5 pl-2 outline-none pointer-coarse:py-2.5", family ? "pr-10" : "pr-2")}
         >
-          {family.summary.running ? <StatusMark status="running" label={false} /> : null}
-          <span className="tabular-nums">{family.summary.total}</span>
-          <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", family.open && "rotate-90")} />
-        </button>
-      ) : null}
+          <span className="flex h-[18px] shrink-0 items-center">{mark}</span>
+          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+            {title}
+          </span>
+        </a>
+        {depth ? null : (
+          // The settle mark, over the end of the title while pointed at (always there on touch); held down on a settled chat.
+          <span className={cx("absolute top-1 right-1 rounded-[5px] bg-surface opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100", family && "right-9")}>
+            <button
+              type="button"
+              aria-label={settled ? UNSETTLE : SETTLE}
+              title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
+              onClick={settled ? onRestore : onSettle}
+              className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
+            >
+              <IconSettle size={13} />
+            </button>
+          </span>
+        )}
+        {family ? (
+          <button
+            type="button"
+            aria-expanded={family.open}
+            aria-label={subagentWords(family.summary)}
+            title={subagentWords(family.summary)}
+            onClick={family.onToggle}
+            className="absolute top-1 right-1 flex h-6 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
+          >
+            {family.summary.running ? <StatusMark status="running" label={false} /> : null}
+            <span className="tabular-nums">{family.summary.total}</span>
+            <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", family.open && "rotate-90")} />
+          </button>
+        ) : null}
+      </div>
+      {children ? <ul className="flex flex-col gap-px">{children}</ul> : null}
     </li>
   );
 }
@@ -917,17 +923,26 @@ function NavItem({
         {icon}
       </span>
       {collapsed ? null : children}
-      {!collapsed && (shortcut || note) ? <span className="ml-auto inline-flex text-2xs font-normal">{shortcut ? <span aria-hidden className="pointer-coarse:hidden"><Kbd>{shortcut}</Kbd></span> : note}</span> : null}
+      {!collapsed && (shortcut || note) ? (
+        <span className="ml-auto inline-flex text-2xs font-normal">
+          {shortcut ? (
+            <span aria-hidden className="pointer-coarse:hidden">
+              <Kbd>{shortcut}</Kbd>
+            </span>
+          ) : (
+            note
+          )}
+        </span>
+      ) : null}
     </a>
   );
 }
 
-/** Says so while the Hub can't be reached; a working connection is not news. */
 // --- header -----------------------------------------------------------------------------
 
 /** Back and forward, at the start of the bar (desk; the phone has Back in place of the logo). */
 function HistoryButtons({ back, forward }: { back: boolean; forward: boolean }) {
-  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const mac = isMac();
   return (
     <span className="-ml-1 hidden shrink-0 items-center desk:inline-flex">
       <Tooltip content="Back" shortcut={mac ? "⌘[" : "Alt ←"} side="bottom">
@@ -944,121 +959,253 @@ function HistoryButtons({ back, forward }: { back: boolean; forward: boolean }) 
   );
 }
 
-function Breadcrumbs({
-  trail,
-  chat,
-  branchRef,
-  place,
-}: {
-  trail: Crumb[];
-  chat: boolean;
-  branchRef: (el: HTMLElement | null) => void;
-  /** Phone: the last crumb opens the branch's places. */
-  place?: (label: ReactNode) => ReactNode;
-}) {
-  if (!trail.length) return null;
-  const last = trail.length - 1;
+const sep = <IconChevron size={13} className="shrink-0 text-ghost" />;
+const crumbLink = "flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg";
+
+/** Where you are, and only that: project › branch ▾ › place › chat (a subagent's parent first). */
+function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; project: Project | undefined; branch?: string; place: ReturnType<typeof placeOfRoute>; chat: Block | undefined }) {
+  const projectId = project?.id ?? ("projectId" in route ? route.projectId : chat?.project_id);
+  const offline = useHubLink().state === "offline";
+  const mem = useMemory(projectId);
+  const refs = useChatRefs(projectId);
+  const parentId = chat?.started_by && !chat.started_by.detached ? chat.started_by.chat : null;
+  const parent = useApp((s) => (parentId ? (s.details[parentId]?.block ?? graphBlock(s, parentId)) : undefined));
+
+  const items: ReactNode[] = [];
+  if (route.name === "nodes" || route.name === "settings" || route.name === "projects" || !projectId) {
+    items.push(
+      <span key="page" aria-current="page" className="truncate px-1 font-medium text-fg">
+        {route.name === "nodes" ? "Nodes" : route.name === "settings" ? "Settings" : "Projects"}
+      </span>,
+    );
+  } else {
+    items.push(
+      <a key="project" href={href({ name: "project", projectId })} className={cx(crumbLink, "shrink-0")}>
+        {project ? <ProjectLogo name={project.name} size={18} /> : null}
+        <span className="max-w-[12rem] truncate">{project?.name ?? "Project"}</span>
+      </a>,
+    );
+    if (branch) items.push(<PageBranch key="branch" projectId={projectId} branch={branch} route={route} />);
+    // The place, a link to it while something more precise follows.
+    const placeName = place ? placeLabel(place) : null;
+    const deeper = route.name === "block" || route.name === "new-chat" || route.name === "trial";
+    if (placeName && branch && isBranchPlace(place) && deeper) items.push(<a key="place" href={placeHref(projectId, branch, place, mem, refs)} className={cx(crumbLink, "shrink-0")}>{placeName}</a>);
+    else if (placeName && deeper && place && !isBranchPlace(place)) items.push(<a key="place" href={projectPlaceHref(projectId, place)} className={cx(crumbLink, "shrink-0")}>{placeName}</a>);
+    else if (placeName) items.push(<span key="place" aria-current="page" className="shrink-0 px-1 font-medium text-fg">{placeName}</span>);
+    if (route.name === "block") {
+      if (parent) items.push(<a key="parent" href={href({ name: "block", blockId: parent.id, tab: "session" })} className={cx(crumbLink, "max-w-[12rem] shrink")}><span className="truncate">{parent.title || "Untitled chat"}</span></a>);
+      const title = chat?.title || "Chat";
+      const full = route.tab !== "session";
+      items.push(
+        full ? (
+          <a key="chat" href={href({ name: "block", blockId: route.blockId, tab: "session" })} className={cx(crumbLink, "shrink")}><span className="truncate">{title}</span></a>
+        ) : (
+          <span key="chat" aria-current="page" className="flex min-w-0 shrink px-1 font-medium text-fg">
+            <span className="truncate" onDoubleClick={chat && !offline ? () => requestRename(chat.id) : undefined} title={chat && !offline ? "Double click to rename" : undefined}>
+              {title}
+            </span>
+          </span>
+        ),
+      );
+      if (full) items.push(<span key="full" aria-current="page" className="shrink-0 px-1 font-medium text-fg">{route.tab === "screen" ? "Screen" : "Browser"}</span>);
+    } else if (route.name === "new-chat") {
+      items.push(<span key="new" aria-current="page" className="shrink-0 px-1 font-medium text-fg">New chat</span>);
+    } else if (route.name === "trial") {
+      items.push(<span key="try" aria-current="page" className="shrink-0 px-1 font-medium text-fg">Try</span>);
+    }
+  }
+
   return (
     <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
       <ol className="flex min-w-0 items-center gap-1 text-sm">
-        {trail.map((c, i) => (
-          <Fragment key={i}>
-            <li
-              className={cx(
-                "flex min-w-0 items-center gap-1",
-                // A chat's title needs the whole phone.
-                i < last && chat && "max-md:hidden",
-                i === last ? "shrink" : "shrink-0",
-              )}
-            >
-              {c.href && i < last ? (
-                <a href={c.href} className="flex items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg">
-                  {c.icon}
-                  <span className="max-w-[16rem] truncate max-md:max-w-[8rem]">{c.label}</span>
-                </a>
-              ) : i === last && place ? (
-                <span aria-current="page" className="flex min-w-0 items-center">
-                  {place(c.label)}
-                </span>
-              ) : (
-                <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
-                  <span className="truncate" onDoubleClick={c.onRename} title={c.onRename ? "Double click to rename" : undefined}>
-                    {c.label}
-                  </span>
-                </span>
-              )}
-              {i < last ? <IconChevron size={13} className="shrink-0 text-ghost" /> : null}
-            </li>
-            {/* Inside a project, the branch the page is about comes right after the project: `PageBranch`. */}
-            {i === 0 && last > 0 ? <li ref={branchRef} className={barSlotClass} /> : null}
-          </Fragment>
+        {items.map((it, i) => (
+          <li key={i} className={cx("flex min-w-0 items-center gap-1", i === items.length - 1 ? "shrink" : "shrink-0")}>
+            {it}
+            {i < items.length - 1 ? sep : null}
+          </li>
         ))}
       </ol>
     </nav>
   );
 }
 
-// --- mobile bottom nav --------------------------------------------------------------------
-
-/** Chats waiting for the user, in one project or in all that are loaded. */
-function useWaiting(projectId?: string): number {
-  return useApp((s) =>
-    Object.entries(s.graphs).reduce(
-      (n, [id, g]) => (projectId && id !== projectId ? n : n + g.lanes.reduce((m, l) => m + l.blocks.filter((b) => b.status === "needs_approval").length, 0)),
-      0,
-    ),
+/** The phone's title: the branch (its switcher) when the page is about one, else the page's name. */
+function PhoneTitle({ route, project, branch, place }: { route: Route; project: Project | undefined; branch?: string; place: ReturnType<typeof placeOfRoute> }) {
+  const projectId = project?.id ?? ("projectId" in route ? route.projectId : undefined);
+  if (projectId && branch) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center">
+        <PageBranch projectId={projectId} branch={branch} route={route} className="max-w-full" />
+      </div>
+    );
+  }
+  const name = route.name === "nodes" ? "Nodes" : route.name === "settings" ? "Settings" : route.name === "projects" || !place ? (route.name === "new-chat" ? "New chat" : "Projects") : placeLabel(place);
+  return (
+    <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-fg">
+      {project && route.name !== "nodes" && route.name !== "settings" ? <ProjectLogo name={project.name} size={18} /> : null}
+      <span className="truncate">{name}</span>
+    </h2>
   );
 }
 
-/** The same four everywhere, like the sidebar. `Chats` opens it, on the project you are in. */
-function BottomNav({ route, onOpenChats }: { route: Route; onOpenChats: () => void }) {
-  const waiting = useWaiting();
+/** The place row of a desk: a branch's four places, or the project's three; at its end, what stands beside a chat. */
+function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; branch?: string; place: ReturnType<typeof placeOfRoute>; paneRef: (el: HTMLElement | null) => void }) {
+  const mem = useMemory(projectId);
+  const refs = useChatRefs(projectId);
+  const mac = isMac();
+  const tabs = branch
+    ? BRANCH_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: placeHref(projectId, branch, p.place, mem, refs), active: place === p.place, n: i + 1 }))
+    : PROJECT_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: projectPlaceHref(projectId, p.place), active: place === p.place, n: i + 1 }));
   return (
-    // Under the keyboard while typing, as in a phone's own apps (lib/viewport.ts), not riding on top of it.
-    <nav aria-label="Tabs" className="pb-safe bg-surface z-30 grid shrink-0 grid-cols-4 border-t border-line desk:hidden in-data-[keyboard]:hidden">
-      <TabLink to="#/projects" active={!["block", "nodes", "settings"].includes(route.name)} icon={<IconProjects size={19} />} label="Projects" />
-      <TabButton onClick={onOpenChats} active={route.name === "block"} icon={<IconChat size={19} />} label="Chats" waiting={waiting} />
-      <TabLink to="#/nodes" active={route.name === "nodes"} icon={<IconNodes size={19} />} label="Nodes" />
-      <TabLink to="#/settings" active={route.name === "settings"} icon={<IconSettings size={19} />} label="Settings" />
-    </nav>
+    <div className="flex h-9 items-stretch gap-2 border-t border-line pr-2 pl-2 md:pl-3">
+      <nav aria-label={branch ? `Places of ${branch}` : "Places of the project"} className="flex items-stretch gap-0.5">
+        {tabs.map((t) => (
+          <Tooltip key={t.key} content={t.label} shortcut={`${mac ? "⌘" : "Ctrl+"}${t.n}`} side="bottom">
+            <a
+              href={t.href}
+              aria-current={t.active ? "page" : undefined}
+              className={cx("relative inline-flex h-full items-center px-2.5 text-sm font-medium transition-colors", t.active ? "text-fg" : "text-muted hover:text-fg")}
+            >
+              {t.label}
+              {t.active ? <span className="absolute inset-x-2 bottom-0 h-0.5 bg-fg" /> : null}
+            </a>
+          </Tooltip>
+        ))}
+      </nav>
+      <div ref={paneRef} className="ml-auto flex min-w-0 items-center gap-1" />
+    </div>
   );
 }
 
-const tabCls = (active: boolean) =>
-  cx(
-    // A phone on its side has no height to spare: icon and word side by side, as iOS does.
-    "relative flex h-14 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-2",
-    active ? "text-fg" : "text-muted",
-  );
-
-/** The amber square of a chat that needs you, with how many there are. */
-function WaitingCount({ n }: { n: number }) {
-  if (!n) return null;
+/** Settings and Nodes: back to exactly where you were, said in words. */
+function ReturnLink() {
+  const last = useLastInside();
+  const route = last ? parseRoute(last) : null;
+  const projectId = route && "projectId" in route ? route.projectId : undefined;
+  const blockId = route?.name === "block" ? route.blockId : undefined;
+  const chat = useApp((s) => (blockId ? (s.details[blockId]?.block ?? graphBlock(s, blockId)) : undefined));
+  const pid = projectId ?? chat?.project_id;
+  const project = useApp((s) => (pid ? s.projects?.find((p) => p.id === pid) : undefined));
+  if (!route || !last || !pid) return null;
+  const branch = branchOfRoute(route, { chatBranch: chat?.branch, defaultBranch: project?.default_branch });
+  const place = placeOfRoute(route);
+  const parts = [project?.name ?? "Project", branch, place ? placeLabel(place) : null, route.name === "block" ? chat?.title || "Chat" : route.name === "new-chat" ? "New chat" : null].filter(Boolean);
   return (
-    <span role="img" aria-label={`${n} need${n === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
-      {n}
-    </span>
-  );
-}
-
-function TabLink({ to, active, icon, label }: { to: string; active: boolean; icon: ReactNode; label: string }) {
-  return (
-    <a href={to} aria-current={active ? "page" : undefined} className={tabCls(active)}>
-      {active ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
-      {icon}
-      {label}
+    <a href={last} className="flex min-w-0 items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg pointer-coarse:min-h-11">
+      <IconBack size={15} className="shrink-0" />
+      <span className="sr-only">Back to </span>
+      <span className="truncate">{parts.join(" › ")}</span>
     </a>
   );
 }
 
-function TabButton({ onClick, active = false, icon, label, waiting = 0 }: { onClick: () => void; active?: boolean; icon: ReactNode; label: string; waiting?: number }) {
+/** "■ 2": how many chats need you in every project; a list of them, oldest wait first. */
+function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const projects = useApp((s) => s.projects);
+  if (!waiting.length) return null;
+  const n = waiting.length;
   return (
-    <button type="button" onClick={onClick} className={tabCls(active)}>
-      {active ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
-      {icon}
-      <WaitingCount n={waiting} />
-      {label}
-    </button>
+    <>
+      <Tooltip content="Needs you" shortcut="N" side="bottom">
+        <button
+          ref={anchor}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={`${n} chat${n === 1 ? " needs" : "s need"} you`}
+          onClick={() => setOpen((o) => !o)}
+          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg tabular-nums transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.05]")}
+        >
+          <span className="size-2 bg-warn" />
+          {n}
+        </button>
+      </Tooltip>
+      {open ? (
+        <Popover anchor={anchor} align="end" onClose={() => setOpen(false)} className="w-[340px]">
+          <div role="menu" aria-label="Needs you">
+            <p className="px-2 pt-1 pb-1.5 text-2xs font-medium text-faint">Needs you</p>
+            {waiting.map((b) => (
+              <a
+                key={b.id}
+                role="menuitem"
+                href={href({ name: "block", blockId: b.id, tab: "session" })}
+                aria-current={b.id === current || undefined}
+                onClick={() => setOpen(false)}
+                className={cx("flex items-start gap-2 rounded-md px-2 py-1.5 text-sm outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] pointer-coarse:py-2.5", b.id === current && "bg-fg/[0.06]")}
+              >
+                <span className="flex h-5 items-center">
+                  <StatusMark status="needs_approval" label={false} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 text-fg">{b.title || "Untitled chat"}</span>
+                  <span className="flex min-w-0 items-center gap-1 text-2xs text-faint">
+                    <span className="truncate">{projects?.find((p) => p.id === b.project_id)?.name ?? "Project"}</span>
+                    <IconChevron size={10} className="shrink-0" />
+                    <BranchName name={b.branch} size={11} className="min-w-0" />
+                  </span>
+                </span>
+              </a>
+            ))}
+          </div>
+        </Popover>
+      ) : null}
+    </>
+  );
+}
+
+// --- phone bottom bar -------------------------------------------------------------------
+
+const tabCls = (active: boolean) =>
+  cx(
+    // A phone on its side has no height to spare: icon and word side by side, as iOS does.
+    "relative flex h-14 min-w-0 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-2",
+    active ? "text-fg" : "text-muted",
+  );
+
+const PLACE_ICON: Record<BranchPlace, ReactNode> = {
+  chat: <IconChat size={19} />,
+  code: <IconCode size={19} />,
+  terminal: <IconTerminal size={19} />,
+  app: <IconApp size={19} />,
+};
+
+/** Tree (the sidebar as a sheet: projects, the project's places, its branches and chats, Nodes, Settings), then the
+ * branch's four places: the page's branch, else the one you were last on, else the project's default. */
+function BottomNav({ projectId, branch, place, waiting, onTree, tree }: { projectId?: string; branch?: string; place: ReturnType<typeof placeOfRoute>; waiting: number; onTree: () => void; tree: boolean }) {
+  const mem = useMemory(projectId);
+  const refs = useChatRefs(projectId);
+  const fallback = useApp((s) => (projectId ? s.projects?.find((p) => p.id === projectId)?.default_branch : undefined));
+  const b = branch ?? mem.branch ?? fallback;
+  return (
+    // Under the keyboard while typing, as in a phone's own apps (lib/viewport.ts), not riding on top of it.
+    <nav aria-label="Places" className="pb-safe z-30 grid shrink-0 grid-cols-5 border-t border-line bg-surface desk:hidden in-data-[keyboard]:hidden">
+      <button type="button" onClick={onTree} aria-expanded={tree} className={tabCls(tree)}>
+        {tree ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
+        <IconProjects size={19} />
+        {waiting ? (
+          <span role="img" aria-label={`${waiting} need${waiting === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
+            {waiting}
+          </span>
+        ) : null}
+        Tree
+      </button>
+      {BRANCH_PLACES.map((p) =>
+        projectId && b ? (
+          <a key={p.place} href={placeHref(projectId, b, p.place, mem, refs)} aria-current={place === p.place ? "page" : undefined} className={tabCls(place === p.place)}>
+            {place === p.place ? <span className="absolute top-0 h-0.5 w-8 bg-fg" /> : null}
+            {PLACE_ICON[p.place]}
+            {p.label}
+          </a>
+        ) : (
+          <span key={p.place} aria-disabled className={cx(tabCls(false), "text-ghost")}>
+            {PLACE_ICON[p.place]}
+            {p.label}
+          </span>
+        ),
+      )}
+    </nav>
   );
 }
 

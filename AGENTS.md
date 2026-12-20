@@ -82,10 +82,10 @@ crates/
   desktop/    Tauri v2 app; bundles apps/web/dist
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
-  components/ Layout (shell, sidebar), ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, apps (Application tab), commit, commands, tasks, nodes, settings, voice
-  lib/        pure, tested logic: graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
-  store/      app.ts, reducer.ts, chats.ts, settled.ts
+  components/ Layout (shell, sidebar, top bar, place row), PageBranch, Palette, ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
+  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
+  lib/        pure, tested logic: places, sidebar, palette, graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
+  store/      app.ts, reducer.ts, chats.ts, settled.ts, remembered.ts (where you were per branch), recent.ts (palette)
 ```
 
 ## 4. Build, run, test
@@ -643,7 +643,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Offline**: needs the Hub and a node; without them the status bar says so and the built-in checks still run.
 
 
-### 5.18 Applications (Application tab)
+### 5.18 Applications (a branch's App place)
 
 `docs/Applications.md` has the whole story. `protocol/src/apps.rs`, `ids::RunId`, `config.rs::AppCommand`; Hub `apps.rs` (registry, `project_apps`), `scheduler/apps.rs`
 (`place`, start/stop/restart, move), `api/apps.rs`, `db/apps.rs` (`app_nodes`, migration 0042); daemon `runner/apps.rs`; web `features/apps/`, `lib/apps.ts`.
@@ -663,7 +663,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Daemon restart**: a node never restarts a command. Each running one has a file `<state_dir>/apps/<run>` with its process group; at start
   `Apps::leftovers` + `stop_leftovers` stop what a dead daemon left (only groups whose `TURNOUT_RUN_ID` still matches).
 * **Offline**: page shows the last answer with controls disabled (`NEEDS_HUB`); nodes keep running theirs and agents' tools work.
-* **Page** (`AppsView.tsx`, `RunOutput.tsx`): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
+* **Page** (`AppsView.tsx`, `RunOutput.tsx`; one branch, the breadcrumb's; also beside a chat, `pane`): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
   `lib/apps.ts` (`runMark`, `runWords`, `runWhen`, `branchSummary`, `errorLine` for red output lines); the output pane uses the terminal's font (`font-code`).
 
 ### 5.19 Computer use (a screen per chat)
@@ -764,54 +764,57 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   ancestor and, with the iOS keyboard up, the page); `block: "nearest"` inside a list is fine.
 * **Never swap the navigation per page.** One top bar; `PageHeader` portals actions into it. On desktop it is also the title bar, so a
   new full-screen view needs `PageHeader` or `BareTitleBar`.
-* **The branch a page is about has one place and one control** (`components/PageBranch.tsx`): right after the project in the top bar
-  ("api › feat/x › Code"), in the phone shell (not `desk:`) a row under the bar. A page that works on ONE branch renders
-  `<PageBranch branch options onChange [create] [busy] [disabled] [why] />` next to its `PageHeader`. With `options` + `onChange` it is the
-  switcher (Code; a chat via `MoveControls.tsx::BranchSwitcher`, branches only; New chat via `ChatComposer variant="page"`); without them, or with `why` (the reason), it is
-  plain text for a branch the page can't change (a chat that reconciles). Pages with no single branch (Timeline, Artifacts, Tries, Nodes,
-  Settings) render nothing and the slot stays empty. Never put a branch picker in a status bar, a context row or the page body; the other
-  places a branch name shows are the timeline's inline composer (anchored to a lane) and an artifact's byline (who wrote it, not where you
-  are). `Layout` owns the two slots (`BranchSlot`, `barSlotClass`, `rowSlotClass`); without a `Layout` (tests) it renders in flow. A new
-  project page (e.g. Application) just renders `PageBranch`; its title is the breadcrumb's last crumb (`App.tsx`).
-* **Tabs are the user's, like an editor's** (`lib/tabs.ts` pure + tested: `placeOf`, `open`, `keep`, `close*`, `move`, `shift`, `step`, `nth`,
-  `prune`, `tabKey`, `parseStrip`; state `store/tabs.ts`, per project in localStorage `turnout.tabs.<project>`; UI `components/PlaceTabs.tsx`).
-  Going to a place (chat, its screen or browser, Code/Terminal of a branch, Application, Artifacts, New chat, a Try) opens its tab, one per
-  place (`placeOf` key), remembering the last address in it; nothing else adds one, the Timeline is never one. A new one is a **preview**
-  (italic) that the next place replaces, kept once you type or press a button on its page (`keepOnWork` on `main`), double click it or its
-  sidebar row, or drag it. Closed with ×, middle click, the menu (Close, Close others, Close to the right, Close all) or keys; the active one
-  closing goes right, else left, else the Timeline. Keys (`tabKey`): desktop app Ctrl/Cmd+W (in a terminal Ctrl+Shift+W), Ctrl+Tab,
-  Ctrl+PgUp/PgDn, Ctrl+Shift+PgUp/PgDn (move), Ctrl/Cmd+1…9; a browser Alt+W, Alt+PgUp/PgDn, Alt+Shift+PgUp/PgDn. Drag reorders. Tabs of a
-  deleted chat or branch are pruned (never the active one). A tab names its branch only when the open tabs span more than one. Overflow
-  scrolls, the active tab kept in view, "…" lists all. A page that turns into another place in the same tab calls `handOverTab()` first
-  (New chat → the chat it started, Screen/Browser → "Beside the chat"). Phone: no strip; the title opens a sheet of the open tabs (×) and the
-  branch's places to open (`lib/places.ts::branchPlaces`). The sidebar's Code, Terminal and Application open on the page's branch.
-* **A chat's facts stay in the top bar.** `BlockView.tsx::ChatFacts` portals them into the top bar (`Layout.tsx::HeaderSlot`, rendered
-  before `PageHeader`) and, on a phone, into the branch row after the branch (`order-1`). The chat's node is `MoveControls.tsx::NodePicker`
-  in the message bar (`Composer`), name hidden below `@container/run` 20rem.
-* **Screen and browser are places, not side panels** (opened from the chat's facts, "Screen"/"Browser", beside the chat; `DesktopPanel.tsx`, `BrowserPanel.tsx`, `fit.ts`, `SidePane.tsx`): a tab of their own
-  (`#/blocks/:id/screen|browser`, full size), or beside the conversation (`?side=screen|browser`) in `SidePaneFrame`, whose left edge resizes
-  (drag, arrows; width in localStorage, the chat keeps ≥ 360px); the pane's bar takes it to full size or away. The picture is always whole and
-  in proportion ("Fit, 64%", never upscaled for the browser; noVNC's `scaleViewport` for the screen, in a box placed with `absolute inset-0`
-  so every engine gives it a size) or at its own size with scrolling (`useZoom`, kept per kind).
+* **The branch a page is about has one place and one control** (`components/PageBranch.tsx`), rendered by `Layout` only: in the
+  breadcrumb after the project ("webshop › feat/x ▾ › Code"), on a phone as the top bar's title. It **navigates, never moves**: another
+  branch = the same place there (`lib/places.ts::switchBranch`: Code keeps its view and that branch's file, a chat goes to that branch's
+  chat, New chat stays New chat). Pages never render a branch picker; moving a chat to another branch is its ⋯ menu ("Move to another
+  branch…", `MoveControls.tsx::MoveToBranch`). A new chat's composer has its own branch field (`ChatComposer`, an existing branch or a new name).
+* **Places, not tabs** (`lib/places.ts`, pure + tested; `store/remembered.ts`): a branch has four fixed places, Chat · Code · Terminal ·
+  App (`BRANCH_PLACES`); a project three, Timeline · Artifacts · Tries. They are the place row under the top bar (desk), never closed and
+  always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). Each branch remembers its last place, chat and Code file (`remember`, localStorage
+  `turnout.places.<project>`), so `enterBranch` / `placeHref` return you there; `prune` forgets deleted ones. There is no tab strip and
+  no open/close state anywhere: don't add one.
+* **What stands beside a chat** (`?side=terminal|app|screen|browser`, `BlockView.tsx::PaneToggles` at the end of the place row via
+  `PaneSlot`; `SidePane.tsx::SidePaneFrame` + `PaneBar`): the branch's Terminal (`TerminalView pane`) or App (`AppsView pane`), the agent's
+  Screen or Browser (only while it has them). One at a time; toggling **replaces** the address (`replaceRoute`) so Back moves between places,
+  not panes. The pane's bar: full size (the Terminal/App place, or `#/blocks/:id/screen|browser`) and close. Below `lg` (phones) it covers the
+  page. Screen and Browser are never places of their own; their full view goes back beside the chat. Code is a place only.
+* **A chat's facts stay in the top bar.** `BlockView.tsx::ChatFacts` portals them into `HeaderSlot` (before `PageHeader`) and, on a phone,
+  into the row under the bar after the chat's title (`PhoneRowSlot`, `order-1`). The chat's node is `MoveControls.tsx::NodePicker` in the
+  message bar (`Composer`), name hidden below `@container/run` 20rem.
+* **Screen and browser are seen whole** (`DesktopPanel.tsx`, `BrowserPanel.tsx`, `fit.ts`): always in proportion ("Fit, 64%", never upscaled
+  for the browser; noVNC's `scaleViewport` for the screen, in a box placed with `absolute inset-0`) or at their own size with scrolling
+  (`useZoom`, kept per kind). The pane's left edge resizes (drag, arrows; width in localStorage, the chat keeps ≥ 360px).
+* **Needs you** (`Layout.tsx::NeedsYou`, `useWaitingChats`): "■ N" in the top bar, a list across every project; `N` opens the next waiting
+  chat. It rolls up in the sidebar: chat → folded branch → the project switcher (another project).
+* **Palette** (`components/Palette.tsx::PaletteButton`, `openPalette`; ranking `lib/palette.ts`, tested; recents `store/recent.ts`,
+  localStorage `turnout.recent`): Ctrl/Cmd+K (not inside `.xterm`). Recent first, then chats of every project (settled too), projects and
+  their places, the project's branches and "branch › place", the branch's files, settings entries, actions. A Popover from the top bar; on
+  phones a full-screen sheet (`Popover fill`).
 * **Back and forward** (`lib/history.ts`): every history entry is stamped with its place (`history.state.turnout`), so the top bar knows
   whether there is a step back or forward (no Navigation API in WebKit). Replacing an address goes through `replaceHash` / `replaceRoute`
   (never `location.replace` or a bare `history.replaceState`, which lose the stamp). Alt+←/→, Cmd+[ / ], mouse buttons 3/4 (`historyKeys`,
-  started in `main.tsx`); the phone bar shows Back in place of the logo once there is a step.
-* Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()` and `resetTabs()` run in teardown.
+  started in `main.tsx`); the phone bar shows Back in place of the logo once there is a step. Settings and Nodes also show a labelled way
+  back ("← webshop › feat/x › Code", `ReturnLink`, the last address inside a project: `store/remembered.ts::lastInside`).
+* Tests: `pick(label, option)` from `test/fixtures.ts`; pages with the code workbench call `resetWorkspaces()`; `clearSettled()`, `resetRemembered()` and `resetRecent()` run in teardown.
 
 ### Shell (`components/Layout.tsx`)
-The hierarchy is project › branch › place (chat, its screen and browser; the branch's Code, Terminal, Application). Top bar: back and
-forward, then the breadcrumb `project › branch (PageBranch) › [chat ›] place`, then the page's facts and actions. Under it, inside a
-project, the open tabs (above; none until one is opened). Sidebar is the same everywhere: mark and Projects, one project (switcher, Timeline,
-Code, Artifacts, Terminal, Application, New chat, then its chats **grouped under their branch** (`BranchGroup`: the branch's name links to its Code, the newest work's
-branch first), collapsed `Settled (N)` and `Archived (N)`), Nodes and Settings. Outside a project it keeps the last one. Other projects show
-only as one amber line when a chat there needs you. Subagents fold under their parent. Settled is client-only (`store/settled.ts`). The
-phone has four fixed tabs.
+The hierarchy is project › branch › place, one navigator per level. **Sidebar = the one tree** (`lib/sidebar.ts::projectTree`, tested):
+mark, the project switcher (other projects that need you carry the amber mark there; "All projects" at the end of its menu), Timeline,
+Artifacts, Tries, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat, newest work first, each a row that
+goes to where you were on it (`enterBranch`) with a fold (unfolded when it is the page's or has live chats; the user's choice kept in
+`turnout.sidebar.folds.<project>`); under it its chats (mark + title on up to two lines; state and age on hover; settle on hover),
+subagents folded under their parent, "N settled" at the end; a folded branch shows needs you / working. Archived branches in a collapsed
+"Archived (N)". Nodes and Settings at the bottom. Outside a project it keeps the last one. Settled is client-only (`store/settled.ts`).
+**Top bar**: back/forward, the breadcrumb (`project › branch ▾ › place › [parent ›] chat`, `Breadcrumbs`), the page's facts and actions,
+needs-you count, palette. **Place row** under it (desk). **Phone**: top bar = Back, the branch switcher (else the page's name), page
+actions, needs-you, palette; a row under it with the chat's title and facts and the pane toggles; bottom bar Tree (this sidebar as a sheet)
+· Chat · Code · Terminal · App (for the page's branch, else the last one, else the default).
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
-`…/terminal?branch=&node=`, `…/app[?branch=]` (that branch shown first), `…/artifacts[?path=]`, `…/tries/:trial`,
-`#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`, `#/settings/…`. The Terminal tab's view is
-`features/terminal/TerminalView.tsx`.
+`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/tries` (`features/tasks/TriesView.tsx`, from the chats'
+`task.trial`), `…/tries/:trial`, `#/blocks/:id[/screen|/browser][?side=terminal|app|screen|browser&artifact=&attach=]`, `#/nodes`,
+`#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)
 * A timeline you scroll through time. Pure, tested logic in `lib/graph/`: `branches.ts`, `model.ts` (events, forks, rows, tracks),

@@ -255,13 +255,15 @@ describe("BlockView", () => {
     expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ effort: null });
   });
 
-  it("switches branch at once when nothing is at stake, and asks before stopping the agent", async () => {
+  it("moves to another branch from its menu: at once when nothing is at stake, else it asks before stopping the agent", async () => {
     const graph = { project_id: "p1", lanes: [lane(), lane({ branch: "feat/x" })], dependencies: [], branches: ["main", "feat/x"] };
     const open = async (status: "completed" | "running") => {
       const { fetch } = setup({ status });
       render(<BlockView blockId="b1" tab="session" />);
       await screen.findByText("Add login");
       act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph } })));
+      await userEvent.click(screen.getByRole("button", { name: "Session actions" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: /Move to another branch/ }));
       await pick("Branch", /^feat\/x/);
       return fetch;
     };
@@ -276,7 +278,7 @@ describe("BlockView", () => {
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
   });
 
-  it("has no bar of its own: the facts are in the top bar, the node in the message bar, the branch list lists branches", async () => {
+  it("has no bar of its own: the facts are in the top bar, the node in the message bar", async () => {
     const graph = { project_id: "p1", lanes: [lane({ dirty: { files: 1, synced_at: 1, node_name: "laptop", node_online: true, unfinished: null } })], dependencies: [], branches: ["main"] };
     setup({ status: "completed", files_changed: 6, lines_added: 411, lines_deleted: 0 });
     render(<BlockView blockId="b1" tab="session" />);
@@ -289,11 +291,6 @@ describe("BlockView", () => {
     // The node is in the message bar.
     const bar = document.querySelector("[data-message-bar]")!;
     expect(within(bar as HTMLElement).getByRole("button", { name: /^Node: / })).toBeTruthy();
-    // The branch list has branches only: the chat's other places are the tabs under the bar (`PlaceTabs`).
-    await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
-    const list = within(screen.getByRole("listbox", { name: "Branch" }));
-    expect(list.queryByRole("option", { name: /^Terminal/ })).toBeNull();
-    expect(list.getAllByRole("option")[0].textContent).toMatch(/^main/);
   });
 
   it("says what a move costs", () => {

@@ -1,6 +1,7 @@
 // The Terminal page (`#/projects/:id/terminal?branch=&node=`): shells on a branch's folder on a node, not on a chat.
 //
-// The branch is the page's (`PageBranch`), the node is picked in the top bar (none: where the branch is). A terminal
+// The branch's Terminal place, or beside a chat (`?side=terminal`, `pane`). The branch is the breadcrumb's
+// (`PageBranch`); the node is picked in the top bar (in a pane, its bar) (none: where the branch is). A terminal
 // opens where the branch is; asking for another node moves the branch there, after a yes, which ends what runs on the
 // old one. Several terminals per place, as tabs ("Terminal 1", "Terminal 2"); each keeps its scrollback on its node and
 // is attached again when the page comes back. Opening the page on a place with no shell opens one.
@@ -13,12 +14,11 @@ import { api, errorMessage, HubError } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { hubParts, usePreviewDomain } from "../../api/preview";
 import { PageHeader } from "../../components/Layout";
-import { PageBranch } from "../../components/PageBranch";
+import { PaneBar } from "../blocks/SidePane";
 import { Picker } from "../../components/Popover";
 import { Button, cx, EmptyState, ErrorLine, Skeleton, Spinner } from "../../components/ui";
 import { IconCpu, IconServer } from "../../components/icons";
 import { ELSEWHERE } from "../../lib/apps";
-import { pickable } from "../../lib/graph";
 import { useLocalNodeId } from "../../lib/localNode";
 import { chatIsHere, portLabel, portUrl, shownPorts, type PortContext } from "../../lib/ports";
 import { navigate } from "../../lib/router";
@@ -26,7 +26,7 @@ import { shownTerminal, terminalNote, terminalPlace, terminalTitle } from "../..
 import { isTauri } from "../../lib/tauri";
 import { loadGraph, loadNodes, notify, useApp } from "../../store/app";
 import { Confirm } from "../artifacts/dialogs";
-import { branchOptions, runnerOptions } from "../graph/ChatComposer";
+import { runnerOptions } from "../graph/ChatComposer";
 
 // xterm.js is heavy: only with a terminal to show.
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
@@ -58,7 +58,7 @@ function useBranchTerminals(projectId: ProjectId, branch: string | undefined) {
   return { data: data?.key === key ? data.value : null, error, reload };
 }
 
-export function TerminalView({ projectId, branch: asked, node: askedNode }: { projectId: ProjectId; branch?: string; node?: string }) {
+export function TerminalView({ projectId, branch: asked, node: askedNode, pane }: { projectId: ProjectId; branch?: string; node?: string; pane?: { actions: ReactNode } }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const nodes = useApp((s) => s.nodes);
   const graph = useApp((s) => s.graphs[projectId]);
@@ -130,23 +130,26 @@ export function TerminalView({ projectId, branch: asked, node: askedNode }: { pr
     void open(false);
   }, [data, offline, placeKey]);
 
-  const names = graph ? [...new Set([...(branch ? [branch] : []), ...pickable(graph.branches ?? graph.lanes.map((l) => l.branch), graph.lanes, [branch])])] : branch ? [branch] : [];
   const node = nodes?.find((n) => n.id === place.node);
+  const actions = (
+    <>
+      <NodeChoice nodes={nodes ?? []} node={node} holder={holder} onChange={(id) => go({ node: id === holder ? undefined : id })} disabled={offline} />
+      <Button size="sm" onClick={() => void open(place.move)} busy={busy === "open"} disabled={offline || !branch} title={offline ? NEEDS_HUB : undefined}>
+        New terminal
+      </Button>
+    </>
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
-      {branch ? <PageBranch branch={branch} options={branchOptions(names, graph?.lanes, [branch])} onChange={(b) => go({ branch: b })} /> : null}
-      <PageHeader
-        title="Terminal"
-        actions={
-          <>
-            <NodeChoice nodes={nodes ?? []} node={node} holder={holder} onChange={(id) => go({ node: id === holder ? undefined : id })} disabled={offline} />
-            <Button size="sm" onClick={() => void open(place.move)} busy={busy === "open"} disabled={offline || !branch} title={offline ? NEEDS_HUB : undefined}>
-              New terminal
-            </Button>
-          </>
-        }
-      />
+      {pane ? (
+        <PaneBar title="Terminal">
+          {actions}
+          {pane.actions}
+        </PaneBar>
+      ) : (
+        <PageHeader title="Terminal" actions={actions} />
+      )}
       {here.length ? <Tabs list={here} shown={shown} onPick={setPicked} onClose={close} closing={busy === "close"} offline={offline} projectName={project?.name ?? ""} /> : null}
       <ErrorLine error={failed ?? (error && !data ? error : null)} className="mx-4 mt-3 mb-0" />
       {offline ? <p className="mx-4 mt-3 text-xs text-muted">The shells keep running on their node. {NEEDS_HUB}</p> : null}

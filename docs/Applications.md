@@ -1,6 +1,6 @@
 # Applications
 
-The **Application** tab (`#/projects/:id/app`, sidebar, next to Timeline / Code / Artifacts) runs the commands a repo lists in its
+A branch's **App** place (`#/projects/:id/app?branch=`, the place row next to Chat / Code / Terminal, or beside a chat with `?side=app`) runs the commands a repo lists in its
 `.turnout.toml` on a branch, in the background, and shows what runs: state, output, ports, with a preview link, stop and restart. The same
 commands are available to agents (tools), and to the CLI (`turnout apps …`).
 

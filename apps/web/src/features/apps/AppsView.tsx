@@ -1,13 +1,14 @@
-// The Application page (`#/projects/:id/app`): the commands of a project's `.turnout.toml` (`[[commands]]`) running on
-// its branches. A branch is listed when something runs there or a chat has a port open, and the default branch always.
+// A branch's App place (`#/projects/:id/app?branch=`, or beside a chat with `?side=app`): the commands of its
+// `.turnout.toml` (`[[commands]]`). The branch is the breadcrumb's (`PageBranch`); this page never picks one.
 // Each command can be started on a node (where the branch is, or one you pick: that moves the branch, after asking),
 // shows its state, output and ports, and stops. `docs/Applications.md` is the whole story.
 //
 // Laid out like a dev tool's run panel: per branch a header (name, what runs, the node), then one line per command
 // (kind icon, name, state with how long it has been up, its page, icon actions) that opens into a terminal-like pane.
 // This page may put icons on buttons (DESIGN.md, "Icons"): Start, Stop and Restart are read at a glance.
-import { BranchName, branchGlyph } from "../../components/BranchName";
-import { useEffect, useMemo, useState } from "react";
+import { BranchName } from "../../components/BranchName";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { PaneBar } from "../blocks/SidePane";
 import type { AppCommand, AppRun, BranchApps, CommandKind, Node, NodeId, OpenPort, Project, ProjectId } from "../../bindings";
 import { api, errorMessage, HubError } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
@@ -17,12 +18,10 @@ import { EndMark, StatusMark } from "../../components/status";
 import { Button, ButtonLink, cx, EmptyState, ErrorLine, IconButton, Skeleton, Spinner, toneText, useCopied, useHint } from "../../components/ui";
 import { Select } from "../../components/form";
 import {
-  IconBranch,
   IconChat,
   IconCheck,
   IconChevron,
   IconCopy,
-  IconEyeOff,
   IconExternal,
   IconGlobe,
   IconPlay,
@@ -35,7 +34,6 @@ import {
   IconX,
 } from "../../components/icons";
 import { branchSummary, commandRows, defaultNode, ELSEWHERE, EXAMPLE, mainPort, runMark, runnableNodes, runOver, runWhen, runWords, type CommandRow } from "../../lib/apps";
-import { pickable } from "../../lib/graph";
 import { href } from "../../lib/router";
 import { isTauri } from "../../lib/tauri";
 import { useLocalNodeId } from "../../lib/localNode";
@@ -44,28 +42,6 @@ import { loadGraph, notify, useApp } from "../../store/app";
 import { Confirm } from "../artifacts/dialogs";
 import { RunOutput } from "./RunOutput";
 import { useProjectApps } from "./useApps";
-
-const KEPT = (p: ProjectId) => `turnout.apps.branches.${p}`;
-
-/** Branches the user added to the page (they stay until the page forgets them: runs or ports keep a branch there anyway). */
-function useAdded(projectId: ProjectId): [string[], (b: string) => void, (b: string) => void] {
-  const [list, setList] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(KEPT(projectId)) ?? "[]") as string[];
-    } catch {
-      return [];
-    }
-  });
-  const save = (next: string[]) => {
-    setList(next);
-    try {
-      localStorage.setItem(KEPT(projectId), JSON.stringify(next));
-    } catch {
-      /* Not kept. */
-    }
-  };
-  return [list, (b) => !list.includes(b) && save([...list, b]), (b) => save(list.filter((x) => x !== b))];
-}
 
 /** The time, again every second while something runs (uptimes count up). */
 function useNow(on: boolean): number {
@@ -78,71 +54,53 @@ function useNow(on: boolean): number {
   return now;
 }
 
-/** `branch`: the branch the page was opened from (its tab): shown, and first. */
-export function AppsView({ projectId, branch }: { projectId: ProjectId; branch?: string }) {
+/** The App place of a branch (the breadcrumb's, else the default one): its commands. `pane`: beside a chat, with its
+ * bar's actions (full size, close). */
+export function AppsView({ projectId, branch: asked, pane }: { projectId: ProjectId; branch?: string; pane?: { actions: ReactNode } }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const nodes = useApp((s) => s.nodes);
   const graph = useApp((s) => s.graphs[projectId]);
   const offline = useHubLink().state === "offline";
-  const [added, add, forget] = useAdded(projectId);
-  const asked = useMemo(() => (branch && !added.includes(branch) ? [...added, branch] : added), [added, branch]);
-  const { apps, error } = useProjectApps(projectId, asked);
-  const now = useNow(!!apps?.branches.some((b) => b.runs.some((r) => !runOver(r.state))));
+  const branch = asked ?? project?.default_branch;
+  const extra = useMemo(() => (branch ? [branch] : []), [branch]);
+  const { apps, error } = useProjectApps(projectId, extra);
+  const mine = apps?.branches.find((b) => b.branch === branch) ?? null;
+  const now = useNow(!!mine?.runs.some((r) => !runOver(r.state)));
 
   useEffect(() => {
     if (!graph) void loadGraph(projectId).catch(() => {});
   }, [projectId, graph === undefined]);
 
-  const shown = new Set(apps?.branches.map((b) => b.branch));
-  const more = pickable(graph?.branches ?? graph?.lanes.map((l) => l.branch) ?? [], graph?.lanes)
-    .filter((b) => !shown.has(b))
-    .sort();
+  const body =
+    apps === null || !branch ? (
+      error ? null : (
+        <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading">
+          <Skeleton className="h-8 w-48" />
+          <Skeleton className="h-14 rounded-xl" />
+        </div>
+      )
+    ) : mine ? (
+      <BranchSection projectId={projectId} project={project} branch={mine} nodes={nodes ?? []} offline={offline} now={now} />
+    ) : (
+      <NoCommands projectId={projectId} branch={branch} />
+    );
 
+  if (pane)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <PaneBar title="App">{pane.actions}</PaneBar>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-6">
+          <ErrorLine error={error && !apps ? error : null} />
+          {body}
+        </div>
+      </div>
+    );
   return (
     <>
-      <PageHeader
-        title="Application"
-        actions={
-          more.length ? (
-            <Select
-              label="Show branch"
-              value={null}
-              placeholder="Branch…"
-              icon={<IconBranch size={14} className="text-faint" />}
-              options={more.map((b) => ({ value: b, label: b, icon: branchGlyph() }))}
-              onChange={add}
-              mono
-              className="max-w-40 desk:max-w-56"
-            />
-          ) : null
-        }
-      />
+      <PageHeader title="App" />
       <div className="mx-auto w-full max-w-5xl px-4 pt-5 pb-10 desk:px-8 desk:pt-7">
         <ErrorLine error={error && !apps ? error : null} />
-        {apps === null ? (
-          error ? null : (
-            <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading">
-              <Skeleton className="h-8 w-48" />
-              <Skeleton className="h-14 rounded-xl" />
-              <Skeleton className="h-14 rounded-xl" />
-            </div>
-          )
-        ) : (
-          <div className="flex flex-col gap-12">
-            {[...apps.branches].sort((x, y) => Number(y.branch === branch) - Number(x.branch === branch)).map((b) => (
-              <BranchSection
-                key={b.branch}
-                projectId={projectId}
-                project={project}
-                branch={b}
-                nodes={nodes ?? []}
-                offline={offline}
-                now={now}
-                onForget={added.includes(b.branch) && !b.default ? () => forget(b.branch) : undefined}
-              />
-            ))}
-          </div>
-        )}
+        {body}
       </div>
     </>
   );
@@ -157,7 +115,6 @@ function BranchSection({
   nodes,
   offline,
   now,
-  onForget,
 }: {
   projectId: ProjectId;
   project: Project | undefined;
@@ -165,7 +122,6 @@ function BranchSection({
   nodes: Node[];
   offline: boolean;
   now: number;
-  onForget?: () => void;
 }) {
   const local = useLocalNodeId(nodes);
   const [picked, setPicked] = useState<NodeId | null>(null);
@@ -216,11 +172,6 @@ function BranchSection({
             <BranchName name={b.branch} size={16} />
           </h2>
           {b.default ? <span className="text-xs text-faint">default</span> : null}
-          {onForget ? (
-            <IconButton label="Hide this branch" size="xs" onClick={onForget}>
-              <IconEyeOff size={14} />
-            </IconButton>
-          ) : null}
         </div>
         {summary ? (
           <p className="text-xs text-muted tabular-nums">

@@ -191,8 +191,7 @@ describe("sidebar", () => {
     // A finished one-shot is not listed.
     expect(side.queryByText("Read the spec")).toBeNull();
     // Under the parent in the list.
-    const order = [...document.querySelectorAll("aside li")].map((li) => li.textContent ?? "");
-    expect(order.findIndex((t) => t.includes("Write the parser"))).toBeGreaterThan(order.findIndex((t) => t.includes("Build the importer")));
+    expect(side.getByText("Build the importer").closest("li")!.contains(row)).toBe(true);
   });
 
   it("opens folded subagents when one of them is the chat that is open", () => {
@@ -227,6 +226,6 @@ describe("sidebar", () => {
       </Layout>,
     );
     const row = within(document.querySelector("aside")! as HTMLElement).getByText("Build the importer").closest("li")!;
-    expect(within(row).getByText("Needs you")).toBeTruthy();
+    expect(within(row).getAllByRole("img", { name: "Needs you" }).length).toBeGreaterThan(0);
   });
 });

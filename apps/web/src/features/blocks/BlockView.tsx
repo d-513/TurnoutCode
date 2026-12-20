@@ -1,12 +1,13 @@
-// Session workspace. The top bar carries the branch and the chat's facts (status, ports, uncommitted work, Commit,
-// changes); the tab strip under it the chat's places (the chat, its screen, its browser); the node is in the message
-// bar. Then the conversation with its in-flow approval + plan gates, and the docked message bar, which also starts,
-// stops and retries. The screen and the browser are tabs of their own, full size, or a pane beside the conversation
-// (`?side=`) the user can widen, narrow and take to full size.
+// A branch's Chat place. The top bar carries the breadcrumb (project › branch › Chat › this chat) and the chat's facts
+// (status, ports, uncommitted work, Commit, changes); the node is in the message bar. Then the conversation with its
+// in-flow approval + plan gates, and the docked message bar, which also starts, stops and retries.
+// Beside the conversation, one at a time (`?side=`, toggled at the end of the place row, replacing the address so Back
+// moves between places, not panes): the branch's Terminal or App, the agent's Screen or Browser. The pane can be
+// widened, narrowed, taken to full size (the Terminal or App place, the full Screen or Browser view) or closed.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Block, BlockAction, BlockDetail, Project, UncommittedInfo } from "../../bindings";
+import type { Block, BlockAction, BlockDetail, Node, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { requestRename } from "./RenameChat";
 import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
@@ -16,17 +17,20 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab, type SidePane } from "../../lib/router";
+import { placeHref } from "../../lib/places";
+import { getMemory } from "../../store/remembered";
+import { useChatRefs } from "../../components/PageBranch";
 import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
-import { BranchSlot } from "../../components/PageBranch";
+import { PaneSlot, PhoneRowSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
 import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconCamera, IconEdit, IconGraph, IconMaximize, IconMerge, IconPaneRight, IconRebase, IconSettle, IconX } from "../../components/icons";
+import { IconApp, IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconRebase, IconSettle, IconTerminal, IconX } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
-import { BranchSwitcher } from "./MoveControls";
+import { MoveToBranch } from "./MoveControls";
 import { StartedBy, StartedChats } from "./ChatFamily";
 import { PlanPanel } from "./Plan";
 import type { Revising } from "./MessageActions";
@@ -42,9 +46,8 @@ import { DesktopPanel } from "./DesktopPanel";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { SidePaneFrame } from "./SidePane";
-import { screenLine } from "./desktopView";
-import { browserLine } from "./browserView";
-import { handOverTab } from "../../store/tabs";
+import { TerminalView } from "../terminal/TerminalView";
+import { AppsView } from "../apps/AppsView";
 import { taskState } from "../../lib/tasks";
 
 const EMPTY: never[] = [];
@@ -55,6 +58,7 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
   const family = useFamily(detail?.block.project_id);
   const chats = useProjectChats(detail?.block.project_id);
+  const refs = useChatRefs(detail?.block.project_id);
   const dirty = lane?.dirty;
   const projects = useApp((s) => s.projects);
   const nodes = useApp((s) => s.nodes);
@@ -99,29 +103,27 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   const canSteer = working && work?.can_steer === true && writing === b.harness;
   // A task's rounds say themselves what came of them.
   const outcomes = b.task || b.reviewer ? undefined : stepOutcomes(stored, working || b.status === "queued_for_lease");
-  // Beside the conversation: a file, else the screen or the browser the address asks for (while the agent has one).
-  const pane = tab !== "session" ? null : artifact ? "artifact" : side === "browser" && detail.browser ? "browser" : side === "screen" && detail.desktop ? "screen" : null;
-  const go = (to: { tab?: BlockTab; side?: SidePane }) => navigate({ name: "block", blockId, tab: to.tab ?? "session", ...(to.side ? { side: to.side } : {}) });
-  // The bar of the screen and the browser: as a tab it can go beside the chat; beside it, full size or away.
+  // Beside the conversation: a file, else what the address asks for (the screen and browser while the agent has them).
+  const pane: SidePane | "artifact" | null =
+    tab !== "session" ? null : artifact ? "artifact" : side === "browser" ? (detail.browser ? "browser" : null) : side === "screen" ? (detail.desktop ? "screen" : null) : (side ?? null);
+  // Toggling the pane replaces the address: Back goes to the place before, not the pane before.
+  const show = (which: SidePane | null) => replaceRoute({ name: "block", blockId, tab: "session", ...(which ? { side: which } : {}) });
+  const full = (which: SidePane) =>
+    which === "terminal" || which === "app"
+      ? (location.hash = placeHref(b.project_id, b.branch, which, getMemory(b.project_id), refs))
+      : navigate({ name: "block", blockId, tab: which });
+  // The bar of a pane: to full size, or away. The full screen and browser go back beside the chat.
   const paneActions = (which: SidePane) =>
     tab === which ? (
-      <IconButton
-        label="Beside the chat"
-        className="max-lg:hidden"
-        onClick={() => {
-          // This tab becomes the chat's, with the picture beside it.
-          handOverTab();
-          go({ side: which });
-        }}
-      >
+      <IconButton label="Beside the chat" className="max-lg:hidden" onClick={() => navigate({ name: "block", blockId, tab: "session", side: which })}>
         <IconPaneRight size={15} />
       </IconButton>
     ) : (
       <>
-        <IconButton label="Full size" onClick={() => go({ tab: which })}>
+        <IconButton label="Full size" onClick={() => full(which)}>
           <IconMaximize size={14} />
         </IconButton>
-        <IconButton label="Close" onClick={() => go({})}>
+        <IconButton label="Close" onClick={() => show(null)}>
           <IconX size={14} />
         </IconButton>
       </>
@@ -130,8 +132,8 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
     <div className="flex h-full min-h-0 flex-col bg-bg">
       {/* Before the page's actions: both go to the end of the top bar, in this order. */}
       <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} />
-      <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <BranchSwitcher block={b} node={node} />
+      <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} node={node} />} />
+      <PaneToggles side={pane === "artifact" ? null : pane} screen={!!detail.desktop} browser={!!detail.browser} onShow={show} />
 
       {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}
       {error ? <ErrorLine error={error} className="mx-4 mt-3 mb-0" /> : null}
@@ -192,6 +194,14 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
               }}
             />
           </SidePaneFrame>
+        ) : pane === "terminal" ? (
+          <SidePaneFrame label="Terminal">
+            <TerminalView projectId={b.project_id} branch={b.branch} pane={{ actions: paneActions("terminal") }} />
+          </SidePaneFrame>
+        ) : pane === "app" ? (
+          <SidePaneFrame label="App">
+            <AppsView projectId={b.project_id} branch={b.branch} pane={{ actions: paneActions("app") }} />
+          </SidePaneFrame>
         ) : pane === "browser" && detail.browser ? (
           <SidePaneFrame label="Browser">
             <BrowserPanel blockId={blockId} browser={detail.browser} actions={paneActions("browser")} />
@@ -227,7 +237,6 @@ function Gone({ what, blockId }: { what: SidePane; blockId: string }) {
 
 /** What there is to know about the chat at a glance: in the top bar on a desk, after the branch in the phone's row
  * under it. Most important first: on a phone the end of this line is what you scroll to. */
-const factLink = "shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline";
 
 function ChatFacts({
   detail,
@@ -240,7 +249,8 @@ function ChatFacts({
   lane: ReturnType<typeof useLane>;
   dirty: UncommittedInfo | null | undefined;
 }) {
-  const { el, phone } = useContext(BranchSlot);
+  const row = useContext(PhoneRowSlot);
+  const phone = !!row;
   const header = useContext(HeaderSlot);
   const b = detail.block;
   const facts = (
@@ -248,8 +258,8 @@ function ChatFacts({
       data-testid="chat-facts"
       className={cx(
         "scrollbar-none flex min-w-0 items-center gap-4 overflow-x-auto overscroll-x-contain text-xs text-muted",
-        // On a phone it shares the row under the bar with the branch, which comes first.
-        phone ? "order-1 flex-1 pl-3" : "shrink",
+        // On a phone it shares the row under the bar with the chat's title, which comes first.
+        phone ? "order-1 flex-1" : "shrink",
       )}
     >
       <span className="shrink-0">
@@ -262,17 +272,6 @@ function ChatFacts({
         </span>
       ) : null}
       {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
-      {/* The agent's screen and browser open beside the chat; from there to a tab of their own. */}
-      {detail.desktop ? (
-        <a href={href({ name: "block", blockId: b.id, tab: "session", side: "screen" })} title={screenLine(detail.desktop)} className={factLink}>
-          Screen
-        </a>
-      ) : null}
-      {detail.browser ? (
-        <a href={href({ name: "block", blockId: b.id, tab: "session", side: "browser" })} title={`Browser: ${browserLine(detail.browser)}`} className={factLink}>
-          Browser
-        </a>
-      ) : null}
       <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
       <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
       <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
@@ -290,9 +289,33 @@ function ChatFacts({
       ) : null}
     </div>
   );
-  if (phone && el) return createPortal(facts, el);
+  if (row) return createPortal(facts, row);
   if (header) return createPortal(facts, header);
   return <div className="flex justify-end px-4 pt-2">{facts}</div>;
+}
+
+const PANES: { which: SidePane; label: string; icon: ReactNode }[] = [
+  { which: "terminal", label: "Terminal", icon: <IconTerminal size={15} /> },
+  { which: "app", label: "App", icon: <IconApp size={15} /> },
+  { which: "screen", label: "Screen", icon: <IconMonitor size={15} /> },
+  { which: "browser", label: "Browser", icon: <IconGlobe size={15} /> },
+];
+
+/** What can stand beside the conversation, at the end of the place row (on a phone, of the row under the bar): the
+ * branch's Terminal and App, the agent's Screen and Browser while it has them. One at a time; again closes it. */
+function PaneToggles({ side, screen, browser, onShow }: { side: SidePane | null; screen: boolean; browser: boolean; onShow: (which: SidePane | null) => void }) {
+  const el = useContext(PaneSlot);
+  const shown = PANES.filter((p) => (p.which === "screen" ? screen : p.which === "browser" ? browser : true));
+  const toggles = (
+    <span role="group" aria-label="Beside the chat" className="order-2 flex shrink-0 items-center gap-0.5">
+      {shown.map((p) => (
+        <IconButton key={p.which} label={side === p.which ? `Close the ${p.label.toLowerCase()} beside the chat` : `${p.label} beside the chat`} aria-pressed={side === p.which} size="sm" onClick={() => onShow(side === p.which ? null : p.which)} className={side === p.which ? "bg-fg/[0.09] text-fg" : undefined}>
+          {p.icon}
+        </IconButton>
+      ))}
+    </span>
+  );
+  return el ? createPortal(toggles, el) : null;
 }
 
 function Loading({ error }: { error: string | null }) {
@@ -382,11 +405,12 @@ function FamilyPaused({ block }: { block: Block }) {
 
 // --- actions ----------------------------------------------------------------------------
 
-function SessionActions({ detail, project }: { detail: BlockDetail; project: Project | undefined }) {
+function SessionActions({ detail, project, node }: { detail: BlockDetail; project: Project | undefined; node: Node | undefined }) {
   const b = detail.block;
   const graph = useApp((s) => s.graphs[b.project_id]);
   const { isSettled, settle, unsettle } = useSettled();
   const [merging, setMerging] = useState(false);
+  const [moving, setMoving] = useState(false);
   const lane = graph?.lanes.find((l) => l.branch === b.branch);
   const base = lane?.parent_branch ?? b.parent_branch ?? project?.default_branch;
   const { busy, run } = useAction(b.id);
@@ -404,6 +428,8 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
       ? { label: UNSETTLE, icon: <IconSettle size={14} />, onSelect: () => unsettle(b.id) }
       : { label: SETTLE, icon: <IconSettle size={14} />, onSelect: () => settle(b.id) },
     { label: "Rename chat", icon: <IconEdit size={14} />, disabled: offline, onSelect: () => requestRename(b.id) },
+    // A chat that reconciles a branch has no business on another.
+    { label: "Move to another branch…", icon: <IconBranch size={14} />, disabled: offline || !!b.reconciling, onSelect: () => setMoving(true) },
     "separator",
     ...(b.status === "running" || b.status === "needs_approval"
       ? [{ label: "Snapshot workspace", icon: <IconCamera size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]
@@ -425,6 +451,7 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
       {busy === "snapshot" || busy === "rebase" ? <Spinner className="text-muted" /> : null}
       <Menu label="Session actions" items={items} />
 
+      {moving ? <MoveToBranch block={b} node={node} onClose={() => setMoving(false)} /> : null}
       {merging && project && base ? (
         <BringTogetherDialog project={project} heads={[b.branch]} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
       ) : null}

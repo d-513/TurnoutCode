@@ -1,11 +1,10 @@
 // Where the chat works: its branch (top bar) and node (message bar), switchable in place. The Hub does the moving
 // (`scheduler/moves.rs`); this asks first only if something is at stake.
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Block, MoveChat, Node, UncommittedInfo } from "../../bindings";
 import { blockAction, loadBlock, loadGraph, useApp } from "../../store/app";
 import { Button, Modal } from "../../components/ui";
 import { Checkbox } from "../../components/form";
-import { PageBranch } from "../../components/PageBranch";
 import { Picker } from "../../components/Popover";
 import { IconCpu, IconServer } from "../../components/icons";
 import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
@@ -69,31 +68,45 @@ function useMove(b: Block, node: Node | undefined) {
   return { graph, nodes, lanes, dirty, busy, request, dialog };
 }
 
-/** The chat's branch in the top bar: switch the chat to another branch (its other places are the tabs under the bar). */
-export function BranchSwitcher({ block: b, node }: { block: Block; node: Node | undefined }) {
+/** Moving this chat to another branch (the chat's ⋯ menu): an existing one, or a new one from its own. The breadcrumb's
+ * branch only navigates; this is the one way to take the chat along. */
+export function MoveToBranch({ block: b, node, onClose }: { block: Block; node: Node | undefined; onClose: () => void }) {
   const { graph, lanes, dirty, busy, request, dialog } = useMove(b, node);
   const names = graph ? [...new Set([b.branch, ...branchNames(graph)])] : [b.branch];
+  // Once asked, this dialog gives way to the one that asks first (if anything is at stake), and closes when the move is done.
+  const [sent, setSent] = useState(false);
+  const asking = !!dialog;
+  useEffect(() => {
+    if (sent && !asking && !busy) onClose();
+  }, [sent, asking, busy]);
+  const go = (move: MoveChat) => {
+    setSent(true);
+    request(move);
+  };
   return (
     <>
-      {/* The branch is the page's, in the top bar; a chat that reconciles one has no business on another. */}
-      <PageBranch
-        branch={b.branch}
-        options={b.reconciling ? undefined : branchOptions(names, lanes, [b.branch])}
-        onChange={(v) => request({ branch: v, new_from: null, with_changes: false, node_id: null })}
-        placeholder="Find or name a new branch"
-        create={{
-          normalize: normalizeBranchName,
-          label: (name) => (
-            <>
-              New branch <BranchName inline name={name} size={13} className="text-xs" /> from <BranchName inline name={b.branch} size={13} className="text-xs" />
-            </>
-          ),
-          onCreate: (branch) => request({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
-        }}
-        why={b.reconciling ? "This chat reconciles this branch, so it stays here" : undefined}
-        disabled={busy === "node"}
-        busy={busy === "branch"}
-      />
+      {sent ? null : <Modal title="Move this chat to another branch" description="The chat goes on there, with its agent and history." onClose={onClose} size="sm">
+        <Picker
+          label="Branch"
+          variant="field"
+          mono
+          searchable
+          value={b.branch}
+          options={branchOptions(names, lanes, [b.branch])}
+          onChange={(v) => v !== b.branch && go({ branch: v, new_from: null, with_changes: false, node_id: null })}
+          placeholder="Find or name a new branch"
+          create={{
+            normalize: normalizeBranchName,
+            label: (name) => (
+              <>
+                New branch <BranchName inline name={name} size={13} className="text-xs" /> from <BranchName inline name={b.branch} size={13} className="text-xs" />
+              </>
+            ),
+            onCreate: (branch) => go({ branch, new_from: b.branch, with_changes: !!dirty?.files, node_id: null }),
+          }}
+          busy={busy === "branch"}
+        />
+      </Modal>}
       {dialog}
     </>
   );

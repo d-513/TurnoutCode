@@ -22,6 +22,7 @@ export function Popover({
   anchor,
   align = "start",
   anchored = false,
+  fill = false,
   onClose,
   className,
   children,
@@ -30,6 +31,8 @@ export function Popover({
   align?: "start" | "end";
   /** Stays next to its anchor on a phone too: a list that goes with what is being typed (the / menu). */
   anchored?: boolean;
+  /** As a sheet (phones), the whole screen rather than a part from the bottom: a search with a long list. */
+  fill?: boolean;
   onClose: () => void;
   className?: string;
   children: ReactNode;
@@ -126,6 +129,7 @@ export function Popover({
           ref={ref}
           className={cx(
             "max-h-[85%] animate-slide-up overflow-y-auto overscroll-contain rounded-t-2xl bg-overlay p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-modal",
+            fill && "h-full max-h-none! rounded-none pt-[calc(0.5rem+env(safe-area-inset-top))]",
             className,
             // Whatever width it has next to an anchor, a sheet is the screen's.
             "w-full! max-w-none! min-w-0!",

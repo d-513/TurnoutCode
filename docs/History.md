@@ -2,6 +2,27 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **One navigator per level: the sidebar tree, fixed places, a side pane, Ctrl+K.** The user's call (2026-12-20), after a three-member
+  design council: the tab strip duplicated the sidebar (four navigators for the same places) and is gone, with preview tabs, `handOverTab`,
+  the tab keys, `turnout.tabs.*`, `lib/tabs.ts`, `store/tabs.ts`, `PlaceTabs.tsx` and the phone's title sheet. Now: the **sidebar is the
+  tree** (`lib/sidebar.ts`, tested): project switcher, Timeline · Artifacts · Tries (new index page `features/tasks/TriesView.tsx`), New chat,
+  branches newest work first folding open to their chats (subagents nested, "N settled" per branch, Archived folded), needs-you rolling up
+  chat → folded branch → project switcher; no project-level Code/Terminal/Application rows, no agent logo or age on a chat row (two lines
+  for the title, state and age on hover). **Top bar**: back/forward, breadcrumb project › branch ▾ › place › [parent ›] chat, needs-you
+  count (list across projects, `N` = next), the palette. **Place row** under it: Chat · Code · Terminal · App (Timeline · Artifacts · Tries
+  at project level), Cmd/Ctrl+1…4; each branch remembers its last place, chat and Code file (`lib/places.ts`, `store/remembered.ts`), so the
+  breadcrumb's branch switcher keeps the place (Code keeps its view and that branch's file). **Side pane** `?side=terminal|app|screen|browser`
+  beside a chat, toggled from the place row's end, `replaceRoute` (no history steps), full size or close in its bar; the Screen/Browser
+  facts and the chat's branch picker went (moving a chat is its ⋯ menu "Move to another branch…"). The App place shows one branch (its
+  "Branch…" adder went). New chat's composer has its own branch field. **Palette** Ctrl/Cmd+K (`lib/palette.ts` ranking, tested;
+  `store/recent.ts`): recents, chats of every project incl. settled, places, branches, files, settings, actions; a phone sheet. Settings
+  and Nodes show "← project › branch › place". Phone: top bar Back · branch · count; bottom bar Tree · Chat · Code · Terminal · App.
+  Checked in headless Chromium against a real Hub + node with the fake agent (own data dir and ports): light and dark, desk (1440×900) and
+  phone (390×844) — cold start, needs-you list and `N`, a chat, Code changes, App, Terminal beside the chat, another branch and Back, the
+  palette finding a settled chat, Settings with its return link, the phone tree. A loose palette match (letters scattered across a
+  setting's keywords matched "readme") was tightened. **Not tested:** the desktop app (WebKitGTK), the Screen/Browser panes with a real
+  agent screen (none in the fake agent), dragging the pane's edge by hand, the palette's file results on a large repo.
+
 * **Tabs you open and close, like an editor's.** The user's call (2026-12-20) on the derived strip: "unable to close tabs or open them,
   it just has everything as tabs, all chats, dumb and duplicating" (the sidebar already lists every chat by branch). Now the strip is only
   what you opened (`lib/tabs.ts` pure + tested, `store/tabs.ts`, `components/PlaceTabs.tsx`): going to a place opens its tab (one per place,

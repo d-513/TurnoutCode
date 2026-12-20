@@ -618,11 +618,11 @@
       "css": ".ds-label{display:block;font:500 13px/20px var(--font-sans);color:var(--color-fg)} .ds-field{display:block;margin-top:6px;height:32px;padding:0 10px;border:0;border-radius:5px;background:var(--color-field);color:var(--color-fg);font:13px var(--font-mono);box-shadow:inset 0 0 0 1px var(--color-field-line)} .ds-field:hover{box-shadow:inset 0 0 0 1px var(--color-field-line-hover)} .ds-field:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--color-fg)}"
     },
     {
-      "name": "Tabs",
+      "name": "Places",
       "kind": "nav",
-      "description": "The tabs you have open in a project, under the top bar, like an editor's: opened by going to a place, closed by you (× on hover and on the active one, middle click, menu). A preview tab is italic. A tab names its branch only when the open tabs span several.",
-      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Fix the login loop <span class=\"ds-br\">feat/auth</span><span class=\"ds-x\">×</span></a><a class=\"ds-tab\">Code <span class=\"ds-br\">feat/auth</span></a><a class=\"ds-tab ds-pre\">Dark mode for settings <span class=\"ds-br\">feat/dark-mode</span></a></nav>",
-      "css": ".ds-tabs{display:flex;align-items:stretch;height:36px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;gap:6px;padding:0 28px 0 10px;position:relative;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)} .ds-pre{font-style:italic} .ds-br{font:400 11px/16px var(--font-mono);color:var(--color-faint);font-style:normal} .ds-x{position:absolute;right:8px;color:var(--color-faint);font-size:12px}"
+      "description": "A branch's four fixed places under the top bar, Chat \u00b7 Code \u00b7 Terminal \u00b7 App (a project's: Timeline \u00b7 Artifacts \u00b7 Tries): words, the current one ink with a 2px line under it. Always there in the same spot; nothing opens or closes. Cmd/Ctrl+1\u20264. Icons to put the Terminal, App, Screen or Browser beside a chat sit at the row's right end.",
+      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Chat</a><a class=\"ds-tab\">Code</a><a class=\"ds-tab\">Terminal</a><a class=\"ds-tab\">App</a></nav>",
+      "css": ".ds-tabs{display:flex;align-items:stretch;gap:4px;height:36px;padding:0 12px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;padding:0 8px;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)}"
     },
     {
       "name": "Waiting Row",
@@ -687,12 +687,12 @@
       },
       {
         "name": "The Place Rule",
-        "body": "Project › branch › place. The sidebar is the full list; the tab strip under the top bar is only what you have open, as in an editor: going to a place opens its tab (a preview, italic, until you work in it, double click or drag it), and only you close one (×, middle click, menu, Ctrl+W in the app, Alt+W in a browser). The Timeline is home, never a tab. A tab says its branch only when the open tabs span several. Phone: the title opens a sheet of the open tabs and the branch's places. Back and forward lead the bar.",
+        "body": "Project \u203a branch \u203a place, one navigator per level. The sidebar is the tree: places of the project, then branches (newest work first) folding open to their chats, subagents under their parent, \"N settled\" per branch, archived ones folded. The breadcrumb says where you are; its branch \u25be switches branch and keeps the place. A branch's four fixed places (Chat \u00b7 Code \u00b7 Terminal \u00b7 App) are a row under the bar, never opened or closed; each branch remembers its last place, chat and file. Needs you = a count in the bar, `N` for the next; Ctrl/Cmd+K finds anything. Phone: Back, the branch, the count on top; Tree \u00b7 Chat \u00b7 Code \u00b7 Terminal \u00b7 App at the bottom. Back and forward lead the bar.",
         "section": "layout"
       },
       {
         "name": "The Whole Picture Rule",
-        "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; a tab of their own or a resizable pane beside the chat.",
+        "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; like the Terminal and App, beside the chat in one resizable pane (full size or closed from its bar), never a place of their own.",
         "section": "components"
       }
     ],

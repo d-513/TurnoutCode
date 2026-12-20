@@ -15,9 +15,12 @@ export type Route =
   | { name: "app"; projectId: string; branch?: string }
   /** A shell in a branch's folder, on `node` (else the node that holds the branch). */
   | { name: "terminal"; projectId: string; branch?: string; node?: string }
+  /** The project's Tries (`Try N×`), each a link to its page. */
+  | { name: "tries"; projectId: string }
   /** The attempts of a Try, compared. */
   | { name: "trial"; projectId: string; trialId: string }
-  /** `tab`: the chat, its screen or its browser, each full size. `side`: the screen or browser beside the conversation.
+  /** `tab`: the chat, or its screen or browser at full size. `side`: what stands beside the conversation (the branch's
+   * terminal or application, the chat's screen or browser).
    * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
   | { name: "block"; blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }
   | { name: "nodes" }
@@ -38,11 +41,12 @@ export type CodeLocation = {
 export type SettingsTab = "agents" | "credentials" | "voice" | "hub" | "local";
 const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "local"];
 
-/** A chat's own places. The terminal belongs to the branch (`terminal` route). */
+/** The chat, or its screen or browser at full size (reached from the side pane's "full size"). */
 export type BlockTab = "session" | "screen" | "browser";
-/** What can stand beside the conversation. */
-export type SidePane = "screen" | "browser";
-const BLOCK_TABS: SidePane[] = ["screen", "browser"];
+const BLOCK_TABS: BlockTab[] = ["screen", "browser"];
+/** What can stand beside the conversation, one at a time. */
+export type SidePane = "terminal" | "app" | "screen" | "browser";
+export const SIDE_PANES: SidePane[] = ["terminal", "app", "screen", "browser"];
 
 /** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
 function codeQuery({ branch, view, version, path, commit }: CodeLocation): string {
@@ -89,6 +93,7 @@ export function parseRoute(full: string): Route {
     return { name: "terminal", projectId: parts[1], ...(branch ? { branch } : {}), ...(node ? { node } : {}) };
   }
   if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };
+  if (parts[0] === "projects" && parts[1] && parts[2] === "tries") return { name: "tries", projectId: parts[1] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
     const path = new URLSearchParams(search).get("path");
     return { name: "artifacts", projectId: parts[1], ...(path ? { path } : {}) };
@@ -100,7 +105,7 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "blocks" && parts[1]) {
     const q = new URLSearchParams(search);
     const artifact = q.get("artifact");
-    const side = BLOCK_TABS.find((t) => t === q.get("side"));
+    const side = SIDE_PANES.find((t) => t === q.get("side"));
     return { name: "block", blockId: parts[1], tab: BLOCK_TABS.find((t) => t === parts[2]) ?? "session", ...(side ? { side } : {}), ...(artifact ? { artifact } : {}), ...attachments(q) };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
@@ -129,6 +134,8 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/app${search([["branch", r.branch]])}`;
     case "terminal":
       return `#/projects/${e(r.projectId)}/terminal${search([["branch", r.branch], ["node", r.node]])}`;
+    case "tries":
+      return `#/projects/${e(r.projectId)}/tries`;
     case "trial":
       return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":

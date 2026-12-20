@@ -12,10 +12,8 @@ import { createBlock, useApp } from "../../store/app";
 import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
-import { handOverTab } from "../../store/tabs";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
-import { PageBranch } from "../../components/PageBranch";
 import { branchGlyph } from "../../components/BranchName";
 import { Picker, type PickerOption } from "../../components/Popover";
 import { PromptArea } from "../../components/form/prompt";
@@ -285,16 +283,12 @@ export function ChatComposer({
         const v = await api.createTrial(project.id, { chat: req, agents });
         dropDraft(key);
         onClose?.();
-        // The New chat tab becomes the Try's.
-        if (page) handOverTab();
         navigate({ name: "trial", projectId: project.id, trialId: v.trial.id });
         return;
       }
       const b = await createBlock(project.id, req);
       dropDraft(key);
       onClose?.();
-      // The New chat tab becomes the chat's.
-      if (page) handOverTab();
       navigate({ name: "block", blockId: b.id, tab: "session" });
     } catch (err) {
       setError(errorMessage(err));
@@ -343,21 +337,18 @@ export function ChatComposer({
         )}
       >
         <div className={cx("flex min-w-0 items-center gap-0.5", page ? "px-2 pt-2" : "px-1.5 pt-1.5")}>
-          {/* On the page the branch is the page's: in the top bar, like everywhere else. */}
-          {page ? (
-            <PageBranch branch={branch} options={pickBranch.options} onChange={setBranch} create={pickBranch.create} placeholder={pickBranch.placeholder} />
-          ) : (
-            <Picker
-              label="Branch"
-              mono
-              icon={<IconBranch size={13} style={color ? { color } : undefined} />}
-              value={branch}
-              options={pickBranch.options}
-              onChange={setBranch}
-              placeholder={pickBranch.placeholder}
-              create={pickBranch.create}
-            />
-          )}
+          {/* The new chat's own branch: an existing one to go on with, or a new name. */}
+          <Picker
+            label="Branch"
+            mono
+            searchable={pickBranch.options.length > 8}
+            icon={<IconBranch size={13} style={color ? { color } : undefined} />}
+            value={branch}
+            options={pickBranch.options}
+            onChange={setBranch}
+            placeholder={pickBranch.placeholder}
+            create={pickBranch.create}
+          />
           {isNew ? <Picker label="Starts from" mono value={base} display={`from ${base}`} options={options} searchable onChange={setBase} /> : null}
           <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
           {page && lane?.tip ? (

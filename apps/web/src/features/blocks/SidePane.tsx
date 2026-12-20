@@ -112,3 +112,13 @@ export function SidePaneFrame({ label, children }: { label: string; children: Re
     </aside>
   );
 }
+
+/** The bar on top of a pane: what it is, then its own controls and the pane's (full size, close). */
+export function PaneBar({ title, children }: { title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex min-h-9 shrink-0 items-center gap-1.5 border-b border-line pr-1.5 pl-3 pointer-coarse:min-h-11">
+      <span className="mr-auto min-w-0 truncate text-sm font-medium text-fg">{title}</span>
+      {children}
+    </div>
+  );
+}

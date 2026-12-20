@@ -10,7 +10,6 @@ import { notify, useApp } from "../../store/app";
 import { useStore } from "../../store/store";
 import { PageHeader } from "../../components/Layout";
 import { replaceHash } from "../../lib/history";
-import { PageBranch } from "../../components/PageBranch";
 import { useBranchSync } from "../../components/SyncNote";
 import { unsyncedPaths } from "../../lib/sync";
 import { Button, cx, EmptyState, IconButton, Modal } from "../../components/ui";
@@ -378,11 +377,6 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
 
   return (
     <div className="code-page flex h-full min-h-0 flex-col">
-      <PageBranch
-        branch={branch}
-        options={branches.map((b) => ({ value: b, label: b }))}
-        onChange={place.onBranch}
-      />
       <PageHeader
         title="Code"
         actions={

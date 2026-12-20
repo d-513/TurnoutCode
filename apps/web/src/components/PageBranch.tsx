@@ -1,78 +1,54 @@
-// "Which branch is this page about": ONE place and ONE control on every page of a project that has one.
+// "Which branch is this page about": ONE place and ONE control. `Layout` renders it in the breadcrumb, right after the
+// project ("webshop › feat/login ▾ › Code"), and on a phone as the title of the top bar. Pages don't render it.
+// It navigates, it never moves anything: picking another branch goes to the same place there (Code on main → Code on
+// feat/x with the file you had; a chat → that branch's chat; New chat → New chat on that branch), `lib/places.ts`.
+// Moving a chat to another branch is the chat's own action (its ⋯ menu).
 //
-// `Layout` owns two slots and `PageBranch` fills whichever is showing: in the top bar, right after the
-// project ("api › feat/login › Code"), and where the phone shell's bar has no room, a row of its own
-// under it. A page that works on a single branch renders `<PageBranch>` next to its `PageHeader`:
-//  * `options` + `onChange`: a switcher (Code, a chat, the new-chat page);
-//  * without them: the name as plain text, for a branch the page cannot change (`why` says why).
-// Pages that show no single branch (the timeline, Artifacts) render nothing, and the slot stays empty.
-import { createContext, useContext, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { IconChevron } from "./icons";
-import { BranchName, branchGlyph } from "./BranchName";
-import { Picker, type PickerOption } from "./Popover";
+// Also the slots `Layout` gives pages for things that belong in its bars: the phone's row under the top bar (a chat's
+// title and facts) and the end of the place row (what can stand beside a chat).
+import { createContext } from "react";
+import type { Route } from "../lib/router";
+import { switchBranch, type ChatRef } from "../lib/places";
+import { pickable } from "../lib/graph";
+import { useApp } from "../store/app";
+import { useProjectChats } from "../store/chats";
+import { useSettled } from "../store/settled";
+import { getMemory } from "../store/remembered";
+import { branchNames } from "../features/graph/NewChatView";
+import { branchOptions } from "../features/graph/ChatComposer";
+import { branchGlyph } from "./BranchName";
+import { Picker } from "./Popover";
+import { cx } from "./ui";
 
-/** Where `PageBranch` goes (set by `Layout`): the element, and whether it is the row of the phone shell. */
-export const BranchSlot = createContext<{ el: HTMLElement | null; phone: boolean }>({ el: null, phone: false });
+/** The phone shell's row under the top bar (null on a desk). */
+export const PhoneRowSlot = createContext<HTMLElement | null>(null);
+/** The end of the place row on a desk, the end of the phone's row: the toggles of what stands beside a chat. */
+export const PaneSlot = createContext<HTMLElement | null>(null);
 
-export type PageBranchProps = {
-  /** The branch the page is about. */
-  branch: string;
-  /** Every branch it can be switched to; with `onChange` the name is a switcher. */
-  options?: PickerOption<string>[];
-  onChange?: (branch: string) => void;
-  /** Lets the user name a branch that doesn't exist yet. */
-  create?: { label: (name: string) => ReactNode; normalize: (raw: string) => string; onCreate: (name: string) => void };
-  placeholder?: string;
-  /** A switch is under way. */
-  busy?: boolean;
-  /** Temporarily not to be touched (something else is changing). */
-  disabled?: boolean;
-  /** Shown instead of a switcher, and the reason, for a page whose branch cannot change right now. */
-  why?: string;
-};
+/** Chats as `lib/places.ts` needs them. */
+export function useChatRefs(projectId: string | undefined): ChatRef[] {
+  const chats = useProjectChats(projectId);
+  const { settled } = useSettled();
+  return chats.map((c) => ({ id: c.id, branch: c.branch, settled: settled.has(c.id), child: !!c.started_by, at: c.updated_at || c.created_at }));
+}
 
-/** The control itself, without a place: the same in the bar, on the phone row and in the fallback. */
-function Control({ branch, options, onChange, create, placeholder, busy, disabled, why }: PageBranchProps) {
-  if (options && onChange && !why) {
-    return (
-      <Picker
-        label="Branch"
-        mono
-        searchable={options.length > 8}
-        icon={branchGlyph(13)}
-        value={branch}
-        options={options.map((o) => (o.icon ? o : { ...o, icon: branchGlyph(13) }))}
-        onChange={onChange}
-        create={create}
-        placeholder={placeholder}
-        busy={busy}
-        disabled={disabled}
-        className="max-w-72 shrink! text-xs!"
-      />
-    );
-  }
+export function PageBranch({ projectId, branch, route, className }: { projectId: string; branch: string; route: Route; className?: string }) {
+  const graph = useApp((s) => s.graphs[projectId]);
+  const refs = useChatRefs(projectId);
+  const names = graph ? [...new Set([branch, ...pickable(branchNames(graph), graph.lanes, [branch])])] : [branch];
+  const options = branchOptions(names, graph?.lanes, [branch]);
   return (
-    <span title={why} className="flex h-7 min-w-0 shrink items-center px-2 text-xs text-muted pointer-coarse:h-10">
-      <span className="sr-only">Branch: </span>
-      <BranchName name={branch} size={13} className="gap-1.5" />
-    </span>
+    <Picker
+      label="Branch"
+      mono
+      searchable={options.length > 8}
+      icon={branchGlyph(13)}
+      value={branch}
+      options={options}
+      onChange={(b) => {
+        if (b !== branch) location.hash = switchBranch(route, projectId, b, getMemory(projectId), refs);
+      }}
+      className={cx("max-w-72 shrink! text-xs!", className)}
+    />
   );
 }
-
-export function PageBranch(props: PageBranchProps) {
-  const { el, phone } = useContext(BranchSlot);
-  const control = <Control {...props} />;
-  if (!el) return <div className="flex items-center px-3 pt-2">{control}</div>;
-  return createPortal(
-    <>
-      {control}
-      {phone ? null : <IconChevron size={13} className="shrink-0 text-ghost" />}
-    </>,
-    el,
-  );
-}
-
-/** The two places `Layout` provides: the bar's (after the project crumb) and the phone's row. */
-export const barSlotClass = "hidden min-w-0 shrink items-center gap-1 desk:not-empty:flex";
-export const rowSlotClass = "flex min-h-9 items-center border-t border-line px-2 py-0.5 empty:hidden desk:hidden";

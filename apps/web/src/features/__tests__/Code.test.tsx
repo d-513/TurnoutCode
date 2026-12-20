@@ -279,14 +279,6 @@ describe("code page: versions", () => {
     expect(origin.textContent).toContain("hasn't been pushed");
   });
 
-  it("switches branch and keeps the view", async () => {
-    const fetch = mount("?view=changes");
-    expect(await screen.findAllByTestId("patch")).toHaveLength(2);
-    await pick("Branch", "feat/x");
-    await waitFor(() => expect(requests(fetch, "/code/diff").at(-1)).toEqual({ branch: "feat/x" }));
-    expect(location.hash).toContain("view=changes");
-  });
-
   it("asks the node for its latest work", async () => {
     const fetch = mount("", tree(), { "POST /projects/p1/code/refresh": () => tree() });
     await userEvent.click(await screen.findByTestId("code-status"));

@@ -41,7 +41,7 @@ describe("sidebar", () => {
     const { side, go } = mount({ name: "projects" });
     const check = (name: string) => {
       expect(side.getByRole("link", { name: "Turnout home" }).textContent).toContain("Turnout");
-      for (const link of [/^Projects$/, /^Nodes/, /^Settings$/, /^Timeline$/, /^Code$/, /^New chat/]) expect(side.getByRole("link", { name: link })).toBeTruthy();
+      for (const link of [/^Nodes/, /^Settings$/, /^Timeline$/, /^Artifacts$/, /^Tries$/, /^New chat/]) expect(side.getByRole("link", { name: link })).toBeTruthy();
       expect(side.getByRole("button", { name: `Switch project (current: ${name})` })).toBeTruthy();
     };
     check("api"); // never been in one: the first
@@ -64,29 +64,32 @@ describe("sidebar", () => {
     expect(location.hash).toBe("#/projects/p2");
   });
 
-  it("says when a chat in another project needs you, and leads there", () => {
+  it("rolls a chat that needs you in another project up to the project switcher", async () => {
     const waiting = block({ id: "c-w", project_id: "p2", title: "Dark mode", status: "needs_approval" });
     const { side, go } = mount({ name: "project", projectId: "p1" }, [waiting]);
-    expect(side.getByRole("link", { name: "web: Needs you" }).getAttribute("href")).toBe("#/blocks/c-w");
+    await userEvent.click(side.getByRole("button", { name: "Switch project (current: api), another project needs you" }));
+    expect(within(screen.getByRole("menuitem", { name: /web/ })).getByRole("img", { name: "Needs you" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     go({ name: "project", projectId: "p2" });
-    expect(side.queryByRole("link", { name: "web: Needs you" })).toBeNull();
+    expect(side.getByRole("button", { name: "Switch project (current: web)" })).toBeTruthy();
   });
 
-  it("settling moves a chat into the collapsed Settled drawer; restoring brings it back", async () => {
+  it("settling folds a chat into its branch's \"N settled\"; restoring brings it back", async () => {
     const { a, side } = mount();
-    const chats = () => within(side.getByRole("region", { name: "Chats" }));
+    const chats = () => within(side.getByRole("region", { name: "main" }));
     const row = chats().getByText("Fix flaky test").closest("li")!;
     await userEvent.click(within(row).getByRole("button", { name: "Settle chat" }));
     expect(isSettled(a.id)).toBe(true);
-    // Collapsed by default: the settled chat is hidden until the drawer opens.
-    const drawer = chats().getByRole("button", { name: "Settled (1)" });
+    // The branch now has nothing live: folded, so unfold it, then the settled ones are behind their own fold.
+    await userEvent.click(side.getByRole("button", { name: "Unfold main" }));
+    const drawer = chats().getByRole("button", { name: "1 settled" });
     expect(drawer.getAttribute("aria-expanded")).toBe("false");
     expect(chats().queryByText("Fix flaky test")).toBeNull();
     await userEvent.click(drawer);
     const settledRow = chats().getByText("Fix flaky test").closest("li")!;
     await userEvent.click(within(settledRow).getByRole("button", { name: "Bring back" }));
     expect(isSettled(a.id)).toBe(false);
-    await waitFor(() => expect(chats().queryByRole("button", { name: /Settled \(/ })).toBeNull());
+    await waitFor(() => expect(chats().queryByRole("button", { name: /settled/ })).toBeNull());
   });
 });
 
@@ -94,11 +97,11 @@ describe("hierarchy", () => {
   it("lists the chats under their branch, newest work first", () => {
     const { side } = mount();
     const groups = side.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(groups).toEqual(["Chats", "main", "feat/x"]);
+    expect(groups).toEqual(["Branches", "main", "feat/x"]);
     const x = within(side.getByRole("region", { name: "feat/x" }));
     expect(x.getByText("Add JWT")).toBeTruthy();
-    // The branch is said once, by its group, which goes to its code.
-    expect(x.getByRole("link", { name: /feat\/x/ }).getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fx");
+    // The branch's name goes to where you were on it: here, its newest chat.
+    expect(x.getAllByRole("link")[0].getAttribute("href")).toBe("#/blocks/c-b");
   });
 
   it("has back and forward in the bar", () => {
