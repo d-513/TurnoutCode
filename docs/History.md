@@ -11,7 +11,8 @@ What each larger piece of work did, newest first, including what was not tested.
   on it, excepted); subagents stay under their parent wherever they work, and their needs you / working roll up there; archived stays in
   "Archived (N)", which opens for the page's branch or chat; a branch without a lane goes there too unless an agent works there; a branch
   unfolds when it holds the page's chat. Chat rows centre the status mark, settle mark and subagent count on the title (one or two lines);
-  the count is in the row's flow, so the settle mark no longer covers its running bar. Checked in headless Chromium on a scratch Hub with
+  the count is in the row's flow, so the settle mark no longer covers its running bar. The settle mark has its own room after the
+  title, shown or not (on touch always shown), so a title never runs under it or reflows on hover. Checked in headless Chromium on a scratch Hub with
   seeded subagent chats, light and dark. **Not tested:** with real agents spawning subagents (data was seeded in SQLite), phones.
 
 * **Offline hand-over sends the folder as it is; the timeline's speed test measures code, not the computer.** Two tests that failed

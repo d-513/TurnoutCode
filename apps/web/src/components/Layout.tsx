@@ -841,38 +841,35 @@ function ChatRow({
         // Under the chat that started it, in steps of the width of the mark.
         style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
-        {/* The marks are centred on the title, one line or two. */}
-        <div className="relative flex min-w-0 flex-1 items-center">
-          <a
-            href={href({ name: "block", blockId: b.id, tab: "session" })}
-            onClick={onOpen}
-            aria-current={active ? "page" : undefined}
-            // The title has the room; what it is and when go on hover.
-            title={`${title}\n${state}, ${age}`}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pr-2 pl-2 outline-none pointer-coarse:py-2.5"
-          >
-            <span className="flex shrink-0 items-center">{mark}</span>
-            <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
-              {title}
-            </span>
-          </a>
-          {depth ? null : (
-            // The settle mark, over the end of the title while pointed at (always there on touch); held down on a settled chat.
-            <span className="pointer-events-none absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100">
-              <span className="pointer-events-auto rounded-[5px] bg-surface">
-                <button
-                  type="button"
-                  aria-label={settled ? UNSETTLE : SETTLE}
-                  title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
-                  onClick={settled ? onRestore : onSettle}
-                  className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
-                >
-                  <IconSettle size={13} />
-                </button>
-              </span>
-            </span>
-          )}
-        </div>
+        {/* The marks are centred on the title, one line or two. The settle mark has its own room after the title, shown
+            or not, so the title never runs under it and never reflows when pointed at. */}
+        <a
+          href={href({ name: "block", blockId: b.id, tab: "session" })}
+          onClick={onOpen}
+          aria-current={active ? "page" : undefined}
+          // The title has the room; what it is and when go on hover.
+          title={`${title}\n${state}, ${age}`}
+          className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2 outline-none pointer-coarse:py-2.5", depth ? "pr-2" : "pr-1")}
+        >
+          <span className="flex shrink-0 items-center">{mark}</span>
+          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+            {title}
+          </span>
+        </a>
+        {depth ? null : (
+          // The settle mark, while pointed at (always there on touch); held down on a settled chat.
+          <span className={cx("flex shrink-0 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100", !family && "mr-1")}>
+            <button
+              type="button"
+              aria-label={settled ? UNSETTLE : SETTLE}
+              title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
+              onClick={settled ? onRestore : onSettle}
+              className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
+            >
+              <IconSettle size={13} />
+            </button>
+          </span>
+        )}
         {family ? (
           <button
             type="button"
