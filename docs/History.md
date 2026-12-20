@@ -14,6 +14,7 @@ What each larger piece of work did, newest first, including what was not tested.
   macOS/WebKitGTK in the desktop app, keyboard focus ring by eye.
   Same change, the user's call: Terminal and App no longer open beside a chat (`?side=terminal|app`, the `pane` props of `TerminalView`
   and `AppsView` and their toggles are gone); they are places only. Screen and Browser still stand beside a chat.
+* **Effort is its own picker again; terminal tabs have an ×.** `RunSettings` always shows effort ("High" / "Default") beside the agent button at every width, no container query, and the button no longer repeats it. Terminal tabs each carry a × (active tab always, others on hover, touch always; middle-click closes) with a + after the tabs; the separate Close and header New terminal buttons are gone. Checked in Chromium on a scratch Hub, light/dark, desktop/phone (new chat, terminal). **Not tested:** the open chat's composer in a browser (same `RunSettings`), a real touch device, Ctrl+Shift+W (left out: browsers take it).
 
 * **Sidebar tree: subagents under their parent, archived stays archived, "N settled" is the branch's own.** The user found the new tree
   glitchy. Causes: (1) every branch with any chat became a row, but a branch's list held only chats of its own, so a branch a subagent made

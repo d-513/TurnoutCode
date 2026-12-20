@@ -713,7 +713,7 @@ daemon `runner/terminals.rs` (+ `terminals/tests.rs`), `runner/pty.rs` (PTY, rin
   `HubRequest::PtyResize {terminal_id}`. `DELETE /terminals/{id}` = `CloseTerminal`; `POST /terminals/{id}/ports/{port}/stop`.
 * **Sandboxes**: same rule as applications (only for a project the sandbox has chats in); nodes never open `Pty` streams.
 * **Web** (`#/projects/:id/terminal?branch=&node=`, `TerminalView.tsx`): `PageBranch` switcher, node `Picker` in the top bar (no `node` = where the branch is),
-  a tab per terminal, "New terminal", Close, ports of the shown one; a place without a shell opens one on arrival (not when it would move the branch).
+  a tab per terminal with its own × (shown on the active tab, on hover for others, always on touch; middle-click closes too), a + after the tabs for a new terminal, ports of the shown one; a place without a shell opens one on arrival (not when it would move the branch).
   A chat reaches it from its branch list ("Terminal", `MoveControls.tsx`). Chats have no terminal of their own.
 * **Offline**: the shells keep running on their node, but are reached only through the Hub: the page shows the last list and `NEEDS_HUB`.
 
@@ -844,8 +844,8 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
 ### Message bars and chat
 * Two bars, one family: `blocks/Composer.tsx` (chat: Send, Stop, Retry, why it waits) and `graph/ChatComposer.tsx` (every new chat,
   inline or on `NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`). Row: attach + Step left; `RunSettings.tsx`, mic, Send right.
-  Nothing appears or disappears in the row as you work; only width decides whether effort gets its own picker before the agent button
-  (`RunSettings` container query `@min-[22rem]`). A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
+  Nothing appears or disappears in the row as you work; effort is always its own picker before the agent button
+  (`RunSettings`: "High" / "Default", at every width and on phones; only an agent without effort steps has none), never nested in the agent button. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
 * `PromptArea` sizes itself (`useAutoGrow`): **never a `flex-1`/`min-h-0` item**.
 * Chat track (`blocks/EventStream.tsx`, `.track`): no bubbles or cards. Agent text via `Markdown.tsx` (GFM, no raw HTML). Tool calls are
   one closed line each (`ToolCall.tsx`, pure `lib/tools.ts`). `lib/timeline.ts::buildTimeline` reuses unchanged items.

@@ -33,18 +33,16 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
 }
 
 describe("RunSettings", () => {
-  it("has effort a press away beside the agent where the bar has room", async () => {
+  it("always has effort a press away beside the agent, at any width", async () => {
     const on = setup({ effort: "high" });
-    // Shown by a container query; jsdom has none, so it is in the document either way.
-    const effort = screen.getByRole("button", { name: "Effort: High" });
-    expect(effort.parentElement!.className).toContain("@min-[22rem]:contents");
+    expect(screen.getByRole("button", { name: "Effort: High" }).parentElement!.className).not.toContain("hidden");
     await pick("Effort", /^Default effort/);
     expect(on.onEffort).toHaveBeenCalledWith(null);
     await pick("Effort", "Max");
     expect(on.onEffort).toHaveBeenCalledWith("max");
-    // While it is in view, the agent's button doesn't say the effort again.
+    // The agent's button doesn't say the effort again.
     const agent = screen.getByRole("button", { name: /^Agent and how it works/ });
-    expect(agent.querySelector('[class*="@min-[22rem]:hidden"]')!.textContent).toBe(", High");
+    expect(agent.textContent).not.toContain("High");
   });
 
   it("has no effort picker for an agent without effort steps", () => {

@@ -1,7 +1,7 @@
 // How the agent works on a message: which agent, how hard it thinks, how far it may go, and (for a new chat) where it
 // runs. One quiet button in the message bar says it in a few words and opens one panel with all of it, so the bar
-// stays short at every width and nothing in it appears or disappears as you work. Where the bar has room, effort also
-// has its own quiet picker next to it (a container query on the room the bar leaves: it depends on width only).
+// stays short at every width and nothing in it appears or disappears as you work. Effort always has its own quiet picker
+// next to it ("High", "Default"), at every width; only an agent without effort steps has none.
 // Shared by both message bars (`Composer`, `ChatComposer`). Choices apply at once; the panel stays open for the next.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Effort, HarnessKind } from "../../bindings";
@@ -10,9 +10,6 @@ import { Picker, Popover, type PickerOption } from "../../components/Popover";
 import { IconChevronDown, IconServer } from "../../components/icons";
 import { Spinner, cx } from "../../components/ui";
 import { EFFORTS, EFFORT_LABEL, HARNESSES, harnessLabel } from "../../lib/format";
-
-/** Room the bar leaves for these controls at which effort gets a picker of its own (`@min-[22rem]`). */
-const ROOMY = "@min-[22rem]";
 
 export type AccessChoice = { value: string; label: string; hint: string };
 
@@ -67,7 +64,7 @@ export function RunSettings({
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const { agent, facts } = runSummary({ harness, effort, access, usualAccess, accessOptions, node: node?.named });
-  // With effort's own picker in view, the button doesn't say it again.
+  // Effort has its own picker, so the button doesn't say it again.
   const efforts = EFFORTS[harness];
   const own = efforts.length > 0;
   const rest = own ? runSummary({ harness, access, usualAccess, accessOptions, node: node?.named }).facts : facts;
@@ -75,7 +72,7 @@ export function RunSettings({
     // Takes the room the other controls leave and says the facts only if they fit.
     <div className="@container flex min-w-0 flex-1 items-center justify-end gap-0.5">
       {own ? (
-        <span className={`hidden ${ROOMY}:contents`}>
+        <span className="contents">
           <Picker<Effort | "">
             label="Effort"
             value={effort ?? ""}
@@ -83,7 +80,7 @@ export function RunSettings({
               { value: "", label: "Default effort", hint: `What ${harnessLabel(harness)} is set to` },
               ...efforts.map((e) => ({ value: e as Effort | "", label: EFFORT_LABEL[e] })),
             ]}
-            display={effort ? EFFORT_LABEL[effort] : "Default effort"}
+            display={effort ? EFFORT_LABEL[effort] : "Default"}
             onChange={(v) => onEffort(v || null)}
             busy={busy === "effort"}
             disabled={disabled}
@@ -111,24 +108,11 @@ export function RunSettings({
         <span className="min-w-0 truncate">
           {/* Too narrow for both: the logo says which agent, and what differs is worth more than its name. */}
           {/* Alone it goes too when cut short: "C…" says less than the logo. */}
-          <span className={facts ? "@max-[11rem]:hidden" : "@max-[8rem]:hidden"}>{agent}</span>
-          {facts !== rest ? (
-            // Effort is in the button only while its own picker is out of view.
-            <>
-              <span className={`text-faint ${ROOMY}:hidden`}>
-                <span className="@max-[11rem]:hidden">, </span>
-                {facts}
-              </span>
-              {rest ? (
-                <span className={`hidden text-faint ${ROOMY}:inline`}>
-                  , {rest}
-                </span>
-              ) : null}
-            </>
-          ) : facts ? (
+          <span className={rest ? "@max-[11rem]:hidden" : "@max-[8rem]:hidden"}>{agent}</span>
+          {rest ? (
             <span className="text-faint">
               <span className="@max-[11rem]:hidden">, </span>
-              {facts}
+              {rest}
             </span>
           ) : null}
         </span>

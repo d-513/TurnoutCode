@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { BranchTerminals, Terminal } from "../../bindings";
 import { setToken } from "../../api/client";
@@ -67,7 +67,7 @@ describe("Terminal page", () => {
     expect(screen.getByRole("tab", { name: "Terminal 1" }).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("has a tab per terminal of the place, says how one ended, and closes the one shown", async () => {
+  it("has a tab per terminal of the place, says how one ended, and closes one with its ×", async () => {
     let list = [term("t1", 1), term("t2", 2, { state: "exited", exit_code: 3 })];
     const fetch = mockFetch({
       "GET /projects/p1/terminals": () => place(list),
@@ -80,11 +80,30 @@ describe("Terminal page", () => {
     expect((await screen.findByTestId("pane")).textContent).toBe("t1");
     await userEvent.click(screen.getByRole("tab", { name: "Terminal 2" }));
     expect(screen.getByTestId("pane").textContent).toBe("t2 The shell ended (exit 3)");
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Close terminal 2" }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Terminal 2" })).toBeNull());
     expect(fetch.mock.calls.some(([u, i]) => String(u).includes("/terminals/t2") && i?.method === "DELETE")).toBe(true);
     // Nothing was opened: the place had a shell.
     expect(fetch.mock.calls.some(([, i]) => i?.method === "POST")).toBe(false);
+  });
+
+  it("closes a tab with a middle click", async () => {
+    let list = [term("t1", 1), term("t2", 2)];
+    const fetch = mockFetch({
+      "GET /projects/p1/terminals": () => place(list),
+      "DELETE /terminals/t2": () => {
+        list = [list[0]];
+        return new Response(null, { status: 204 });
+      },
+    });
+    render(<TerminalView projectId="p1" branch="main" />);
+    await screen.findByTestId("pane");
+    fireEvent(screen.getByRole("tab", { name: "Terminal 2" }), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Terminal 2" })).toBeNull());
+    expect(fetch.mock.calls.some(([u, i]) => String(u).includes("/terminals/t2") && i?.method === "DELETE")).toBe(true);
+    // The shown one stays shown.
+    expect(screen.getByTestId("pane").textContent).toBe("t1");
   });
 
   it("another node than the branch's is a move, after a yes", async () => {

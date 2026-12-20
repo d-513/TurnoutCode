@@ -16,7 +16,7 @@ import { hubParts, usePreviewDomain } from "../../api/preview";
 import { PageHeader } from "../../components/Layout";
 import { Picker } from "../../components/Popover";
 import { Button, cx, EmptyState, ErrorLine, Skeleton, Spinner } from "../../components/ui";
-import { IconCpu, IconServer } from "../../components/icons";
+import { IconCpu, IconPlus, IconServer, IconX } from "../../components/icons";
 import { ELSEWHERE } from "../../lib/apps";
 import { useLocalNodeId } from "../../lib/localNode";
 import { chatIsHere, portLabel, portUrl, shownPorts, type PortContext } from "../../lib/ports";
@@ -110,7 +110,7 @@ export function TerminalView({ projectId, branch: asked, node: askedNode }: { pr
     setBusy("close");
     try {
       await api.closeTerminal(t.id);
-      setPicked(null);
+      if (t.id === shown?.id) setPicked(null);
       reload();
     } catch (e) {
       notify("error", errorMessage(e));
@@ -133,16 +133,25 @@ export function TerminalView({ projectId, branch: asked, node: askedNode }: { pr
   const actions = (
     <>
       <NodeChoice nodes={nodes ?? []} node={node} holder={holder} onChange={(id) => go({ node: id === holder ? undefined : id })} disabled={offline} />
-      <Button size="sm" onClick={() => void open(place.move)} busy={busy === "open"} disabled={offline || !branch} title={offline ? NEEDS_HUB : undefined}>
-        New terminal
-      </Button>
     </>
   );
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader title="Terminal" actions={actions} />
-      {here.length ? <Tabs list={here} shown={shown} onPick={setPicked} onClose={close} closing={busy === "close"} offline={offline} projectName={project?.name ?? ""} /> : null}
+      {here.length ? (
+        <Tabs
+          list={here}
+          shown={shown}
+          onPick={setPicked}
+          onClose={close}
+          onNew={() => void open(place.move)}
+          opening={busy === "open"}
+          closing={busy === "close"}
+          offline={offline || !branch}
+          projectName={project?.name ?? ""}
+        />
+      ) : null}
       <ErrorLine error={failed ?? (error && !data ? error : null)} className="mx-4 mt-3 mb-0" />
       {offline ? <p className="mx-4 mt-3 text-xs text-muted">The shells keep running on their node. {NEEDS_HUB}</p> : null}
       <div className="flex min-h-0 flex-1 flex-col">
@@ -212,12 +221,14 @@ function NodeChoice({ nodes, node, holder, onChange, disabled }: { nodes: Node[]
   );
 }
 
-/** One tab per terminal of the place, and what listens in the one shown. */
+/** One tab per terminal of the place, each with its own ×, a + after them, and what listens in the one shown. */
 function Tabs({
   list,
   shown,
   onPick,
   onClose,
+  onNew,
+  opening,
   closing,
   offline,
   projectName,
@@ -226,6 +237,8 @@ function Tabs({
   shown: Terminal | null;
   onPick: (id: TerminalId) => void;
   onClose: (t: Terminal) => void;
+  onNew: () => void;
+  opening: boolean;
   closing: boolean;
   offline: boolean;
   projectName: string;
@@ -236,30 +249,55 @@ function Tabs({
         {list.map((t) => {
           const active = t.id === shown?.id;
           return (
-            <button
+            <div
               key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onPick(t.id)}
+              data-tab
+              onAuxClick={(e) => {
+                if (e.button === 1 && !offline && !closing) {
+                  e.preventDefault();
+                  onClose(t);
+                }
+              }}
+              onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               className={cx(
-                "relative inline-flex h-9 shrink-0 items-center px-2.5 text-sm font-medium transition-colors pointer-coarse:h-11",
+                "group relative inline-flex h-9 shrink-0 items-center pl-2.5 text-sm font-medium transition-colors pointer-coarse:h-11",
                 active ? "text-fg" : "text-muted hover:text-fg",
-                t.state === "exited" && "text-faint",
+                t.state === "exited" && !active && "text-faint",
               )}
             >
-              {terminalTitle(t)}
+              <button type="button" role="tab" aria-selected={active} onClick={() => onPick(t.id)} className="h-full rounded-sm outline-offset-[-2px]">
+                {terminalTitle(t)}
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${terminalTitle(t).toLowerCase()}`}
+                title={offline ? NEEDS_HUB : "Close"}
+                disabled={offline || closing}
+                onClick={() => onClose(t)}
+                className={cx(
+                  "mx-1 inline-flex size-5 items-center justify-center rounded-sm text-faint transition-colors hover:bg-fg/[0.08] hover:text-fg focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-9",
+                  active ? "opacity-100" : "opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100",
+                )}
+              >
+                <IconX size={12} />
+              </button>
               {active ? <span className="absolute inset-x-2 bottom-0 h-0.5 bg-fg" /> : null}
-            </button>
+            </div>
           );
         })}
       </div>
+      <button
+        type="button"
+        aria-label="New terminal"
+        title={offline ? NEEDS_HUB : "New terminal"}
+        aria-busy={opening || undefined}
+        disabled={offline || opening}
+        onClick={onNew}
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-11"
+      >
+        <IconPlus size={14} />
+      </button>
       {shown ? <Ports terminal={shown} offline={offline} projectName={projectName} /> : null}
-      {shown ? (
-        <Button size="xs" variant="ghost" className="ml-auto shrink-0" onClick={() => onClose(shown)} busy={closing} disabled={offline} title={offline ? NEEDS_HUB : undefined}>
-          Close
-        </Button>
-      ) : null}
     </div>
   );
 }
