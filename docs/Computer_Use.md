@@ -133,8 +133,8 @@ Rules (all copied from what already works in `browser/` or from the research):
   text control channel next to it (a second WebSocket message kind, or `POST /blocks/{id}/desktop/take`). `TURNOUT_VNC_PORT` goes away (the port block
   gets it back).
 * While taken over, `desktop_*` actions wait (≤ 60 s) and then say "the user is using the screen". Screenshots and snapshots still work.
-* **Web**: `blocks/DesktopPanel.tsx` like `BrowserPanel.tsx`: a line in the chat while a screen exists ("Screen · 2 windows · Watch"), opening a
-  panel with noVNC (`@novnc/novnc`, **lazily loaded**, view-only until "Take over", scaled to fit, whole-pixel at 1:1). Phone: view and tap-to-take,
+* **Web**: `blocks/DesktopPanel.tsx` like `BrowserPanel.tsx`: a "Screen" tab after the chat's tab while a screen exists (`#/blocks/:id/screen`,
+  full size; or beside the chat with `?side=screen`, AGENTS.md §6), with noVNC (`@novnc/novnc`, **lazily loaded**, view-only until "Take over", scaled to fit, whole-pixel at 1:1). Phone: view and tap-to-take,
   keyboard via the OS keyboard. Window list as text buttons that focus a window.
 * The desktop app needs nothing extra (the panel is the web UI).
 

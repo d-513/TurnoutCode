@@ -119,7 +119,7 @@ socket (`local` op) so the user's own computer still shows it. Settings say so: 
 5. Media for `browser_screenshot` (`media::keep`); chat UI needs nothing new.
 6. Config: `browser_path` in `LocalSettings`, `TURNOUT_BROWSER_PATH`, Settings -> This computer shows what was found; Hub `StartBlockSpec` unchanged.
 7. Sandboxes: `chromium` in `guest.rs::bootstrap_script` and the Debian templates; test in an Incus container.
-8. View: `StreamHeader::Browser` (`protocol/rpc.rs`), `hub/src/proxy.rs` route, `browser/view.rs` screencast, `features/blocks/BrowserPanel.tsx` + header line, then take over; IPC op for the offline desktop. `make bindings`.
+8. View: `StreamHeader::Browser` (`protocol/rpc.rs`), `hub/src/proxy.rs` route, `browser/view.rs` screencast, `features/blocks/BrowserPanel.tsx` (a Browser tab of the chat, or beside it), then take over; IPC op for the offline desktop. `make bindings`.
 9. Optional: WebMCP pass-through (`--enable-features` once Chrome ships it; list `navigator.modelContext` tools the page registers in the snapshot; `browser_page_tool {name, args}`), and `turnoutd browser install`.
 10. Tests: a scripted-agent test in `hub-tests/tests/hub/` (agent calls `browser_navigate` on a tiny page served from the workspace `PORT`, then `browser_click`, `browser_screenshot`; Media event exists); update AGENTS.md.
 

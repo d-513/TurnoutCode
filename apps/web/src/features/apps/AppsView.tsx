@@ -7,7 +7,7 @@
 // (kind icon, name, state with how long it has been up, its page, icon actions) that opens into a terminal-like pane.
 // This page may put icons on buttons (DESIGN.md, "Icons"): Start, Stop and Restart are read at a glance.
 import { BranchName, branchGlyph } from "../../components/BranchName";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AppCommand, AppRun, BranchApps, CommandKind, Node, NodeId, OpenPort, Project, ProjectId } from "../../bindings";
 import { api, errorMessage, HubError } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
@@ -78,13 +78,15 @@ function useNow(on: boolean): number {
   return now;
 }
 
-export function AppsView({ projectId }: { projectId: ProjectId }) {
+/** `branch`: the branch the page was opened from (its tab): shown, and first. */
+export function AppsView({ projectId, branch }: { projectId: ProjectId; branch?: string }) {
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId));
   const nodes = useApp((s) => s.nodes);
   const graph = useApp((s) => s.graphs[projectId]);
   const offline = useHubLink().state === "offline";
   const [added, add, forget] = useAdded(projectId);
-  const { apps, error } = useProjectApps(projectId, added);
+  const asked = useMemo(() => (branch && !added.includes(branch) ? [...added, branch] : added), [added, branch]);
+  const { apps, error } = useProjectApps(projectId, asked);
   const now = useNow(!!apps?.branches.some((b) => b.runs.some((r) => !runOver(r.state))));
 
   useEffect(() => {
@@ -127,7 +129,7 @@ export function AppsView({ projectId }: { projectId: ProjectId }) {
           )
         ) : (
           <div className="flex flex-col gap-12">
-            {apps.branches.map((b) => (
+            {[...apps.branches].sort((x, y) => Number(y.branch === branch) - Number(x.branch === branch)).map((b) => (
               <BranchSection
                 key={b.branch}
                 projectId={projectId}

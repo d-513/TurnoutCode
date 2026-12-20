@@ -16,9 +16,9 @@ describe("screen lines", () => {
   });
 
   it("says size, windows and who has it", () => {
-    expect(screenFacts(base)).toBe("1280×800 · 0 windows");
+    expect(screenFacts(base)).toBe("1280×800, 0 windows");
     expect(screenFacts({ ...base, scale: 2, width: 2560, height: 1600, windows: [win(1, "a")], taken_over: true })).toBe(
-      "2560×1600 at 2× · 1 window · you have it, the agent waits",
+      "2560×1600 at 2×, 1 window, you have it, the agent waits",
     );
   });
 });

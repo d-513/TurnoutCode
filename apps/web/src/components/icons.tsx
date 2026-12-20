@@ -230,6 +230,19 @@ export const IconSidebar = (p: P) => (
     <path d="M9.5 4v16" />
   </Svg>
 );
+/** Beside the conversation: a pane on the right. */
+export const IconPaneRight = (p: P) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M13 4v16" />
+  </Svg>
+);
+/** Full size: out to the corners. */
+export const IconMaximize = (p: P) => (
+  <Svg {...p}>
+    <path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5" />
+  </Svg>
+);
 export const IconSearch = (p: P) => (
   <Svg {...p}>
     <circle cx="11" cy="11" r="6.5" />

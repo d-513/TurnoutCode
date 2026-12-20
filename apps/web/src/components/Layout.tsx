@@ -39,6 +39,7 @@ import {
   IconChevron,
   IconChevronUpDown,
   IconApp,
+  IconBack,
   IconCode,
   IconSettle,
   IconGraph,
@@ -52,6 +53,8 @@ import {
   TurnoutLogo,
 } from "./icons";
 import { BranchName } from "./BranchName";
+import { PlaceMenu, PlaceStrip, usePlaces } from "./PlaceTabs";
+import { goBack, goForward, useHistorySteps } from "../lib/history";
 
 export type Crumb = { label: ReactNode; href?: string; icon?: ReactNode; /** Double click renames (a chat's title). */ onRename?: () => void };
 
@@ -79,7 +82,9 @@ function graphProjectOf(s: AppState, blockId: string): string | undefined {
 export function useActiveProjectId(route: Route): string | undefined {
   const blockId = route.name === "block" ? route.blockId : null;
   const fromBlock = useApp((s) => (blockId ? (s.details[blockId]?.block.project_id ?? graphProjectOf(s, blockId)) : undefined));
-  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "app" || route.name === "terminal" || route.name === "trial" ? route.projectId : fromBlock;
+  return route.name === "project" || route.name === "new-chat" || route.name === "code" || route.name === "artifacts" || route.name === "app" || route.name === "terminal" || route.name === "trial"
+    ? route.projectId
+    : fromBlock;
 }
 
 const COLLAPSE_KEY = "turnout.sidebar.collapsed";
@@ -172,6 +177,9 @@ export function Layout({
   const projectId = useActiveProjectId(route);
 
   const shown = useShownProject(projectId);
+  // The branch the page is about, and its places: tabs under the bar, on a phone a sheet from the title.
+  const here = usePlaces(route, projectId);
+  const steps = useHistorySteps();
 
   // Every project's graph, so that a chat that needs you is noticed wherever you are.
   const projects = useApp((s) => s.projects);
@@ -233,9 +241,16 @@ export function Layout({
             <IconButton label="Open menu" tooltip={false} onClick={() => setDrawer(true)} className="-ml-1.5 desk:hidden">
               <IconMenu size={17} />
             </IconButton>
-            <a href="#/projects" aria-label="Turnout home" className="relative mr-1 flex shrink-0 rounded-md desk:hidden pointer-coarse:after:absolute pointer-coarse:after:-inset-[11px]">
-              <TurnoutLogo size={22} />
-            </a>
+            {/* A phone (and the installed app) has no browser bar: Back is here once there is a step to go back to. */}
+            {steps.back ? (
+              <IconButton label="Back" tooltip={false} onClick={goBack} className="-ml-1 desk:hidden">
+                <IconBack size={18} />
+              </IconButton>
+            ) : (
+              <a href="#/projects" aria-label="Turnout home" className="relative mr-1 flex shrink-0 rounded-md desk:hidden pointer-coarse:after:absolute pointer-coarse:after:-inset-[11px]">
+                <TurnoutLogo size={22} />
+              </a>
+            )}
             {collapsed ? (
               <span className="hidden desk:inline-flex" style={{ paddingLeft: Math.max(0, leftWidth - COLLAPSED_W - 8) }}>
                 <IconButton label="Expand sidebar" onClick={toggleCollapsed}>
@@ -243,7 +258,13 @@ export function Layout({
                 </IconButton>
               </span>
             ) : null}
-            <Breadcrumbs trail={trail} chat={route.name === "block"} branchRef={setBranchBar} />
+            <HistoryButtons back={steps.back} forward={steps.forward} />
+            <Breadcrumbs
+              trail={trail}
+              chat={route.name === "block"}
+              branchRef={setBranchBar}
+              place={phone && here ? (label) => <PlaceMenu branch={here.branch} places={here.places}>{label}</PlaceMenu> : undefined}
+            />
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <div ref={setSlot} className="flex items-center gap-2" />
               {actions}
@@ -253,6 +274,7 @@ export function Layout({
           </div>
           <div ref={setBranchRow} className={rowSlotClass} />
         </header>
+        {here && !phone ? <PlaceStrip places={here.places} /> : null}
 
         <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           <HeaderSlot.Provider value={slot}>
@@ -529,7 +551,7 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  const rowsOf = (b: Block, inSettled: boolean) => {
+  const rowsOf = (b: Block, inSettled: boolean, grouped = false) => {
     // Finished one-shot subagents are not listed (their reports are in the parent's chat), unless one is open.
     const below = shownBelow(family, b.id, currentBlock);
     const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
@@ -548,6 +570,7 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
           onRestore={() => unsettle(b.id)}
           family={below.length ? { summary: sum, open, onToggle: () => toggle(b.id) } : undefined}
           lifted={lifted}
+          grouped={grouped}
         />
         {open && !collapsed
           ? below.map((d) => (
@@ -607,9 +630,20 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
               </div>
             ) : null
           ) : activeChats.length ? (
-            <ul className="flex flex-col gap-px">
-              {activeChats.map((b) => rowsOf(b, false))}
-            </ul>
+            // Project › branch › chats: the branches with the newest work first, each with its chats under it.
+            <div className="flex flex-col gap-2">
+              {byBranch(activeChats).map(([branch, list]) => (
+                <BranchGroup
+                  key={branch}
+                  branch={branch}
+                  dirty={(lanes ?? []).find((l) => l.branch === branch)?.dirty ?? undefined}
+                  projectId={projectId}
+                  collapsed={collapsed}
+                >
+                  {list.map((b) => rowsOf(b, false, true))}
+                </BranchGroup>
+              ))}
+            </div>
           ) : null}
 
           {settledChats.length && !collapsed ? (
@@ -656,6 +690,31 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
   );
 }
 
+/** The chats of one branch in the sidebar: the branch's name, then its chats without it. */
+function BranchGroup({ branch, dirty, projectId, collapsed, children }: { branch: string; dirty?: UncommittedInfo; projectId: string; collapsed: boolean; children: ReactNode }) {
+  if (collapsed) return <ul className="flex flex-col gap-px border-t border-line pt-2 first:border-t-0 first:pt-0">{children}</ul>;
+  return (
+    <section aria-label={branch} className="flex flex-col gap-px">
+      <a
+        href={href({ name: "code", projectId, branch })}
+        title={`Code on ${branch}`}
+        className="flex h-6 min-w-0 items-center gap-2 rounded-md px-2 text-2xs text-faint transition-colors hover:text-fg"
+      >
+        <BranchName name={branch} iconClassName="text-ghost" className="min-w-0" />
+        <Uncommitted dirty={dirty} projectId={projectId} branch={branch} size="count" link={false} />
+      </a>
+      <ul className="flex flex-col gap-px">{children}</ul>
+    </section>
+  );
+}
+
+/** Chats by branch: each branch where its newest chat is, the chats in their own order. */
+export function byBranch(chats: Block[]): [string, Block[]][] {
+  const groups = new Map<string, Block[]>();
+  for (const b of chats) groups.set(b.branch, [...(groups.get(b.branch) ?? []), b]);
+  return [...groups];
+}
+
 function ChatRow({
   block: b,
   dirty,
@@ -666,6 +725,7 @@ function ChatRow({
   sameBranch,
   family,
   lifted,
+  grouped,
   onOpen,
   onSettle,
   onRestore,
@@ -683,6 +743,8 @@ function ChatRow({
   family?: { summary: Summary; open: boolean; onToggle: () => void };
   /** A subagent (or the pause of its family) needs the user: so does this one, which is what is opened. */
   lifted?: boolean;
+  /** Under its branch's name: the branch is not repeated, nor its uncommitted work. */
+  grouped?: boolean;
   onOpen?: () => void;
   onSettle?: () => void;
   onRestore?: () => void;
@@ -751,6 +813,7 @@ function ChatRow({
             <span className={cx("min-w-0 flex-1 truncate text-sm leading-[18px]", active || (!settled && (needs || inInk(b.status))) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
               {title}
             </span>
+            {grouped && !family ? <AgentLogo agent={b.harness} size={12} mono title className="shrink-0 self-center text-ghost group-hover:text-faint" /> : null}
             {/* Makes room for the button that appears here. */}
             <span className="shrink-0 text-2xs group-focus-within:invisible group-hover:invisible [@media(pointer:coarse)]:pr-6">
               {needs ? (
@@ -767,10 +830,10 @@ function ChatRow({
               )}
             </span>
           </span>
-          {sameBranch ? null : (
+          {sameBranch || (grouped && !family) ? null : (
             <span className={cx("flex min-w-0 items-center gap-2", family && "pr-11")}>
-              <BranchName name={b.branch} iconClassName="text-ghost" className="text-2xs leading-4 text-faint" />
-              <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />
+              {grouped ? null : <BranchName name={b.branch} iconClassName="text-ghost" className="text-2xs leading-4 text-faint" />}
+              {grouped ? null : <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} size="count" link={false} />}
               {/* Which agent: the logos are told apart at a glance, where names would be read. */}
               <AgentLogo agent={b.harness} size={12} mono title className="ml-auto shrink-0 text-ghost group-hover:text-faint" />
             </span>
@@ -842,7 +905,37 @@ function NavItem({
 /** Says so while the Hub can't be reached; a working connection is not news. */
 // --- header -----------------------------------------------------------------------------
 
-function Breadcrumbs({ trail, chat, branchRef }: { trail: Crumb[]; chat: boolean; branchRef: (el: HTMLElement | null) => void }) {
+/** Back and forward, at the start of the bar (desk; the phone has Back in place of the logo). */
+function HistoryButtons({ back, forward }: { back: boolean; forward: boolean }) {
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  return (
+    <span className="-ml-1 hidden shrink-0 items-center desk:inline-flex">
+      <Tooltip content="Back" shortcut={mac ? "⌘[" : "Alt ←"} side="bottom">
+        <IconButton label="Back" tooltip={false} size="sm" disabled={!back} onClick={goBack} className="disabled:bg-transparent disabled:text-ghost">
+          <IconBack size={16} />
+        </IconButton>
+      </Tooltip>
+      <Tooltip content="Forward" shortcut={mac ? "⌘]" : "Alt →"} side="bottom">
+        <IconButton label="Forward" tooltip={false} size="sm" disabled={!forward} onClick={goForward} className="disabled:bg-transparent disabled:text-ghost">
+          <IconChevron size={16} />
+        </IconButton>
+      </Tooltip>
+    </span>
+  );
+}
+
+function Breadcrumbs({
+  trail,
+  chat,
+  branchRef,
+  place,
+}: {
+  trail: Crumb[];
+  chat: boolean;
+  branchRef: (el: HTMLElement | null) => void;
+  /** Phone: the last crumb opens the branch's places. */
+  place?: (label: ReactNode) => ReactNode;
+}) {
   if (!trail.length) return null;
   const last = trail.length - 1;
   return (
@@ -863,6 +956,10 @@ function Breadcrumbs({ trail, chat, branchRef }: { trail: Crumb[]; chat: boolean
                   {c.icon}
                   <span className="max-w-[16rem] truncate max-md:max-w-[8rem]">{c.label}</span>
                 </a>
+              ) : i === last && place ? (
+                <span aria-current="page" className="flex min-w-0 items-center">
+                  {place(c.label)}
+                </span>
               ) : (
                 <span aria-current={i === last ? "page" : undefined} className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-fg">
                   <span className="truncate" onDoubleClick={c.onRename} title={c.onRename ? "Double click to rename" : undefined}>

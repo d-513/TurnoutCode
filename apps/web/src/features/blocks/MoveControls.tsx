@@ -1,4 +1,4 @@
-// Where the chat works: its branch (top bar, with the chat's other pages) and node (message bar), switchable in place. The Hub does the moving
+// Where the chat works: its branch (top bar) and node (message bar), switchable in place. The Hub does the moving
 // (`scheduler/moves.rs`); this asks first only if something is at stake.
 import { useState, type ReactNode } from "react";
 import type { Block, MoveChat, Node, UncommittedInfo } from "../../bindings";
@@ -7,8 +7,7 @@ import { Button, Modal } from "../../components/ui";
 import { Checkbox } from "../../components/form";
 import { PageBranch } from "../../components/PageBranch";
 import { Picker } from "../../components/Popover";
-import { IconChat, IconCode, IconCpu, IconServer, IconTerminal } from "../../components/icons";
-import { navigate, type BlockTab } from "../../lib/router";
+import { IconCpu, IconServer } from "../../components/icons";
 import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
 import { branchNames } from "../graph/NewChatView";
 import { BranchName } from "../../components/BranchName";
@@ -70,31 +69,17 @@ function useMove(b: Block, node: Node | undefined) {
   return { graph, nodes, lanes, dirty, busy, request, dialog };
 }
 
-/** Entries of the branch list that go to a page instead of another branch. Git refuses `:` in a branch name. */
-const VIEW = "view:";
-
-/** The chat's branch in the top bar: switch the chat to another branch, or go to the branch's terminal or code. */
-export function BranchSwitcher({ block: b, node, view }: { block: Block; node: Node | undefined; view: BlockTab }) {
+/** The chat's branch in the top bar: switch the chat to another branch (its other places are the tabs under the bar). */
+export function BranchSwitcher({ block: b, node }: { block: Block; node: Node | undefined }) {
   const { graph, lanes, dirty, busy, request, dialog } = useMove(b, node);
   const names = graph ? [...new Set([b.branch, ...branchNames(graph)])] : [b.branch];
-  const views = [
-    { value: `${VIEW}session`, label: "Chat", icon: <IconChat size={13} />, hint: view === "session" ? "Here now" : "The conversation" },
-    { value: `${VIEW}terminal`, label: "Terminal", icon: <IconTerminal size={13} />, hint: `A shell on ${b.branch}` },
-    { value: `${VIEW}code`, label: "Code", icon: <IconCode size={13} />, hint: `Files and changes on ${b.branch}` },
-  ];
-  const go = (v: string) => {
-    const to = v.slice(VIEW.length);
-    if (to === "code") navigate({ name: "code", projectId: b.project_id, branch: b.branch });
-    else if (to === "terminal") navigate({ name: "terminal", projectId: b.project_id, branch: b.branch });
-    else navigate({ name: "block", blockId: b.id, tab: to as BlockTab });
-  };
   return (
     <>
       {/* The branch is the page's, in the top bar; a chat that reconciles one has no business on another. */}
       <PageBranch
         branch={b.branch}
-        options={b.reconciling ? undefined : [...views, ...branchOptions(names, lanes, [b.branch])]}
-        onChange={(v) => (v.startsWith(VIEW) ? go(v) : request({ branch: v, new_from: null, with_changes: false, node_id: null }))}
+        options={b.reconciling ? undefined : branchOptions(names, lanes, [b.branch])}
+        onChange={(v) => request({ branch: v, new_from: null, with_changes: false, node_id: null })}
         placeholder="Find or name a new branch"
         create={{
           normalize: normalizeBranchName,

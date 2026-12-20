@@ -9,6 +9,7 @@ import { href, navigate, type CodeLocation } from "../../lib/router";
 import { notify, useApp } from "../../store/app";
 import { useStore } from "../../store/store";
 import { PageHeader } from "../../components/Layout";
+import { replaceHash } from "../../lib/history";
 import { PageBranch } from "../../components/PageBranch";
 import { useBranchSync } from "../../components/SyncNote";
 import { unsyncedPaths } from "../../lib/sync";
@@ -105,8 +106,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
     // A step of the user's is a step back; filling in what the link left out isn't.
     const bare = !loc.path && loc.view !== "changes";
     if (bare && !phone) {
-      history.replaceState(null, "", now);
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      replaceHash(now);
     } else location.hash = now;
   }, [address]);
 

@@ -2,6 +2,23 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Navigation: project › branch › place, with back and forward.** The user's call (2026-12-20): navigation should be hierarchical,
+  with back/forward and tabs, and the Screen and Browser side panels showed only part of the picture. Three designs were compared in real
+  screens (mock Hub, light and dark, desk and phone): A, editor tabs (opened by hand, closable, project-wide), rejected: six tabs already
+  truncated their titles, each needed its branch repeated, they duplicated the sidebar's chat list and boxed everything; B, fixed sections
+  of a chat (Chat, Screen, Browser, Terminal, Code, Changes), rejected: dead tabs when the agent has no screen, other chats on the branch
+  out of reach, chat and branch places mixed up; C, chosen: the branch's places derived (`lib/places.ts`, `components/PlaceTabs.tsx`):
+  its chats, the open chat's Screen and Browser after a "›", "+", then Code, Terminal, Application; on a phone the title opens them as a
+  sheet. Back/forward in the top bar (`lib/history.ts`, entries stamped so the buttons know; Alt+←/→, Cmd+[ ], mouse buttons 3/4; phone:
+  Back instead of the logo). The sidebar groups chats under their branch. Screen and browser are tabs (`#/blocks/:id/screen|browser`) or a
+  resizable pane beside the chat (`?side=`, `SidePane.tsx`); both pictures fit whole ("Fit, 64%", `fit.ts`) or show at actual size with
+  scrolling; the screen's box is placed (`absolute inset-0`) instead of stretched, which is what cut it off. The branch dropdown lost its
+  Chat/Terminal/Code entries; the "Browser:"/"Screen:" facts became the tabs' tooltips. The Terminal tab opens the branch's terminal page (`features/terminal/TerminalView.tsx`, `…/terminal?branch=`); new route
+  `…/app?branch=` (that branch's commands first). Screenshots of A, B and C: `.dev/nav-shots/` (gitignored). **Not tested:** the desktop
+  app (WebKitGTK: Alt+arrows and the mouse's buttons, the stamp surviving its history; the screen's box sizing there, which was the suspected
+  cause), Safari/iOS PWA, a real node's screen and browser (a mock Hub with Xvnc + websockify and a JPEG stream stood in), dragging the
+  pane's edge by hand (only a stored width and the clamp were checked), many chats on one branch (the strip scrolls sideways).
+
 * **Terminals belong to a branch + node, not a chat** (the user's call). A terminal is a shell on a branch's folder on one node, with an id; several per
   place. Opening one claims the branch like an application does (`Scheduler::claim_branch`, factored out of `start_app`): stays, comes to a node, or
   moves with a yes. The node prepares the folder, its Nix environment and `setup_cmd` (shown in the terminal), then the user's shell with a port block

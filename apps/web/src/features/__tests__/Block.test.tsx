@@ -276,14 +276,12 @@ describe("BlockView", () => {
     expect(callBody(fetch, "POST /blocks/b1/actions")).toEqual(move);
   });
 
-  it("has no bar of its own: the branch list goes to the branch's terminal and code, the node is in the message bar", async () => {
+  it("has no bar of its own: the facts are in the top bar, the node in the message bar, the branch list lists branches", async () => {
     const graph = { project_id: "p1", lanes: [lane({ dirty: { files: 1, synced_at: 1, node_name: "laptop", node_online: true, unfinished: null } })], dependencies: [], branches: ["main"] };
     setup({ status: "completed", files_changed: 6, lines_added: 411, lines_deleted: 0 });
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
     act(() => appStore.set((s) => ({ ...s, graphs: { p1: graph } })));
-    // No Chat / Terminal tabs.
-    expect(screen.queryByRole("link", { name: "Terminal" })).toBeNull();
     // What changed, in full.
     const facts = screen.getByTestId("chat-facts");
     expect(facts.textContent).toContain("6 files +411 −0");
@@ -291,19 +289,11 @@ describe("BlockView", () => {
     // The node is in the message bar.
     const bar = document.querySelector("[data-message-bar]")!;
     expect(within(bar as HTMLElement).getByRole("button", { name: /^Node: / })).toBeTruthy();
-    // The branch list: the chat's pages, then branches.
+    // The branch list has branches only: the chat's other places are the tabs under the bar (`PlaceTabs`).
     await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
     const list = within(screen.getByRole("listbox", { name: "Branch" }));
-    expect(list.getAllByRole("option").slice(0, 3).map((o) => o.textContent)).toEqual([
-      expect.stringMatching(/^Chat/),
-      expect.stringMatching(/^Terminal/),
-      expect.stringMatching(/^Code/),
-    ]);
-    await userEvent.click(list.getByRole("option", { name: /^Terminal/ }));
-    expect(window.location.hash).toBe("#/projects/p1/terminal?branch=main");
-    await userEvent.click(screen.getByRole("button", { name: /^Branch: / }));
-    await userEvent.click(within(screen.getByRole("listbox", { name: "Branch" })).getByRole("option", { name: /^Code/ }));
-    expect(window.location.hash).toMatch(/^#\/projects\/p1\/code\?branch=main/);
+    expect(list.queryByRole("option", { name: /^Terminal/ })).toBeNull();
+    expect(list.getAllByRole("option")[0].textContent).toMatch(/^main/);
   });
 
   it("says what a move costs", () => {

@@ -1,6 +1,7 @@
 // Tiny hash router (works under the Hub static server and Tauri without rewrites). OWNER: W5.
 import { useSyncExternalStore } from "react";
 import { STEPS, type UserStep } from "./steps";
+import { replaceHash } from "./history";
 
 export type Route =
   | { name: "projects" }
@@ -10,14 +11,15 @@ export type Route =
   | ({ name: "code"; projectId: string } & CodeLocation)
   /** `path`: a file or folder of the project's artifacts. */
   | { name: "artifacts"; projectId: string; path?: string }
-  /** Shells on a branch's folder on a node (`node`: the one asked for; none: where the branch is). */
+  /** The project's applications: commands of `.turnout.toml` running on its branches; `branch` = the one in view. */
+  | { name: "app"; projectId: string; branch?: string }
+  /** A shell in a branch's folder, on `node` (else the node that holds the branch). */
   | { name: "terminal"; projectId: string; branch?: string; node?: string }
-  /** The project's applications: commands of `.turnout.toml` running on its branches. */
-  | { name: "app"; projectId: string }
   /** The attempts of a Try, compared. */
   | { name: "trial"; projectId: string; trialId: string }
-  /** `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
-  | { name: "block"; blockId: string; tab: BlockTab; artifact?: string; attach?: string[] }
+  /** `tab`: the chat, its screen or its browser, each full size. `side`: the screen or browser beside the conversation.
+   * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
+  | { name: "block"; blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }
   | { name: "nodes" }
   /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. */
   | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean };
@@ -36,7 +38,11 @@ export type CodeLocation = {
 export type SettingsTab = "agents" | "credentials" | "voice" | "hub" | "local";
 const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "local"];
 
-export type BlockTab = "session";
+/** A chat's own places. The terminal belongs to the branch (`terminal` route). */
+export type BlockTab = "session" | "screen" | "browser";
+/** What can stand beside the conversation. */
+export type SidePane = "screen" | "browser";
+const BLOCK_TABS: SidePane[] = ["screen", "browser"];
 
 /** `#/projects/:id/code?branch=feat/x&view=changes`; defaults are left out. */
 function codeQuery({ branch, view, version, path, commit }: CodeLocation): string {
@@ -72,7 +78,10 @@ export function parseRoute(full: string): Route {
       commit: q.get("commit") ?? undefined,
     };
   }
-  if (parts[0] === "projects" && parts[1] && parts[2] === "app") return { name: "app", projectId: parts[1] };
+  if (parts[0] === "projects" && parts[1] && parts[2] === "app") {
+    const branch = new URLSearchParams(search).get("branch");
+    return { name: "app", projectId: parts[1], ...(branch ? { branch } : {}) };
+  }
   if (parts[0] === "projects" && parts[1] && parts[2] === "terminal") {
     const q = new URLSearchParams(search);
     const branch = q.get("branch");
@@ -91,7 +100,8 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "blocks" && parts[1]) {
     const q = new URLSearchParams(search);
     const artifact = q.get("artifact");
-    return { name: "block", blockId: parts[1], tab: "session", ...(artifact ? { artifact } : {}), ...attachments(q) };
+    const side = BLOCK_TABS.find((t) => t === q.get("side"));
+    return { name: "block", blockId: parts[1], tab: BLOCK_TABS.find((t) => t === parts[2]) ?? "session", ...(side ? { side } : {}), ...(artifact ? { artifact } : {}), ...attachments(q) };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
   if (parts[0] === "settings") {
@@ -116,13 +126,13 @@ export function href(r: Route): string {
     case "artifacts":
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
     case "app":
-      return `#/projects/${e(r.projectId)}/app`;
+      return `#/projects/${e(r.projectId)}/app${search([["branch", r.branch]])}`;
     case "terminal":
       return `#/projects/${e(r.projectId)}/terminal${search([["branch", r.branch], ["node", r.node]])}`;
     case "trial":
       return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":
-      return `#/blocks/${e(r.blockId)}${search([["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
+      return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["side", r.tab === "session" ? r.side : undefined], ["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":
       return "#/nodes";
     case "settings":
@@ -151,7 +161,7 @@ export function navigate(r: Route) {
 
 /** The same page at another address, without a step in the history (Back skips it). */
 export function replaceRoute(r: Route) {
-  location.replace(href(r));
+  replaceHash(href(r));
 }
 
 function subscribe(cb: () => void) {

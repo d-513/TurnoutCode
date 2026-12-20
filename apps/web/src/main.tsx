@@ -7,10 +7,13 @@ import { suppressNativeContextMenu } from "./components/WindowChrome";
 import { followViewport } from "./lib/viewport";
 import { reloadOnNewBuild } from "./lib/freshness";
 import { onHubBack } from "./api/hub";
+import { historyKeys, startHistory } from "./lib/history";
 
 suppressNativeContextMenu();
 followViewport();
 setPageBackdrop();
+startHistory();
+historyKeys();
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", setPageBackdrop);
 
 createRoot(document.getElementById("root")!).render(

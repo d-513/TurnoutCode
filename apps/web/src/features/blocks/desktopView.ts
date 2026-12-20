@@ -20,5 +20,5 @@ export function screenLine(s: DesktopState): string {
 export function screenFacts(s: DesktopState): string {
   const size = `${s.width}×${s.height}${s.scale > 1 ? ` at ${s.scale}×` : ""}`;
   const n = s.windows.length;
-  return `${size} · ${n} window${n === 1 ? "" : "s"}${s.taken_over ? " · you have it, the agent waits" : ""}`;
+  return `${size}, ${n} window${n === 1 ? "" : "s"}${s.taken_over ? ", you have it, the agent waits" : ""}`;
 }

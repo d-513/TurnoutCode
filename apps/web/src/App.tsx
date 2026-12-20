@@ -65,9 +65,33 @@ function Authed() {
     crumbs.push({ label: "Settings" });
   } else {
     if (projectId) crumbs.push({ label: projectName ?? "Project", href: href({ name: "project", projectId }), icon: projectName ? <ProjectLogo name={projectName} size={18} /> : undefined });
+    // Project › branch (`PageBranch`) › chat › its screen or browser.
+    const chat = block?.title || "Chat";
+    if (route.name === "block" && route.tab !== "session") crumbs.push({ label: chat, href: href({ name: "block", blockId: route.blockId, tab: "session" }) });
     crumbs.push({
-      onRename: route.name === "block" && block && !offline ? () => requestRename(block.id) : undefined,
-      label: route.name === "block" ? block?.title || "Chat" : route.name === "new-chat" ? "New chat" : route.name === "code" ? "Code" : route.name === "artifacts" ? "Artifacts" : route.name === "app" ? "Application" : route.name === "terminal" ? "Terminal" : route.name === "trial" ? "Tries" : route.name === "project" ? "Timeline" : "Projects",
+      onRename: route.name === "block" && route.tab === "session" && block && !offline ? () => requestRename(block.id) : undefined,
+      label:
+        route.name === "block"
+          ? route.tab === "screen"
+            ? "Screen"
+            : route.tab === "browser"
+              ? "Browser"
+              : chat
+          : route.name === "new-chat"
+            ? "New chat"
+            : route.name === "code"
+              ? "Code"
+              : route.name === "terminal"
+                ? "Terminal"
+                : route.name === "artifacts"
+                  ? "Artifacts"
+                  : route.name === "app"
+                    ? "Application"
+                    : route.name === "trial"
+                      ? "Tries"
+                      : route.name === "project"
+                        ? "Timeline"
+                        : "Projects",
     });
   }
 
@@ -85,13 +109,13 @@ function Authed() {
       ) : route.name === "artifacts" ? (
         <ArtifactsView key={route.projectId} projectId={route.projectId} path={route.path} />
       ) : route.name === "app" ? (
-        <AppsView key={route.projectId} projectId={route.projectId} />
+        <AppsView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "terminal" ? (
         <TerminalView key={route.projectId} projectId={route.projectId} branch={route.branch} node={route.node} />
       ) : route.name === "trial" ? (
         <TrialView key={route.trialId} projectId={route.projectId} trialId={route.trialId} />
       ) : route.name === "block" ? (
-        <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} artifact={route.artifact} attach={route.attach} />
+        <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} side={route.side} artifact={route.artifact} attach={route.attach} />
       ) : route.name === "settings" ? (
         <SettingsView tab={route.tab} />
       ) : (

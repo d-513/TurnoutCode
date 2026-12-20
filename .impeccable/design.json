@@ -620,9 +620,9 @@
     {
       "name": "Tabs",
       "kind": "nav",
-      "description": "Views of one thing.",
-      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Chat</a><a class=\"ds-tab\">Terminal</a></nav>",
-      "css": ".ds-tabs{display:flex;border-bottom:1px solid var(--color-line)} .ds-tab{padding:8px 10px;font:500 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{box-shadow:inset 0 -2px var(--color-fg)}"
+      "description": "The places of one branch, under the top bar: its chats (status mark first), the open chat's Screen and Browser after a ›, then Code, Terminal, Application. Derived, never closed by hand.",
+      "html": "<nav class=\"ds-tabs\"><a class=\"ds-tab ds-on\">Fix the login loop</a><span class=\"ds-sep\">›</span><a class=\"ds-tab\">Screen</a><a class=\"ds-tab\">Browser</a><span class=\"ds-div\"></span><a class=\"ds-tab\">Code</a><a class=\"ds-tab\">Terminal</a><a class=\"ds-tab\">Application</a></nav>",
+      "css": ".ds-tabs{display:flex;align-items:stretch;height:36px;border-bottom:1px solid var(--color-line)} .ds-tab{display:flex;align-items:center;padding:0 10px;font:400 13px/20px var(--font-sans);color:var(--color-muted);cursor:pointer} .ds-tab:hover,.ds-on{color:var(--color-fg)} .ds-on{font-weight:500;box-shadow:inset 0 -2px var(--color-fg)} .ds-sep{align-self:center;color:var(--color-ghost);font-size:12px} .ds-div{align-self:center;height:16px;margin:0 6px;border-left:1px solid var(--color-line)}"
     },
     {
       "name": "Waiting Row",
@@ -683,6 +683,16 @@
       {
         "name": "The Code Page Exception",
         "body": "The Code page is a lighter VS Code (the user's call, 2026-12-19): files and folders carry coloured file-type icons (Material Icon Theme, bundled), completions carry VS Code's codicons coloured by group (functions purple, values blue, types orange: --symbol-* tokens, the rest grey), problems are wavy lines (red errors, amber warnings) counted in words in the status bar. These colours are the code's, like syntax colours, never a state.",
+        "section": "components"
+      },
+      {
+        "name": "The Place Rule",
+        "body": "Project › branch › place: the project in the sidebar's switcher, the branch in the breadcrumb, the place in a tab under the top bar (a sheet from the title on a phone). Tabs are derived from the branch, never managed by hand. Back and forward lead the bar.",
+        "section": "layout"
+      },
+      {
+        "name": "The Whole Picture Rule",
+        "body": "The agent's screen and browser are always seen whole and in proportion (\"Fit, 64%\"), or at actual size with scrolling; a tab of their own or a resizable pane beside the chat.",
         "section": "components"
       }
     ],

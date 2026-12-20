@@ -87,7 +87,7 @@ describe("store", () => {
 
 describe("BrowserPanel", () => {
   it("shows frames, revokes old ones and closes the socket", () => {
-    const { unmount } = render(<BrowserPanel blockId="b1" browser={state()} onClose={() => {}} />);
+    const { unmount } = render(<BrowserPanel blockId="b1" browser={state()} />);
     expect(sock().url).toContain("/blocks/b1/browser");
     frame();
     expect((screen.getByRole("img") as HTMLImageElement).src).toBe("blob:frame-1");
@@ -100,7 +100,7 @@ describe("BrowserPanel", () => {
   });
 
   it("sends nothing from the picture until taken over, then maps input", async () => {
-    const { rerender } = render(<BrowserPanel blockId="b1" browser={state()} onClose={() => {}} />);
+    const { rerender } = render(<BrowserPanel blockId="b1" browser={state()} />);
     act(() => sock().onopen!());
     text({ type: "size", width: 800, height: 400 });
     frame();
@@ -112,7 +112,7 @@ describe("BrowserPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Take over" }));
     expect(JSON.parse(sock().sent[0])).toEqual({ type: "take" });
 
-    rerender(<BrowserPanel blockId="b1" browser={state({ taken_over: true })} onClose={() => {}} />);
+    rerender(<BrowserPanel blockId="b1" browser={state({ taken_over: true })} />);
     const img2 = screen.getByRole("img");
     img2.getBoundingClientRect = img.getBoundingClientRect;
     fireEvent.pointerDown(img2, { clientX: 100, clientY: 50, button: 0, detail: 1 });
@@ -127,22 +127,57 @@ describe("BrowserPanel", () => {
   });
 });
 
-describe("BlockView browser line", () => {
-  it("appears while a browser is open and opens the panel", async () => {
+describe("BlockView browser", () => {
+  const open = (browser: BrowserState | null) => {
     const b = block({ id: "b1", status: "running" });
     mockFetch({
-      "GET /blocks/b1": () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [], browser: state() }),
+      "GET /blocks/b1": () => ({ block: b, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [], browser }),
       "GET /blocks/b1/events": () => [],
       "GET /projects": () => [project()],
       "GET /nodes": () => [],
     });
-    render(<BlockView blockId="b1" tab="session" />);
-    const line = await screen.findByRole("button", { name: /Browser: localhost:3000, Login/ });
-    expect(FakeSocket.all.length).toBe(0);
-    await userEvent.click(line);
-    expect(screen.getByRole("region", { name: "Browser" })).toBeTruthy();
+  };
+
+  it("is a tab of its own, full size, and says so when the agent closed it", async () => {
+    open(state());
+    render(<BlockView blockId="b1" tab="browser" />);
+    expect(await screen.findByRole("region", { name: "Browser" })).toBeTruthy();
     expect(FakeSocket.all.length).toBe(1);
+    // As a tab it can go beside the chat.
+    await userEvent.click(screen.getByRole("button", { name: "Beside the chat" }));
+    expect(window.location.hash).toBe("#/blocks/b1?side=browser");
     act(() => handleServerEvent({ type: "browser_changed", block_id: "b1", state: null }));
     expect(screen.queryByRole("region", { name: "Browser" })).toBeNull();
+    expect(screen.getByText("No browser")).toBeTruthy();
+  });
+
+  it("stands beside the conversation, can go full size or away, and is not opened by the chat alone", async () => {
+    open(state());
+    const { unmount } = render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByTestId("chat-facts");
+    expect(FakeSocket.all.length).toBe(0);
+    unmount();
+    render(<BlockView blockId="b1" tab="session" side="browser" />);
+    expect(await screen.findByRole("region", { name: "Browser" })).toBeTruthy();
+    expect(screen.getByRole("separator", { name: /Width of the browser pane/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Full size" }));
+    expect(window.location.hash).toBe("#/blocks/b1/browser");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(window.location.hash).toBe("#/blocks/b1");
+  });
+
+  it("fits the page whole, or shows it at its own size", async () => {
+    render(<BrowserPanel blockId="b1" browser={state()} />);
+    act(() => {
+      sock().onopen?.();
+      sock().onmessage?.({ data: JSON.stringify({ type: "size", width: 1280, height: 800 }) });
+    });
+    const zoom = screen.getByRole("button", { name: "Fit, 100%" });
+    expect(zoom.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(zoom);
+    expect(screen.getByRole("button", { name: "Actual size" }).getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("turnout.zoom.browser")).toBe("actual");
+    await userEvent.click(screen.getByRole("button", { name: "Actual size" }));
+    expect(localStorage.getItem("turnout.zoom.browser")).toBe("fit");
   });
 });

@@ -1,9 +1,11 @@
-// Session workspace. The top bar carries the branch (whose list also goes to the branch's terminal and code) and the chat's facts (status, browser, ports, uncommitted work, Commit, changes); the node is in the message
+// Session workspace. The top bar carries the branch and the chat's facts (status, ports, uncommitted work, Commit,
+// changes); the tab strip under it the chat's places (the chat, its screen, its browser); the node is in the message
 // bar. Then the conversation with its in-flow approval + plan gates, and the docked message bar, which also starts,
-// stops and retries.
+// stops and retries. The screen and the browser are tabs of their own, full size, or a pane beside the conversation
+// (`?side=`) the user can widen, narrow and take to full size.
 // OWNER: W5 (Team B — session workspace). UI copy says chat / session — never "block".
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Block, BlockAction, BlockDetail, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { requestRename } from "./RenameChat";
@@ -13,14 +15,14 @@ import { useFamily, useProjectChats } from "../../store/chats";
 import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
-import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
-import { Button, cx, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { href, navigate, replaceRoute, type BlockTab, type SidePane } from "../../lib/router";
+import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
 import { BranchSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
 import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconCamera, IconEdit, IconGraph, IconMerge, IconRebase, IconSettle } from "../../components/icons";
+import { IconCamera, IconEdit, IconGraph, IconMaximize, IconMerge, IconPaneRight, IconRebase, IconSettle, IconX } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
@@ -36,16 +38,15 @@ import { CommitButton, useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
 import { BrowserPanel } from "./BrowserPanel";
-import { browserLine } from "./browserView";
 import { DesktopPanel } from "./DesktopPanel";
-import { screenLine } from "./desktopView";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
+import { SidePaneFrame } from "./SidePane";
 import { taskState } from "../../lib/tasks";
 
 const EMPTY: never[] = [];
 
-export function BlockView({ blockId, tab, artifact, attach }: { blockId: string; tab: BlockTab; artifact?: string; attach?: string[] }) {
+export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }) {
   const detail = useApp((s) => s.details[blockId]);
   const events = useApp((s) => s.events[blockId] ?? EMPTY);
   const lane = useLane(detail?.block.project_id, detail?.block.branch);
@@ -56,16 +57,13 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
   const [revising, setRevising] = useState<Revising | null>(null);
-  // One side panel at a time: the agent's browser or its screen.
-  const [side, setSide] = useState<"browser" | "screen" | null>(null);
-  const showBrowser = side === "browser";
 
   // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
   const attaching = attach?.join("\n");
   useEffect(() => {
     if (!attach?.length) return;
     attachTo(blockId, attach);
-    replaceRoute({ name: "block", blockId, tab, ...(artifact ? { artifact } : {}) });
+    replaceRoute({ name: "block", blockId, tab, ...(side ? { side } : {}), ...(artifact ? { artifact } : {}) });
   }, [attaching]);
 
   useEffect(() => {
@@ -98,45 +96,80 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const canSteer = working && work?.can_steer === true && writing === b.harness;
   // A task's rounds say themselves what came of them.
   const outcomes = b.task || b.reviewer ? undefined : stepOutcomes(stored, working || b.status === "queued_for_lease");
+  // Beside the conversation: a file, else the screen or the browser the address asks for (while the agent has one).
+  const pane = tab !== "session" ? null : artifact ? "artifact" : side === "browser" && detail.browser ? "browser" : side === "screen" && detail.desktop ? "screen" : null;
+  const go = (to: { tab?: BlockTab; side?: SidePane }) => navigate({ name: "block", blockId, tab: to.tab ?? "session", ...(to.side ? { side: to.side } : {}) });
+  // The bar of the screen and the browser: as a tab it can go beside the chat; beside it, full size or away.
+  const paneActions = (which: SidePane) =>
+    tab === which ? (
+      <IconButton label="Beside the chat" className="max-lg:hidden" onClick={() => go({ side: which })}>
+        <IconPaneRight size={15} />
+      </IconButton>
+    ) : (
+      <>
+        <IconButton label="Full size" onClick={() => go({ tab: which })}>
+          <IconMaximize size={14} />
+        </IconButton>
+        <IconButton label="Close" onClick={() => go({})}>
+          <IconX size={14} />
+        </IconButton>
+      </>
+    );
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       {/* Before the page's actions: both go to the end of the top bar, in this order. */}
-      <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} browserOpen={showBrowser} onBrowser={() => setSide((v) => (v === "browser" ? null : "browser"))} screenOpen={side === "screen"} onScreen={() => setSide((v) => (v === "screen" ? null : "screen"))} />
+      <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} />
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
-      <BranchSwitcher block={b} node={node} view={tab} />
+      <BranchSwitcher block={b} node={node} />
 
       {b.started_by ? <StartedBy block={b} parent={chats.find((c) => c.id === b.started_by!.chat)} /> : null}
       {error ? <ErrorLine error={error} className="mx-4 mt-3 mb-0" /> : null}
 
+      {tab === "screen" ? (
+        detail.desktop ? (
+          <div className="min-h-0 flex-1">
+            <DesktopPanel blockId={blockId} desktop={detail.desktop} actions={paneActions("screen")} />
+          </div>
+        ) : (
+          <Gone what="screen" blockId={blockId} />
+        )
+      ) : tab === "browser" ? (
+        detail.browser ? (
+          <div className="min-h-0 flex-1">
+            <BrowserPanel blockId={blockId} browser={detail.browser} actions={paneActions("browser")} />
+          </div>
+        ) : (
+          <Gone what="browser" blockId={blockId} />
+        )
+      ) : (
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-            <MediaScope projectId={b.project_id} blockId={blockId}>
-            <EventStream
-              projectId={b.project_id}
-              blockId={blockId}
-              items={timeline}
-              thought={thought}
-              running={b.status === "running"}
-              working={working}
-              since={work?.since}
-              waiting={waiting}
-              canSteer={canSteer}
-              waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
-              pins={detail.pins}
-              revising={revising}
-              onRevise={setRevising}
-              tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
-              task={b.task}
-              outcomes={outcomes}
-            />
-            </MediaScope>
-            <StartedChats block={b} family={family} />
-            <PlanPanel key={blockId} block={b} events={events} />
-            <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
+              <MediaScope projectId={b.project_id} blockId={blockId}>
+              <EventStream
+                projectId={b.project_id}
+                blockId={blockId}
+                items={timeline}
+                thought={thought}
+                running={b.status === "running"}
+                working={working}
+                since={work?.since}
+                waiting={waiting}
+                canSteer={canSteer}
+                waitingFor={`Sent ${writing === b.harness ? "" : `to ${harnessLabel(b.harness)} `}when ${harnessLabel(writing)} is done`}
+                pins={detail.pins}
+                revising={revising}
+                onRevise={setRevising}
+                tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
+                task={b.task}
+                outcomes={outcomes}
+              />
+              </MediaScope>
+              <StartedChats block={b} family={family} />
+              <PlanPanel key={blockId} block={b} events={events} />
+              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
         </div>
-        {artifact ? (
-          // Beside the conversation where there is room; over everything on a phone.
-          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+        {pane === "artifact" && artifact ? (
+          <SidePaneFrame label="File">
             <ArtifactPane
               projectId={b.project_id}
               path={artifact}
@@ -147,18 +180,37 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
                 quote(blockId, text);
               }}
             />
-          </aside>
-        ) : detail.browser && showBrowser ? (
-          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
-            <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setSide(null)} />
-          </aside>
-        ) : detail.desktop && side === "screen" ? (
-          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
-            <DesktopPanel blockId={blockId} desktop={detail.desktop} onClose={() => setSide(null)} />
-          </aside>
+          </SidePaneFrame>
+        ) : pane === "browser" && detail.browser ? (
+          <SidePaneFrame label="Browser">
+            <BrowserPanel blockId={blockId} browser={detail.browser} actions={paneActions("browser")} />
+          </SidePaneFrame>
+        ) : pane === "screen" && detail.desktop ? (
+          <SidePaneFrame label="Screen">
+            <DesktopPanel blockId={blockId} desktop={detail.desktop} actions={paneActions("screen")} />
+          </SidePaneFrame>
         ) : null}
       </div>
+      )}
     </div>
+  );
+}
+
+function Centered({ children }: { children: ReactNode }) {
+  return <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted">{children}</div>;
+}
+
+/** A screen or browser tab whose agent closed it. */
+function Gone({ what, blockId }: { what: SidePane; blockId: string }) {
+  return (
+    <Centered>
+      <EmptyState title={what === "screen" ? "No screen" : "No browser"} className="max-w-md border-none">
+        {what === "screen" ? "The agent's screen is closed. It opens again when the agent uses it." : "The agent's browser is closed. It opens again when the agent browses."}{" "}
+        <a className="text-fg underline underline-offset-2" href={href({ name: "block", blockId, tab: "session" })}>
+          Back to the chat
+        </a>
+      </EmptyState>
+    </Centered>
   );
 }
 
@@ -169,23 +221,14 @@ function ChatFacts({
   project,
   lane,
   dirty,
-  browserOpen,
-  onBrowser,
-  screenOpen,
-  onScreen,
 }: {
   detail: BlockDetail;
   project: Project | undefined;
   lane: ReturnType<typeof useLane>;
   dirty: UncommittedInfo | null | undefined;
-  browserOpen: boolean;
-  onBrowser: () => void;
-  screenOpen: boolean;
-  onScreen: () => void;
 }) {
   const { el, phone } = useContext(BranchSlot);
   const header = useContext(HeaderSlot);
-  const hubOffline = useHubLink().state === "offline";
   const b = detail.block;
   const facts = (
     <div
@@ -206,30 +249,6 @@ function ChatFacts({
         </span>
       ) : null}
       {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
-      {detail.browser ? (
-        <button
-          type="button"
-          disabled={hubOffline}
-          title={hubOffline ? NEEDS_HUB : "Watch the agent's browser"}
-          aria-expanded={browserOpen}
-          onClick={onBrowser}
-          className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
-        >
-          Browser: {browserLine(detail.browser)}
-        </button>
-      ) : null}
-      {detail.desktop ? (
-        <button
-          type="button"
-          disabled={hubOffline}
-          title={hubOffline ? NEEDS_HUB : "Watch the agent's screen"}
-          aria-expanded={screenOpen}
-          onClick={onScreen}
-          className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
-        >
-          {screenLine(detail.desktop)}
-        </button>
-      ) : null}
       <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
       <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
       <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />

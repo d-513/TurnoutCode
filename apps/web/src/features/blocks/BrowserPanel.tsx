@@ -1,11 +1,11 @@
 // The chat's browser, as a picture (`docs/Browser.md`): JPEG frames from `WS /blocks/{id}/browser`, nothing else.
 // Take over sends pointer, wheel and keys to the page while the agent waits; Give back returns it.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { BlockId, BrowserIn, BrowserState, BrowserViewMsg } from "../../bindings";
 import { wsUrl } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
-import { Button, IconButton } from "../../components/ui";
-import { IconX } from "../../components/icons";
+import { Button, cx } from "../../components/ui";
+import { fitSize, useBox, useZoom, zoomWords } from "./fit";
 import { browserLine, buttonName, framePoint, keyMessage, modifierBits } from "./browserView";
 
 export type BrowserLink = {
@@ -62,14 +62,19 @@ export function useBrowser(blockId: BlockId, initial: BrowserState | null, enabl
   return { frame, size, state, open, send };
 }
 
-export function BrowserPanel({ blockId, browser, onClose }: { blockId: BlockId; browser: BrowserState; onClose(): void }) {
+/** The agent's browser, whole: as a tab of its own or beside the chat. `actions` go at the end of its bar. */
+export function BrowserPanel({ blockId, browser, actions }: { blockId: BlockId; browser: BrowserState; actions?: ReactNode }) {
   const offline = useHubLink().state === "offline";
   const link = useBrowser(blockId, browser, !offline);
   // The Hub's news (`BrowserChanged`) is newer than what the stream said when it opened.
   const state = browser;
   const taken = state.taken_over;
   const img = useRef<HTMLImageElement>(null);
+  const [area, setArea] = useState<HTMLDivElement | null>(null);
+  const [zoom, toggleZoom] = useZoom("browser");
+  const box = useBox(area);
   const { send, size } = link;
+  const drawn = size ? fitSize(box, size, zoom) : null;
 
   const at = useCallback(
     (e: { clientX: number; clientY: number }) => {
@@ -101,12 +106,17 @@ export function BrowserPanel({ blockId, browser, onClose }: { blockId: BlockId; 
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg" role="region" aria-label="Browser">
-      <header className="flex shrink-0 items-center gap-2 border-b border-line py-2 pr-2 pl-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold text-fg">{state.title || browserLine(state)}</h2>
+    <div className="@container/pane flex h-full min-h-0 flex-col bg-bg" role="region" aria-label="Browser">
+      <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line py-1 pr-2 pl-3">
+        <div className="min-w-0 flex-1 leading-tight">
+          <p className="truncate text-sm font-medium text-fg">{state.title || browserLine(state)}</p>
           <p className="truncate font-mono text-xs text-faint">{state.url}</p>
         </div>
+        {size ? (
+          <Button size="sm" variant="ghost" aria-pressed={zoom === "actual"} title={zoom === "fit" ? "Show the page at its own size and scroll" : "Show the whole page"} onClick={toggleZoom}>
+            {zoomWords(zoom, drawn?.scale ?? 1)}
+          </Button>
+        ) : null}
         <Button
           size="sm"
           variant="ghost"
@@ -116,13 +126,12 @@ export function BrowserPanel({ blockId, browser, onClose }: { blockId: BlockId; 
         >
           {taken ? "Give back" : "Take over"}
         </Button>
-        <IconButton label="Close" onClick={onClose}>
-          <IconX size={14} />
-        </IconButton>
+        {actions}
       </header>
-      <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-4">
+      {/* The page whole and in proportion, or at its own size with scrolling; centred while it is smaller. */}
+      <div ref={setArea} className="flex min-h-0 flex-1 overflow-auto bg-surface">
         {offline ? (
-          <p className="text-sm text-muted">The browser needs the Hub, which can't be reached right now.</p>
+          <p className="p-4 text-sm text-muted">The browser needs the Hub, which can't be reached right now.</p>
         ) : link.frame ? (
           <img
             ref={img}
@@ -130,8 +139,13 @@ export function BrowserPanel({ blockId, browser, onClose }: { blockId: BlockId; 
             alt={`Browser: ${state.title || state.url}`}
             draggable={false}
             tabIndex={taken ? 0 : -1}
-            className={taken ? "max-h-full max-w-full cursor-default border border-line outline-none select-none focus-visible:outline-2 focus-visible:outline-fg" : "max-h-full max-w-full border border-line select-none"}
-            style={{ touchAction: taken ? "none" : undefined }}
+            width={drawn?.width}
+            height={drawn?.height}
+            className={cx(
+              "m-auto block max-w-none shrink-0 select-none",
+              taken ? "cursor-default outline-2 outline-fg" : "outline outline-line",
+            )}
+            style={{ touchAction: taken ? "none" : undefined, ...(drawn ? { width: drawn.width, height: drawn.height } : {}) }}
             onPointerDown={taken ? pointer("down") : undefined}
             onPointerUp={taken ? pointer("up") : undefined}
             onPointerMove={taken ? pointer("move") : undefined}
@@ -141,7 +155,7 @@ export function BrowserPanel({ blockId, browser, onClose }: { blockId: BlockId; 
             onPaste={taken ? (e) => { e.preventDefault(); const text = e.clipboardData.getData("text"); if (text) send({ type: "text", text }); } : undefined}
           />
         ) : (
-          <p className="text-sm text-muted">{link.open ? "Waiting for the first picture." : "Connecting."}</p>
+          <p className="m-auto text-sm text-muted">{link.open ? "Waiting for the first picture." : "Connecting."}</p>
         )}
       </div>
     </div>
