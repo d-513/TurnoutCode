@@ -263,7 +263,7 @@ function ChatFacts({
       {b.files_changed > 0 ? (
         <a
           href={href({ name: "code", projectId: b.project_id, branch: b.branch, view: "changes" })}
-          className="shrink-0 tabular-nums underline-offset-2 transition-colors hover:text-fg hover:underline"
+          className="shrink-0 tabular-nums underline-offset-2 hover:text-fg hover:underline"
           title={`See the changes on ${b.branch}`}
         >
           {b.files_changed} file{b.files_changed === 1 ? "" : "s"} <span className="text-ok">+{b.lines_added}</span>{" "}

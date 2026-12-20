@@ -51,7 +51,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
                   navigate({ name: "settings", tab: t });
                 }}
                 className={cx(
-                  "-mb-px mr-5 h-11 shrink-0 border-b-2 text-sm font-medium whitespace-nowrap transition-colors md:h-[var(--settings-bar)] pointer-coarse:h-11",
+                  "-mb-px mr-5 h-11 shrink-0 border-b-2 text-sm font-medium whitespace-nowrap md:h-[var(--settings-bar)] pointer-coarse:h-11",
                   !searching && t === tab ? "border-fg text-fg" : "border-transparent text-muted hover:text-fg",
                 )}
               >

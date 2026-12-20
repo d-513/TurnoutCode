@@ -36,7 +36,7 @@ function PinLine({ blockId, pins, onJump }: { blockId: BlockId; pins: Pin[]; onJ
         aria-label={one ? `Pinned: ${excerpt(pins[0].it.payload.text)}` : `${pins.length} pinned messages`}
         aria-expanded={one ? undefined : open}
         onClick={() => (one ? onJump(pins[0]) : setOpen((o) => !o))}
-        className="mx-auto flex h-9 w-full max-w-[47rem] items-center px-4 text-left text-[13px] text-muted transition-colors hover:text-fg focus-visible:shadow-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent md:px-6 pointer-coarse:h-11"
+        className="mx-auto flex h-9 w-full max-w-[47rem] items-center px-4 text-left text-[13px] text-muted hover:text-fg focus-visible:shadow-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent md:px-6 pointer-coarse:h-11"
       >
         {/* On the track's axis. */}
         <span className="flex w-8 shrink-0">

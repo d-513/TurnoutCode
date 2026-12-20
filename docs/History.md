@@ -24,6 +24,24 @@ What each larger piece of work did, newest first, including what was not tested.
   Same change, the user's call: Terminal and App no longer open beside a chat (`?side=terminal|app`, the `pane` props of `TerminalView`
   and `AppsView` and their toggles are gone); they are places only. Screen and Browser still stand beside a chat.
 * **Effort is its own picker again; terminal tabs have an ×.** `RunSettings` always shows effort ("High" / "Default") beside the agent button at every width, no container query, and the button no longer repeats it. Terminal tabs each carry a × (active tab always, others on hover, touch always; middle-click closes) with a + after the tabs; the separate Close and header New terminal buttons are gone. Checked in Chromium on a scratch Hub, light/dark, desktop/phone (new chat, terminal). **Not tested:** the open chat's composer in a browser (same `RunSettings`), a real touch device, Ctrl+Shift+W (left out: browsers take it).
+* **Scrolling and hover audit: hover answers at once, WebKitGTK scrolls without its wheel animation.** The user felt a delay when
+  scrolling the Code page and elsewhere, and on hover. Measured on a scratch Hub + node with a 2 800-file repo, 76 uncommitted files,
+  70 chats and 30 origin branches, in headless Chromium over CDP (synthesized wheel and key events, traces with `EventLatency`, rAF
+  frame times, long tasks, React commits), dev and production builds, at 1× and 4× CPU throttling. In Chromium every surface (file
+  tree, editor small/10k/20k lines, Changes with 44k DOM nodes, split diff, commit, sidebar, timeline, settings, artifacts, palette)
+  draws at 60 fps at 1× with no long tasks, and a wheel step reaches the screen as fast as on a plain static page (first scroll update
+  p50 28–40 ms against 42 ms): there is no scroll lag of the app's own in Chromium, dev or production. At 4× the CodeMirror paths
+  have long tasks (split diff of 10k lines: wheel p95 172 ms; PageDown in 20k lines: 124 ms a key), almost all inside CodeMirror
+  (`measure`, forced layout when it re-reads an empty DOM selection on every scroll of an unfocused editor, `@codemirror/merge`
+  spacers), not in Turnout's extensions or React. Found and fixed: (1) hover faded in over 100–150 ms on ~100 controls per page
+  (Tailwind `transition-colors`' default 150 ms, Button and segment `duration-150`, fields, cards, timeline sheets and labels):
+  `--default-transition-duration: 0s` app-wide, the fades removed, motion (chevrons, switch knob, sheets) kept; a test
+  (`test/hover.test.ts`) refuses a fade with a duration; (2) the desktop app turns off WebKitGTK's smooth scrolling, which plays every
+  wheel step as an animation (`set_up_webkit`); (3) on Changes a large file that starts collapsed no longer spends the open-lines budget
+  (an added 20k-line file collapsed every file after it; `startOpen`, `patchList.test.ts`). **Not tested:** the desktop app on
+  WebKitGTK (no way to drive it here; the smooth-scrolling change is built, not measured), real phones, a chat track while an agent
+  writes. Left alone: the timeline's non-passive wheel handler (needed for zoom and wheel-to-time), `Layout.tsx`'s and `EventStream.tsx`'s
+  `transition-colors` classes (now instant through the default; left to the agents working there).
 
 * **Sidebar tree: subagents under their parent, archived stays archived, "N settled" is the branch's own.** The user found the new tree
   glitchy. Causes: (1) every branch with any chat became a row, but a branch's list held only chats of its own, so a branch a subagent made

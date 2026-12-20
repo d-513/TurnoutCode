@@ -417,7 +417,7 @@ function Chats({ node }: { node: Node }) {
     <ul className="mt-2" aria-label={`Running chats on ${node.name}`}>
       {chats.map((b) => (
         <li key={b.id}>
-          <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11">
+          <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="-mx-2 flex h-8 items-center gap-2.5 rounded-md px-2 text-sm hover:bg-fg/[0.05] pointer-coarse:h-11">
             <StatusMark status={b.status} />
             <span className="min-w-0 truncate text-fg">{b.title}</span>
             <BranchName name={b.branch} className="ml-auto hidden max-w-[40%] text-2xs text-faint sm:inline-flex" />

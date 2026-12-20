@@ -344,7 +344,7 @@ export function CommitButton({ project, lane, className }: { project: Project | 
   );
 }
 
-const link = "shrink-0 underline-offset-2 transition-colors hover:underline disabled:opacity-45";
+const link = "shrink-0 underline-offset-2 hover:underline disabled:opacity-45";
 
 /** A commit that waits for the end of an agent's turn, and the way to call it off. */
 export function PendingCommitNote({ projectId, branch, pending, className }: { projectId: ProjectId; branch: string; pending: PendingCommit; className?: string }) {

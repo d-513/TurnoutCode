@@ -85,7 +85,7 @@ const ICON_SIZE: Record<ButtonSize, string> = {
   lg: "size-10 rounded-lg",
 };
 const buttonBase =
-  "relative inline-flex shrink-0 items-center justify-center whitespace-nowrap select-none transition-[background-color,color,box-shadow,opacity] duration-150 disabled:pointer-events-none disabled:opacity-45";
+  "relative inline-flex shrink-0 items-center justify-center whitespace-nowrap select-none disabled:pointer-events-none disabled:opacity-45";
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant;
@@ -547,7 +547,7 @@ export function Segmented<T extends string>({
             disabled={o.disabled}
             onClick={() => onChange(o.value)}
             className={cx(
-              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150",
+              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap",
               size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-11" : "h-7 px-3 text-sm pointer-coarse:h-11 max-sm:px-2.5",
               on ? "bg-bg text-fg" : o.disabled ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
             )}
@@ -577,7 +577,7 @@ export function TabBar({
           href={t.href}
           aria-current={t.active ? "page" : undefined}
           className={cx(
-            "relative inline-flex h-9 pointer-coarse:h-11 shrink-0 items-center gap-1.5 px-2.5 text-sm font-medium transition-colors",
+            "relative inline-flex h-9 pointer-coarse:h-11 shrink-0 items-center gap-1.5 px-2.5 text-sm font-medium",
             t.active ? "text-fg" : "text-muted hover:text-fg",
           )}
         >

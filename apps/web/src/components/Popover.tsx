@@ -296,7 +296,7 @@ export function Picker<T extends string>({
           show();
         }}
         className={cx(
-          "inline-flex items-center text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          "inline-flex items-center text-left disabled:cursor-not-allowed disabled:opacity-50",
           variant === "pill"
             ? "h-7 pointer-coarse:h-11 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
             : "field-box field-select",

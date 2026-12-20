@@ -29,7 +29,7 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
   if (!ports) return null;
   const open = shownPorts(ports);
   const ctx: PortContext = { onNode, projectName: project?.name ?? "", previewDomain, hub: hubParts() };
-  const quiet = "underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50 disabled:no-underline";
+  const quiet = "underline-offset-2 hover:text-fg hover:underline disabled:opacity-50 disabled:no-underline";
 
   const row = (p: OpenPort) => {
     const needsHub = !(p.web && onNode) && offline;
@@ -81,7 +81,7 @@ export function ChatPorts({ block, ports, project, node }: { block: Block; ports
         aria-label={`Ports, ${portsWords(ports)}`}
         {...hint(`Ports ${ports.start}–${ports.end}: ${portsWords(ports)}`)}
         onClick={() => setPanel((v) => !v)}
-        className="inline-flex items-center gap-1 tabular-nums transition-colors hover:text-fg"
+        className="inline-flex items-center gap-1 tabular-nums hover:text-fg"
       >
         <IconPlug size={14} className={cx("shrink-0", !open.length && "text-faint")} />
         {open.length ? open.length : null}

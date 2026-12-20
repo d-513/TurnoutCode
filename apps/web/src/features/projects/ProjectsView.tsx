@@ -145,7 +145,7 @@ function ProjectCard({ project }: { project: Project }) {
         <ul className="mt-3" aria-label="Needs you">
           {waiting.map((b) => (
             <li key={b.id}>
-              <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="flex min-h-10 items-center gap-2.5 rounded-md bg-warn/10 px-3 text-sm transition-colors hover:bg-warn/15">
+              <a href={href({ name: "block", blockId: b.id, tab: "session" })} className="flex min-h-10 items-center gap-2.5 rounded-md bg-warn/10 px-3 text-sm hover:bg-warn/15">
                 <StatusMark status={b.status} />
                 <span className="min-w-0 flex-1 truncate font-medium text-fg">{b.title}</span>
                 <span className="shrink-0 text-xs text-warn">Needs you</span>
@@ -175,7 +175,7 @@ function ProjectCard({ project }: { project: Project }) {
           ))}
           {branches.length > MAX_BRANCHES ? (
             <li>
-              <a href={projectHref} className="block px-1 py-2.5 text-sm text-muted transition-colors hover:text-fg">
+              <a href={projectHref} className="block px-1 py-2.5 text-sm text-muted hover:text-fg">
                 +{branches.length - MAX_BRANCHES} more branches
               </a>
             </li>
@@ -344,7 +344,7 @@ function DeleteModal({ project, chats, onClose }: { project: Project; chats: num
 function BranchRow({ projectId, forge, lane }: { projectId: string; forge: ForgeKind | null; lane: BranchLane }) {
   const last = [...lane.blocks].sort((a, b) => b.updated_at - a.updated_at)[0];
   return (
-    <li className="flex min-h-10 flex-wrap items-center gap-x-4 px-1 max-sm:pb-1 transition-colors hover:bg-fg/[0.04]">
+    <li className="flex min-h-10 flex-wrap items-center gap-x-4 px-1 max-sm:pb-1 hover:bg-fg/[0.04]">
       <a href={href({ name: "project", projectId, branch: lane.branch })} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 text-sm text-fg max-sm:min-w-[60%]">
         {last ? <StatusMark status={last.status} /> : <span className="size-3 shrink-0" />}
         <BranchName name={lane.branch} size={13} className="text-xs" />

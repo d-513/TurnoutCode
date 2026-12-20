@@ -189,7 +189,7 @@ export function SendToChat({ projectId, path, onClose }: { projectId: ProjectId;
               <a
                 href={`#/blocks/${encodeURIComponent(b.id)}?attach=${encodeURIComponent(path)}`}
                 onClick={onClose}
-                className="flex min-h-10 items-center gap-2.5 px-1 py-2 text-sm transition-colors hover:bg-fg/[0.04]"
+                className="flex min-h-10 items-center gap-2.5 px-1 py-2 text-sm hover:bg-fg/[0.04]"
               >
                 <StatusMark status={b.status} />
                 <span className="min-w-0 flex-1 truncate font-medium text-fg">{b.title || "Untitled chat"}</span>

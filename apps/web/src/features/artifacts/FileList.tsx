@@ -30,7 +30,7 @@ export function Recent({ projectId, files, query }: { projectId: ProjectId; file
               aria-pressed={group === g.id || (g.id === "all" && !kinds)}
               onClick={() => setGroup(g.id)}
               className={cx(
-                "relative inline-flex h-8 shrink-0 items-center px-1.5 text-sm font-medium transition-colors pointer-coarse:h-11",
+                "relative inline-flex h-8 shrink-0 items-center px-1.5 text-sm font-medium pointer-coarse:h-11",
                 group === g.id || (g.id === "all" && !kinds) ? "text-fg" : "text-muted hover:text-fg",
               )}
             >
@@ -67,7 +67,7 @@ export function FolderContents({ projectId, folder }: { projectId: ProjectId; fo
         <li key={d.path}>
           <a
             href={href({ name: "artifacts", projectId, path: d.path })}
-            className="flex min-h-12 items-center gap-3 px-1 py-2 text-sm transition-colors hover:bg-fg/[0.04]"
+            className="flex min-h-12 items-center gap-3 px-1 py-2 text-sm hover:bg-fg/[0.04]"
           >
             <FileIcon path={d.path} kind="folder" className="shrink-0" />
             <span className="min-w-0 flex-1 truncate font-medium text-fg">{d.name}</span>
@@ -92,7 +92,7 @@ function FileRow({ projectId, artifact: a, inFolder = false }: { projectId: Proj
   const where = inFolder ? (title === name ? "" : name) : title === name ? dirName(a.path) : a.path;
   return (
     <li>
-      <a href={href({ name: "artifacts", projectId, path: a.path })} className="group flex items-start gap-3 px-1 py-2.5 transition-colors hover:bg-fg/[0.04]">
+      <a href={href({ name: "artifacts", projectId, path: a.path })} className="group flex items-start gap-3 px-1 py-2.5 hover:bg-fg/[0.04]">
         {a.kind === "plan" ? <KindGlyph kind="plan" className="mt-0.5 shrink-0 text-faint group-hover:text-muted" /> : <FileIcon path={a.path} className="mt-0.5 shrink-0" />}
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-3">

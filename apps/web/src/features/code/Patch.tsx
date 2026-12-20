@@ -10,8 +10,19 @@ import { ChangeMark, CopyIcon, DiffStat, plural } from "./parts";
 
 /** A file with more changed lines than this starts collapsed. */
 const LARGE = 400;
-/** So do the files after this many changed lines in total. */
+/** So do the files after this many changed lines shown open. */
 const BUDGET = 2000;
+
+/** Which files start open. A large file that starts collapsed uses none of the budget. */
+export function startOpen(files: Pick<FileDiff, "added" | "deleted">[]): boolean[] {
+  let sum = 0;
+  return files.map((f) => {
+    const n = f.added + f.deleted;
+    if (n > LARGE) return false;
+    sum += n;
+    return sum <= BUDGET;
+  });
+}
 
 export const Patch = memo(function Patch({ patch, path = "" }: { patch: string; path?: string }) {
   const rows = useMemo(() => parsePatch(patch), [patch]);
@@ -63,14 +74,7 @@ export function noPatchReason(f: FileDiff): string | null {
 
 export function PatchList({ diff, children, onOpen }: { diff: CodeDiff; children?: ReactNode; onOpen?: (f: FileDiff) => void }) {
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const startsOpen = useMemo(() => {
-    let sum = 0;
-    return diff.files.map((f) => {
-      const n = f.added + f.deleted;
-      sum += n;
-      return n <= LARGE && sum <= BUDGET;
-    });
-  }, [diff]);
+  const startsOpen = useMemo(() => startOpen(diff.files), [diff]);
   const isOpen = (i: number) => toggled[diff.files[i].path] ?? startsOpen[i];
   const anyOpen = diff.files.some((_, i) => isOpen(i));
   const sum = (k: "added" | "deleted") => diff.files.reduce((n, f) => n + f[k], 0);

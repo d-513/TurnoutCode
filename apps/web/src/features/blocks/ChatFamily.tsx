@@ -32,7 +32,7 @@ export function StartedChats({ block, family }: { block: Block; family: Family<B
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="group/fam flex h-8 w-full min-w-0 items-center gap-1.5 px-1 text-left text-[13px] text-muted transition-colors hover:text-fg focus-visible:text-fg pointer-coarse:h-11"
+          className="group/fam flex h-8 w-full min-w-0 items-center gap-1.5 px-1 text-left text-[13px] text-muted hover:text-fg focus-visible:text-fg pointer-coarse:h-11"
         >
           <IconChevron size={11} className={cx("shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
           <StatusMark status={sum.needsYou ? "needs_approval" : sum.running ? "running" : sum.failed ? "failed" : "completed"} />
@@ -67,7 +67,7 @@ function Row({ b, depth, above }: { b: Block; depth: number; above: Block }) {
     <li>
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
-        className="flex h-8 min-w-0 items-center gap-2.5 rounded-md py-0 pr-1 pl-[21px] text-[13px] transition-colors hover:bg-fg/[0.045] focus-visible:bg-fg/[0.045] pointer-coarse:h-11"
+        className="flex h-8 min-w-0 items-center gap-2.5 rounded-md py-0 pr-1 pl-[21px] text-[13px] hover:bg-fg/[0.045] focus-visible:bg-fg/[0.045] pointer-coarse:h-11"
       >
         {/* Under the chat that started it, in steps of the width of the mark. */}
         {depth > 1 ? <span aria-hidden className="shrink-0" style={{ width: Math.min(depth - 1, 3) * 16 - 10 }} /> : null}

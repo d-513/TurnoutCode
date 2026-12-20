@@ -219,7 +219,7 @@ export const BranchLabel = memo(function BranchLabel({
             aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
             onClick={() => onSelect(l.index)}
             className={cx(
-              "flex min-w-0 shrink rounded text-xs leading-5 font-medium transition-colors duration-100",
+              "flex min-w-0 shrink rounded text-xs leading-5 font-medium",
               isQuarantineBranch(lane.branch) ? "text-err" : lit || selected ? "text-fg" : over ? "text-faint" : "text-fg",
               selected && "[&_.truncate]:underline [&_.truncate]:decoration-2 [&_.truncate]:underline-offset-4",
             )}
@@ -237,7 +237,7 @@ export const BranchLabel = memo(function BranchLabel({
           {room > 90 && items.length ? (
             <span
               className={cx(
-                "flex shrink-0 items-center justify-center [&_button]:max-h-full transition-opacity duration-100 group-hover/label:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100",
+                "flex shrink-0 items-center justify-center [&_button]:max-h-full group-hover/label:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100 [@media(hover:none)]:opacity-100",
                 lit || selected ? "opacity-100" : "opacity-0",
               )}
               style={{ width: MENU_W, height: nameH }}

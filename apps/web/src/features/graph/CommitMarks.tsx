@@ -112,12 +112,12 @@ export const CommitMarkButton = memo(function CommitMarkButton({
       >
         {n === 1 ? (
           <span
-            className={cx("block size-1.5 border transition-colors group-hover/commit:border-fg group-hover/commit:bg-fg group-focus-visible/commit:bg-fg", m.merge && "bg-bg")}
+            className={cx("block size-1.5 border group-hover/commit:border-fg group-hover/commit:bg-fg group-focus-visible/commit:bg-fg", m.merge && "bg-bg")}
             style={{ borderColor: color, background: m.merge ? undefined : color, opacity: lit || lane.state === "spine" || lane.state === "current" ? 1 : 0.7 }}
           />
         ) : (
           <span
-            className="flex items-center justify-center rounded-sm border bg-bg font-mono text-[10px] leading-none text-muted tabular-nums transition-colors group-hover/commit:border-fg group-hover/commit:text-fg"
+            className="flex items-center justify-center rounded-sm border bg-bg font-mono text-[10px] leading-none text-muted tabular-nums group-hover/commit:border-fg group-hover/commit:text-fg"
             style={{ width: m.w, height: h, borderColor: color }}
           >
             {m.w >= String(n).length * 7 + 4 ? n : null}

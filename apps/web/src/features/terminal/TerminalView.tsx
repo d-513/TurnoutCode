@@ -260,7 +260,7 @@ function Tabs({
               }}
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               className={cx(
-                "group relative inline-flex h-9 shrink-0 items-center pl-2.5 text-sm font-medium transition-colors pointer-coarse:h-11",
+                "group relative inline-flex h-9 shrink-0 items-center pl-2.5 text-sm font-medium pointer-coarse:h-11",
                 active ? "text-fg" : "text-muted hover:text-fg",
                 t.state === "exited" && !active && "text-faint",
               )}
@@ -275,7 +275,7 @@ function Tabs({
                 disabled={offline || closing}
                 onClick={() => onClose(t)}
                 className={cx(
-                  "mx-1 inline-flex size-5 items-center justify-center rounded-sm text-faint transition-colors hover:bg-fg/[0.08] hover:text-fg focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-9",
+                  "mx-1 inline-flex size-5 items-center justify-center rounded-sm text-faint hover:bg-fg/[0.08] hover:text-fg focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-9",
                   active ? "opacity-100" : "opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100",
                 )}
               >
@@ -293,7 +293,7 @@ function Tabs({
         aria-busy={opening || undefined}
         disabled={offline || opening}
         onClick={onNew}
-        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-11"
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-11"
       >
         <IconPlus size={14} />
       </button>

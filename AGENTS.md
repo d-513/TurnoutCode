@@ -277,7 +277,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   reads GNOME's settings, so KDE's `gtk-3.0/settings.ini` is applied and watched. Test window looks on Wayland, not only Xvfb.
 * Scale (`scale.rs`): KDE Wayland with a fractional Xwayland scale → GTK on X11 and the page zoomed by scale ÷ GTK scale. WebKitGTK
   already zooms by `gtk-xft-dpi`/96, so `set_zoom` gets only the rest.
-* Microphone: `PermissionKind::Microphone` + WebKitGTK MediaStream (`enable_microphone`); macOS `Info.plist`.
+* Microphone: `PermissionKind::Microphone` + WebKitGTK MediaStream (`set_up_webkit`, which also turns off WebKit's smooth scrolling: a wheel step moves at once, like GTK apps); macOS `Info.plist`.
 
 ### 5.5 Sync: folders ↔ Hub
 

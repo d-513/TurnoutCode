@@ -298,6 +298,7 @@ What you write while the agent works stands below the open end of the track, wit
 - **Do** put the branch glyph before every branch name that names a branch as a thing: timeline labels and read-outs, the sidebar, pickers and their options, the page's branch, rows in dialogs, names in a dialog's sentences (`components/BranchName.tsx`, the one way). It is grey; on the timeline it takes the lane's colour. The glyph never shrinks, the name truncates. Pages that name other things (commands, nodes, ports on the Application page) do the same with their own glyph.
 - **Do** give touch screens 44px targets (`pointer-coarse`), and every hover-only thing a way by tap or long press.
 - **Do** show an action where it applies, and the rest in its menu.
+- **Do** answer hover and focus at once, as a native app does: colour, fill, outline and buttons shown on hover change in the same frame, never fade in (`--default-transition-duration: 0s`, so `transition-*` without a duration is instant). Only motion takes time: a chevron turning, a switch's knob, a sheet or menu coming in.
 
 ### Don't:
 - **Don't** use coloured or pulsing dots, pills, chips, or icons in tinted tiles. The one tile with a letter is a project's logo.

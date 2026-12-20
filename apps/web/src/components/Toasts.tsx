@@ -29,7 +29,7 @@ function Toast({ n }: { n: Notice }) {
         type="button"
         aria-label="Dismiss"
         onClick={() => dismissNotice(n.id)}
-        className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-fg/[0.06] hover:text-fg"
+        className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-faint hover:bg-fg/[0.06] hover:text-fg"
       >
         <IconX size={13} />
       </button>

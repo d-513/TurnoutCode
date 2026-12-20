@@ -485,7 +485,7 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
         title={collapsed ? project.name : undefined}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "relative mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md transition-colors hover:bg-fg/[0.05] pointer-coarse:h-11",
+          "relative mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md hover:bg-fg/[0.05] pointer-coarse:h-11",
           collapsed ? "justify-center" : "pr-2 pl-1.5",
           open && "bg-fg/[0.05]",
         )}
@@ -648,7 +648,7 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
               type="button"
               aria-expanded={archivedOpen}
               onClick={() => setShowArchived((v) => !v)}
-              className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted pointer-coarse:h-11"
+              className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint hover:text-muted pointer-coarse:h-11"
             >
               <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", archivedOpen && "rotate-90")} />
               Archived ({tree.archived.length})
@@ -731,13 +731,13 @@ function BranchRow({
   const rollup = !open && (n.needs || n.working);
   return (
     <section aria-label={n.branch} className="flex flex-col">
-      <div className={cx("group flex h-8 min-w-0 items-center rounded-md transition-colors pointer-coarse:h-11", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}>
+      <div className={cx("group flex h-8 min-w-0 items-center rounded-md pointer-coarse:h-11", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}>
         <button
           type="button"
           aria-expanded={open}
           aria-label={`${open ? "Fold" : "Unfold"} ${n.branch}`}
           onClick={() => onFold(!open)}
-          className="flex h-full w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:text-fg pointer-coarse:w-9"
+          className="flex h-full w-6 shrink-0 items-center justify-center rounded-md text-faint hover:text-fg pointer-coarse:w-9"
         >
           <IconChevron size={12} className={cx("transition-transform duration-150", open && "rotate-90")} />
         </button>
@@ -765,7 +765,7 @@ function BranchRow({
                 type="button"
                 aria-expanded={settledOpen}
                 onClick={() => setShowSettled((v) => !v)}
-                className="flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-2xs font-medium text-faint transition-colors hover:text-muted pointer-coarse:h-11"
+                className="flex h-7 w-full items-center gap-1.5 rounded-md pl-2 text-2xs font-medium text-faint hover:text-muted pointer-coarse:h-11"
               >
                 <IconSettle size={12} className="shrink-0" />
                 {n.settled.length} settled
@@ -823,7 +823,7 @@ function ChatRow({
           aria-current={active ? "page" : undefined}
           aria-label={`${title}, ${state}`}
           title={`${title}, on ${b.branch}. ${state}, ${age}`}
-          className={cx("flex h-8 items-center justify-center rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+          className={cx("flex h-8 items-center justify-center rounded-md", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
         >
           {mark}
         </a>
@@ -834,7 +834,7 @@ function ChatRow({
   return (
     <li className="flex flex-col" data-depth={depth || undefined}>
       <div
-        className={cx("group flex items-center rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+        className={cx("group flex items-center rounded-md", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
         // Under the chat that started it, in steps of the width of the mark.
         style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
@@ -874,7 +874,7 @@ function ChatRow({
             aria-label={subagentWords(family.summary)}
             title={subagentWords(family.summary)}
             onClick={family.onToggle}
-            className="mr-1 flex h-6 shrink-0 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
+            className="mr-1 flex h-6 shrink-0 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint hover:text-fg"
           >
             {family.summary.running ? <StatusMark status="running" label={false} /> : null}
             <span className="tabular-nums">{family.summary.total}</span>
@@ -917,7 +917,7 @@ function NavItem({
       aria-label={collapsed ? children : undefined}
       title={collapsed ? (title ?? children) : undefined}
       className={cx(
-        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium transition-colors pointer-coarse:h-11",
+        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium pointer-coarse:h-11",
         collapsed ? "justify-center" : "px-2",
         active ? "bg-fg/[0.09] text-fg" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
       )}
@@ -963,7 +963,7 @@ function HistoryButtons({ back, forward }: { back: boolean; forward: boolean }) 
 }
 
 const sep = <IconChevron size={13} className="shrink-0 text-ghost" />;
-const crumbLink = "flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted transition-colors hover:text-fg";
+const crumbLink = "flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted hover:text-fg";
 
 /** Where you are, and only that: project › branch ▾ › place › chat (a subagent's parent first). */
 function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; project: Project | undefined; branch?: string; place: ReturnType<typeof placeOfRoute>; chat: Block | undefined }) {
@@ -1099,7 +1099,7 @@ function ReturnLink() {
   const place = placeOfRoute(route);
   const parts = [project?.name ?? "Project", branch, place ? placeLabel(place) : null, route.name === "block" ? chat?.title || "Chat" : route.name === "new-chat" ? "New chat" : null].filter(Boolean);
   return (
-    <a href={last} className="flex min-w-0 items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg pointer-coarse:min-h-11">
+    <a href={last} className="flex min-w-0 items-center gap-1.5 text-sm text-muted hover:text-fg pointer-coarse:min-h-11">
       <IconBack size={15} className="shrink-0" />
       <span className="sr-only">Back to </span>
       <span className="truncate">{parts.join(" › ")}</span>
@@ -1124,7 +1124,7 @@ function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) 
           aria-expanded={open}
           aria-label={`${n} chat${n === 1 ? " needs" : "s need"} you`}
           onClick={() => setOpen((o) => !o)}
-          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg tabular-nums transition-colors hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.05]")}
+          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg tabular-nums hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.05]")}
         >
           <span className="size-2 bg-warn" />
           {n}
@@ -1168,13 +1168,13 @@ function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) 
 const tabCls = (active: boolean) =>
   cx(
     // A phone on its side has no height to spare: icon and word side by side, as iOS does.
-    "relative flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 text-2xs font-medium transition-colors short:h-11 short:flex-row short:gap-1.5",
+    "relative flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 text-2xs font-medium short:h-11 short:flex-row short:gap-1.5",
     active ? "text-fg" : "text-muted",
   );
 
 /** The icon of a bottom-bar entry, on the same lifted segment as the desk's place switch when it is the current one. */
 const tabIcon = (active: boolean, icon: ReactNode) => (
-  <span className={cx("grid h-7 w-12 place-items-center rounded-lg transition-colors short:w-9", active ? "bg-fg/[0.09] text-fg" : "text-muted")}>{icon}</span>
+  <span className={cx("grid h-7 w-12 place-items-center rounded-lg short:w-9", active ? "bg-fg/[0.09] text-fg" : "text-muted")}>{icon}</span>
 );
 
 /** Tree (the sidebar as a sheet: projects, the project's places, its branches and chats, Nodes, Settings), then the

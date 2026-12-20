@@ -103,7 +103,7 @@ export function SidePaneFrame({ label, children }: { label: string; children: Re
         title="Drag to resize, double click for half"
         className={cx(
           "absolute inset-y-0 -left-[3px] z-10 hidden w-[6px] cursor-col-resize outline-none lg:block",
-          "after:absolute after:inset-y-0 after:left-[2px] after:w-0.5 after:transition-colors hover:after:bg-line-strong focus-visible:after:bg-fg",
+          "after:absolute after:inset-y-0 after:left-[2px] after:w-0.5 hover:after:bg-line-strong focus-visible:after:bg-fg",
           dragging && "after:bg-fg",
         )}
       />

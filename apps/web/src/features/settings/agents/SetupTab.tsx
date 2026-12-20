@@ -348,7 +348,7 @@ function FileRow({ path, access: a, busy, onSave, onRemove }: { path: string; ac
           aria-expanded={open}
           aria-label={`${open ? "Close" : "Open"} ~/${path}`}
           onClick={() => setOpen((o) => !o)}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 pl-4 text-left transition-colors hover:bg-fg/[0.02]"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 pl-4 text-left hover:bg-fg/[0.02]"
         >
           <IconFile size={15} className="mx-0.5 shrink-0 text-ghost" />
           <span className="min-w-0 truncate font-mono text-xs text-fg">~/{path}</span>

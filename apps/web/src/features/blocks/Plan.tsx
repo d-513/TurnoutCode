@@ -118,7 +118,7 @@ function Row({ name, sum, entries, running, open: initial }: { name: string; sum
   return (
     <div className="border-line [&+&]:border-t">
       {entries ? (
-        <button type="button" aria-expanded={open} onClick={() => setToggled(!open)} className={cx(row, "transition-colors hover:text-fg")}>
+        <button type="button" aria-expanded={open} onClick={() => setToggled(!open)} className={cx(row, "hover:text-fg")}>
           {body}
         </button>
       ) : (

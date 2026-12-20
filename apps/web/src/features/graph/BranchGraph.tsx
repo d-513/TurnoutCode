@@ -643,7 +643,7 @@ export function BranchGraph({
           <button
             type="button"
             onClick={toNow}
-            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-md bg-overlay px-3 text-xs font-medium text-fg shadow-pop transition-colors hover:bg-hover pointer-coarse:h-11"
+            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-md bg-overlay px-3 text-xs font-medium text-fg shadow-pop hover:bg-hover pointer-coarse:h-11"
           >
             Now
             <IconArrowRight size={13} />
@@ -705,7 +705,7 @@ function Mark({ mark: m, now, onOpen }: { mark: MarkLayout; now: number; onOpen:
         aria-label={label}
         data-peek={n === 1 ? `${label}\nClick to show it` : `${label}\n${m.lanes.slice(0, 6).map((l) => l.branch).join("\n")}${n > 6 ? `\nand ${n - 6} more` : ""}\nClick to list them`}
         onClick={onOpen}
-        className="grid h-7 min-w-6 shrink-0 place-items-center text-2xs text-muted tabular-nums transition-colors hover:text-fg"
+        className="grid h-7 min-w-6 shrink-0 place-items-center text-2xs text-muted tabular-nums hover:text-fg"
         style={{ maxHeight: MARK_BAND }}
       >
         <span className={cx("grid place-items-center rounded-sm bg-bg border border-ghost", n === 1 ? "size-2" : "h-4 min-w-4 px-1")}>{n === 1 ? null : n}</span>
@@ -765,7 +765,7 @@ function Tip({
         style={{ color }}
       >
         <span
-          className={cx("grid size-[18px] place-items-center border-2 transition-colors duration-100", active ? "" : "bg-bg group-hover/tip:bg-hover")}
+          className={cx("grid size-[18px] place-items-center border-2", active ? "" : "bg-bg group-hover/tip:bg-hover")}
           style={{ borderColor: color, background: active ? color : undefined, color: active ? "var(--color-bg)" : undefined }}
         >
           <IconPlus size={11} />

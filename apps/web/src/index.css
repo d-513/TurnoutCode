@@ -96,7 +96,9 @@
   --shadow-pop: 0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 8px 24px -6px oklch(0.2 0.006 155 / 0.22);
   --shadow-modal: 0 0 0 1px oklch(0.2 0.006 155 / 0.12), 0 24px 56px -12px oklch(0.2 0.006 155 / 0.35);
 
-  /* Motion */
+  /* Motion. Hover answers at once, as in a native app: `transition-colors` & co. without a duration take
+     none. Only motion (a chevron turning, a switch's knob, a sheet coming in) says how long it takes. */
+  --default-transition-duration: 0s;
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
   --animate-fade-in: fade-in 160ms var(--ease-out-quint) both;
@@ -426,9 +428,6 @@
     font-size: var(--text-sm);
     outline: 1px solid var(--color-field-line);
     outline-offset: -1px;
-    transition:
-      outline-color 150ms,
-      background-color 150ms;
   }
   .field-box:hover {
     outline-color: var(--color-field-line-hover);
@@ -502,7 +501,6 @@
     width: var(--control-h);
     border-radius: var(--radius-md);
     color: var(--color-faint);
-    transition: color 150ms;
   }
   .field-button:hover:not(:disabled) {
     color: var(--color-fg);
@@ -633,9 +631,6 @@
     outline: 1px solid var(--color-line-strong);
     outline-offset: -1px;
     cursor: pointer;
-    transition:
-      background-color 150ms,
-      outline-color 150ms;
   }
   .choice-card:hover {
     background: color-mix(in oklab, var(--color-fg) 4%, transparent);
@@ -732,9 +727,6 @@
     border-radius: var(--radius-lg);
     background: var(--color-field);
     text-align: center;
-    transition:
-      background-color 150ms,
-      border-color 150ms;
   }
   .dropzone > input {
     position: absolute;
@@ -929,7 +921,6 @@ input:-webkit-autofill:is(:hover, :focus) {
   .msg-more {
     display: block;
     opacity: 0;
-    transition: opacity 120ms;
   }
   .msg-more button {
     color: var(--color-faint);

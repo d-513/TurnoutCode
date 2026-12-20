@@ -170,7 +170,7 @@ export function Composer({
           {...attach.drop}
           data-bar
           className={cx(
-            "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field transition-colors duration-150",
+            "relative mx-auto max-w-[44rem] rounded-lg border border-line-strong bg-field",
             "has-[textarea:focus]:border-faint",
           )}
         >

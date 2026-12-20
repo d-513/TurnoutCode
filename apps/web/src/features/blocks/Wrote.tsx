@@ -77,7 +77,7 @@ function Preview({ projectId, path, onOpen }: { projectId: ProjectId; path: stri
       tabIndex={-1}
       aria-hidden
       onClick={() => onOpen(path)}
-      className="mt-1 mb-0.5 block w-full border-l border-ghost pl-3 text-left transition-colors hover:border-fg"
+      className="mt-1 mb-0.5 block w-full border-l border-ghost pl-3 text-left hover:border-fg"
     >
       {shown && "image" in shown ? (
         <img src={shown.image} alt="" className="max-h-40 max-w-full rounded-md border border-line" />

@@ -197,7 +197,7 @@ function Chip({ path, kind, gone, onOpen, onRemove }: { path: string; kind: Arti
           type="button"
           onClick={() => onOpen(path)}
           aria-label={`Open ${path}`}
-          className={cx("flex h-full min-w-0 items-center gap-1.5 rounded-md pl-2 transition-colors hover:bg-fg/[0.05]", onRemove ? "pr-1" : "pr-2")}
+          className={cx("flex h-full min-w-0 items-center gap-1.5 rounded-md pl-2 hover:bg-fg/[0.05]", onRemove ? "pr-1" : "pr-2")}
         >
           {label}
         </button>

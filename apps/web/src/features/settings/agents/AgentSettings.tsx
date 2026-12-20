@@ -118,7 +118,7 @@ function AgentList({ agents, reports, current, asked }: { agents: AgentAccess[];
               href={href({ name: "settings", tab: "agents", agent: a.harness })}
               aria-current={a.harness === current ? "page" : undefined}
               className={cx(
-                "flex min-h-13 items-center gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-fg/[0.04]",
+                "flex min-h-13 items-center gap-3 rounded-lg px-2.5 py-2 hover:bg-fg/[0.04]",
                 // On phones the list stands alone, so nothing is selected until something is opened.
                 a.harness === current && (asked ? "bg-fg/[0.09]" : "md:bg-fg/[0.09]"),
               )}

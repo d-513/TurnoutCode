@@ -321,7 +321,7 @@ export function ChatComposer({
         }}
         {...files.drop}
         className={cx(
-          "relative flex flex-col rounded-xl bg-field outline -outline-offset-1 outline-field-line transition-[outline-color] focus-within:outline-faint",
+          "relative flex flex-col rounded-xl bg-field outline -outline-offset-1 outline-field-line focus-within:outline-faint",
           className,
         )}
       >

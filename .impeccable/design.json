@@ -567,6 +567,11 @@
         "name": "ease-snappy",
         "value": "cubic-bezier(0.2, 0, 0, 1)",
         "purpose": "Switches and segments."
+      },
+      {
+        "name": "default-transition-duration",
+        "value": "0s",
+        "purpose": "Hover and focus answer at once: colour, fill, outline and revealed buttons never fade."
       }
     ],
     "breakpoints": [

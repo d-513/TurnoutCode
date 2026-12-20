@@ -65,7 +65,7 @@ export const ChatSheet = memo(function ChatSheet({
       data-chat={c.index}
       data-testid="sheet"
       className={cx(
-        "group/sheet absolute z-10 bg-overlay outline transition-[outline-color] duration-100 -outline-offset-1",
+        "group/sheet absolute z-10 bg-overlay outline -outline-offset-1",
         // What still runs is open towards Now.
         c.live ? "rounded-l-lg" : "rounded-lg",
         focused ? "outline-2 -outline-offset-2 outline-fg" : waiting ? "outline-warn" : c.live ? "outline-line-strong hover:outline-faint" : "outline-line hover:outline-line-strong",
@@ -112,7 +112,7 @@ export const ChatSheet = memo(function ChatSheet({
           data-peek="Settle: it moves out of the way, into Settled in the sidebar"
           tabIndex={-1}
           onClick={() => onSettle(b.id)}
-          className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
+          className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
         >
           <IconSettle size={13} />
         </button>
@@ -142,7 +142,7 @@ export function SettledChat({ chat: c, focused, onUnsettle }: { chat: ChatLayout
           data-peek="Settled. Bring it back among the chats"
           tabIndex={-1}
           onClick={() => onUnsettle(b.id)}
-          className="grid size-5 place-items-center rounded-sm bg-bg opacity-0 transition-[opacity,color] duration-100 group-hover/settled:opacity-100 [@media(hover:none)]:hidden"
+          className="grid size-5 place-items-center rounded-sm bg-bg opacity-0 group-hover/settled:opacity-100 [@media(hover:none)]:hidden"
         >
           <span className={cx("grid size-5 place-items-center rounded-sm", settleTone(true))}>
             <IconSettle size={12} />

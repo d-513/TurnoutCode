@@ -98,7 +98,7 @@ export function DesktopPanel({ blockId, desktop, actions }: { blockId: BlockId; 
                 className={
                   w.focused
                     ? "shrink-0 text-fg underline underline-offset-2"
-                    : "shrink-0 text-muted underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
+                    : "shrink-0 text-muted underline-offset-2 hover:text-fg hover:underline disabled:opacity-50"
                 }
               >
                 {windowName(w)}
