@@ -2,6 +2,12 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Dashboards.** Pages agents make for a project (`docs/Dashboards.md`): files in the artifacts, a JS backend in a locked-down helper process on the Hub, a SQLite file
+  each, posting from chats by `curl` or tool, a security mode and *Tell chats* only the user sets, a page in a double sandboxed frame, the same guide for every agent.
+  Run for real: a Hub, a node and a scripted agent that built the guide's example from the guide, posted good and bad data, was told only after the user said so, and
+  posted while the Hub was down (arrived once); the page in headless Chromium, light, dark and phone, live. A hostile page was tried in Chromium and in the desktop
+  app's WebKitGTK. Not tested: a real coding agent with an account, macOS (the helper has no system-call filter there), Safari and Firefox, the real network with
+  *Everything*, a Hub behind a TLS proxy, a dashboard offline in the desktop app end to end.
 * **Chat scrolling that lets go, and a column that uses wide windows.** The user: scrolling broke while an agent wrote. Causes in
   `EventStream.tsx`: every scroll event counted as the user's and re-decided "stick" by distance (< 80px from the end), so a touchpad's
   or finger's first pixels, or a notch of the wheel, stuck again and the next chunk yanked the view back (measured: 30 touchpad steps

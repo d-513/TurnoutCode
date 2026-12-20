@@ -57,6 +57,7 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 | Git / CAS | system `git` via `tokio::process`, `blake3`, `notify` |
 | HTTP clients | `reqwest` 0.13 with `rustls-no-provider`: always make clients with `tls::http()` (hub, daemon), or reqwest panics |
 | PTY | `portable-pty` 0.9 |
+| Dashboards' JS | `rquickjs` 0.15 without default features (Hub only) |
 | Desktop | Tauri **v2** (crates.io latest is a v3 alpha: don't upgrade) |
 | Web | React 19, TypeScript 7, Vite 8, Tailwind 4, `@xterm/xterm` 6, vitest, pnpm 11 |
 
@@ -83,7 +84,7 @@ crates/
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
   components/ Layout (shell, sidebar, top bar, place row), PageBranch, Palette, ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
+  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, dashboards, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
   lib/        pure, tested logic: places, sidebar, palette, graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
   store/      app.ts, reducer.ts, chats.ts, settled.ts, remembered.ts (where you were per branch), recent.ts (palette)
 ```
@@ -717,6 +718,31 @@ daemon `runner/terminals.rs` (+ `terminals/tests.rs`), `runner/pty.rs` (PTY, rin
   A chat reaches it from its branch list ("Terminal", `MoveControls.tsx`). Chats have no terminal of their own.
 * **Offline**: the shells keep running on their node, but are reached only through the Hub: the page shows the last list and `NEEDS_HUB`.
 
+### 5.21 Dashboards (pages agents make, with a small backend)
+
+[`docs/Dashboards.md`](docs/Dashboards.md) is the contract; types, manifest and globs in `protocol/src/dashboards.rs`. A folder `dashboards/<name>/` in the
+project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it is written by agents: treat it as hostile.**
+* **Engine** (`hub/src/dashboards/engine.rs`, `engine/{helper,lockdown}.rs`, `glue.js`): QuickJS, one helper process per call = the Hub's own binary with a hidden
+  argument. `helper_if_asked()` stays the first thing in `main`, before `.env`, logs and tokio. The helper decides nothing: limits are kept in `engine.rs` or
+  by the system (rlimits; Linux also seccomp: a system call it needs goes in `lockdown.rs::CALLS`). `Engine::InProcess` is for tests.
+* **Data** (`store.rs`, `store/filter.rs`): one SQLite file per dashboard, never `hub.db`; a call is one transaction, calls of a dashboard run one at a time. Filters
+  are evaluated in Rust, never put into SQL. Removed 30 days after the folder is gone, at once with the project.
+* **Rules** (`dashboards/{mod,rules,host,net,triggers}.rs`, `api|db/dashboards.rs`, migration 0045): the mode and *Tell chats* are pinned to a hash of what the user saw
+  and checked again at every host call; **only the user's API changes them**. A chat posts only for itself, in its project, if it counts (branch glob, or any
+  ancestor by `started_by`). Chats a dashboard starts: at most Auto, `TitleSource::Turnout`, counted before they start. Its message to a chat is an
+  `AgentMessage` with `from == to`. `fetch` only through `net.rs` (public addresses, pinned, redirects checked again): never loosen it.
+* **Page** (`protocol/src/dashboards/{frame.rs,shell.html,turnout.js}`, Hub `dashboards/view.rs`, desktop `dashboards.rs` = `dashboard://`): our shell frames the page, both
+  sandboxed with an origin of their own; the shell's `frame-src` keeps the page from navigating away. CSP sources come from `X-Forwarded-Host` or `Host`
+  (Vite's proxy has `xfwd`). Known leaks in Chromium: docs/Dashboards.md.
+* **Node** (`daemon/src/runner/dashboards.rs`): `POST|GET /dashboards/{name}[/post]` on the tool server with a token per chat of its own (`TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`
+  from `Runner::chat_env`), the same function behind the tools `dashboard_post`, `dashboard_info`. Without the Hub the same post id waits in the outbox. Chats are told
+  (`StartBlockSpec.dashboards`) only when it differs from what that session was told (`agent_told`, daemon migration 0007).
+* **Guide**: `protocol/src/dashboards/SKILL.md`, written to `<state_dir>/skills/dashboards/` and named in every session's note, the same for every agent. **Change it with the
+  contract.**
+* **Web** (`features/dashboards/`): `DashboardsView.tsx` (controls in the place row, notes over the page), `DashboardFrame.tsx`, `bridge.ts` (every message of the page:
+  only the frame's own window, every field checked), `words.ts`. The frame is never `allow-same-origin`. Offline: `api/snapshot.ts::saveCall` keeps the last
+  answer of each call, never of one that changed something.
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -770,7 +796,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   chat, New chat stays New chat). Pages never render a branch picker; moving a chat to another branch is its ⋯ menu ("Move to another
   branch…", `MoveControls.tsx::MoveToBranch`). A new chat's composer has its own branch field (`ChatComposer`, an existing branch or a new name).
 * **Places, not tabs** (`lib/places.ts`, pure + tested; `store/remembered.ts`): a branch has four fixed places, Chat · Code · Terminal ·
-  App (`BRANCH_PLACES`); a project two, Timeline · Artifacts. They are the place row under the top bar (desk), never closed and
+  App (`BRANCH_PLACES`); a project three, Timeline · Artifacts · Dashboards. They are the place row under the top bar (desk), never closed and
   always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). The row is one switch (DESIGN.md, The Place Switch): icon + word segments on a grey track,
   the current one lifted, words hidden below `@container/places` 34rem. A place's icon is only `components/PlaceIcon.tsx` (row, phone bottom bar,
   sidebar, palette). Each branch remembers its last place, chat and Code file (`remember`, localStorage
@@ -803,7 +829,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 ### Shell (`components/Layout.tsx`)
 The hierarchy is project › branch › place, one navigator per level. **Sidebar = the one tree** (`lib/sidebar.ts::projectTree`, tested):
 mark, the project switcher (other projects that need you carry the amber mark there; "All projects" at the end of its menu), Timeline,
-Artifacts, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat of its own, newest work first, each a row that
+Artifacts, Dashboards, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat of its own, newest work first, each a row that
 goes to where you were on it (`enterBranch`) with a fold (unfolded when it is the page's, holds the page's chat, or has live chats; the user's choice kept in
 `turnout.sidebar.folds.<project>`); under it its chats (marks centred on a title of up to two lines; state and age on hover; settle on hover),
 "N settled" at the end (exactly its own settled chats, with their subagents); a folded branch shows needs you / working. **A subagent is listed
@@ -817,7 +843,7 @@ actions, needs-you, palette; a row under it with the chat's title and facts and 
 · Chat · Code · Terminal · App (for the page's branch, else the last one, else the default).
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
-`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
+`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/dashboards[?name=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
 `#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)
@@ -923,4 +949,4 @@ Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespac
 | Variable | Purpose |
 |---|---|
 | `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |
-| *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER`, `TURNOUT_DESKTOP_OF` | per chat / internal, never configured |
+| *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER`, `TURNOUT_DESKTOP_OF` | per chat / internal, never configured |

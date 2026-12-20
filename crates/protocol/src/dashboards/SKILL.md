@@ -153,7 +153,7 @@ export function results() {
   .counts span, th, .empty, .note { color: var(--muted, #666); }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line, #ddd); }
-  td.ms { font-family: var(--mono, monospace); text-align: right; }
+  .ms { font-family: var(--mono, monospace); text-align: right; }
   .good { color: var(--good, #1a7f37); } .bad { color: var(--bad, #cf222e); }
   button { font: inherit; color: var(--accent, #0969da); background: none; border: 0; padding: 0; cursor: pointer; }
 </style>
@@ -192,7 +192,7 @@ export function results() {
       return;
     }
     const head = table.insertRow();
-    for (const h of ["Test", "Result", "ms", "Note", ""]) head.append(el("th", h));
+    for (const h of ["Test", "Result", "ms", "Note", ""]) head.append(el("th", h, h === "ms" ? "ms" : ""));
     for (const r of rows) {
       const tr = table.insertRow();
       tr.append(el("td", r.test), el("td", r.ok ? "passed" : "failed", r.ok ? "good" : "bad"), el("td", r.ms, "ms"), el("td", r.note));
