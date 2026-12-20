@@ -93,6 +93,52 @@ describe("sidebar", () => {
   });
 });
 
+describe("subagents in the tree", () => {
+  it("lists a subagent on a branch of its own under its parent, and that branch gets no row", async () => {
+    const parent = block({ id: "c-p", branch: "main", title: "Demo across languages", updated_at: 20 });
+    const kid = block({ id: "c-k", branch: "main-rust-demo", title: "Rust part", status: "running", updated_at: 30, started_by: { chat: "c-p", detached: false, persistent: false } });
+    appStore.set((s) => ({
+      ...s,
+      projects: [project()],
+      nodes: [],
+      graphs: { p1: graph([lane({ branch: "main", blocks: [parent] }), lane({ branch: "main-rust-demo", on_hub: true, blocks: [kid] })]) },
+    }));
+    render(
+      <Layout route={{ name: "project", projectId: "p1" }}>
+        <div>page</div>
+      </Layout>,
+    );
+    const side = within(document.querySelector("aside") as HTMLElement);
+    expect(side.queryByRole("region", { name: "main-rust-demo" })).toBeNull();
+    const main = within(side.getByRole("region", { name: "main" }));
+    await userEvent.click(main.getByRole("button", { name: "1 subagent running" }));
+    expect(main.getByText("Rust part")).toBeTruthy();
+  });
+
+  it("opening a subagent of a settled chat opens that branch's settled list, and no other branch's", () => {
+    const parent = block({ id: "c-p", branch: "main", title: "Demo across languages", updated_at: 20 });
+    const kid = block({ id: "c-k", branch: "main-rust-demo", title: "Rust part", status: "completed", updated_at: 30, started_by: { chat: "c-p", detached: false, persistent: true } });
+    localStorage.setItem("turnout.settled.v1", JSON.stringify(["c-p"]));
+    window.dispatchEvent(new StorageEvent("storage", { key: "turnout.settled.v1" }));
+    appStore.set((s) => ({
+      ...s,
+      projects: [project()],
+      nodes: [],
+      graphs: { p1: graph([lane({ branch: "main", blocks: [parent] }), lane({ branch: "main-rust-demo", on_hub: true, blocks: [kid] })]) },
+    }));
+    render(
+      <Layout route={{ name: "block", blockId: "c-k", tab: "session" }}>
+        <div>page</div>
+      </Layout>,
+    );
+    const side = within(document.querySelector("aside") as HTMLElement);
+    expect(side.queryByRole("region", { name: "main-rust-demo" })).toBeNull();
+    const main = within(side.getByRole("region", { name: "main" }));
+    expect(main.getByRole("button", { name: "1 settled" }).getAttribute("aria-expanded")).toBe("true");
+    expect(main.getByText("Rust part").closest("a")!.getAttribute("aria-current")).toBe("page");
+  });
+});
+
 describe("hierarchy", () => {
   it("lists the chats under their branch, newest work first", () => {
     const { side } = mount();

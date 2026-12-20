@@ -801,11 +801,14 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 ### Shell (`components/Layout.tsx`)
 The hierarchy is project › branch › place, one navigator per level. **Sidebar = the one tree** (`lib/sidebar.ts::projectTree`, tested):
 mark, the project switcher (other projects that need you carry the amber mark there; "All projects" at the end of its menu), Timeline,
-Artifacts, Tries, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat, newest work first, each a row that
-goes to where you were on it (`enterBranch`) with a fold (unfolded when it is the page's or has live chats; the user's choice kept in
-`turnout.sidebar.folds.<project>`); under it its chats (mark + title on up to two lines; state and age on hover; settle on hover),
-subagents folded under their parent, "N settled" at the end; a folded branch shows needs you / working. Archived branches in a collapsed
-"Archived (N)". Nodes and Settings at the bottom. Outside a project it keeps the last one. Settled is client-only (`store/settled.ts`).
+Artifacts, Tries, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat of its own, newest work first, each a row that
+goes to where you were on it (`enterBranch`) with a fold (unfolded when it is the page's, holds the page's chat, or has live chats; the user's choice kept in
+`turnout.sidebar.folds.<project>`); under it its chats (marks centred on a title of up to two lines; state and age on hover; settle on hover),
+"N settled" at the end (exactly its own settled chats, with their subagents); a folded branch shows needs you / working. **A subagent is listed
+under the chat that started it, wherever its branch is**, while it works and after; finished one-shots go (`shownBelow`, as on the timeline). So a
+branch only subagents work on (one `spawn` made) has no row: only as the default branch or while Code/Terminal/App is on it. Its needs you / working
+roll up to the parent's branch. Archived branches, and a branch the graph has no lane for (unless an agent works there), are in a collapsed
+"Archived (N)", also while the page is on one (it opens then). Nodes and Settings at the bottom. Outside a project it keeps the last one. Settled is client-only (`store/settled.ts`).
 **Top bar**: back/forward, the breadcrumb (`project › branch ▾ › place › [parent ›] chat`, `Breadcrumbs`), the page's facts and actions,
 needs-you count, palette. **Place row** under it (desk). **Phone**: top bar = Back, the branch switcher (else the page's name), page
 actions, needs-you, palette; a row under it with the chat's title and facts and the pane toggles; bottom bar Tree (this sidebar as a sheet)

@@ -1,7 +1,8 @@
 // App shell. Where you are is project › branch › place, and each level has one navigator:
 //  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts, Tries) and New chat, then
 //    its branches (the newest work first), each folding open to its chats (subagents under the chat that started
-//    them, "N settled" at the end), archived branches in a group of their own; Nodes and Settings at the bottom.
+//    them, wherever their branch is; "N settled" at the end), archived branches in a group of their own; Nodes and
+//    Settings at the bottom. The rules of the tree are in `lib/sidebar.ts`.
 //    "Needs you" rolls up: a folded branch and the project switcher say so too (`lib/sidebar.ts`).
 //  * The top bar (also the window's title bar): back and forward, the breadcrumb (project › branch ▾ › place › chat,
 //    the branch being `PageBranch`, which switches branch and keeps the place), the page's facts and actions
@@ -581,17 +582,20 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
   const here = inProject ? route.name : null;
   const place = placeOfRoute(route);
   const current = inProject || route.name === "block" ? branch : undefined;
-  const tree = useMemo(() => projectTree({ lanes: lanes ?? [], chats, settled, defaultBranch: project.default_branch, current }), [lanes, chats, settled, project.default_branch, current]);
   const currentBlock = route.name === "block" ? route.blockId : null;
+  const tree = useMemo(
+    () => projectTree({ lanes, chats, settled, defaultBranch: project.default_branch, current, currentChat: currentBlock }),
+    [lanes, chats, settled, project.default_branch, current, currentBlock],
+  );
   const page = (name: string) => (collapsed ? `${name}, ${project.name}` : undefined);
-  const archivedOpen = showArchived || tree.archived.some((n) => n.branch === current);
+  const archivedOpen = showArchived || tree.archived.some((n) => n.branch === current || (!!currentBlock && n.listed.has(currentBlock)));
 
   const branchRow = (n: BranchNode) => (
     <BranchRow
       key={n.branch}
       node={n}
       family={tree.family}
-      open={unfolded(n, { current, chosen: folds[n.branch] })}
+      open={unfolded(n, { current, currentChat: currentBlock, chosen: folds[n.branch] })}
       onFold={(open) => setFold(n.branch, open)}
       to={enterBranch(projectId, n.branch, mem, refs)}
       // On a branch's Code, Terminal or App, the branch is where you are; on a chat, the chat is.
@@ -833,37 +837,42 @@ function ChatRow({
   return (
     <li className="flex flex-col" data-depth={depth || undefined}>
       <div
-        className={cx("group relative flex items-start rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+        className={cx("group flex items-center rounded-md transition-colors", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
         // Under the chat that started it, in steps of the width of the mark.
         style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
-        <a
-          href={href({ name: "block", blockId: b.id, tab: "session" })}
-          onClick={onOpen}
-          aria-current={active ? "page" : undefined}
-          // The title has the room; what it is and when go on hover.
-          title={`${title}\n${state}, ${age}`}
-          className={cx("flex min-w-0 flex-1 items-start gap-2 rounded-md py-1.5 pl-2 outline-none pointer-coarse:py-2.5", family ? "pr-10" : "pr-2")}
-        >
-          <span className="flex h-[18px] shrink-0 items-center">{mark}</span>
-          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
-            {title}
-          </span>
-        </a>
-        {depth ? null : (
-          // The settle mark, over the end of the title while pointed at (always there on touch); held down on a settled chat.
-          <span className={cx("absolute top-1 right-1 rounded-[5px] bg-surface opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100", family && "right-9")}>
-            <button
-              type="button"
-              aria-label={settled ? UNSETTLE : SETTLE}
-              title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
-              onClick={settled ? onRestore : onSettle}
-              className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
-            >
-              <IconSettle size={13} />
-            </button>
-          </span>
-        )}
+        {/* The marks are centred on the title, one line or two. */}
+        <div className="relative flex min-w-0 flex-1 items-center">
+          <a
+            href={href({ name: "block", blockId: b.id, tab: "session" })}
+            onClick={onOpen}
+            aria-current={active ? "page" : undefined}
+            // The title has the room; what it is and when go on hover.
+            title={`${title}\n${state}, ${age}`}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pr-2 pl-2 outline-none pointer-coarse:py-2.5"
+          >
+            <span className="flex shrink-0 items-center">{mark}</span>
+            <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+              {title}
+            </span>
+          </a>
+          {depth ? null : (
+            // The settle mark, over the end of the title while pointed at (always there on touch); held down on a settled chat.
+            <span className="pointer-events-none absolute inset-y-0 right-1 flex items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100">
+              <span className="pointer-events-auto rounded-[5px] bg-surface">
+                <button
+                  type="button"
+                  aria-label={settled ? UNSETTLE : SETTLE}
+                  title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
+                  onClick={settled ? onRestore : onSettle}
+                  className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
+                >
+                  <IconSettle size={13} />
+                </button>
+              </span>
+            </span>
+          )}
+        </div>
         {family ? (
           <button
             type="button"
@@ -871,7 +880,7 @@ function ChatRow({
             aria-label={subagentWords(family.summary)}
             title={subagentWords(family.summary)}
             onClick={family.onToggle}
-            className="absolute top-1 right-1 flex h-6 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
+            className="mr-1 flex h-6 shrink-0 items-center gap-1 rounded-[5px] px-1 text-2xs text-faint transition-colors hover:text-fg"
           >
             {family.summary.running ? <StatusMark status="running" label={false} /> : null}
             <span className="tabular-nums">{family.summary.total}</span>

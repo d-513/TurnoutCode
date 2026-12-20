@@ -2,6 +2,18 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Sidebar tree: subagents under their parent, archived stays archived, "N settled" is the branch's own.** The user found the new tree
+  glitchy. Causes: (1) every branch with any chat became a row, but a branch's list held only chats of its own, so a branch a subagent made
+  (`main-rust-demo`) was a row with "No chats" inside, and finished one-shots' branches (kept by `tidy.rs`, or `cleaned_up`) lingered for
+  good; (2) clicking such a row opened its newest chat, the subagent, whose settled parent on `main` then unfolded `main`'s "N settled": the
+  settled chats "popping" on main; (3) the page's branch was exempt from Archived, so opening an archived chat moved its branch up among the
+  normal rows. Now (`lib/sidebar.ts`, rules at its top): a branch only subagents work on gets no row (default branch, or Code/Terminal/App
+  on it, excepted); subagents stay under their parent wherever they work, and their needs you / working roll up there; archived stays in
+  "Archived (N)", which opens for the page's branch or chat; a branch without a lane goes there too unless an agent works there; a branch
+  unfolds when it holds the page's chat. Chat rows centre the status mark, settle mark and subagent count on the title (one or two lines);
+  the count is in the row's flow, so the settle mark no longer covers its running bar. Checked in headless Chromium on a scratch Hub with
+  seeded subagent chats, light and dark. **Not tested:** with real agents spawning subagents (data was seeded in SQLite), phones.
+
 * **Offline hand-over sends the folder as it is; the timeline's speed test measures code, not the computer.** Two tests that failed
   under load. (1) `cleanup_tests::deleting_on_a_node_that_is_offline` (6 of 25 runs with 30 busy loops): a node stopped while a sync
   was on its way records it offline (`SyncOutcome::Offline`) with the manifest of that moment; at the next start
