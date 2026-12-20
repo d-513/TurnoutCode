@@ -3,7 +3,7 @@
 // small signs on branch names. It never takes room and never catches the pointer; where it goes is `placePeek`.
 import type { ReactNode } from "react";
 import { dayLabel, placePeek, RULER_H, type Box, type TimelineLayout } from "../../lib/graph";
-import { harnessLabel, relativeTime, STATUS_LABEL } from "../../lib/format";
+import { harnessLabel, relativeTime, statusWord } from "../../lib/format";
 import { subagentWords, summarise } from "../../lib/family";
 import { cx } from "../../components/ui";
 import { StatusMark } from "../../components/status";
@@ -75,7 +75,7 @@ function chatPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
   const b = c.block;
   const subs = summarise(c.subs);
   const waiting = b.status === "needs_approval" || subs.needsYou > 0;
-  const word = c.settled && !c.live ? "Settled" : subs.needsYou && b.status !== "needs_approval" ? "Needs you" : STATUS_LABEL[b.status];
+  const word = c.settled && !c.live ? "Settled" : subs.needsYou && b.status !== "needs_approval" ? "Needs you" : statusWord(b.status);
   return (
     <>
       <p className="flex items-center gap-2 font-medium">
@@ -83,7 +83,7 @@ function chatPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
         <span className="line-clamp-2">{b.title}</span>
       </p>
       <Facts>
-        <span className={cx(waiting && "font-medium text-warn", b.status === "failed" && "text-err")}>{word}</span>
+        {word ? <span className={cx(waiting && "font-medium text-warn", b.status === "failed" && "text-err")}>{word}</span> : null}
         <span className="tabular-nums">{c.live ? `for ${duration(tookMs(b, now))}` : `took ${duration(tookMs(b, now))}, ${relativeTime(b.updated_at, now)}`}</span>
         <DiffCount block={b} />
         <span>{harnessLabel(b.harness)}</span>

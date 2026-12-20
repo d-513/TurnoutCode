@@ -84,7 +84,7 @@ describe("sidebar", () => {
     expect(chats().queryByText("Fix flaky test")).toBeNull();
     await userEvent.click(drawer);
     const settledRow = chats().getByText("Fix flaky test").closest("li")!;
-    await userEvent.click(within(settledRow).getByRole("button", { name: "Restore chat" }));
+    await userEvent.click(within(settledRow).getByRole("button", { name: "Bring back" }));
     expect(isSettled(a.id)).toBe(false);
     await waitFor(() => expect(chats().queryByRole("button", { name: /Settled \(/ })).toBeNull());
   });

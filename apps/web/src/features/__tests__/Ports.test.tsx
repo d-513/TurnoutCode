@@ -63,14 +63,17 @@ describe("ChatPorts", () => {
   it("says nothing before the chat has a port block", () => {
     mockFetch({});
     mount(null);
-    expect(screen.queryByRole("button", { name: "Ports" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Ports/ })).toBeNull();
   });
 
-  it("shows the block with nothing open, and the variables in its panel", async () => {
+  const plug = (name: string) => screen.getByRole("button", { name: `Ports, ${name}` });
+
+  it("is a plug alone with nothing open, and the block and variables are in its panel", async () => {
     mockFetch({});
     mount(ports());
+    expect(plug("nothing listens").textContent).toBe("");
+    await userEvent.click(plug("nothing listens"));
     expect(screen.getByText(":20010–20019")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Ports" }));
     expect(screen.getByText("Nothing listens yet.")).toBeTruthy();
     expect(screen.getByText("API_PORT").nextSibling?.textContent).toBe("20011");
     expect(screen.getByText("TURNOUT_PORT_RANGE_END").nextSibling?.textContent).toBe("20019");
@@ -81,6 +84,8 @@ describe("ChatPorts", () => {
     const copy = vi.fn(async () => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copy } });
     mount(ports(open(), open({ port: 20013, process: "postgres", web: false })));
+    expect(plug("2 listen").textContent).toBe("2");
+    await userEvent.click(plug("2 listen"));
     const web = screen.getByRole("link", { name: ":20012 vite" });
     expect(web.getAttribute("target")).toBe("_blank");
     await waitFor(() => expect(web.getAttribute("href")).toMatch(/^http:\/\/20012-feat-x\.my-proj\.preview\.localhost(:\d+)?$/));
@@ -94,6 +99,7 @@ describe("ChatPorts", () => {
     appStore.set((s) => ({ ...s, nodes: [node({ id: "n1" })] }));
     act(() => hubLink.set((l) => ({ ...l, state: "offline" })));
     mount(ports(open(), open({ port: 20013, process: "postgres", web: false })));
+    await userEvent.click(plug("2 listen"));
     await waitFor(() => expect(screen.getByRole("link", { name: ":20012 vite" }).getAttribute("href")).toBe("http://localhost:20012"));
     expect((screen.getByRole("button", { name: ":20013 postgres" }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -101,6 +107,7 @@ describe("ChatPorts", () => {
   it("says what was left running and stops it", async () => {
     const fetch = mockFetch({ "POST /blocks/b1/ports/20012/stop": () => b, "GET /settings": () => ({ preview_domain: "x.test" }) });
     mount(ports(open({ left_running: true })));
+    await userEvent.click(plug("1 listens, 1 left running"));
     expect(screen.getByText("left running")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(callBody(fetch, "POST /blocks/b1/ports/20012/stop")).toEqual({}));

@@ -63,7 +63,7 @@ describe("BranchGraph", () => {
     expect(isSettled(chat.id)).toBe(true);
     const dot = screen.getByRole("link", { name: "Quick question, Settled" });
     expect(dot.hasAttribute("data-settled")).toBe(true);
-    await userEvent.click(within(dot.parentElement!).getByRole("button", { name: "Unsettle" }));
+    await userEvent.click(within(dot.parentElement!).getByRole("button", { name: "Bring back" }));
     expect(isSettled(chat.id)).toBe(false);
     expect(screen.getByRole("link", { name: "Quick question, Answered" })).toBeTruthy();
   });

@@ -3,7 +3,7 @@
 // or is not committed, red = failed. Everything that is fine is ink or grey.
 import type { BlockStatus, BranchLane, NodeStatus, ProjectId, PullRequest, UncommittedInfo } from "../bindings";
 import { prNumber, prWords } from "../lib/forge";
-import { relativeTime, STATUS_LABEL, STATUS_TONE, type Tone } from "../lib/format";
+import { relativeTime, STATUS_LABEL, STATUS_TONE, statusWord, type Tone } from "../lib/format";
 import { href } from "../lib/router";
 import { useApp } from "../store/app";
 import { lineAt, strokeWidth, usePixelRatio } from "../lib/pixels";
@@ -54,7 +54,7 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
     <span
       role={label ? "img" : undefined}
       aria-label={label ? STATUS_LABEL[status] : undefined}
-      {...hint(label ? STATUS_LABEL[status] : undefined)}
+      {...hint(label ? (statusWord(status) ?? undefined) : undefined)}
       className={cx("inline-flex size-3 shrink-0 items-center justify-center", className)}
     >
       {mark}
@@ -62,13 +62,14 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
   );
 }
 
-/** Mark + plain label, no chip — for dense rows. */
+/** Mark + plain label, no chip — for dense rows. Answered has no word, so it keeps its grey dot. */
 export function StatusDot({ status, showLabel }: { status: BlockStatus; showLabel?: boolean }) {
   const loud = status === "needs_approval" || status === "failed";
+  const word = showLabel ? statusWord(status) : null;
   return (
     <span className={cx("inline-flex items-center gap-1.5 text-xs", loud ? toneText(STATUS_TONE[status]) : "text-muted")}>
-      {showLabel && !marked(status) ? null : <StatusMark status={status} label={!showLabel} />}
-      {showLabel ? STATUS_LABEL[status] : null}
+      {word && !marked(status) ? null : <StatusMark status={status} label={!word} />}
+      {word}
     </span>
   );
 }

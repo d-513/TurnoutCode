@@ -16,10 +16,11 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { createPortal } from "react-dom";
 import type { Block, Project, UncommittedInfo } from "../bindings";
 import { href, navigate, type Route } from "../lib/router";
-import { inInk, relativeTime, STATUS_LABEL } from "../lib/format";
+import { inInk, relativeTime, STATUS_LABEL, statusWord } from "../lib/format";
 import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
+import { SETTLE, settleTone, UNSETTLE } from "./Settle";
 import { useProjectChats } from "../store/chats";
 import { buildFamily, descendants, needsYouInFamily, shownBelow, spent, subagentWords, summarise, type Summary } from "../lib/family";
 import { isArchived } from "../lib/graph";
@@ -39,13 +40,12 @@ import {
   IconChevronUpDown,
   IconApp,
   IconCode,
-  IconEyeOff,
+  IconSettle,
   IconGraph,
   IconMenu,
   IconNodes,
   IconPlus,
   IconProjects,
-  IconRefresh,
   IconSettings,
   IconSidebar,
   IconX,
@@ -621,6 +621,7 @@ function ProjectContents({ route, project, collapsed, onClose }: { route: Route;
                 className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint transition-colors hover:text-muted"
               >
                 <IconChevron size={12} className={cx("shrink-0 transition-transform duration-150", showSettled && "rotate-90")} />
+                <IconSettle size={12} className="shrink-0" />
                 Settled ({settledChats.length})
               </button>
               {showSettled ? (
@@ -699,7 +700,7 @@ function ChatRow({
           href={href({ name: "block", blockId: b.id, tab: "session" })}
           aria-current={active ? "page" : undefined}
           aria-label={`${title}, ${needs ? "Needs you" : STATUS_LABEL[b.status]}`}
-          title={`${title}, on ${b.branch}. ${needs ? "Needs you" : STATUS_LABEL[b.status]}`}
+          title={`${title}, on ${b.branch}.${needs ? " Needs you" : statusWord(b.status) ? ` ${statusWord(b.status)}` : ""}`}
           className={cx(
             "flex h-8 items-center justify-center rounded-md transition-colors",
             active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]",
@@ -711,25 +712,19 @@ function ChatRow({
     );
   }
 
-  const action = settled ? (
+  // The settle mark; held down on a settled (or archived) chat, where pressing it brings the chat back.
+  const action = (
     <button
       type="button"
-      aria-label="Restore chat"
-      title="Restore chat to the sidebar"
-      onClick={onRestore}
-      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-fg/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
+      aria-label={settled ? UNSETTLE : SETTLE}
+      title={settled ? "Bring this chat back among the others" : "Done with it: take this chat out of the sidebar"}
+      onClick={settled ? onRestore : onSettle}
+      className={cx(
+        "flex size-6 shrink-0 items-center justify-center rounded-[5px] opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100",
+        settleTone(!!settled),
+      )}
     >
-      <IconRefresh size={13} />
-    </button>
-  ) : (
-    <button
-      type="button"
-      aria-label="Settle chat"
-      title="Done with it: take this chat out of the sidebar"
-      onClick={onSettle}
-      className="flex size-6 shrink-0 items-center justify-center rounded-[5px] text-faint opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-fg/[0.06] hover:text-fg focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100"
-    >
-      <IconEyeOff size={13} />
+      <IconSettle size={13} />
     </button>
   );
 

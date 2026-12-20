@@ -470,6 +470,16 @@ export const IconRestart = (p: P) => (
     <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M17.3 2.7v4h-4" />
   </Svg>
 );
+/**
+ * Settle a chat: done with it, out of the way. The one settle mark (sidebar, timeline, chat bar, menus, the timeline's
+ * "hide settled" toggle). An action, never a chat's state: the check that means "passed" stays CI's `EndMark`.
+ */
+export const IconSettle = (p: P) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="m8.5 12 2.5 2.5 4.5-5" />
+  </Svg>
+);
 
 /** Turnout brand mark: a rail diverging at a switch (a "turnout"). Monochrome; inherits color. */
 export function TurnoutMark({ size = 20, className, title }: { size?: number; className?: string; title?: string }) {

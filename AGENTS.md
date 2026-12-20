@@ -712,7 +712,8 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   raw Tailwind palette colours. `index.html`, `lib/tauri.ts::setPageBackdrop`, `lib/terminal.ts::terminalGround` and the preview page in `proxy.rs` repeat
   the page colours as hex.
 * Ink interface: colour only says needs you / uncommitted (amber), failed, passed, or which branch. Amber is never a rail colour.
-* No status dots (except the quiet chat dot), pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists; text buttons and tabs carry no icon.
+* No status dots (except the quiet chat dot), pills, initials (except `ProjectLogo`), icon tiles, side stripes or boxed lists. Tabs carry no icon; a button only where it is an action people look for (Commit, Merge, Stop, Push, Bring in: DESIGN.md, Icons), all from `components/icons.tsx`.
+* **Settle is one mark** (`IconSettle`, a check in a circle) everywhere, a toggle held down where a chat is settled (`components/Settle.tsx`: `SETTLE`/`UNSETTLE` words, `settleTone`); the timeline's hide-settled toggle is the same mark. Never the eye, never a text button. Answered has no word (`format.ts::statusWord`; `STATUS_LABEL` only names it for screen readers). Ports in the chat's top bar are a plug + count (`ChatPorts.tsx`), the rest in its panel.
 * Chat status (`status.tsx::StatusMark`): moving bar = working, amber square = **Needs you**, red cross = failed (`marked()`);
   answered, stopped, queued, not started = a small grey dot, plus a word where there is room. Never a check (CI's), dash or open square.
   Titles of chats in lists/sheets are ink when `format.ts::inInk`, else grey. Uncommitted work always via `status.tsx::Uncommitted`.
@@ -773,7 +774,7 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
 * Everything a branch can do is in `branchActions.tsx::useBranchActions`, shared with `BranchPanel.tsx`: add branch actions there.
 * Merge dialog `BringTogether.tsx`, Reconcile options `Reconcile.tsx`, clean-up `CleanUpDialog.tsx` (+ `cleanup.ts`), go back
   `GoBackDialog.tsx`. Merged branches are ordinary lines with a curve; archived ones have no line.
-* **Settled** (`store/settled.ts`, shared with the sidebar): a settled chat is a hollow mark (`SettledChat`, `compact`). Settle = the check on a sheet's hover, `S` on the chat the arrow keys are at, or right-click / long-press on any chat for a text menu (Open chat, Settle chat, Bring back; `ChatMenu` in `BranchGraph.tsx`, works at any width and zoom); live chats and subagents refuse. Unsettle = the button beside the mark, `S` again or the menu. The toolbar eye hides them.
+* **Settled** (`store/settled.ts`, shared with the sidebar): a settled chat is a hollow mark (`SettledChat`, `compact`). Settle = the settle mark on a sheet's hover, `S` on the chat the arrow keys are at, or right-click / long-press on any chat for a text menu (Open chat, Settle chat, Bring back; `ChatMenu` in `BranchGraph.tsx`, works at any width and zoom); live chats and subagents refuse. Unsettle = the button beside the mark, `S` again or the menu. The toolbar eye hides them.
 * Spent one-shot subagents are not drawn; one-shots on the parent's branch fold into its sheet (`lib/family.ts`).
 
 ### Message bars and chat

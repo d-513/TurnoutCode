@@ -45,6 +45,14 @@ export const portLabel = (p: Pick<OpenPort, "port" | "process" | "inner">) =>
 /** What the header shows: the ports that are open, lowest first (the node sends them so). */
 export const shownPorts = (ports: ChatPorts | null | undefined): OpenPort[] => ports?.open ?? [];
 
+/** The ports in words, for the top bar's plug: "nothing listens", "2 listen", "1 listens, 1 left running". */
+export function portsWords(ports: Pick<ChatPorts, "open">): string {
+  const n = ports.open.length;
+  if (!n) return "nothing listens";
+  const left = ports.open.filter((p) => p.left_running).length;
+  return `${n} listen${n === 1 ? "s" : ""}${left ? `, ${left} left running` : ""}`;
+}
+
 /** What every process of the chat finds in its environment (`protocol::ports::block_env`), for the ports panel. */
 export const blockEnv = (p: Pick<ChatPorts, "start" | "end">): [string, number][] => [
   ["PORT", p.start],

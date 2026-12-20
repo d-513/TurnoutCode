@@ -7,7 +7,8 @@ import { href } from "../../lib/router";
 import { cx } from "../../components/ui";
 import { AgentLogo } from "../../components/AgentLogo";
 import { StatusMark } from "../../components/status";
-import { IconEyeOff, IconRebase } from "../../components/icons";
+import { IconSettle } from "../../components/icons";
+import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { Rounds, roundWords } from "../tasks/Rounds";
 import { subagentWords, summarise } from "../../lib/family";
 import { fraction } from "../../lib/plans";
@@ -107,13 +108,13 @@ export const ChatSheet = memo(function ChatSheet({
       {canSettle ? (
         <button
           type="button"
-          aria-label="Settle chat"
+          aria-label={SETTLE}
           data-peek="Settle: it moves out of the way, into Settled in the sidebar"
           tabIndex={-1}
           onClick={() => onSettle(b.id)}
           className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
         >
-          <IconEyeOff size={13} />
+          <IconSettle size={13} />
         </button>
       ) : null}
     </div>
@@ -137,13 +138,15 @@ export function SettledChat({ chat: c, focused, onUnsettle }: { chat: ChatLayout
       {c.settled && !c.live && onUnsettle ? (
         <button
           type="button"
-          aria-label="Unsettle"
-          data-peek="Unsettle: back among the chats"
+          aria-label={UNSETTLE}
+          data-peek="Settled. Bring it back among the chats"
           tabIndex={-1}
           onClick={() => onUnsettle(b.id)}
-          className="grid size-5 place-items-center rounded-sm bg-bg text-faint opacity-0 transition-[opacity,color] duration-100 group-hover/settled:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
+          className="grid size-5 place-items-center rounded-sm bg-bg opacity-0 transition-[opacity,color] duration-100 group-hover/settled:opacity-100 [@media(hover:none)]:hidden"
         >
-          <IconRebase size={12} />
+          <span className={cx("grid size-5 place-items-center rounded-sm", settleTone(true))}>
+            <IconSettle size={12} />
+          </span>
         </button>
       ) : null}
     </div>

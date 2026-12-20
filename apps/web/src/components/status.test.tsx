@@ -30,9 +30,16 @@ describe("StatusMark", () => {
   });
 
   it("leaves no empty slot before a word", () => {
-    const { container } = render(<StatusDot status="completed" showLabel />);
-    expect(container.textContent).toBe("Answered");
+    const { container } = render(<StatusDot status="stopped" showLabel />);
+    expect(container.textContent).toBe("Stopped");
     expect(container.querySelector("[role=img]")).toBeNull();
+  });
+
+  it("never says Answered: an answered chat keeps only its grey dot", () => {
+    const { container } = render(<StatusDot status="completed" showLabel />);
+    expect(container.textContent).toBe("");
+    expect(shape("completed")).toBe("dot");
+    expect(container.querySelector("[title]")).toBeNull();
   });
 });
 

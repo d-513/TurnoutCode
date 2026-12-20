@@ -11,7 +11,7 @@ import { pickable } from "../../lib/graph";
 import { withQuotes } from "../../lib/timeline";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
 import { PromptArea } from "../../components/form";
-import { IconX } from "../../components/icons";
+import { IconStop, IconX } from "../../components/icons";
 import { changeDraft, chooseStep, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
 import { NextStep, StepLine } from "./StepLine";
@@ -244,6 +244,7 @@ export function Composer({
               {canStop ? (
                 <Button
                   size="sm"
+                  icon={<IconStop size={12} />}
                   busy={busy === "stop"}
                   onClick={() => void stop()}
                   title={waiting ? "Stop waiting" : "Stop the agent, or press Escape twice"}

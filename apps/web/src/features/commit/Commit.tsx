@@ -14,6 +14,7 @@ import { TextArea } from "../../components/form";
 import { CHANGE } from "../code/tree";
 import { keys, mod } from "../code/keys";
 import { BranchName } from "../../components/BranchName";
+import { IconCommit } from "../../components/icons";
 
 export const UNFINISHED: Record<UnfinishedKind, { what: string; end: string }> = {
   merge: { what: "merge", end: "finish the merge" },
@@ -231,7 +232,7 @@ export function CommitForm({
             Commit and push{after}
           </Button>
         ) : null}
-        <Button variant="primary" size="sm" busy={busy === "commit"} disabled={!text || !!blocked || !!busy} title={blocked ?? `Commit everything on ${branch}`} onClick={() => void submit(false)}>
+        <Button variant="primary" size="sm" icon={<IconCommit size={14} />} busy={busy === "commit"} disabled={!text || !!blocked || !!busy} title={blocked ?? `Commit everything on ${branch}`} onClick={() => void submit(false)}>
           {unfinished ? `Commit and ${UNFINISHED[unfinished.kind].end}` : "Commit"}
           {after}
         </Button>
@@ -328,7 +329,14 @@ export function CommitButton({ project, lane, className }: { project: Project | 
   if (!canCommit(lane)) return null;
   return (
     <>
-      <button type="button" className={cx(link, "font-medium text-fg", className)} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className={cx(link, "inline-flex items-center gap-1 font-medium text-fg", className)}
+        disabled={offline}
+        title={offline ? NEEDS_HUB : undefined}
+        onClick={() => setOpen(true)}
+      >
+        <IconCommit size={14} className="shrink-0" />
         {agentAtWork(lane) ? "Commit after this turn" : "Commit"}
       </button>
       {open ? <CommitDialog project={project} lane={lane} onClose={() => setOpen(false)} /> : null}

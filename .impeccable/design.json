@@ -606,7 +606,7 @@
       "kind": "button",
       "refersTo": "button-quiet",
       "description": "Actions that repeat in a list or undo.",
-      "html": "<button class=\"ds-quiet\">Settle</button>",
+      "html": "<button class=\"ds-quiet\">Reset</button>",
       "css": ".ds-quiet{font:500 13px/20px var(--font-sans);height:32px;padding:0 12px;border:0;border-radius:5px;cursor:pointer;background:none;color:var(--color-muted)} .ds-quiet:hover{color:var(--color-fg);background:var(--color-hover)} .ds-quiet:active{opacity:.85} .ds-quiet:focus-visible{box-shadow:0 0 0 2px var(--color-bg),0 0 0 4px var(--color-fg);outline:none}"
     },
     {
@@ -662,7 +662,7 @@
       },
       {
         "name": "The Word or Shape Rule",
-        "body": "Every state can be read without colour. Moving bar = working, amber filled square = needs you, red cross = failed. Answered, stopped, queued and not started are a small grey dot (round, so never the needs-you square) and say which they are in words where there is room; an empty slot felt like something missing. Never a check (it says passed; the check belongs to CI), a dash (a minus or a button) or an open square (a checkbox).",
+        "body": "Every state can be read without colour. Moving bar = working, amber filled square = needs you, red cross = failed. Answered, stopped, queued and not started are a small grey dot (round, so never the needs-you square); stopped, queued and not started say which they are in words where there is room, answered never has a word; an empty slot felt like something missing. Never a check (it says passed; the check belongs to CI), a dash (a minus or a button) or an open square (a checkbox).",
         "section": "colors"
       },
       {

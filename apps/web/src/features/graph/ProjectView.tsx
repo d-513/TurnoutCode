@@ -8,7 +8,8 @@ import { PageHeader } from "../../components/Layout";
 import { Button, ButtonLink, EmptyState, ErrorLine, IconButton, Skeleton, Spinner, railVar } from "../../components/ui";
 import { relativeTime } from "../../lib/format";
 import { isArchived } from "../../lib/graph";
-import { IconEye, IconEyeOff, IconRefresh } from "../../components/icons";
+import { IconRefresh, IconSettle } from "../../components/icons";
+import { settleTone } from "../../components/Settle";
 import { BranchGraph, type ComposerState } from "./BranchGraph";
 
 export function ProjectView({ projectId, branch }: { projectId: string; branch?: string }) {
@@ -103,8 +104,9 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
                 title={hideSettled ? "Show settled chats" : "Hide settled chats"}
                 aria-pressed={hideSettled}
                 onClick={() => setHideSettled((c) => !c)}
+                className={settleTone(hideSettled)}
               >
-                {hideSettled ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+                <IconSettle size={15} />
               </IconButton>
             ) : null}
             <Button

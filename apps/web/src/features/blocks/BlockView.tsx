@@ -15,20 +15,14 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab } from "../../lib/router";
-import { Button, cx, EmptyState, ErrorLine, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
 import { BranchSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
 import { PrBadge, StatusDot, StatusMark, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import {
-  IconCamera,
-  IconCheck,
-  IconEdit,
-  IconGraph,
-  IconRebase,
-  IconRefresh,
-} from "../../components/icons";
+import { IconCamera, IconEdit, IconGraph, IconMerge, IconRebase, IconSettle } from "../../components/icons";
+import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
 import { BranchSwitcher } from "./MoveControls";
@@ -401,8 +395,8 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
       onSelect: () => navigate({ name: "project", projectId: b.project_id, branch: b.branch }),
     },
     isSettled(b.id)
-      ? { label: "Reopen chat", icon: <IconRefresh size={14} />, onSelect: () => unsettle(b.id) }
-      : { label: "Settle chat", icon: <IconCheck size={14} />, onSelect: () => settle(b.id) },
+      ? { label: UNSETTLE, icon: <IconSettle size={14} />, onSelect: () => unsettle(b.id) }
+      : { label: SETTLE, icon: <IconSettle size={14} />, onSelect: () => settle(b.id) },
     { label: "Rename chat", icon: <IconEdit size={14} />, disabled: offline, onSelect: () => requestRename(b.id) },
     "separator",
     ...(b.status === "running" || b.status === "needs_approval"
@@ -417,8 +411,9 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
         <SettleButton blockId={b.id} />
       </span>
       {canMerge ? (
-        <Button size="sm" title={offline ? NEEDS_HUB : `Merge ${b.branch} into ${base}`} disabled={offline} onClick={() => setMerging(true)}>
-          Merge
+        <Button size="sm" icon={<IconMerge size={14} />} title={offline ? NEEDS_HUB : `Merge ${b.branch} into ${base}`} disabled={offline} onClick={() => setMerging(true)}>
+          {/* A phone's bar has room for the mark only. */}
+          <span className="max-sm:hidden">Merge</span>
         </Button>
       ) : null}
       {busy === "snapshot" || busy === "rebase" ? <Spinner className="text-muted" /> : null}
@@ -431,32 +426,21 @@ function SessionActions({ detail, project }: { detail: BlockDetail; project: Pro
   );
 }
 
-/** Settle (hide from the project sidebar) / reopen this chat. Purely client-side (`store/settled`). */
+/** Settle (out of the sidebar and onto the timeline as a hollow mark) / bring back this chat: the settle mark, held down
+ * while settled. Purely client-side (`store/settled`). */
 function SettleButton({ blockId }: { blockId: string }) {
-  const { isSettled, settle, unsettle } = useSettled();
-  if (isSettled(blockId)) {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1">
-        <span className="hidden text-xs text-faint sm:inline">Settled</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          title="Show this chat in the sidebar again"
-          onClick={() => unsettle(blockId)}
-        >
-          Reopen
-        </Button>
-      </span>
-    );
-  }
+  const { isSettled, toggle } = useSettled();
+  const on = isSettled(blockId);
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      title="Done with it: take this chat out of the sidebar"
-      onClick={() => settle(blockId)}
+    <IconButton
+      label={on ? UNSETTLE : SETTLE}
+      tooltip={false}
+      title={on ? "Settled. Bring this chat back into the sidebar" : "Done with it: take this chat out of the sidebar"}
+      aria-pressed={on}
+      onClick={() => toggle(blockId)}
+      className={settleTone(on)}
     >
-      Settle
-    </Button>
+      <IconSettle size={15} />
+    </IconButton>
   );
 }

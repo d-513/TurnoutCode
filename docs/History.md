@@ -2,6 +2,15 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Icons for actions, one settle mark, condensed ports, no "Answered".** The settle control is one mark everywhere (`IconSettle`, a check in a
+  circle; `components/Settle.tsx`): grey to settle, held down where a chat is settled (pressing it brings it back), in the chat's top bar (was
+  the words Settle/Reopen), sidebar rows (was eye-off / refresh), timeline sheets and settled marks (was eye-off / an arrow round), both chat
+  menus and the timeline's hide-settled toggle (was the eye). Words unified: "Settle chat" / "Bring back". Candidates compared in the top bar and
+  sidebar, light and dark: a tray with an arrow (read as download), a siding with a buffer stop and a bare buffer stop (both cryptic), check in a
+  circle (chosen). Commit (chat facts and dialog), Merge, Stop, Push and Bring in got an icon before the word. The ports fact is a plug + count
+  that opens the panel (ports with globe/plug, block, variables). "Answered" is never shown (`format.ts::statusWord`). DESIGN.md Icons rewritten.
+  Checked in a browser on a local Hub + node with a scripted agent (light, dark, phone). **Not seen in a browser:** Stop's icon (needs a running
+  agent), Push / Bring in on the timeline (needs origin ahead/behind), the Commit dialog.
 * **Archived branches: one rule.** Audit found archived branches still shown on the project landing (Projects page branch list), in the Code
   page's branch switcher, the Application tab's "Show branch" list, the Bring together dialog (base, heads, chooser), the Step line's branches,
   and the New branch dialog; and the opposite bug: a chat on an archived branch had a blank branch picker (`branchOptions` dropped the current

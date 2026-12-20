@@ -15,6 +15,7 @@ import { BranchCheckMark } from "./BranchCheck";
 import { incomingText } from "./BringIn";
 import { laneColor } from "./Rails";
 import { BranchName } from "../../components/BranchName";
+import { IconArrowDown, IconArrowUp } from "../../components/icons";
 
 export const chats = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
 
@@ -147,10 +148,11 @@ export const BranchLabel = memo(function BranchLabel({
     const roomy = width - facts.reduce((n, [w]) => n + w, 0) > 260;
     const text = incomingText(lane, !roomy);
     facts.push([
-      roomy ? textW(text) + 16 : 60,
+      roomy ? textW(text) + 30 : 74,
       <Button
         size="xs"
         variant="ghost"
+        icon={<IconArrowDown size={12} />}
         className="h-5! shrink-0"
         aria-label={`Bring ${incomingText(lane)} into ${lane.branch}`}
         data-peek={`${incomingText(lane)} on origin. Bring them in.`}
@@ -186,8 +188,8 @@ export const BranchLabel = memo(function BranchLabel({
   if (lane.pr && !isDeleted(lane)) facts.push([120, <PrBadge pr={lane.pr} />]);
   if (spine && !small && lane.ahead_origin > 0 && actions.canPush(lane)) {
     facts.push([
-      72,
-      <Button size="xs" variant="ghost" className="h-5! shrink-0" data-peek={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
+      86,
+      <Button size="xs" variant="ghost" icon={<IconArrowUp size={12} />} className="h-5! shrink-0" data-peek={`Push ${lane.ahead_origin} commits to origin`} onClick={() => actions.push(lane)}>
         Push {lane.ahead_origin}
       </Button>,
     ]);

@@ -207,12 +207,16 @@ describe("BlockView", () => {
     setup();
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
-    await userEvent.click(screen.getByRole("button", { name: "Settle" }));
+    // One mark, no words: held down while the chat is settled.
+    const mark = screen.getByRole("button", { name: "Settle chat" });
+    expect(mark.textContent).toBe("");
+    expect(mark.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(mark);
     expect(isSettled("b1")).toBe(true);
-    expect(screen.getByText("Settled")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(screen.getByRole("button", { name: "Bring back" }).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(screen.getByRole("button", { name: "Bring back" }));
     expect(isSettled("b1")).toBe(false);
-    expect(screen.getByRole("button", { name: "Settle" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Settle chat" })).toBeTruthy();
   });
 
   it("sends prompts from the composer", async () => {

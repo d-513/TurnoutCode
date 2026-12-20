@@ -5,7 +5,7 @@
 import { useState, type ReactNode } from "react";
 import type { Block, HarnessKind, ReconcileWith } from "../../bindings";
 import { useApp } from "../../store/app";
-import { HARNESSES, STATUS_LABEL } from "../../lib/format";
+import { HARNESSES, statusWord } from "../../lib/format";
 import { href } from "../../lib/router";
 import { Button, ButtonLink, Modal } from "../../components/ui";
 import { Field, SwitchRow } from "../../components/form";
@@ -118,7 +118,7 @@ export function ReconcileOptions({
             value={choice.chat ?? NEW}
             options={[
               { value: NEW, label: "A new chat" },
-              ...chats.map((b) => ({ value: b.id, label: b.title, icon: <AgentLogo agent={b.harness} size={14} />, hint: STATUS_LABEL[b.status] })),
+              ...chats.map((b) => ({ value: b.id, label: b.title, icon: <AgentLogo agent={b.harness} size={14} />, hint: statusWord(b.status) ?? undefined })),
             ]}
             onChange={(v) => onChange({ chat: v || null })}
             className="w-full sm:w-80"
@@ -168,7 +168,7 @@ export function AgentStarted({ chat, what, step, onClose }: { chat: Block; what:
         <p className="flex items-center gap-2 text-xs text-fg">
           <StatusMark status={live.status} label={false} />
           <span className="min-w-0 truncate">{live.title}</span>
-          <span className="text-faint">{STATUS_LABEL[live.status]}</span>
+          <span className="text-faint">{statusWord(live.status)}</span>
         </p>
       </div>
     </Modal>
