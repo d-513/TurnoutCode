@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 
 /// More conditions than this in one filter are refused: each is checked against every record.
 const MAX_CONDITIONS: usize = 100;
+/// How much of a text counts when records are sorted by it.
+const KEY_CHARS: usize = 500;
 const OPERATORS: &str = "$ne, $gt, $gte, $lt, $lte, $in, $exists, $contains";
 
 #[derive(Debug)]
@@ -249,11 +251,16 @@ impl Options {
         Ok(out)
     }
 
-    /// What `record` is sorted by.
+    /// What `record` is sorted by, small: it is kept for every record. Lists and objects are all alike
+    /// to [`compare`], and of a long text the beginning decides.
     pub fn key(&self, record: &Map<String, Value>) -> Vec<Value> {
         let of = self.sort.iter();
-        of.map(|(path, _)| lookup(record, path).cloned().unwrap_or_default())
-            .collect()
+        of.map(|(path, _)| match lookup(record, path) {
+            Some(Value::Array(_) | Value::Object(_)) => Value::Array(Vec::new()),
+            Some(Value::String(s)) => s.chars().take(KEY_CHARS).collect::<String>().into(),
+            v => v.cloned().unwrap_or_default(),
+        })
+        .collect()
     }
 
     pub fn order(&self, a: &[Value], b: &[Value]) -> Ordering {

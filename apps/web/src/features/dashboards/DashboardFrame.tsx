@@ -26,8 +26,9 @@ const CHANGED_MS = 200;
 
 type Loaded = { url: string; expires: number; n: number };
 
-/** A page asks for a chat only right after the user did something in it: it can't send them away by itself. */
-const asked = (frame: HTMLIFrameElement | null) => document.activeElement === frame || (navigator.userActivation?.isActive ?? false);
+/** A page asks for a chat only right after the user did something: it can't send them away by itself. Having the focus says
+ *  less (it keeps that after one click, and may take it itself), so it counts only where the browser doesn't tell. */
+const asked = (frame: HTMLIFrameElement | null) => navigator.userActivation?.isActive ?? document.activeElement === frame;
 
 /** The chat, if it is one of this project. */
 async function findChat(projectId: ProjectId, id: string): Promise<boolean> {

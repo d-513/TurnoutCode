@@ -8,7 +8,10 @@ pub fn new_store(dir: &tempfile::TempDir) -> Store {
 
 async fn begin(store: &Store) -> Data {
     let deadline = Instant::now() + Duration::from_secs(60);
-    store.begin(deadline).await.unwrap()
+    store
+        .begin(deadline, Duration::from_secs(60))
+        .await
+        .unwrap()
 }
 
 fn why(r: Result<Value, Fault>) -> String {
@@ -230,7 +233,10 @@ async fn slow_queries_end() {
     let dir = tempfile::tempdir().unwrap();
     let store = new_store(&dir);
     begin(&store).await.commit(Some("x")).await.unwrap();
-    let mut d = store.begin(Instant::now()).await.unwrap();
+    let mut d = store
+        .begin(Instant::now(), Duration::from_secs(60))
+        .await
+        .unwrap();
     let forever =
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
     let e = sqlx::query(forever)

@@ -32,6 +32,8 @@ const HELPER_ARG: &str = "dashboard-backend";
 /// All of a call, waiting for the [`Host`] included.
 pub(super) const WALL: Duration = Duration::from_secs(30);
 const CPU: Duration = Duration::from_secs(2);
+/// How much of [`WALL`] the Hub may work for a call's questions about its data: a sixth, 5 s.
+const DATA_SHARE: u32 = 6;
 const MEMORY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 /// What one question may carry: a record, a prompt.
@@ -193,7 +195,7 @@ impl Engine {
             log: VecDeque::new(),
             host,
         };
-        let mut data = match store.begin(call.deadline).await {
+        let mut data = match store.begin(call.deadline, wall / DATA_SHARE).await {
             Ok(data) => data,
             Err(f) => return call.end(outcome, Err(f)),
         };
