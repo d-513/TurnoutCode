@@ -53,6 +53,8 @@ impl Computer {
         cfg.hub_url = None;
         cfg.api_token = None;
         cfg.join_token = None;
+        // Looking for Podman and Firecracker takes most of a second, and nothing here needs them.
+        cfg.host_sandboxes = false;
         cfg
     }
     fn unit(&self) -> PathBuf {

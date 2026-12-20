@@ -99,6 +99,14 @@ fn helper_server() {
     }
 }
 
+/// Waited for at once, as the daemon does: until then the stopped server would be a zombie,
+/// which counts as alive, and stopping it would wait out [`procs::GRACE`].
+fn reap(mut child: tokio::process::Child) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    })
+}
+
 async fn until(what: &str, mut ok: impl FnMut() -> bool, ports: &Ports) {
     for _ in 0..100 {
         ports.scan().await;
@@ -147,8 +155,9 @@ async fn a_chats_server_is_found_and_stopped() {
     .to_vec();
     let mut env = env.clone();
     env.push(("TURNOUT_TEST_SERVE".into(), port.to_string()));
-    let mut child = procs::command(argv, tmp.path(), &env).spawn().unwrap();
+    let child = procs::command(argv, tmp.path(), &env).spawn().unwrap();
     ports.groups.add(chat, child.id().unwrap() as i32);
+    let exited = reap(child);
 
     let found = |want: bool| {
         let p = ports.of(chat);
@@ -180,7 +189,7 @@ async fn a_chats_server_is_found_and_stopped() {
 
     assert!(!ports.stop(chat, port + 1).await);
     assert!(ports.stop(chat, port).await);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait())
+    let _ = tokio::time::timeout(Duration::from_secs(5), exited)
         .await
         .unwrap();
     until("the port is closed", || found(false)(), &ports).await;
@@ -223,7 +232,7 @@ async fn a_server_left_running_keeps_the_block() {
     ]
     .to_vec();
     let tmp = tempfile::tempdir().unwrap();
-    let mut child = procs::command(argv, tmp.path(), &env).spawn().unwrap();
+    let exited = reap(procs::command(argv, tmp.path(), &env).spawn().unwrap());
     let open = || ports.of(chat).is_some_and(|p| !p.open.is_empty());
     until("the server is found", open, &ports).await;
     ports.leave(chat);
@@ -242,7 +251,7 @@ async fn a_server_left_running_keeps_the_block() {
         start
     );
     assert!(ports.stop(chat, start).await);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait())
+    let _ = tokio::time::timeout(Duration::from_secs(5), exited)
         .await
         .unwrap();
     until(

@@ -10,6 +10,8 @@ publish.workspace = true
 [[bin]]
 name = "turnout-hub"
 path = "src/main.rs"
+# No tests of its own (they are the library's): no second test binary to link.
+test = false
 
 [dependencies]
 turnout-protocol = { workspace = true }

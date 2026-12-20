@@ -286,16 +286,22 @@ mod real {
             env.push(("TURNOUT_TEST_SERVE".into(), port.to_string()));
             env.push(("TURNOUT_TEST_TITLE".into(), title.into()));
             let argv = this_test("runner::ports::tests::helper_server");
-            let child = procs::command(argv, &cwd, &env).spawn().unwrap();
-            ports.groups.add(chat, child.id().unwrap() as i32);
-            child
+            let mut child = procs::command(argv, &cwd, &env).spawn().unwrap();
+            let pid = child.id().unwrap();
+            ports.groups.add(chat, pid as i32);
+            // Reaped at once, as the daemon does: a zombie counts as alive, and stopping it
+            // would wait out `procs::GRACE`.
+            let exited = tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            (pid, exited)
         };
-        let mut servers = vec![
+        let servers = vec![
             serve(a, 3000, "Chat A"),
             serve(b, 3000, "Chat B"),
             serve(a, start_a, "A on its PORT"),
         ];
-        let pids: Vec<u32> = servers.iter().map(|c| c.id().unwrap()).collect();
+        let pids: Vec<u32> = servers.iter().map(|(pid, _)| *pid).collect();
 
         let a3000 = until("chat A's 3000 is found", &ports, || {
             open(&ports, a, |o| o.inner == Some(3000) && o.web)
@@ -456,8 +462,8 @@ mod real {
         for p in leftovers.iter().chain(&pids) {
             assert!(!alive(*p) || zombie(*p), "{p} is still running");
         }
-        for c in &mut servers {
-            let _ = c.wait().await;
+        for (_, exited) in servers {
+            let _ = exited.await;
         }
         drop((net_a, net_b));
         assert!(!dir.exists());

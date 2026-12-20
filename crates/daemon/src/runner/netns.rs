@@ -355,6 +355,16 @@ fn alive(pid: u32) -> bool {
     i32::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0)
 }
 
+/// Alive and not a zombie: the helper is this daemon's child and stays one until reaped, which
+/// [`Net::shut`] only does at its end.
+fn running(pid: u32) -> bool {
+    alive(pid)
+        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next().map(|r| !r.starts_with('Z')))
+            .unwrap_or(true)
+}
+
 fn signal(pid: u32, sig: i32) {
     if let Ok(p) = i32::try_from(pid)
         && p > 1
@@ -617,7 +627,7 @@ impl Net {
             signal(*p, libc::SIGTERM);
         }
         let until = tokio::time::Instant::now() + super::procs::GRACE;
-        while (self.pasta_running() || inside.iter().any(|p| alive(*p)))
+        while (self.pasta_running() || inside.iter().any(|p| running(*p)))
             && tokio::time::Instant::now() < until
         {
             tokio::time::sleep(Duration::from_millis(50)).await;

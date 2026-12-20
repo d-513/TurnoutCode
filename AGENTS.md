@@ -104,7 +104,7 @@ Always through `make` (`make help`).
 | `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
 | `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | one component (`dev-desktop` shows Vite, so it needs `make dev`) |
 | `make cli ARGS="status"` | the `turnout` CLI |
-| `make test` | Rust with cargo-nextest (`make test-rust T=<filter>`) + vitest |
+| `make test` | Rust with cargo-nextest (`make test-rust T=<filter>`) and vitest (`make test-web`), both at once |
 | `make lint` | `cargo fmt --check`, clippy `-D warnings`, `tsc`, bindings freshness |
 | `make fmt` / `clean` / `clean-dev` | format / remove build output / wipe `.dev/` |
 | `make icons` | every icon file from `brand/mark.svg` |
@@ -132,6 +132,11 @@ Always through `make` (`make help`).
 * Dev builds: line tables only; dependencies unoptimized and without debug info, except `blake3`; `strip = "none"` (Nix's `strip` breaks macOS dylibs).
 * No aws-lc (reqwest uses rustls with iroh's ring provider), no second version of a big crate (`cargo tree -d`), no C builds without need.
 * New Hub integration tests are a module in `crates/hub-tests/tests/hub/`, never a new file in `tests/` (each is another binary to link).
+  Same for `crates/cas/tests/` (`main.rs` lists the modules). Bins without tests have `test = false` (`turnoutd`, `turnout-hub`).
+* **Tests never sleep to wait for something**: wait for the event, poll the state, or gate a scripted agent on a file the test
+  writes (`<log>.go`, see `steer_tests.rs`). Long scenarios are several `#[test]`s (each its own Hub), so nextest runs them at once.
+  Reap what a test spawns (a zombie counts as alive: stopping it waits out `procs::GRACE`). No network: no real origin URLs.
+* vitest runs in `vmThreads` (one jsdom per worker, a fresh context per file; `vite.config.ts`): half the time of forks.
 * Linux links with lld (`.cargo/config.toml`); macOS keeps its default linker.
 * **Every cargo sees the same C toolchain variables** (`.cargo/config.toml` `[env]`, forced: `CC`, `CXX`, `AR`, `SOURCE_DATE_EPOCH`).
   `nix develop` sets them and a plain shell or an editor doesn't; `ring`, `blake3` and `libsqlite3-sys` rerun their build scripts when

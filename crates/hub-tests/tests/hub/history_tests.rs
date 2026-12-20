@@ -8,13 +8,20 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use turnout_protocol::ids::ProjectId;
 
+// History is never lost: three tests, each with its own Hub, so that they run at once.
 #[test]
-fn history_is_never_lost() {
-    run(None, async {
-        rewritten_on_origin().await;
-        going_back().await;
-        going_back_to_a_message().await;
-    });
+fn origin_rewritten() {
+    run(None, rewritten_on_origin());
+}
+
+#[test]
+fn going_back_with_files() {
+    run(None, going_back());
+}
+
+#[test]
+fn going_back_with_files_to_a_message() {
+    run(None, going_back_to_a_message());
 }
 
 async fn lane(hub: &Hub, p: ProjectId, branch: &str) -> Value {

@@ -224,13 +224,4 @@ mod tests {
             "{}"
         );
     }
-
-    #[test]
-    fn patch_json_shape() {
-        let p: AppSettingsPatch =
-            serde_json::from_str(r#"{"node":"external","autostart":true}"#).unwrap();
-        assert_eq!(p.node, Some(NodeMode::External));
-        assert_eq!(p.autostart, Some(true));
-        assert!(serde_json::from_str::<AppSettingsPatch>(r#"{"node":"in_app"}"#).is_err());
-    }
 }

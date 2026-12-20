@@ -6,6 +6,7 @@ import { resetArtifactFiles } from "../features/blocks/artifactFiles";
 import { resetHubLink } from "../api/hub";
 import { resetSnapshots } from "../api/snapshot";
 import { forgetOverview } from "../api/offline";
+import { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 afterEach(() => {
   cleanup();
@@ -32,6 +33,8 @@ if (!window.matchMedia) {
     dispatchEvent: vi.fn(),
   }));
 }
+// vmThreads gives each file a fresh jsdom context, which has no streams of its own.
+globalThis.ReadableStream ??= NodeReadableStream as unknown as typeof ReadableStream;
 Element.prototype.scrollIntoView ??= function () {};
 // CodeMirror measures text, which jsdom can't.
 Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;

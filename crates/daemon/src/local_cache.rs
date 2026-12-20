@@ -13,7 +13,7 @@
 
 use sqlx::{
     Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::path::Path;
 use std::str::FromStr;
@@ -40,7 +40,12 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .filename(path)
         .create_if_missing(true)
         .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal);
+        .journal_mode(SqliteJournalMode::Wal)
+        // WAL syncs at checkpoints only (safe against corruption). Syncing every commit held
+        // the write lock through each fsync: with the disk busy (builds), other connections gave
+        // up after sqlx's 5 s with `database is locked`.
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(std::time::Duration::from_secs(30));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(opts)

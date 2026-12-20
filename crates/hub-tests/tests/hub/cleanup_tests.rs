@@ -140,6 +140,7 @@ impl World {
         cfg.worktree_root = None;
         cfg.run_chats = true;
         cfg.host_sandboxes = false;
+        cfg.cas_debounce_ms = 50;
         let nodes = db::nodes::list(&self.state.db).await.unwrap();
         cfg.join_token = match nodes.is_empty() {
             true => Some(
@@ -272,10 +273,10 @@ async fn work_in(dir: &Path, name: &str) -> String {
     git(dir, &["rev-parse", "HEAD"]).await
 }
 
-async fn run() {
+/// A folder goes, then the branch; nothing is lost that wasn't asked for.
+async fn folder_then_branch() {
     let mut w = World::new().await;
     w.start_daemon().await;
-    let p = w.project.id;
 
     // ---- only the folder ----
     let dir = w.chat("feat/x").await;
@@ -323,9 +324,17 @@ async fn run() {
     let local = ["for-each-ref", "--format=%(refname)"];
     let refs = git(&w.anchor(), &local).await;
     assert!(!refs.contains("feat/x"), "{refs}");
-    // Nothing brings it back.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Nothing brings it back (the node syncs 50 ms after a change).
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(w.tip("feat/x").await, None);
+    w.stop_daemon().await;
+}
+
+/// Folders in the middle of a merge or rebase.
+async fn in_the_middle_of_something() {
+    let mut w = World::new().await;
+    w.start_daemon().await;
+    let p = w.project.id;
 
     // ---- in the middle of something ----
     let dir = w.chat("feat/m").await;
@@ -405,6 +414,15 @@ async fn run() {
     let r = w.delete("feat/m", DeleteWhat::Branch, true).await;
     assert!(r.refused.is_empty() && !dir.exists(), "{r:?}");
     assert_eq!(kept().await, Vec::<String>::new());
+    w.stop_daemon().await;
+}
+
+/// Deleted while its node is offline: done when it is back, what it had kept.
+async fn on_a_node_that_is_offline() {
+    let mut w = World::new().await;
+    w.start_daemon().await;
+    let p = w.project.id;
+    let local = ["for-each-ref", "--format=%(refname)"];
 
     // ---- a node that is offline ----
     let dir = w.chat("feat/y").await;
@@ -446,12 +464,27 @@ async fn run() {
     w.stop_daemon().await;
 }
 
-#[test]
-fn folders_and_branches_are_deleted_without_losing_work() {
+/// Each with its own Hub and node, so that they run at once.
+fn run(test: impl Future<Output = ()>) {
     for h in HarnessKind::ALL {
         let var = format!("TURNOUT_HARNESS_CMD_{}", h.as_str().to_ascii_uppercase());
-        // SAFETY: the only test of this binary, and no other thread runs yet.
+        // SAFETY: the only test of this process, and no other thread runs yet.
         unsafe { std::env::set_var(var, "false") };
     }
-    tokio::runtime::Runtime::new().unwrap().block_on(run());
+    tokio::runtime::Runtime::new().unwrap().block_on(test);
+}
+
+#[test]
+fn folders_and_branches_are_deleted_without_losing_work() {
+    run(folder_then_branch());
+}
+
+#[test]
+fn folders_in_the_middle_of_a_merge_or_rebase() {
+    run(in_the_middle_of_something());
+}
+
+#[test]
+fn deleting_on_a_node_that_is_offline() {
+    run(on_a_node_that_is_offline());
 }

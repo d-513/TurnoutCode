@@ -197,7 +197,9 @@ async fn connect(node: &Node) -> tokio::task::JoinHandle<()> {
         conn.close(0u32.into(), b"bye");
     });
     let up = online.wait_for(|up| *up);
-    tokio::time::timeout(Duration::from_secs(10), up)
+    // Generous: a computer busy building takes a while, and a node that is never welcomed fails
+    // either way.
+    tokio::time::timeout(Duration::from_secs(60), up)
         .await
         .expect("not welcomed")
         .unwrap();

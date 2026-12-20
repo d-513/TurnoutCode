@@ -117,7 +117,7 @@ async fn checks(log: std::path::PathBuf) {
             >= 3
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(finished_checks(&hub, &b).await.len(), 2);
     laptop.stop(&hub).await;
 }

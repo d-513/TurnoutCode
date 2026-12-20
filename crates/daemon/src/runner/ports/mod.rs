@@ -365,6 +365,7 @@ impl Ports {
             self.stop_net(chat);
         }
         let stopping = self.stopping.lock().unwrap().remove(&chat);
+        let came_back = stopping.is_some();
         if let Some(s) = stopping {
             let _ = s.await;
         }
@@ -372,7 +373,20 @@ impl Ports {
             || (arrived && self.isolate.load(Ordering::SeqCst) && self.net(chat).is_none());
         if let (true, Some(setup)) = (wanted, setup) {
             let block = (start, start + BLOCK_SIZE - 1);
-            match Net::create(chat, block, &setup).await {
+            let mut made = Net::create(chat, block, &setup).await;
+            // Back at once: the old pasta's connections may still be closing on the block's
+            // ports for a moment, which keeps the new one from binding them.
+            let until = tokio::time::Instant::now() + procs::GRACE;
+            while came_back
+                && tokio::time::Instant::now() < until
+                && made
+                    .as_ref()
+                    .is_err_and(|e| format!("{e:#}").contains("Address already in use"))
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                made = Net::create(chat, block, &setup).await;
+            }
+            match made {
                 Ok(net) => {
                     self.nets.lock().unwrap().insert(chat, net);
                 }

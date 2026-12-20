@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 /// Offers `compact` (with a hint) and `review` and two models when a session starts; logs `NEW` for a session and
-/// `PROMPT <the request>` for each prompt; "SLOW" takes two seconds.
+/// `PROMPT <the request>` for each prompt; "SLOW" waits until the file `<log>.go` is there.
 const AGENT: &str = r#"
 log=$1; sid=none
 say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
@@ -24,7 +24,7 @@ while IFS= read -r line; do
     update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Free up context","input":{"hint":"<what to keep>"}},{"name":"review","description":"Review the changes"}]}' ;;
   *'"method":"session/prompt"'*)
     printf 'PROMPT %s\n' "$line" >> "$log"
-    case "$line" in *SLOW*) sleep 2 ;; esac
+    case "$line" in *SLOW*) while [ ! -e "$log.go" ]; do sleep 0.05; done ;; esac
     update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}'
     say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
   esac
@@ -140,6 +140,7 @@ async fn test(log: std::path::PathBuf) {
     .await;
     let (st, e) = hub.call("POST", &format!("/blocks/{b}/clear"), None).await;
     assert_eq!(st, 409, "{e}");
+    std::fs::write(log.with_extension("go"), "").unwrap();
     until("the slow turn", async || {
         lines(&log, "PROMPT").len() == 3 && idle(&b).await
     })

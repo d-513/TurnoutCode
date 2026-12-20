@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# One integration-test binary (tests/main.rs), not one per file: each is another link.
+autotests = false
+
+[[test]]
+name = "cas"
+path = "tests/main.rs"
 
 [dependencies]
 turnout-protocol = { workspace = true }

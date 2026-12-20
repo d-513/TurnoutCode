@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BranchGraph } from "../graph/BranchGraph";
@@ -346,17 +346,27 @@ describe("BranchGraph", () => {
   });
 
   it("zooms with keys and buttons, and remembers it per project", async () => {
-    render(<BranchGraph project={project()} graph={sample().g} nodes={[]} />);
-    // The zoom is saved 300 ms after it stops moving, and it eases there over many animation frames: under load that outlasts waitFor's 1 s.
-    const SAVED = { timeout: 8000 };
-    const key = "turnout.timeline.zoom.p1";
-    await userEvent.keyboard("+");
-    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeGreaterThan(100), SAVED);
-    await userEvent.keyboard("0");
-    await waitFor(() => expect(localStorage.getItem(key)).toBeNull(), SAVED);
-    await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    await waitFor(() => expect(Number(localStorage.getItem(key))).toBeLessThan(80), SAVED);
-    localStorage.removeItem(key);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<BranchGraph project={project()} graph={sample().g} nodes={[]} />);
+      // The zoom is saved 300 ms after it stops moving, and it eases there over many animation frames.
+      // One frame per act: the ease reads what the last frame rendered.
+      const settle = async () => {
+        for (let i = 0; i < 100; i++) await act(() => vi.advanceTimersByTimeAsync(16));
+      };
+      const key = "turnout.timeline.zoom.p1";
+      await userEvent.keyboard("+");
+      await settle();
+      expect(Number(localStorage.getItem(key))).toBeGreaterThan(100);
+      await userEvent.keyboard("0");
+      await settle();
+      expect(localStorage.getItem(key)).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+      await settle();
+      expect(Number(localStorage.getItem(key))).toBeLessThan(80);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves between branches and chats with the arrow keys", async () => {

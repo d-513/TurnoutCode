@@ -185,7 +185,10 @@ cli: ## Run the turnout CLI: make cli ARGS="status"
 # ---------------------------------------------------------------------------
 
 .PHONY: test
-test: test-rust test-web ## Run all tests
+# Both at once: the Rust run waits on a few long tests while cores are free. Each one's output is
+# shown when it ends (-O).
+test: ## Run all tests (Rust and web at once)
+	@$(MAKE) --no-print-directory -j2 -O test-rust test-web
 
 .PHONY: test-rust
 test-rust: db ## Rust tests with nextest (default members); one test: make test-rust T=<filter>

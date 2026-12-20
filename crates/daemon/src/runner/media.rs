@@ -540,12 +540,12 @@ mod tests {
             for_model(&small, "image/png"),
             Some((small.clone(), "image/png"))
         );
-        let big = picture(3200, 1800);
+        let big = picture(1600, 200);
         let (out, mime) = for_model(&big, "image/png").unwrap();
         assert_eq!(mime, "image/jpeg");
         assert!(out.len() < big.len());
         let img = image::load_from_memory(&out).unwrap();
-        assert_eq!((img.width(), img.height()), (MODEL_EDGE, 882));
+        assert_eq!((img.width(), img.height()), (MODEL_EDGE, 196));
         // Not a picture a model takes, or not a picture at all.
         assert_eq!(for_model(&small, "image/bmp"), None);
         assert_eq!(for_model(b"nope", "image/png"), None);

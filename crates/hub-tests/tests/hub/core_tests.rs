@@ -1234,6 +1234,9 @@ fn crypto_public_api() {
 
 #[tokio::test]
 async fn projects_crud_and_validation() {
+    // The origin is never reached (no network in tests): `ssh` fails at once.
+    // SAFETY: this test is alone in its process, and nothing else reads the environment yet.
+    unsafe { std::env::set_var("GIT_SSH_COMMAND", "false") };
     let h = harness().await;
     let srv = h.serve().await;
     let (st, p) = srv

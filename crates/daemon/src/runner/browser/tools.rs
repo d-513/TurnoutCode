@@ -870,7 +870,7 @@ impl Browser {
                 .unwrap()
                 .inflight
                 .values()
-                .any(|t| t.elapsed() < Duration::from_secs(10));
+                .any(|(t, _)| t.elapsed() < Duration::from_secs(10));
             if !busy {
                 break;
             }

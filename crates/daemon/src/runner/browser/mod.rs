@@ -269,8 +269,9 @@ pub struct Request {
 struct Log {
     console: VecDeque<(String, String)>,
     requests: VecDeque<Request>,
-    /// Requests of the page not answered yet, for [`tools`]' settling.
-    inflight: HashMap<String, Instant>,
+    /// Requests of the page not answered yet (when each started, and its frame), for [`tools`]'
+    /// settling.
+    inflight: HashMap<String, (Instant, String)>,
     /// What Turnout did meanwhile (popups, a page that closed), for the next result.
     notes: Vec<String>,
     /// What the page did meanwhile (dialogs and what they said): page content, after [`HEADER`].
@@ -872,6 +873,13 @@ impl Browser {
                     target: info["targetId"].as_str().unwrap_or_default().to_owned(),
                     parent,
                 };
+                // A cross-site iframe's document finishes loading in its own session, before
+                // we listen there: the parent's request for it would wait forever.
+                self.log
+                    .lock()
+                    .unwrap()
+                    .inflight
+                    .retain(|_, (_, f)| *f != frame.target);
                 self.frames.lock().unwrap().insert(child.to_owned(), frame);
                 if let Err(e) = self.prepare(child).await {
                     tracing::debug!(error = %e, "preparing an iframe failed");
@@ -985,7 +993,8 @@ impl Browser {
                 let id = p["requestId"].as_str().unwrap_or_default();
                 // Streams never end: nothing waits for them.
                 if p["type"] != "EventSource" {
-                    log.inflight.insert(id.to_owned(), Instant::now());
+                    let frame = p["frameId"].as_str().unwrap_or_default().to_owned();
+                    log.inflight.insert(id.to_owned(), (Instant::now(), frame));
                 }
                 log.requests.push_back(Request {
                     id: p["requestId"].as_str().unwrap_or_default().to_owned(),

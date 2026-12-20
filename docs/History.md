@@ -40,6 +40,16 @@ What each larger piece of work did, newest first, including what was not tested.
   dev shell, guest bootstrap. Tested live with sway 1.12 and a GTK3 app (`yad`). **Not tested:** the panel against a real Hub and browser,
   take-over input end to end, Qt/GTK4/Electron/Tauri trees, X11 apps, `isolate_network` with a screen, a sandbox guest, the Nix modules.
   Not built: `desktop_record`, `marks`, per-window capture, node settings (env vars instead), socket activation.
+* **Faster tests.** Measured with 4 test threads / 4 vitest workers on a busy machine: Rust 50.0 s -> 29.5 s (sum of test times
+  189 s -> 112 s), vitest 21.3 s -> 7.2 s. Causes fixed in the product: a page with a cross-site iframe made every browser action wait
+  2 s for 10 s (the iframe's document request finishes in its own session: now dropped when the iframe attaches; the real-browser test 21 s ->
+  5 s); stopping a chat's network always waited out the 3 s grace (its helper is a zombie until reaped: `netns::running`), and a chat that
+  comes back at once retries while the old pasta's connections close; the node's `local_cache.db` syncs at checkpoints (WAL `NORMAL`) with a
+  30 s busy timeout (was every commit, 5 s: `database is locked` under disk load; the Hub's timeout is 30 s too). Tests: scripted agents wait
+  for a file instead of `sleep 2`, servers are reaped at once, long scenarios split (cleanup, history), smaller pictures, no ssh to github,
+  join tests skip executor detection; `make test` runs Rust and web at once; bins without tests and the CAS test files build one binary
+  less each; vitest `vmThreads`. Few tests were garbage: one desktop serde test deleted; no duplicates found worth merging.
+  **Not tested:** the `database is locked` flake was not reproduced (CPU load alone didn't), so the fix is from the cause in the code.
 
 * **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
   `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the

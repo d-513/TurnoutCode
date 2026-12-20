@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 /// `$2` = "steers": it advertises `_meta.steering` and a prompt that says SLOW goes on until it is
-/// steered (the steering is logged and then answered `injected`); else the turn lasts two seconds.
+/// steered (the steering is logged and then answered `injected`); else until the file `<log>.go` is there.
 /// Every prompt and steering request is logged.
 const AGENT: &str = r#"
 log=$1; steers=$2; sid=none; slow=""
@@ -35,7 +35,7 @@ while IFS= read -r line; do
     printf 'PROMPT %s\n' "$line" >> "$log"
     case "$line" in
     *SLOW*) text "working"
-      if [ "$steers" = steers ]; then slow=$id; else sleep 2; say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}"; fi ;;
+      if [ "$steers" = steers ]; then slow=$id; else while [ ! -e "$log.go" ]; do sleep 0.05; done; say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}"; fi ;;
     *) text "done"; say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
     esac ;;
   esac
@@ -141,7 +141,7 @@ async fn steered(log: std::path::PathBuf) {
     })
     .await;
     // Not sent again at the end of the turn.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         log_lines(&log, "PROMPT").len(),
         1,
@@ -201,6 +201,7 @@ async fn cannot(log: std::path::PathBuf) {
         .await;
     assert_eq!(r["delivered"], false, "{r}");
     assert!(r["reason"].as_str().unwrap().contains("can't take"), "{r}");
+    std::fs::write(log.with_extension("go"), "").unwrap();
     // It goes on waiting and is sent when the turn ends.
     until("the message arrived", async || {
         log_lines(&log, "PROMPT").len() == 2

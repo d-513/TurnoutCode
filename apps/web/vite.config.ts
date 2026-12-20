@@ -93,6 +93,9 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // One jsdom per worker, a fresh VM context per file: isolated like forks, without building
+    // jsdom 85 times (half the run).
+    pool: "vmThreads",
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     css: false,
