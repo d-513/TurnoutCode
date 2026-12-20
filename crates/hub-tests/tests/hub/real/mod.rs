@@ -108,6 +108,10 @@ impl Hub {
         let status = res.status().as_u16();
         (status, res.json().await.unwrap_or(Value::Null))
     }
+    /// Where nodes reach the Hub.
+    pub fn addr(&self) -> iroh::EndpointAddr {
+        self.endpoint.addr()
+    }
     /// A fresh one-time join token.
     pub async fn sched_join_token(&self, name: &str) -> String {
         self.sched.mint_join_token(name, None).await.unwrap().token
@@ -128,22 +132,74 @@ impl Hub {
 /// in `<hub.dir>/<name>/code`.
 pub struct Node {
     stop: CancellationToken,
+    /// Ends only the connection: the runner goes on, as when the network goes away.
+    link_stop: CancellationToken,
     session: tokio::task::JoinHandle<()>,
+    link: hub_client::HubLink,
+    daemon: Arc<Daemon>,
+    hello: Hello,
+    endpoint: iroh::Endpoint,
+    hub_addr: iroh::EndpointAddr,
 }
 
 impl Node {
     pub async fn stop(self, hub: &Hub) {
-        let before = hub.state.nodes.online_nodes().await.len();
         self.stop.cancel();
-        self.session.await.unwrap();
+        self.drop_link(hub).await;
+        self.endpoint.close().await;
+    }
+
+    /// The connection breaks; the node goes on working without the Hub.
+    pub async fn drop_link(&self, hub: &Hub) {
+        let before = hub.state.nodes.online_nodes().await.len();
+        self.link_stop.cancel();
         for _ in 0..200 {
-            if hub.state.nodes.online_nodes().await.len() < before {
+            if self.session.is_finished() && hub.state.nodes.online_nodes().await.len() < before {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("still online");
     }
+
+    /// Connected again after [`Self::drop_link`].
+    pub async fn relink(&mut self) {
+        self.link_stop = self.stop.child_token();
+        self.hello.node_id = self.link.cache().node_id().await.unwrap();
+        self.hello.join_token = None;
+        self.session = connect(self).await;
+    }
+}
+
+/// A session of `node` with the Hub, once it is welcomed.
+async fn connect(node: &Node) -> tokio::task::JoinHandle<()> {
+    let conn = node
+        .endpoint
+        .connect(node.hub_addr.clone(), ALPN)
+        .await
+        .unwrap();
+    let mut online = node.link.watch_online();
+    let (send, recv) = conn.open_bi().await.unwrap();
+    let (link, daemon, hello, stop) = (
+        node.link.clone(),
+        node.daemon.clone(),
+        node.hello.clone(),
+        node.link_stop.clone(),
+    );
+    let session = tokio::spawn(async move {
+        let beat = Duration::from_secs(15);
+        let c = Some(conn.clone());
+        hub_client::run_session(&link, daemon, hello, recv, send, c, beat, stop)
+            .await
+            .unwrap();
+        conn.close(0u32.into(), b"bye");
+    });
+    let up = online.wait_for(|up| *up);
+    tokio::time::timeout(Duration::from_secs(10), up)
+        .await
+        .expect("not welcomed")
+        .unwrap();
+    session
 }
 
 pub async fn node(hub: &Hub, name: &str) -> Node {
@@ -241,27 +297,18 @@ async fn node_with(
         capabilities,
         host: turnout_daemon::capabilities::host_info(),
     });
-    let conn = endpoint.connect(hub.endpoint.addr(), ALPN).await.unwrap();
-    let mut online = link.watch_online();
-    let (send, recv) = conn.open_bi().await.unwrap();
-    let session = tokio::spawn({
-        let stop = stop.clone();
-        async move {
-            let beat = Duration::from_secs(15);
-            let c = Some(conn.clone());
-            hub_client::run_session(&link, daemon, hello, recv, send, c, beat, stop)
-                .await
-                .unwrap();
-            conn.close(0u32.into(), b"bye");
-            endpoint.close().await;
-        }
-    });
-    let up = online.wait_for(|up| *up);
-    tokio::time::timeout(Duration::from_secs(10), up)
-        .await
-        .expect("not welcomed")
-        .unwrap();
-    Node { stop, session }
+    let mut node = Node {
+        link_stop: stop.child_token(),
+        stop,
+        session: tokio::spawn(async {}),
+        link,
+        daemon,
+        hello,
+        endpoint,
+        hub_addr: hub.endpoint.addr(),
+    };
+    node.session = connect(&node).await;
+    node
 }
 
 pub async fn git(dir: &std::path::Path, args: &[&str]) -> String {

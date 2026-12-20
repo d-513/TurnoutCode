@@ -154,7 +154,20 @@ pub async fn set_origin(state: &AppState, project: &Project, url: Option<&str>) 
 /// Fetch `origin` and bring the Hub's branches up to date: unleased ones that are strictly
 /// behind are fast-forwarded, and untouched copies of branches deleted there disappear.
 /// Returns what moved on origin.
+///
+/// Runs to the end even when the caller stops waiting (a timeout, a closed request): killing
+/// `git fetch` can leave its ref locks behind, and stopping between the fetch and what follows
+/// it would leave the Hub's branches and undo points behind origin for good, since the next fetch
+/// finds nothing new.
 pub async fn refresh(state: &AppState, project: &Project) -> anyhow::Result<Vec<(String, String)>> {
+    let (state, project) = (state.clone(), project.clone());
+    tokio::spawn(async move { refresh_to_the_end(&state, &project).await }).await?
+}
+
+async fn refresh_to_the_end(
+    state: &AppState,
+    project: &Project,
+) -> anyhow::Result<Vec<(String, String)>> {
     let running = {
         let mut f = state.branches.0.fetches.lock().unwrap();
         let f = f.entry(project.id).or_default();

@@ -70,20 +70,11 @@ pub fn rpc_err(code: &str, e: impl std::fmt::Display) -> RpcError {
     }
 }
 
-enum Outgoing {
-    Frame(DaemonToHub),
-    /// Outbox row: marked acked once written to the wire.
-    Outbox {
-        id: i64,
-        msg: DaemonToHub,
-    },
-}
-
 type Pending = Arc<std::sync::Mutex<HashMap<ReqId, oneshot::Sender<RpcResult<HubResponse>>>>>;
 
 #[derive(Clone)]
 struct LiveSession {
-    tx: mpsc::Sender<Outgoing>,
+    tx: mpsc::Sender<DaemonToHub>,
     pending: Pending,
     conn: Option<iroh::endpoint::Connection>,
     welcome: Welcome,
@@ -164,7 +155,7 @@ impl HubLink {
                 | DaemonEvent::AppGone { .. }
         ) {
             if let Some(s) = self.inner.session.read().await.clone() {
-                let _ = s.tx.send(Outgoing::Frame(DaemonToHub::Notify(ev))).await;
+                let _ = s.tx.send(DaemonToHub::Notify(ev)).await;
             }
             return;
         }
@@ -183,7 +174,7 @@ impl HubLink {
         session.pending.lock().unwrap().insert(req_id, tx);
         if session
             .tx
-            .send(Outgoing::Frame(DaemonToHub::Request { req_id, body }))
+            .send(DaemonToHub::Request { req_id, body })
             .await
             .is_err()
         {
@@ -238,6 +229,31 @@ pub trait HubHandler: Send + Sync + 'static {
     async fn active_blocks(&self) -> Vec<BlockId>;
     /// Called after every successful handshake (offline reconciliation etc.).
     async fn on_connected(&self, _welcome: &Welcome) {}
+}
+
+/// Has the Hub read everything this session sent so far? Asked on the same ordered stream, so its
+/// answer comes after all of it was read. A request of this session only: one that a new session
+/// answered would say nothing about what the old one sent.
+fn confirm_read(
+    link: &HubLink,
+    tx: &mpsc::Sender<DaemonToHub>,
+    pending: &Pending,
+) -> impl std::future::Future<Output = bool> + Send + 'static {
+    let req_id = link.inner.next_req.fetch_add(1, Ordering::Relaxed);
+    let (done, rx) = oneshot::channel();
+    pending.lock().unwrap().insert(req_id, done);
+    let (tx, pending) = (tx.clone(), pending.clone());
+    async move {
+        // `MissingBlobs` of nothing: the Hub answers it as soon as it has read it.
+        let body = DaemonRequest::MissingBlobs { hashes: vec![] };
+        let read = tx.send(DaemonToHub::Request { req_id, body }).await.is_ok()
+            && matches!(
+                tokio::time::timeout(REQUEST_TIMEOUT, rx).await,
+                Ok(Ok(Ok(_)))
+            );
+        pending.lock().unwrap().remove(&req_id);
+        read
+    }
 }
 
 /// How a control session ended.
@@ -299,7 +315,7 @@ where
         .await?;
     tracing::info!(node_id = %welcome.node_id, hub_version = %welcome.hub_version, "connected to hub");
 
-    let (tx, mut rx) = mpsc::channel::<Outgoing>(256);
+    let (tx, mut rx) = mpsc::channel::<DaemonToHub>(256);
     let pending: Pending = Default::default();
     let session_cancel = shutdown.child_token();
     *link.inner.session.write().await = Some(LiveSession {
@@ -312,24 +328,14 @@ where
     let started = Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
 
-    // Writer: owns the send half; marks outbox rows acked once written.
+    // Writer: owns the send half.
     {
-        let cache = cache.clone();
         let cancel = session_cancel.clone();
         tasks.spawn(async move {
-            while let Some(out) = rx.recv().await {
-                let res = match &out {
-                    Outgoing::Frame(m) => write_frame(&mut writer, m).await,
-                    Outgoing::Outbox { msg, .. } => write_frame(&mut writer, msg).await,
-                };
-                if let Err(e) = res {
+            while let Some(msg) = rx.recv().await {
+                if let Err(e) = write_frame(&mut writer, &msg).await {
                     tracing::debug!(error = %e, "control write failed");
                     break;
-                }
-                if let Outgoing::Outbox { id, .. } = out
-                    && let Err(e) = cache.outbox_mark_acked(id).await
-                {
-                    tracing::warn!(error = %e, "outbox ack failed");
                 }
             }
             cancel.cancel();
@@ -341,6 +347,7 @@ where
         let cache = cache.clone();
         let tx = tx.clone();
         let link = link.clone();
+        let pending = pending.clone();
         let cancel = session_cancel.clone();
         tasks.spawn(async move {
             let mut last_id = 0i64;
@@ -361,6 +368,7 @@ where
                         _ = tokio::time::sleep(Duration::from_secs(30)) => { last_id = 0; continue }
                     }
                 }
+                let mut sent = Vec::with_capacity(rows.len());
                 for row in rows {
                     last_id = row.id;
                     let msg = match row.kind.as_str() {
@@ -379,10 +387,24 @@ where
                         }
                     };
                     let _ = cache.outbox_attempt(row.id).await;
-                    if tx.send(Outgoing::Outbox { id: row.id, msg }).await.is_err() {
+                    if tx.send(msg).await.is_err() {
                         return;
                     }
+                    sent.push(row.id);
                 }
+                // Written is not received: what the connection still held when it broke is sent
+                // again next time (the Hub drops what it has already).
+                let confirm = confirm_read(&link, &tx, &pending);
+                let cache = cache.clone();
+                tokio::spawn(async move {
+                    if confirm.await {
+                        for id in sent {
+                            if let Err(e) = cache.outbox_mark_acked(id).await {
+                                tracing::warn!(error = %e, "outbox ack failed");
+                            }
+                        }
+                    }
+                });
             }
         });
     }
@@ -400,7 +422,7 @@ where
                     _ = tick.tick() => {
                         let active_blocks = handler.active_blocks().await;
                         let msg = DaemonToHub::Notify(DaemonEvent::Heartbeat { active_blocks });
-                        if tx.send(Outgoing::Frame(msg)).await.is_err() { break; }
+                        if tx.send(msg).await.is_err() { break; }
                     }
                 }
             }
@@ -454,9 +476,7 @@ where
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     let result = handler.handle_request(body).await;
-                    let _ = tx
-                        .send(Outgoing::Frame(DaemonToHub::Response { req_id, result }))
-                        .await;
+                    let _ = tx.send(DaemonToHub::Response { req_id, result }).await;
                 });
             }
             Ok(HubToDaemon::Response { req_id, result }) => {
@@ -889,25 +909,65 @@ mod tests {
         .await
         .unwrap();
 
-        // Collect frames until predicate; skip heartbeats.
-        async fn next<R: AsyncRead + Unpin>(r: &mut R) -> DaemonToHub {
+        // The next frame; heartbeats are skipped, and so are the questions whether the Hub has
+        // read the outbox rows so far (`MissingBlobs` of nothing), whose ids go to `asked`.
+        async fn next_asked<R: AsyncRead + Unpin>(
+            r: &mut R,
+            asked: &mut Vec<ReqId>,
+        ) -> DaemonToHub {
             loop {
                 let f: DaemonToHub = tokio::time::timeout(Duration::from_secs(5), read_frame(r))
                     .await
                     .unwrap()
                     .unwrap();
-                if !matches!(f, DaemonToHub::Notify(DaemonEvent::Heartbeat { .. })) {
-                    return f;
+                match f {
+                    DaemonToHub::Notify(DaemonEvent::Heartbeat { .. }) => {}
+                    DaemonToHub::Request {
+                        req_id,
+                        body: DaemonRequest::MissingBlobs { hashes },
+                    } if hashes.is_empty() => asked.push(req_id),
+                    f => return f,
                 }
             }
         }
+        let hash = turnout_protocol::cas::BlobHash::from_bytes([7; 32]);
+        let mut asked = Vec::new();
         // Outbox replay.
-        match next(&mut h_r).await {
+        match next_asked(&mut h_r, &mut asked).await {
             DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
                 assert_eq!(status, BlockStatus::Running)
             }
             other => panic!("{other:?}"),
         }
+        // Written, but only gone once the Hub says it has read it.
+        while asked.is_empty() {
+            let f: DaemonToHub = read_frame(&mut h_r).await.unwrap();
+            match f {
+                DaemonToHub::Notify(DaemonEvent::Heartbeat { .. }) => {}
+                DaemonToHub::Request {
+                    req_id,
+                    body: DaemonRequest::MissingBlobs { hashes },
+                } if hashes.is_empty() => asked.push(req_id),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 1);
+        write_frame(
+            &mut h_w,
+            &HubToDaemon::Response {
+                req_id: asked.remove(0),
+                result: Ok(HubResponse::MissingBlobs(vec![])),
+            },
+        )
+        .await
+        .unwrap();
+        for _ in 0..100 {
+            if cache.outbox_pending_count().await.unwrap() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 0);
         // Live emit goes out too.
         link.emit(DaemonEvent::BlockStatus {
             block_id: b,
@@ -916,7 +976,7 @@ mod tests {
             turn: None,
         })
         .await;
-        match next(&mut h_r).await {
+        match next_asked(&mut h_r, &mut asked).await {
             DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
                 assert_eq!(status, BlockStatus::Completed)
             }
@@ -927,13 +987,13 @@ mod tests {
 
         // Daemon -> Hub request.
         let req = {
-            let link = link.clone();
+            let (link, hash) = (link.clone(), hash.clone());
             tokio::spawn(async move {
-                link.request(DaemonRequest::MissingBlobs { hashes: vec![] })
+                link.request(DaemonRequest::MissingBlobs { hashes: vec![hash] })
                     .await
             })
         };
-        let req_id = match next(&mut h_r).await {
+        let req_id = match next_asked(&mut h_r, &mut asked).await {
             DaemonToHub::Request {
                 req_id,
                 body: DaemonRequest::MissingBlobs { .. },
@@ -956,13 +1016,13 @@ mod tests {
 
         // Stale epoch error surfaces as HubRpcError.
         let req = {
-            let link = link.clone();
+            let (link, hash) = (link.clone(), hash.clone());
             tokio::spawn(async move {
-                link.request(DaemonRequest::MissingBlobs { hashes: vec![] })
+                link.request(DaemonRequest::MissingBlobs { hashes: vec![hash] })
                     .await
             })
         };
-        let req_id = match next(&mut h_r).await {
+        let req_id = match next_asked(&mut h_r, &mut asked).await {
             DaemonToHub::Request { req_id, .. } => req_id,
             other => panic!("{other:?}"),
         };
@@ -990,21 +1050,22 @@ mod tests {
         )
         .await
         .unwrap();
-        match next(&mut h_r).await {
+        match next_asked(&mut h_r, &mut asked).await {
             DaemonToHub::Response { req_id: 77, result } => {
                 assert_eq!(result, Ok(DaemonResponse::Snapshotted { seq: 9 }))
             }
             other => panic!("{other:?}"),
         }
 
-        // Disconnect: everything delivered was acked. Drop *both* split halves: the duplex
-        // only closes (EOF on the daemon side) once the whole hub-side stream is gone.
+        // Disconnect before the Hub said it read `Completed`: it is sent again. Drop *both* split
+        // halves: the duplex only closes (EOF on the daemon side) once the whole hub-side stream
+        // is gone.
         drop(h_w);
         drop(h_r);
         let end = session.await.unwrap().unwrap();
         assert!(matches!(end, SessionEnd::Disconnected { .. }), "{end:?}");
         assert!(!link.is_online());
-        assert_eq!(cache.outbox_pending_count().await.unwrap(), 0);
+        assert_eq!(cache.outbox_pending_count().await.unwrap(), 1);
 
         // Event while offline is replayed on the next session (with known node id).
         link.emit(DaemonEvent::BlockStatus {
@@ -1053,11 +1114,14 @@ mod tests {
         )
         .await
         .unwrap();
-        match next(&mut h_r).await {
-            DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
-                assert_eq!(status, BlockStatus::Failed)
+        let mut asked = Vec::new();
+        for want in [BlockStatus::Completed, BlockStatus::Failed] {
+            match next_asked(&mut h_r, &mut asked).await {
+                DaemonToHub::Notify(DaemonEvent::BlockStatus { status, .. }) => {
+                    assert_eq!(status, want)
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
         shutdown.cancel();
         assert!(matches!(

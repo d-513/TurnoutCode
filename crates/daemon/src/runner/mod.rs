@@ -1655,14 +1655,19 @@ impl Runner {
     }
 
     /// After a restart: the branches still here are edited by others too (IDE, terminal), not only
-    /// by chats, so catch up and watch again.
+    /// by chats, so catch up and watch again. After the link was down: catch up too, since nothing
+    /// in the folder may change again. What was done meanwhile went to the Hub as offline work
+    /// ([`CasSync::reconcile_offline`]), but not the commits onto the branch, and a sync that broke
+    /// off half-way is not tried again by itself.
     async fn follow_files(&self, p: ProjectId, branch: &str, path: &Path) {
-        if self.cas.is_watching(p, branch)
-            || !matches!(self.cache.lease(p, branch).await, Ok(Some(l)) if !l.offline)
-        {
+        if !matches!(self.cache.lease(p, branch).await, Ok(Some(l)) if !l.offline) {
             return;
         }
-        if let Err(e) = self.cas.watch(p, branch, path) {
+        if self.cas.is_watching(p, branch) {
+            if self.cas.is_manual() {
+                return;
+            }
+        } else if let Err(e) = self.cas.watch(p, branch, path) {
             tracing::warn!(%branch, error = %e, "cas watcher failed to start");
         }
         if let Err(e) = self.cas.sync_now(p, branch, path).await {

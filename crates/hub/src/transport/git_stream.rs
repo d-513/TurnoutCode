@@ -195,10 +195,6 @@ pub async fn serve(
     };
     let ((), copied, err) = tokio::join!(to_git, from_git, err_buf);
     let status = child.wait().await?;
-    if let Err(e) = copied {
-        let _ = send.reset(1u32.into());
-        anyhow::bail!("git stream write failed: {e}");
-    }
     if !status.success() {
         tracing::warn!(
             %project_id,
@@ -208,11 +204,17 @@ pub async fn serve(
             "git stateless-rpc failed"
         );
     }
-    // Before the node hears that the push is done, so that what it asks next sees the result.
+    // Before the node hears that the push is done, so that what it asks next sees the result. Also
+    // when the node can't hear it any more: git may have taken the push, and the node's next push
+    // of the same commits sends nothing.
     if let Some(before) = before
         && let Err(e) = branches::received(state, project_id, node_id, &before).await
     {
         tracing::warn!(%project_id, %node_id, error = %e, "processing a push failed");
+    }
+    if let Err(e) = copied {
+        let _ = send.reset(1u32.into());
+        anyhow::bail!("git stream write failed: {e}");
     }
     send.finish()?;
     let _ = send.stopped().await;

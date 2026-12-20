@@ -9,6 +9,16 @@ What each larger piece of work did, newest first, including what was not tested.
   on, so deep links to archived branches still open). Hub: the default branch ignores an archive row (and drops it), the agents' `status` lists
   archived branches last. Tests: `pickable` (graph.test.ts), `branchOptions` keep (Archive.test.tsx), `the_default_branch_is_never_archived`.
   **Not tested:** the UI in a browser (no visual change besides fewer entries), phone shell.
+* **Sync when connections break.** Audit of folder ↔ Hub ↔ origin sync for broken links, restarts and retries. Fixed: a push the Hub took
+  while the node's link broke before the answer was never processed (`branches::received` ran only after a successful reply), so a branch
+  offered from a folder never appeared and the next push found nothing to send; commits made while the link was down (process still running)
+  reached the Hub's branch only at the next file change, and a sync that broke off half-way was never retried (`follow_files` skipped watched
+  folders); outbox events were acked once written into the QUIC buffer, so a link that died lost them (now acked after the Hub answers a request
+  sent after them); a `ReconcileOffline` whose answer was lost made a second quarantine branch and merge chat; an origin fetch whose caller gave up
+  (chat start's 15 s wait, a closed HTTP request) was killed half-way, possibly between the fetch and the undo points / fast-forwards that follow
+  it, which the next fetch never redoes. Tests: `hub-tests` `sync_tests` (real Hub and node; the harness's `Node::drop_link`/`relink`),
+  `offline_reconciliation_outcomes`, `hub_client` handshake test. **Not tested:** a real network drop (the tests stop streams and sessions),
+  Hub process restart mid-push, the manual sync mode after a reconnect (it keeps waiting for the user, by design).
 
 * **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
   `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the

@@ -2501,6 +2501,35 @@ async fn offline_reconciliation_outcomes() {
         Some("c0ffee2")
     );
 
+    // The node didn't hear the answer and asks again: the same branch, no second merge chat.
+    let chats = db::blocks::list_for_project(&h.state.db, p)
+        .await
+        .unwrap()
+        .len();
+    let again = h
+        .sched
+        .reconcile_offline(
+            n1,
+            p,
+            "feat/new",
+            1,
+            1,
+            "deadbeef".into(),
+            Some(manifest("feat/new", &[("f", &blob)])),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        again,
+        ReconcileOutcome::Quarantined {
+            branch: branch.clone(),
+            merge_block_id: None
+        }
+    );
+    let now = db::blocks::list_for_project(&h.state.db, p).await.unwrap();
+    assert_eq!(now.len(), chats);
+    assert_eq!(h.lease(p, &branch).await.latest_seq, 1);
+
     // Quarantining again picks a unique name.
     let r = h
         .sched

@@ -424,6 +424,15 @@ mod tests {
             while let Ok(f) = read_frame::<_, DaemonToHub>(&mut h_r).await {
                 match f {
                     DaemonToHub::Notify(e) => drop(tx.send(e)),
+                    // Has the Hub read the queued events so far?
+                    DaemonToHub::Request {
+                        req_id,
+                        body: DaemonRequest::MissingBlobs { .. },
+                    } => {
+                        let result = Ok(HubResponse::MissingBlobs(vec![]));
+                        let r = HubToDaemon::Response { req_id, result };
+                        write_frame(&mut h_w, &r).await.unwrap();
+                    }
                     DaemonToHub::Request {
                         req_id,
                         body: DaemonRequest::CatchUp { known, next, .. },

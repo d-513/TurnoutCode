@@ -910,9 +910,21 @@ impl Scheduler {
                 let base = format!("{branch}-offline-{}", slug(&node.name));
                 let mut q = base.clone();
                 let mut i = 2;
-                while db::leases::get(db, project_id, &q).await?.is_some()
-                    || self.state.repos.tip(project_id, &q).await?.is_some()
-                {
+                loop {
+                    let taken = db::leases::get(db, project_id, &q).await?;
+                    // The node asks again when it didn't hear the answer: the same work goes to
+                    // the same branch, once.
+                    if let Some(l) = &taken
+                        && self.handed_over(l, &head_commit, manifest.as_ref()).await?
+                    {
+                        return Ok(ReconcileOutcome::Quarantined {
+                            branch: q,
+                            merge_block_id: None,
+                        });
+                    }
+                    if taken.is_none() && self.state.repos.tip(project_id, &q).await?.is_none() {
+                        break;
+                    }
                     q = format!("{base}-{i}");
                     i += 1;
                 }
@@ -1017,6 +1029,30 @@ impl Scheduler {
         Ok(ReconcileOutcome::Quarantined {
             branch: q,
             merge_block_id: Some(merge.id),
+        })
+    }
+
+    /// `l` is the branch that offline work at `head_commit` with `manifest` was put on already, and
+    /// nothing happened on it since.
+    async fn handed_over(
+        &self,
+        l: &BranchLease,
+        head_commit: &str,
+        manifest: Option<&CasManifest>,
+    ) -> ApiResult<bool> {
+        if l.holder_node_id.is_some() || l.base_commit.as_deref() != Some(head_commit) {
+            return Ok(false);
+        }
+        let kept = db::leases::latest_snapshot(&self.state.db, l.project_id, &l.branch).await?;
+        let plain = |m: &CasManifest| CasManifest {
+            seq: 0,
+            branch: String::new(),
+            ..m.clone()
+        };
+        Ok(match (kept, manifest) {
+            (Some((_, kept)), Some(m)) => plain(&kept) == plain(m) && kept.seq == l.latest_seq,
+            (None, None) => l.latest_seq == 0,
+            _ => false,
         })
     }
 

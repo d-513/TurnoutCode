@@ -280,7 +280,8 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 * **Commits**: Git over iroh. Hub runs `git <svc> --stateless-rpc [--advertise-refs]`; the daemon's `runner/git_proxy.rs` is a loopback
   smart-HTTP remote (`turnout`). Branches made in a folder are pushed to `refs/turnout/incoming/<node>/<branch>`; `branches::received`
-  creates or fast-forwards, never overwrites, never touches one another node holds. Rewritten branches go with `--force-with-lease`.
+  creates or fast-forwards, never overwrites, never touches one another node holds; the Hub runs it after every push, also when the
+  node is gone before the answer (`git_stream.rs`). Rewritten branches go with `--force-with-lease`.
   Commits sync without a file change (the watcher watches the git dir's `logs/`).
 * **Uncommitted files**: `runner/cas_sync.rs` snapshots to a `CasManifest`, blobs to the vault. `restore` runs once per arrival of a
   branch on a node (also for an empty snapshot, which resets to the Hub's tip); what the folder had goes to `refs/turnout/carried/`.
@@ -298,7 +299,11 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 * **Sync mode** (`hub_settings.sync_mode`: `automatic` | `manual`, sent in `Welcome` and `HubRequest::SetSyncMode`): manual stops only the
   debounce loop of `CasSync::watch`, the ref watcher in `publish.rs` and the post-turn sync. Everything Turnout itself needs still syncs
   (refresh, release, move, delete, commit, reset, edit, follow, checks, switch/open/rename, stop). Artifacts stay automatic.
-* **Offline**: a sync that can't reach the Hub records locally and `reconcile_offline` brings it later.
+* **Offline**: a sync that can't reach the Hub records locally and `reconcile_offline` brings it later. On every (re)connect each held
+  folder syncs again (`Runner::follow_files`), also when the process kept running: that pushes commits made meanwhile and retries a
+  sync that broke off. A `ReconcileOffline` asked twice is answered the same (`handed_over`: one quarantine branch, one merge chat).
+* **Outbox** (`hub_client.rs`): queued events are acked only once the Hub has answered a request sent after them on the control stream
+  (`confirm_read`); written is not received. What a broken link swallowed is replayed, so queued events must be idempotent at the Hub.
 * **Editing by hand** (`scheduler/edit.rs`, Hub `edit.rs`, daemon `runner/edit.rs`): `POST …/code/edit` opens the branch's one session
   (`edit_sessions`, counts in `active_count`; ends after `EDIT_SESSION_TTL_SECS`), `POST …/code/edit/{session}` saves all or nothing
   (`stale` if the base moved), `DELETE` ends it. The holding node writes (`HubRequest::EditBranch`); without one the Hub makes the
@@ -399,7 +404,7 @@ picks, keep deletes the others. `resume_tasks` at Hub start.
 ### 5.7 Branches
 
 * **Graph** (`hub/src/branches.rs`, `git/refs.rs`): a lane for every Hub branch and every `refs/remotes/origin/*` (made locally on demand,
-  `ensure_local`); parents in `project_branches`. `POST …/graph/commits` → `LaneCommits[]`. `refresh` fetches on open, sync and poll.
+  `ensure_local`); parents in `project_branches`. `POST …/graph/commits` → `LaneCommits[]`. `refresh` fetches on open, sync and poll; it runs in its own task, to the end, whoever stops waiting.
   **Call `changed` whenever branches or uncommitted work change** (emits `BranchesChanged`, coalesced 1 s).
 * **Merging** (`scheduler/merge.rs`): `…/branches/merge/preview` (fewest conflicts first), `…/branches/merge {heads, base, reconcile,
   archive}` merges one by one in the Hub's mirror (idle uncommitted work committed first; running chats and offline nodes block) and stops
