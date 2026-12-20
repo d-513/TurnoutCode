@@ -76,7 +76,6 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<ids::HarnessProfileId>()
         .register_mut::<ids::CredentialId>()
         .register_mut::<ids::GrantId>()
-        .register_mut::<ids::TrialId>()
         .register_mut::<ids::RunId>()
         .register_mut::<ids::TerminalId>();
     // language servers
@@ -160,12 +159,7 @@ pub fn specta_types() -> specta::Types {
 
     t.register_mut::<tasks::TaskSpec>()
         .register_mut::<tasks::Task>()
-        .register_mut::<tasks::TaskAction>()
-        .register_mut::<tasks::Trial>()
-        .register_mut::<tasks::CreateTrialRequest>()
-        .register_mut::<tasks::TrialView>()
-        .register_mut::<tasks::KeepTryRequest>()
-        .register_mut::<tasks::KeepTryResponse>();
+        .register_mut::<tasks::TaskAction>();
 
     t.register_mut::<cas::CasManifest>()
         .register_mut::<config::RepoConfig>();

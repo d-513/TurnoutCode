@@ -1,7 +1,7 @@
 # A plain chat, with steps when you want them
 
 Plan, 15 December 2026, rewritten after your answers to the version of 14 December. Built 15 December 2026: questions (1), the check after a turn (2), the commit button (3, without "split into commits"), steps instead of
-kinds with Plan, Build and Review on `plans/*.md` (4). Decided: Build keeps the access the user set; plans always go to `plans/`. Also built: tasks with rounds and a limit (5), the reviewer (6), Bring together and keep up to date with Reconcile as a step (7), Try N× (8).
+kinds with Plan, Build and Review on `plans/*.md` (4). Decided: Build keeps the access the user set; plans always go to `plans/`. Also built: tasks with rounds and a limit (5), the reviewer (6), Bring together and keep up to date with Reconcile as a step (7).
 Also built: reviewers read-only by permission, task rounds on the timeline, "Split into N commits".
 Changed 18 December 2026: **a step is data, not pasted text** (see "Steps as data" below).
 
@@ -132,9 +132,9 @@ Limit     3 rounds · then ask me
 
 Check always if the repo has one; reviewer when you ask, because it roughly doubles the cost.
 
-**Parallel attempts** fit here: *Try 3×* starts the same step on three new branches, possibly with three agents. The reviewer compares, you keep one,
-the others' branches are deleted. (Several chats on one branch at the same time is another thing: they share a folder on one node, fine for
-questions and separate corners of the code, bad for competing attempts.)
+**Parallel attempts** (a *Try 3×* that started the same task on three branches, a reviewer comparing them) were built and removed again
+(2026-12-20): steps are the way to structure work. (Several chats on one branch at the same time is another thing: they share a folder on one
+node, fine for questions and separate corners of the code, bad for competing attempts.)
 
 ## Commit: a button, not a step you have to talk to
 Nobody should need a conversation to commit. The button is wherever uncommitted work is shown: composer, timeline, code page. It opens one line
@@ -173,7 +173,6 @@ Also as a setting per branch: *keep up to date with main*, which does this by it
 | 5 | Goal, rounds, limit, commit per round | 2 days |
 | 6 | Reviewer | 2–3 days |
 | 7 | Bring together, keep up to date | 2–3 days |
-| 8 | Try 3× | 2 days |
 
 1 to 3 are useful alone and change nothing about the plain chat. 4 is the big change and should come before anything else is built on kinds.
 

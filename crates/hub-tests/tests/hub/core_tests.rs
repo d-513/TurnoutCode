@@ -389,7 +389,6 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         prompt: Some("do it".into()),
         attachments: vec![],
         task: None,
-        trial: None,
         reviews: None,
         depends_on: deps,
         title_source: turnout_protocol::model::TitleSource::Turnout,
@@ -8518,12 +8517,12 @@ async fn bring_in_rebases_own_work_merges_once_asked_and_remembers() {
 }
 
 // ---------------------------------------------------------------------------
-// Tasks and Try N×
+// Tasks
 // ---------------------------------------------------------------------------
 
 use turnout_protocol::{
     model::CheckState,
-    tasks::{Task, TaskAction, TaskSpec, TaskState, TrialState},
+    tasks::{Task, TaskAction, TaskSpec, TaskState},
 };
 
 fn task_nb(p: ProjectId, branch: &str, node: NodeId, review: bool, limit: u32) -> NewBlock {
@@ -8652,7 +8651,6 @@ impl H {
         let v = SessionPayload::Verdict {
             ok,
             problems: problems.iter().map(|p| p.to_string()).collect(),
-            pick: None,
         };
         self.reports(node, reviewer, v, turn).await;
         self.status(node, reviewer, BlockStatus::Completed).await;
@@ -8888,118 +8886,6 @@ async fn a_task_needs_you_at_its_limit_or_when_stuck() {
         .create_block(task_nb(p, "feat/a", node, false, 2))
         .await;
     assert!(e.is_err());
-}
-
-#[tokio::test]
-async fn try_three_times_compare_and_keep_one() {
-    let h = harness().await;
-    let node = h.runner("laptop").await;
-    let p = h.project().await;
-    let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
-    h.state.repos.init_bare(p, None).await.unwrap();
-    h.state
-        .repos
-        .ensure_initial_commit(p, "main")
-        .await
-        .unwrap();
-    let chat = turnout_protocol::api::CreateBlockRequest {
-        title: "Passkeys".into(),
-        branch: "feat/pk".into(),
-        parent_branch: None,
-        harness: HarnessKind::ClaudeCode,
-        permission_mode: None,
-        effort: None,
-        target_node_id: Some(node),
-        prompt: Some("Passkeys".into()),
-        attachments: vec![],
-        step: Some(StepKind::Build),
-        step_input: None,
-        task: Some(TaskSpec {
-            goal: "Passkeys".into(),
-            review: false,
-            limit: 3,
-        }),
-        depends_on: vec![],
-    };
-    let agents = vec![
-        HarnessKind::ClaudeCode,
-        HarnessKind::Codex,
-        HarnessKind::ClaudeCode,
-    ];
-    let view = h.sched.create_trial(&project, chat, agents).await.unwrap();
-    let branches: Vec<&str> = view.tries.iter().map(|b| b.branch.as_str()).collect();
-    assert_eq!(branches, ["feat/pk-1", "feat/pk-2", "feat/pk-3"]);
-    assert_eq!(view.tries[1].harness, HarnessKind::Codex);
-    let part = view.tries[2].task.as_ref().unwrap().trial.clone().unwrap();
-    assert_eq!((part.index, part.of), (3, 3));
-
-    for b in &view.tries {
-        h.round_ends(node, b.id, None).await;
-        h.task_until(b.id, |t| t.state == TaskState::Done).await;
-    }
-    let id = view.trial.id;
-    let mut compared = None;
-    for _ in 0..1000 {
-        let v = h.sched.trial_view(id).await.unwrap();
-        if v.trial.reviewer_block.is_some() {
-            compared = Some(v);
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let v = compared.expect("a reviewer compares");
-    assert_eq!(v.trial.state, TrialState::Comparing);
-    let r = h.block(v.trial.reviewer_block.unwrap()).await;
-    assert!(r.reviewer);
-    let SessionPayload::UserPrompt { text, .. } = &h.events(r.id).await[0].payload else {
-        panic!()
-    };
-    assert!(
-        text.contains("`feat/pk-1`, `feat/pk-2`, `feat/pk-3`"),
-        "{text}"
-    );
-    let turn = h.turn(r.id).await;
-    h.answers(node, r.id, r.harness, "The second one: it has tests.")
-        .await;
-    let v = SessionPayload::Verdict {
-        ok: true,
-        problems: vec![],
-        pick: Some("feat/pk-2".into()),
-    };
-    h.reports(node, r.id, v, turn).await;
-    h.status(node, r.id, BlockStatus::Completed).await;
-    let mut done = None;
-    for _ in 0..1000 {
-        let v = h.sched.trial_view(id).await.unwrap();
-        if v.trial.state == TrialState::Compared {
-            done = Some(v);
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let v = done.expect("compared");
-    assert_eq!(v.trial.pick, Some(view.tries[1].id));
-    assert_eq!(
-        v.trial.reason.as_deref(),
-        Some("The second one: it has tests.")
-    );
-
-    let kept = h.sched.keep_try(id, view.tries[1].id).await.unwrap();
-    assert_eq!(kept.trial.state, TrialState::Kept);
-    let mut gone: Vec<&str> = kept
-        .deleted
-        .deleted
-        .iter()
-        .map(|d| d.branch.as_str())
-        .collect();
-    gone.sort();
-    assert_eq!(
-        gone,
-        ["feat/pk-1", "feat/pk-3"],
-        "{:?}",
-        kept.deleted.refused
-    );
-    assert!(h.sched.keep_try(id, view.tries[0].id).await.is_err());
 }
 
 #[tokio::test]

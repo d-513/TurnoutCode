@@ -199,7 +199,6 @@ impl World {
                 prompt: Some("go".into()),
                 attachments: vec![],
                 task: None,
-                trial: None,
                 reviews: None,
                 depends_on: vec![],
                 title_source: turnout_protocol::model::TitleSource::Turnout,

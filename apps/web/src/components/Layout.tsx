@@ -1,5 +1,5 @@
 // App shell. Where you are is project › branch › place, and each level has one navigator:
-//  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts, Tries) and New chat, then
+//  * The sidebar is the one tree: the project's switcher, its places (Timeline, Artifacts) and New chat, then
 //    its branches (the newest work first), each folding open to its chats (subagents under the chat that started
 //    them, wherever their branch is; "N settled" at the end), archived branches in a group of their own; Nodes and
 //    Settings at the bottom. The rules of the tree are in `lib/sidebar.ts`.
@@ -9,7 +9,7 @@
 //    (`HeaderSlot`, `PageHeader`), how many chats need you (a list across every project, `N` goes to the next), and
 //    the palette (Ctrl/Cmd+K).
 //  * Under it on a desk, the place row: a branch's four places (Chat, Code, Terminal, App), fixed and never closed, or
-//    at project level its three (Timeline, Artifacts, Tries), so nothing jumps; Cmd/Ctrl+1…4 picks one. Its end is
+//    at project level its three (Timeline, Artifacts), so nothing jumps; Cmd/Ctrl+1…4 picks one. Its end is
 //    `PaneSlot` (what can stand beside a chat). On Settings and Nodes it is a labelled way back to where you were.
 //    Each branch remembers its last place, chat and Code file (`store/remembered.ts`).
 //  * A phone: the top bar is Back, the branch (its switcher) and the needs-you count; a row under it carries the
@@ -615,9 +615,6 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         <NavItem to={href({ name: "artifacts", projectId })} active={here === "artifacts"} collapsed={collapsed} icon={<PlaceIcon place="artifacts" size={16} />} title={page("Artifacts")} onClick={onClose}>
           Artifacts
         </NavItem>
-        <NavItem to={href({ name: "tries", projectId })} active={here === "tries" || here === "trial"} collapsed={collapsed} icon={<PlaceIcon place="tries" size={16} />} title={page("Tries")} onClick={onClose}>
-          Tries
-        </NavItem>
         <NavItem
           to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}
@@ -994,7 +991,7 @@ function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; pr
     if (branch) items.push(<PageBranch key="branch" projectId={projectId} branch={branch} route={route} />);
     // The place, a link to it while something more precise follows.
     const placeName = place ? placeLabel(place) : null;
-    const deeper = route.name === "block" || route.name === "new-chat" || route.name === "trial";
+    const deeper = route.name === "block" || route.name === "new-chat";
     if (placeName && branch && isBranchPlace(place) && deeper) items.push(<a key="place" href={placeHref(projectId, branch, place, mem, refs)} className={cx(crumbLink, "shrink-0")}>{placeName}</a>);
     else if (placeName && deeper && place && !isBranchPlace(place)) items.push(<a key="place" href={projectPlaceHref(projectId, place)} className={cx(crumbLink, "shrink-0")}>{placeName}</a>);
     else if (placeName) items.push(<span key="place" aria-current="page" className="shrink-0 px-1 font-medium text-fg">{placeName}</span>);
@@ -1016,8 +1013,6 @@ function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; pr
       if (full) items.push(<span key="full" aria-current="page" className="shrink-0 px-1 font-medium text-fg">{route.tab === "screen" ? "Screen" : "Browser"}</span>);
     } else if (route.name === "new-chat") {
       items.push(<span key="new" aria-current="page" className="shrink-0 px-1 font-medium text-fg">New chat</span>);
-    } else if (route.name === "trial") {
-      items.push(<span key="try" aria-current="page" className="shrink-0 px-1 font-medium text-fg">Try</span>);
     }
   }
 

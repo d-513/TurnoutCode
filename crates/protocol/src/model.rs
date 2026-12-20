@@ -525,8 +525,6 @@ pub enum SessionPayload {
         ok: bool,
         /// Each one specific enough to fix. Empty when `ok`.
         problems: Vec<String>,
-        /// Comparing the attempts of a Try: the branch it recommends.
-        pick: Option<String>,
     },
     /// The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
     /// Reported when it starts (`running`) and again, with the same `check_id`, when it ends.

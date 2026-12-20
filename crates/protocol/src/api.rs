@@ -115,13 +115,6 @@
 //! | POST   | `/blocks/{block_id}/credential-requests/{request_id}` | `AnswerCredentialRequest` | `Block` |
 //! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
 //! | POST   | `/blocks/{block_id}/family/continue`   | –                    | `Block` (a paused family of agent-started chats goes on) |
-//! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
-//! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
-//! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
-//! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
-//! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
-//! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
-//! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
 //! | POST   | `/blocks/{block_id}/desktop/take`      | `DesktopTakeRequest` | `DesktopState` (the chat's screen; `desktop`) |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //! | GET    | `/projects/{project_id}/lsp`           | `?branch&server&token` | WS of JSON text messages: LSP to and from a language server in the branch's folder on its node (`lsp`) |
@@ -287,9 +280,6 @@ pub mod routes {
     pub const BLOCK_TASK: &str = "/blocks/{block_id}/task";
     /// `POST`: the user lets a paused family of chats go on ([`crate::agents::AgentLimits`]).
     pub const BLOCK_FAMILY_CONTINUE: &str = "/blocks/{block_id}/family/continue";
-    pub const PROJECT_TRIALS: &str = "/projects/{project_id}/trials";
-    pub const TRIAL: &str = "/trials/{trial_id}";
-    pub const TRIAL_KEEP: &str = "/trials/{trial_id}/keep";
     /// `GET` / `PUT`: the Hub's cloud transcription ([`crate::voice::VoiceSettings`]).
     pub const VOICE: &str = "/voice";
     /// `POST ?language=`: transcribe the recording in the body with the Hub's provider.

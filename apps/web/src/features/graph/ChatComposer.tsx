@@ -12,7 +12,6 @@ import { createBlock, useApp } from "../../store/app";
 import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
-import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx, IconButton } from "../../components/ui";
 import { branchGlyph } from "../../components/BranchName";
 import { Picker, type PickerOption } from "../../components/Popover";
@@ -34,7 +33,7 @@ import { newestPlan, STEP_LABEL, stepRequest, stepSends } from "../../lib/steps"
 import { fileName } from "../blocks/attach";
 import { useKnownArtifacts } from "../artifacts/data";
 import { Checkbox } from "../../components/form";
-import { checkCommand, DEFAULT_LIMIT, doneWhen, MAX_LIMIT, MAX_TRIES, taskBranch, tryAgents } from "../../lib/tasks";
+import { checkCommand, DEFAULT_LIMIT, doneWhen, MAX_LIMIT, taskBranch } from "../../lib/tasks";
 
 /** Chat title = first non-empty prompt line, trimmed to 80 chars. */
 export function chatTitle(prompt: string): string {
@@ -211,7 +210,6 @@ export function ChatComposer({
   const local = useLocalNodeId(nodes);
   const nodeId = node === ANY_NODE ? "" : runners.some((n) => n.id === node) ? node : (local ?? "");
   const has = (h: HarnessKind) => runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
-  const installed = HARNESSES.map((h) => h.kind).filter(has);
   const remember = (patch: Partial<Remembered>) =>
     setSettings((s) => {
       const next = { ...s, ...patch };
@@ -277,15 +275,6 @@ export function ChatComposer({
     const spec = task ? { goal, review: task.review, limit: task.limit } : null;
     const req = chatRequest({ prompt: said, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step: step ? stepRequest(step, plan) : null, permission: permission || null, effort: effort || null, task: spec });
     try {
-      if (task && task.tries > 1) {
-        // The first try is the agent chosen in the bar.
-        const agents = [harness, ...task.agents.slice(1, task.tries)];
-        const v = await api.createTrial(project.id, { chat: req, agents });
-        dropDraft(key);
-        onClose?.();
-        navigate({ name: "trial", projectId: project.id, trialId: v.trial.id });
-        return;
-      }
       const b = await createBlock(project.id, req);
       dropDraft(key);
       onClose?.();
@@ -398,7 +387,6 @@ export function ChatComposer({
             newBranch={isNew ? null : taskBranch(prompt.trim())}
             task={task}
             onChange={setTask}
-            agents={HARNESSES.filter((h) => has(h.kind)).map((h) => h.kind)}
             page={page}
           />
         ) : null}
@@ -413,7 +401,7 @@ export function ChatComposer({
             draftKey={key}
             task={{
               on: !!task,
-              set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT, tries: 1, agents: tryAgents(harness, installed, MAX_TRIES) }) : null),
+              set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT }) : null),
             }}
           />
           <RunSettings
@@ -440,7 +428,7 @@ export function ChatComposer({
             shortcut="↵"
             busy={busy}
             disabled={!ready}
-            aria-label={task ? (task.tries > 1 ? `Start ${task.tries} tries` : "Start task") : "Start chat"}
+            aria-label={task ? "Start task" : "Start chat"}
             title={
               offline
                 ? "The Hub can't be reached, so nothing can start. What you write stays here until it is back."
@@ -465,26 +453,19 @@ export function ChatComposer({
   );
 }
 
-type TaskSettings = { review: boolean; limit: number; tries: number; agents: HarnessKind[] };
+type TaskSettings = { review: boolean; limit: number };
 
 const LIMITS: PickerOption<string>[] = Array.from({ length: MAX_LIMIT }, (_, i) => ({
   value: String(i + 1),
   label: i === 0 ? "1 round" : `${i + 1} rounds`,
 }));
-const TRIES: PickerOption<string>[] = Array.from({ length: MAX_TRIES }, (_, i) => ({
-  value: String(i + 1),
-  label: i === 0 ? "Once" : `Try ${i + 1}×`,
-  hint: i === 0 ? "One branch" : `${i + 1} branches; a reviewer compares them, you keep one`,
-}));
-
-/** What makes the new chat a task: what decides it is done, how many rounds, how many tries. */
+/** What makes the new chat a task: what decides it is done, how many rounds. */
 function TaskOptions({
   projectId,
   from,
   newBranch,
   task,
   onChange,
-  agents,
   page,
 }: {
   projectId: string;
@@ -494,7 +475,6 @@ function TaskOptions({
   newBranch: string | null;
   task: TaskSettings;
   onChange: (t: TaskSettings) => void;
-  agents: HarnessKind[];
   page: boolean;
 }) {
   const [check, setCheck] = useState<string | null | undefined>(undefined);
@@ -531,27 +511,6 @@ function TaskOptions({
       <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
         <Checkbox label="A reviewer must agree" checked={task.review} onValue={(review) => set({ review })} className="mr-2 text-xs" />
         <Picker label="Limit" value={String(task.limit)} options={LIMITS} onChange={(v) => set({ limit: Number(v) })} />
-        <Picker label="Tries" value={String(task.tries)} options={TRIES} onChange={(v) => set({ tries: Number(v) })} />
-        {task.tries > 1
-          ? task.agents.slice(0, task.tries).map((a, i) =>
-              i === 0 ? null : (
-              <Picker
-                key={i}
-                label={`Agent of try ${i + 1}`}
-                icon={<AgentLogo agent={a} size={13} />}
-                value={a}
-                display={`${i + 1}`}
-                options={HARNESSES.map((h) => ({
-                  value: h.kind,
-                  label: h.label,
-                  icon: <AgentLogo agent={h.kind} size={14} />,
-                  hint: agents.includes(h.kind) ? undefined : "Not installed on the chosen node",
-                }))}
-                onChange={(v) => set({ agents: task.agents.map((x, j) => (j === i ? v : x)) })}
-              />
-              ),
-            )
-          : null}
       </div>
     </div>
   );

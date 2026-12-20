@@ -1003,14 +1003,6 @@ export type CreateSandboxBackendRequest = {
 	secrets?: { [key in string]: string },
 };
 
-/**  `POST /projects/{id}/trials`: `chat` once per agent, each on a branch `<branch>-<n>`. */
-export type CreateTrialRequest = {
-	/**  Must be a task (`task`), on a new branch. */
-	chat: CreateBlockRequest,
-	/**  One attempt each; the same agent may come more than once. 2 to [`MAX_TRIES`]. */
-	agents: HarnessKind[],
-};
-
 /**  `GET /credentials`: one credential, names only. */
 export type Credential = {
 	id: CredentialId,
@@ -1478,17 +1470,6 @@ export type JoinTokenResponse = {
 	token: string,
 	hub_endpoint_id: string,
 	expires_at: number,
-};
-
-/**  `POST /trials/{id}/keep`. */
-export type KeepTryRequest = {
-	block_id: BlockId,
-};
-
-export type KeepTryResponse = {
-	trial: Trial,
-	/**  The other attempts' branches. */
-	deleted: DeleteBranchesResponse,
 };
 
 /**  The state of an operation, outside of the files it changed. */
@@ -2390,9 +2371,7 @@ note?: string | null } |
 /**  The result of a review step: the agent called Turnout's `verdict` tool. */
 { type: "verdict"; ok: boolean; 
 /**  Each one specific enough to fix. Empty when `ok`. */
-problems: string[]; 
-/**  Comparing the attempts of a Try: the branch it recommends. */
-pick?: string | null } | 
+problems: string[] } | 
 /**
  *  The node ran the repo's `check_cmd` (`.turnout.toml`) in the branch's folder after a turn.
  *  Reported when it starts (`running`) and again, with the same `check_id`, when it ends.
@@ -2621,8 +2600,6 @@ export type Task = {
 	open: string[],
 	/**  The report in the artifacts, once done. */
 	report?: string | null,
-	/**  One attempt of a Try. */
-	trial?: TrialPart | null,
 	rounds: Round[],
 };
 
@@ -2696,52 +2673,6 @@ export type TranscribeResponse = {
 	text: string,
 	provider: VoiceProvider,
 	model: string,
-};
-
-/**  *Try N×*: the same task on several new branches. */
-export type Trial = {
-	id: TrialId,
-	project_id: ProjectId,
-	title: string,
-	/**  Where the attempts start. */
-	base: string,
-	/**  Its chats, in order. */
-	tries: BlockId[],
-	state: TrialState,
-	/**  The comparing reviewer's chat (hidden). */
-	reviewer_block?: BlockId | null,
-	/**  What the reviewer recommends, and why in its words. */
-	pick?: BlockId | null,
-	reason?: string | null,
-	kept?: BlockId | null,
-	created_at: number,
-};
-
-/**  `trials.id`: one *Try N×* ([`crate::tasks::Trial`]). */
-export type TrialId = string;
-
-export type TrialPart = {
-	id: TrialId,
-	/**  From 1. */
-	index: number,
-	of: number,
-};
-
-export type TrialState = 
-/**  Its attempts work. */
-"running" | 
-/**  All are over; a reviewer compares them. */
-"comparing" | 
-/**  The reviewer is done (or there was nothing to compare); the user chooses. */
-"compared" | 
-/**  The user kept one; the others' branches are deleted. */
-"kept";
-
-/**  `GET /trials/{id}`. */
-export type TrialView = {
-	trial: Trial,
-	/**  The attempts' chats, in order. */
-	tries: Block[],
 };
 
 /**  Uncommitted work included in a `local` version. */

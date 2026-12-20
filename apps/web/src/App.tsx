@@ -17,8 +17,6 @@ import { CodeView } from "./features/code/CodeView";
 import { ArtifactsView } from "./features/artifacts/ArtifactsView";
 import { AppsView } from "./features/apps/AppsView";
 import { TerminalView } from "./features/terminal/TerminalView";
-import { TrialView } from "./features/tasks/TrialView";
-import { TriesView } from "./features/tasks/TriesView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
 
@@ -68,10 +66,6 @@ function Authed() {
         <AppsView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "terminal" ? (
         <TerminalView key={route.projectId} projectId={route.projectId} branch={route.branch} node={route.node} />
-      ) : route.name === "tries" ? (
-        <TriesView key={route.projectId} projectId={route.projectId} />
-      ) : route.name === "trial" ? (
-        <TrialView key={route.trialId} projectId={route.projectId} trialId={route.trialId} />
       ) : route.name === "block" ? (
         <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} side={route.side} artifact={route.artifact} attach={route.attach} />
       ) : route.name === "settings" ? (

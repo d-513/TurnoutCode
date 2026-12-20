@@ -66,7 +66,7 @@ describe("navigation: project › branch › place", () => {
     expect(row().getByRole("link", { name: "Code" }).getAttribute("aria-current")).toBe("page");
     expect(row().getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("#/blocks/c-b");
     go({ name: "artifacts", projectId: "p1" });
-    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Tries"]);
+    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts"]);
   });
 
   it("switching branch keeps the place, and the file you had there", async () => {

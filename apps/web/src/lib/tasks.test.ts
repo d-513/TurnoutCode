@@ -7,7 +7,6 @@ import {
   roundOf,
   taskBranch,
   taskState,
-  tryAgents,
 } from "./tasks";
 
 const round = (o: Partial<Round> = {}): Round =>
@@ -45,15 +44,6 @@ describe("tasks", () => {
     expect(doneWhen(true, true)).toBe("the check passes and a reviewer agrees");
     expect(doneWhen(false, true)).toMatch(/reviewer agrees.*no check/);
     expect(doneWhen(false, false)).toMatch(/just Build/);
-  });
-
-  it("gives each try an agent, the chosen one first", () => {
-    expect(tryAgents("claude_code", ["claude_code", "codex"], 3)).toEqual([
-      "claude_code",
-      "codex",
-      "codex",
-    ]);
-    expect(tryAgents("codex", [], 2)).toEqual(["codex", "codex"]);
   });
 
   it("describes rounds and where the task is", () => {

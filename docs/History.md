@@ -2,6 +2,15 @@
 
 What each larger piece of work did, newest first, including what was not tested. Moved out of AGENTS.md; append new entries here.
 
+* **Try N× removed.** The user found Tries odd (nothing marked a chat as a try) and wanted steps only. Gone: `POST /projects/{id}/trials`,
+  `GET /trials/{id}`, `POST /trials/{id}/keep`, the scheduler's compare/keep code (`scheduler/tasks.rs`; its `Busy` enum is now a set of
+  task chats), `Trial*`/`KeepTry*` types, `Task.trial`, `TrialId`, the verdict's `pick` (protocol, daemon `verdict` tool), `db::tasks` trial
+  functions, and in the web the Tries place (`TriesView`, `TrialView`, routes `…/tries`, `…/tries/:trial`, `IconTries`, the composer's
+  "Tries" picker, Cmd/Ctrl+3 at project level: a project has two places now). Migration `0044_no_tries.sql` rebuilds `tasks` and `reviews`
+  without `trial_id` and drops `trials`. Kept: the single-chat task (Step picker "Task": goal, check, reviewer, round limit) and its
+  hidden reviewer, which have their own entry in the composer. Not tested by hand in the app: only `make lint test` and the migration on a
+  fresh `.dev` DB (a Hub with real trial rows was not migrated). Older entries below still name Tries as they were then.
+
 * **The place row is a switch with icons, not tabs.** The user found the "Chat Code Terminal App" row with its underline odd and
   tab-like and asked for icons. Now one switch (`Layout.tsx::PlaceRow`, DESIGN.md The Place Switch): icon + word segments on a faint grey
   track, the current one lifted onto the overlay colour with a hairline and a small shadow; icons alone where the row is under 34rem

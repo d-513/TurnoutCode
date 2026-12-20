@@ -1,4 +1,4 @@
-//! Tasks and Try N× ([`turnout_protocol::tasks`]): Turnout keeps an agent at a Build step, round by
+//! Tasks ([`turnout_protocol::tasks`]): Turnout keeps an agent at a Build step, round by
 //! round, until the check passes and a reviewer agrees, or it needs the user.
 //!
 //! * A turn of the worker ends: the task waits for the node's check (`checking`); the chat stays
@@ -11,38 +11,24 @@
 //!   conversation. Its `verdict` is recorded on the round as it arrives, and acted on once.
 //! * The limit, or the same failure or problem twice: needs the user, with what is still open. A
 //!   message of the user then starts another round.
-//! * Every change of a task compares its state and round (`db::tasks::update`), and one task or
-//!   Try is moved on at a time ([`Busy`]): of events that race, one acts.
+//! * Every change of a task compares its state and round (`db::tasks::update`), and one task
+//!   is moved on at a time ([`Scheduler::claim`]): of events that race, one acts.
 
 use super::{Scheduler, edit::For, ops::NewBlock, transcript::label};
 use crate::{
-    db::{self, tasks::Reviews},
+    db,
     error::{ApiErr, ApiResult},
     git::slugify,
 };
 use std::collections::BTreeSet;
 use turnout_protocol::{
-    api::{CreateBlockRequest, DeleteBranchesRequest, DeleteWhat},
     artifacts::PLANS_DIR,
     events::{NoticeLevel, ServerEvent},
-    ids::{BlockId, NodeId, SessionEventId, TrialId},
-    model::{
-        Block, BlockStatus, CheckState, HarnessKind, IsolationTier, Project, SessionEventType,
-        SessionPayload, StepKind,
-    },
+    ids::{BlockId, NodeId, SessionEventId},
+    model::{Block, BlockStatus, CheckState, HarnessKind, IsolationTier, SessionPayload, StepKind},
     now_ms,
-    tasks::{
-        self as t, KeepTryResponse, Round, Task, TaskAction, TaskSpec, TaskState, Trial, TrialPart,
-        TrialState, TrialView,
-    },
+    tasks::{self as t, Round, Task, TaskAction, TaskSpec, TaskState},
 };
-
-/// What Turnout is moving on: one at a time each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Busy {
-    Task(BlockId),
-    Trial(TrialId),
-}
 
 /// How the check after a turn went, as far as a task cares.
 #[derive(Clone, Debug)]
@@ -60,8 +46,6 @@ pub(crate) enum Checked {
 
 /// What the reviewer is shown of a diff at most.
 const DIFF_MAX: usize = 60_000;
-/// What the comparing reviewer is shown of all attempts together.
-const DIFFS_MAX: usize = 90_000;
 /// Agents that review, in this order of preference.
 const REVIEWERS: [HarnessKind; 3] = [
     HarnessKind::ClaudeCode,
@@ -140,7 +124,7 @@ fn once_more(round: u32, limit: u32, open: &[String]) -> String {
 }
 
 impl Scheduler {
-    fn claim(&self, b: Busy) -> Option<Claimed<'_>> {
+    fn claim(&self, b: BlockId) -> Option<Claimed<'_>> {
         let new = self.advancing.lock().unwrap().insert(b);
         new.then(|| Claimed { s: self, b })
     }
@@ -176,7 +160,6 @@ impl Scheduler {
         &self,
         b: BlockId,
         spec: TaskSpec,
-        trial: Option<TrialPart>,
         first: SessionEventId,
     ) -> ApiResult<()> {
         let task = Task {
@@ -189,7 +172,6 @@ impl Scheduler {
             why: None,
             open: vec![],
             report: None,
-            trial,
             rounds: vec![Round {
                 round: 1,
                 message: first,
@@ -276,9 +258,6 @@ impl Scheduler {
             ..was.clone()
         };
         db::tasks::update(&self.state.db, b, &was, &next).await?;
-        if let Some(p) = &was.trial {
-            self.trial_soon(p.id);
-        }
         Ok(())
     }
 
@@ -293,7 +272,7 @@ impl Scheduler {
     }
 
     async fn after_check(&self, b: BlockId, checked: Checked) -> ApiResult<()> {
-        let Some(_one) = self.claim(Busy::Task(b)) else {
+        let Some(_one) = self.claim(b) else {
             return Ok(());
         };
         let Some(was) = self.task(b).await? else {
@@ -483,9 +462,6 @@ impl Scheduler {
             return Ok(());
         }
         self.settle_task(b, BlockStatus::NeedsApproval).await?;
-        if let Some(p) = &next.trial {
-            self.trial_soon(p.id);
-        }
         Ok(())
     }
 
@@ -505,15 +481,12 @@ impl Scheduler {
             return Ok(());
         }
         self.settle_task(b, BlockStatus::Completed).await?;
-        if let Some(p) = &next.trial {
-            self.trial_soon(p.id);
-        }
         Ok(())
     }
 
     /// `POST /blocks/{id}/task`.
     pub async fn task_action(&self, b: BlockId, action: TaskAction) -> ApiResult<Block> {
-        let Some(_one) = self.claim(Busy::Task(b)) else {
+        let Some(_one) = self.claim(b) else {
             return Err(ApiErr::Conflict(
                 "Turnout is just moving this task on".into(),
             ));
@@ -672,8 +645,7 @@ impl Scheduler {
             step: Some(StepKind::Review),
             step_input: None,
             task: None,
-            trial: None,
-            reviews: Some(Reviews::Task(b.id)),
+            reviews: Some(b.id),
             depends_on: vec![],
             title_source: turnout_protocol::model::TitleSource::Turnout,
             submit: true,
@@ -688,79 +660,50 @@ impl Scheduler {
         reviewer: BlockId,
         ok: bool,
         problems: &[String],
-        pick: Option<&str>,
     ) -> ApiResult<()> {
-        match db::tasks::review_of(&self.state.db, reviewer).await? {
-            Some(Reviews::Task(b)) => {
-                let Some(was) = self.task(b).await? else {
-                    return Ok(());
-                };
-                let last = was.rounds.last().unwrap();
-                if was.state != TaskState::Reviewing
-                    || last.reviewer_block != Some(reviewer)
-                    || last.verdict.is_some()
-                {
-                    return Ok(());
-                }
-                let mut next = was.clone();
-                let round = next.rounds.last_mut().unwrap();
-                round.verdict = Some(ok);
-                round.problems = problems.to_vec();
-                // Same state and round: the reviewing state moves on in `after_review`.
-                db::tasks::update(&self.state.db, b, &was, &next).await?;
-                self.emit_block(b).await;
-                self.review_soon(Busy::Task(b));
-            }
-            Some(Reviews::Trial(id)) => {
-                let Some(was) = db::tasks::trial(&self.state.db, id).await? else {
-                    return Ok(());
-                };
-                if was.state != TrialState::Comparing || was.reviewer_block != Some(reviewer) {
-                    return Ok(());
-                }
-                let mut tries = Vec::new();
-                for b in &was.tries {
-                    tries.push(self.block(*b).await?);
-                }
-                let pick = pick.and_then(|p| tries.iter().find(|b| b.branch == p.trim()));
-                let next = Trial {
-                    pick: pick.map(|b| b.id),
-                    ..was.clone()
-                };
-                // Stays `comparing` until the reviewer's turn is over and its words are there.
-                db::tasks::update_trial(&self.state.db, &was, &next).await?;
-                self.emit_trial(id);
-            }
-            None => {}
+        let Some(b) = db::tasks::review_of(&self.state.db, reviewer).await? else {
+            return Ok(());
+        };
+        let Some(was) = self.task(b).await? else {
+            return Ok(());
+        };
+        let last = was.rounds.last().unwrap();
+        if was.state != TaskState::Reviewing
+            || last.reviewer_block != Some(reviewer)
+            || last.verdict.is_some()
+        {
+            return Ok(());
         }
+        let mut next = was.clone();
+        let round = next.rounds.last_mut().unwrap();
+        round.verdict = Some(ok);
+        round.problems = problems.to_vec();
+        // Same state and round: the reviewing state moves on in `after_review`.
+        db::tasks::update(&self.state.db, b, &was, &next).await?;
+        self.emit_block(b).await;
+        self.review_soon(b);
         Ok(())
     }
 
     /// A reviewer's turn is over (or it failed).
     pub(super) async fn reviewer_ended(&self, reviewer: BlockId) -> ApiResult<()> {
-        match db::tasks::review_of(&self.state.db, reviewer).await? {
-            Some(Reviews::Task(b)) => self.review_soon(Busy::Task(b)),
-            Some(Reviews::Trial(id)) => self.review_soon(Busy::Trial(id)),
-            None => {}
+        if let Some(b) = db::tasks::review_of(&self.state.db, reviewer).await? {
+            self.review_soon(b);
         }
         Ok(())
     }
 
-    fn review_soon(&self, what: Busy) {
+    fn review_soon(&self, b: BlockId) {
         let me = self.clone();
         tokio::spawn(async move {
-            let res = match what {
-                Busy::Task(b) => me.after_review(b).await,
-                Busy::Trial(id) => me.after_compare(id).await,
-            };
-            if let Err(e) = res {
-                tracing::warn!(?what, error = %e, "moving on after a review failed");
+            if let Err(e) = me.after_review(b).await {
+                tracing::warn!(block = %b, error = %e, "moving on after a review failed");
             }
         });
     }
 
     async fn after_review(&self, b: BlockId) -> ApiResult<()> {
-        let Some(_one) = self.claim(Busy::Task(b)) else {
+        let Some(_one) = self.claim(b) else {
             return Ok(());
         };
         let Some(was) = self.task(b).await? else {
@@ -820,327 +763,14 @@ impl Scheduler {
                 format!("{PLANS_DIR}/{}", s.trim_end_matches('-'))
             }
         };
-        let path = match &task.trial {
-            Some(p) => format!("{stem}.try-{}.report.md", p.index),
-            None => format!("{stem}.report.md"),
-        };
+        let path = format!("{stem}.report.md");
         let text = report(b, task, plan.as_deref());
         self.put_artifact(b.project_id, &path, None, text.as_bytes())
             .await?;
         Ok(path)
     }
 
-    // ---- Try N× --------------------------------------------------------------------------
-
-    /// `POST /projects/{id}/trials`.
-    pub async fn create_trial(
-        &self,
-        project: &Project,
-        chat: CreateBlockRequest,
-        agents: Vec<HarnessKind>,
-    ) -> ApiResult<TrialView> {
-        if !(2..=t::MAX_TRIES).contains(&agents.len()) {
-            return Err(ApiErr::BadRequest(format!(
-                "a Try has 2 to {} attempts",
-                t::MAX_TRIES
-            )));
-        }
-        let Some(spec) = chat.task.clone() else {
-            return Err(ApiErr::BadRequest("a Try is a task: give it a goal".into()));
-        };
-        validate(&spec)?;
-        let base = chat
-            .parent_branch
-            .clone()
-            .unwrap_or_else(|| project.default_branch.clone());
-        for n in 1..=agents.len() {
-            self.check_new_branch(project, &t::try_branch(&chat.branch, n), &base)
-                .await?;
-        }
-        let trial = Trial {
-            id: TrialId::new(),
-            project_id: project.id,
-            title: chat.title.trim().to_owned(),
-            base: base.clone(),
-            tries: vec![],
-            state: TrialState::Running,
-            reviewer_block: None,
-            pick: None,
-            reason: None,
-            kept: None,
-            created_at: now_ms(),
-        };
-        db::tasks::insert_trial(&self.state.db, &trial).await?;
-        let of = agents.len() as u32;
-        let mut tries = Vec::new();
-        for (i, h) in agents.into_iter().enumerate() {
-            let n = i + 1;
-            let created = self
-                .create_block(NewBlock {
-                    project_id: project.id,
-                    title: format!("{} · try {n} ({})", trial.title, label(h)),
-                    branch: t::try_branch(&chat.branch, n),
-                    parent_branch: Some(base.clone()),
-                    harness: h,
-                    permission_mode: chat.permission_mode,
-                    effort: chat.effort,
-                    target_node_id: chat.target_node_id,
-                    prompt: chat.prompt.clone(),
-                    attachments: chat.attachments.clone(),
-                    step: Some(StepKind::Build),
-                    step_input: Some(chat.step_input.clone().unwrap_or_default()),
-                    task: Some(spec.clone()),
-                    trial: Some(TrialPart {
-                        id: trial.id,
-                        index: n as u32,
-                        of,
-                    }),
-                    reviews: None,
-                    depends_on: vec![],
-                    title_source: turnout_protocol::model::TitleSource::Turnout,
-                    submit: true,
-                })
-                .await;
-            match created {
-                Ok(b) => tries.push(b.id),
-                // The ones made so far are a Try of fewer.
-                Err(e) if !tries.is_empty() => {
-                    self.notice(NoticeLevel::Error, format!("Try {n} did not start: {e}"));
-                    break;
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        let next = Trial {
-            tries,
-            ..trial.clone()
-        };
-        db::tasks::update_trial(&self.state.db, &trial, &next).await?;
-        self.trial_view(next.id).await
-    }
-
-    pub async fn trial_view(&self, id: TrialId) -> ApiResult<TrialView> {
-        let trial = db::tasks::trial(&self.state.db, id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("trial {id}")))?;
-        let mut tries = Vec::new();
-        for b in &trial.tries {
-            if let Some(b) = db::blocks::get(&self.state.db, *b).await? {
-                tries.push(b);
-            }
-        }
-        Ok(TrialView { trial, tries })
-    }
-
-    /// The tries' chats change with it: their task says where the Try is.
-    fn emit_trial(&self, id: TrialId) {
-        let me = self.clone();
-        tokio::spawn(async move {
-            if let Ok(Some(t)) = db::tasks::trial(&me.state.db, id).await {
-                for b in t.tries {
-                    me.emit_block(b).await;
-                }
-            }
-        });
-    }
-
-    /// An attempt is over: when all are, compare them.
-    fn trial_soon(&self, id: TrialId) {
-        let me = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = me.maybe_compare(id).await {
-                tracing::warn!(trial = %id, error = %e, "comparing the attempts failed");
-            }
-        });
-    }
-
-    async fn maybe_compare(&self, id: TrialId) -> ApiResult<()> {
-        let Some(_one) = self.claim(Busy::Trial(id)) else {
-            return Ok(());
-        };
-        let Some(was) = db::tasks::trial(&self.state.db, id).await? else {
-            return Ok(());
-        };
-        if was.state != TrialState::Running {
-            return Ok(());
-        }
-        let mut tries = Vec::new();
-        for b in &was.tries {
-            let block = self.block(*b).await?;
-            let task = self.task(*b).await?;
-            if !task.as_ref().is_some_and(|t| t.state.is_over()) {
-                return Ok(());
-            }
-            tries.push((block, task.unwrap()));
-        }
-        let next = match self.start_compare(&tries).await {
-            Ok(r) => Trial {
-                state: TrialState::Comparing,
-                reviewer_block: Some(r),
-                ..was.clone()
-            },
-            Err(e) => Trial {
-                state: TrialState::Compared,
-                reason: Some(format!("No reviewer could compare them: {e}")),
-                ..was.clone()
-            },
-        };
-        db::tasks::update_trial(&self.state.db, &was, &next).await?;
-        self.emit_trial(id);
-        Ok(())
-    }
-
-    async fn start_compare(&self, tries: &[(Block, Task)]) -> ApiResult<BlockId> {
-        let (first, task) = &tries[0];
-        let node = self.node_of(first).await?;
-        let harness = self.reviewer_for(first.harness, node).await?;
-        let each = DIFFS_MAX / tries.len();
-        let mut parts = Vec::new();
-        for (b, t) in tries {
-            let how = match t.state {
-                TaskState::Done => format!("done after {} round(s)", t.round),
-                _ => format!(
-                    "stopped after {} round(s): {}",
-                    t.round,
-                    t.why.as_deref().unwrap_or("it needs the user")
-                ),
-            };
-            let check = match (t.has_check, t.rounds.last().and_then(|r| r.check)) {
-                (Some(false), _) => "no check".to_owned(),
-                (_, Some(s)) => format!("check {s}"),
-                _ => "not checked".to_owned(),
-            };
-            parts.push(format!(
-                "## Branch `{}` ({})\n\n{how}; {check}.\n\n```diff\n{}\n```",
-                b.branch,
-                label(b.harness),
-                self.diff_of(b, each).await
-            ));
-        }
-        let names: Vec<String> = tries
-            .iter()
-            .map(|(b, _)| format!("`{}`", b.branch))
-            .collect();
-        let prompt = format!(
-            "Several agents worked on the same task, each on a branch of its own: {}. Compare their \
-             work. Change nothing; the branches' code is in the Hub, their changes are below.\n\n\
-             Goal: {}\n\n{}\n\nWhich one should be kept? Say why in a few sentences, and what the \
-             others did better, if anything. Then call Turnout's `verdict` tool with ok: true and \
-             pick: the branch you recommend.",
-            names.join(", "),
-            task.goal,
-            parts.join("\n\n")
-        );
-        let created = Box::pin(self.create_block(NewBlock {
-            project_id: first.project_id,
-            title: format!("Compare: {}", task.goal),
-            branch: first.branch.clone(),
-            parent_branch: None,
-            harness,
-            permission_mode: None,
-            effort: None,
-            target_node_id: node,
-            prompt: Some(prompt),
-            attachments: vec![],
-            step: Some(StepKind::Review),
-            step_input: None,
-            task: None,
-            trial: None,
-            reviews: Some(Reviews::Trial(task.trial.as_ref().unwrap().id)),
-            depends_on: vec![],
-            title_source: turnout_protocol::model::TitleSource::Turnout,
-            submit: true,
-        }))
-        .await?;
-        Ok(created.id)
-    }
-
-    async fn after_compare(&self, id: TrialId) -> ApiResult<()> {
-        let Some(_one) = self.claim(Busy::Trial(id)) else {
-            return Ok(());
-        };
-        let Some(was) = db::tasks::trial(&self.state.db, id).await? else {
-            return Ok(());
-        };
-        let Some(r) = was
-            .reviewer_block
-            .filter(|_| was.state == TrialState::Comparing)
-        else {
-            return Ok(());
-        };
-        if !self.block(r).await?.status.is_terminal() {
-            return Ok(());
-        }
-        let said = db::events::latest_of_type(&self.state.db, r, SessionEventType::AgentMsg)
-            .await?
-            .and_then(|e| match e.payload {
-                SessionPayload::AgentMsg { text, .. } => Some(text.trim().to_owned()),
-                _ => None,
-            });
-        let next = Trial {
-            state: TrialState::Compared,
-            reason: said.or(Some("The reviewer said nothing.".into())),
-            ..was.clone()
-        };
-        db::tasks::update_trial(&self.state.db, &was, &next).await?;
-        self.emit_trial(id);
-        Ok(())
-    }
-
-    /// `POST /trials/{id}/keep`: the others' branches are deleted, with whatever is on them.
-    pub async fn keep_try(&self, id: TrialId, keep: BlockId) -> ApiResult<KeepTryResponse> {
-        let Some(_one) = self.claim(Busy::Trial(id)) else {
-            return Err(ApiErr::Conflict("Turnout is just comparing them".into()));
-        };
-        let was = db::tasks::trial(&self.state.db, id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("trial {id}")))?;
-        if was.state == TrialState::Kept {
-            return Err(ApiErr::Conflict("one was kept already".into()));
-        }
-        if !was.tries.contains(&keep) {
-            return Err(ApiErr::BadRequest("not one of its attempts".into()));
-        }
-        let project = db::projects::get(&self.state.db, was.project_id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("project {}", was.project_id)))?;
-        let mut others = Vec::new();
-        for b in was.tries.iter().filter(|b| **b != keep) {
-            let block = self.block(*b).await?;
-            if matches!(
-                block.status,
-                BlockStatus::Running | BlockStatus::QueuedForLease
-            ) {
-                self.cancel(block.id).await?;
-            }
-            others.push(block.branch);
-        }
-        let deleted = self
-            .delete_branches(
-                &project,
-                DeleteBranchesRequest {
-                    branches: others,
-                    what: DeleteWhat::Branch,
-                    origin: false,
-                    chats: false,
-                    force: true,
-                },
-            )
-            .await?;
-        let next = Trial {
-            state: TrialState::Kept,
-            kept: Some(keep),
-            ..was.clone()
-        };
-        db::tasks::update_trial(&self.state.db, &was, &next).await?;
-        self.emit_trial(id);
-        Ok(KeepTryResponse {
-            trial: next,
-            deleted,
-        })
-    }
-
-    /// After a Hub restart: tasks and Tries whose next step was due.
+    /// After a Hub restart: tasks whose next step was due.
     pub(crate) async fn resume_tasks(&self) -> ApiResult<()> {
         let rows = sqlx::query_scalar::<_, String>(
             "SELECT block_id FROM tasks WHERE json_extract(json, '$.state') = 'reviewing'",
@@ -1149,18 +779,7 @@ impl Scheduler {
         .await?;
         for b in rows {
             if let Ok(b) = b.parse() {
-                self.review_soon(Busy::Task(b));
-            }
-        }
-        let rows = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM trials WHERE json_extract(json, '$.state') IN ('running', 'comparing')",
-        )
-        .fetch_all(&self.state.db)
-        .await?;
-        for id in rows {
-            if let Ok(id) = id.parse() {
-                self.trial_soon(id);
-                self.review_soon(Busy::Trial(id));
+                self.review_soon(b);
             }
         }
         Ok(())
@@ -1170,7 +789,7 @@ impl Scheduler {
 /// Released when dropped.
 struct Claimed<'a> {
     s: &'a Scheduler,
-    b: Busy,
+    b: BlockId,
 }
 
 impl Drop for Claimed<'_> {

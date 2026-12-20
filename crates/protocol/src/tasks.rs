@@ -4,23 +4,16 @@
 //! (`.turnout.toml` `check_cmd`, run by the node): red, and its output goes back as the next round;
 //! green, and Turnout commits the round, then a reviewer judges it if asked for. The limit of
 //! rounds, or the same problem twice, and it needs the user. Done: a short report next to the plan.
-//!
-//! *Try N×* ([`Trial`]) starts the same task on several new branches, maybe with other agents. When
-//! all are over a reviewer compares them and recommends one; the user keeps one, the other
-//! branches are deleted.
 
 use crate::{
-    api::{CreateBlockRequest, DeleteBranchesResponse},
-    ids::{BlockId, ProjectId, SessionEventId, TrialId},
-    model::{Block, CheckState, HarnessKind},
+    ids::{BlockId, SessionEventId},
+    model::{CheckState, HarnessKind},
 };
 use serde::{Deserialize, Serialize};
 
 /// Rounds when the user says nothing.
 pub const DEFAULT_LIMIT: u32 = 3;
 pub const MAX_LIMIT: u32 = 10;
-/// Most attempts of one Try.
-pub const MAX_TRIES: usize = 5;
 
 /// What makes a new chat a task (`CreateBlockRequest::task`). Its first message is a Build step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -82,17 +75,7 @@ pub struct Task {
     pub open: Vec<String>,
     /// The report in the artifacts, once done.
     pub report: Option<String>,
-    /// One attempt of a Try.
-    pub trial: Option<TrialPart>,
     pub rounds: Vec<Round>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct TrialPart {
-    pub id: TrialId,
-    /// From 1.
-    pub index: u32,
-    pub of: u32,
 }
 
 /// One round of a task: a message to the agent, its turn, the check, the commit, the review.
@@ -125,86 +108,6 @@ pub enum TaskAction {
     Continue,
     /// Accept it as it is: done, without the check or reviewer agreeing.
     Finish,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "snake_case")]
-pub enum TrialState {
-    /// Its attempts work.
-    Running,
-    /// All are over; a reviewer compares them.
-    Comparing,
-    /// The reviewer is done (or there was nothing to compare); the user chooses.
-    Compared,
-    /// The user kept one; the others' branches are deleted.
-    Kept,
-}
-
-impl TrialState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TrialState::Running => "running",
-            TrialState::Comparing => "comparing",
-            TrialState::Compared => "compared",
-            TrialState::Kept => "kept",
-        }
-    }
-}
-
-/// *Try N×*: the same task on several new branches.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct Trial {
-    pub id: TrialId,
-    pub project_id: ProjectId,
-    pub title: String,
-    /// Where the attempts start.
-    pub base: String,
-    /// Its chats, in order.
-    pub tries: Vec<BlockId>,
-    pub state: TrialState,
-    /// The comparing reviewer's chat (hidden).
-    pub reviewer_block: Option<BlockId>,
-    /// What the reviewer recommends, and why in its words.
-    pub pick: Option<BlockId>,
-    pub reason: Option<String>,
-    pub kept: Option<BlockId>,
-    #[specta(type = specta_typescript::Number)]
-    pub created_at: i64,
-}
-
-/// `POST /projects/{id}/trials`: `chat` once per agent, each on a branch `<branch>-<n>`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct CreateTrialRequest {
-    /// Must be a task (`task`), on a new branch.
-    pub chat: CreateBlockRequest,
-    /// One attempt each; the same agent may come more than once. 2 to [`MAX_TRIES`].
-    pub agents: Vec<HarnessKind>,
-}
-
-/// `GET /trials/{id}`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct TrialView {
-    pub trial: Trial,
-    /// The attempts' chats, in order.
-    pub tries: Vec<Block>,
-}
-
-/// `POST /trials/{id}/keep`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct KeepTryRequest {
-    pub block_id: BlockId,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct KeepTryResponse {
-    pub trial: Trial,
-    /// The other attempts' branches.
-    pub deleted: DeleteBranchesResponse,
-}
-
-/// The branch of attempt `n` (from 1).
-pub fn try_branch(branch: &str, n: usize) -> String {
-    format!("{branch}-{n}")
 }
 
 /// The end of a failed check's output that says what failed: its last lines, without blanks and

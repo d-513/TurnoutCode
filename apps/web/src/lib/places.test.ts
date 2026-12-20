@@ -22,7 +22,7 @@ describe("places", () => {
     expect(placeOfRoute({ name: "block", blockId: "a", tab: "screen" })).toBe("chat");
     expect(placeOfRoute({ name: "new-chat", projectId: "p" })).toBeNull();
     expect(placeOfRoute({ name: "new-chat", projectId: "p", branch: "x" })).toBe("chat");
-    expect(placeOfRoute({ name: "trial", projectId: "p", trialId: "t" })).toBe("tries");
+    expect(placeOfRoute({ name: "artifacts", projectId: "p" })).toBe("artifacts");
     expect(placeOfRoute({ name: "settings" })).toBeNull();
   });
 
@@ -54,7 +54,7 @@ describe("places", () => {
     expect(placeHref("p", "feat/x", "app", m, chats)).toBe("#/projects/p/app?branch=feat%2Fx");
     expect(enterBranch("p", "feat/x", m, chats)).toBe("#/projects/p/code?branch=feat%2Fx&path=src%2Fa.ts");
     expect(enterBranch("p", "main", m, chats)).toBe("#/blocks/e");
-    expect(projectPlaceHref("p", "tries")).toBe("#/projects/p/tries");
+    expect(projectPlaceHref("p", "artifacts")).toBe("#/projects/p/artifacts");
   });
 
   it("keeps the place when switching branch", () => {

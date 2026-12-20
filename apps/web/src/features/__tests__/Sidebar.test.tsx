@@ -41,7 +41,7 @@ describe("sidebar", () => {
     const { side, go } = mount({ name: "projects" });
     const check = (name: string) => {
       expect(side.getByRole("link", { name: "Turnout home" }).textContent).toContain("Turnout");
-      for (const link of [/^Nodes/, /^Settings$/, /^Timeline$/, /^Artifacts$/, /^Tries$/, /^New chat/]) expect(side.getByRole("link", { name: link })).toBeTruthy();
+      for (const link of [/^Nodes/, /^Settings$/, /^Timeline$/, /^Artifacts$/, /^New chat/]) expect(side.getByRole("link", { name: link })).toBeTruthy();
       expect(side.getByRole("button", { name: `Switch project (current: ${name})` })).toBeTruthy();
     };
     check("api"); // never been in one: the first

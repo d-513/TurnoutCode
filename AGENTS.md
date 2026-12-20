@@ -403,8 +403,8 @@ chat menu, double click on the title in the top bar, timeline chat menu `R`); ne
 
 **Tasks** (`protocol/src/tasks.rs`, `scheduler/tasks.rs`): `CreateBlockRequest.task {goal, review, limit}` = Build on a new branch kept at
 work round by round: red check → another round; green → commit "Round N: goal", then a hidden reviewer (`Block.reviewer`, another agent if
-any, `reviewer_for`) if `review`. Limit or the same failure twice → `NeedsYou`. **Try N×** (`/projects/{id}/trials`): N tasks, a reviewer
-picks, keep deletes the others. `resume_tasks` at Hub start.
+any, `reviewer_for`) if `review`. Limit or the same failure twice → `NeedsYou`. `resume_tasks` at Hub start. The composer's
+Step picker offers "Task" (limit, reviewer); there is no way to run one task several times over: use steps.
 
 ### 5.7 Branches
 
@@ -770,7 +770,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   chat, New chat stays New chat). Pages never render a branch picker; moving a chat to another branch is its ⋯ menu ("Move to another
   branch…", `MoveControls.tsx::MoveToBranch`). A new chat's composer has its own branch field (`ChatComposer`, an existing branch or a new name).
 * **Places, not tabs** (`lib/places.ts`, pure + tested; `store/remembered.ts`): a branch has four fixed places, Chat · Code · Terminal ·
-  App (`BRANCH_PLACES`); a project three, Timeline · Artifacts · Tries. They are the place row under the top bar (desk), never closed and
+  App (`BRANCH_PLACES`); a project two, Timeline · Artifacts. They are the place row under the top bar (desk), never closed and
   always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). The row is one switch (DESIGN.md, The Place Switch): icon + word segments on a grey track,
   the current one lifted, words hidden below `@container/places` 34rem. A place's icon is only `components/PlaceIcon.tsx` (row, phone bottom bar,
   sidebar, palette). Each branch remembers its last place, chat and Code file (`remember`, localStorage
@@ -803,7 +803,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
 ### Shell (`components/Layout.tsx`)
 The hierarchy is project › branch › place, one navigator per level. **Sidebar = the one tree** (`lib/sidebar.ts::projectTree`, tested):
 mark, the project switcher (other projects that need you carry the amber mark there; "All projects" at the end of its menu), Timeline,
-Artifacts, Tries, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat of its own, newest work first, each a row that
+Artifacts, New chat (`C`), then **Branches**: the Hub's branches and every branch with a chat of its own, newest work first, each a row that
 goes to where you were on it (`enterBranch`) with a fold (unfolded when it is the page's, holds the page's chat, or has live chats; the user's choice kept in
 `turnout.sidebar.folds.<project>`); under it its chats (marks centred on a title of up to two lines; state and age on hover; settle on hover),
 "N settled" at the end (exactly its own settled chats, with their subagents); a folded branch shows needs you / working. **A subagent is listed
@@ -817,8 +817,7 @@ actions, needs-you, palette; a row under it with the chat's title and facts and 
 · Chat · Code · Terminal · App (for the page's branch, else the last one, else the default).
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
-`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/tries` (`features/tasks/TriesView.tsx`, from the chats'
-`task.trial`), `…/tries/:trial`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
+`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
 `#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)

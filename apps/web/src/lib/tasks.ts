@@ -1,10 +1,9 @@
 // Tasks: a Build step that Turnout keeps at work round by round (`crates/protocol/src/tasks.rs`). Pure + tested.
-import type { HarnessKind, Round, SessionEventId, Task } from "../bindings";
+import type { Round, SessionEventId, Task } from "../bindings";
 import { harnessLabel } from "./format";
 
 export const DEFAULT_LIMIT = 3;
 export const MAX_LIMIT = 10;
-export const MAX_TRIES = 5;
 
 /** A task's own new branch, named after its goal. */
 export function taskBranch(goal: string): string {
@@ -30,18 +29,6 @@ export function checkCommand(toml: string | null | undefined): string | null {
     }
   }
   return null;
-}
-
-/** One agent per attempt: the chosen one first, then the others that are there, in turn. */
-export function tryAgents(
-  first: HarnessKind,
-  installed: HarnessKind[],
-  n: number,
-): HarnessKind[] {
-  const others = installed.filter((h) => h !== first);
-  return Array.from({ length: n }, (_, i) =>
-    i === 0 || !others.length ? first : others[(i - 1) % others.length],
-  );
 }
 
 /** The round a message started. */

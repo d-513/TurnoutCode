@@ -15,10 +15,6 @@ export type Route =
   | { name: "app"; projectId: string; branch?: string }
   /** A shell in a branch's folder, on `node` (else the node that holds the branch). */
   | { name: "terminal"; projectId: string; branch?: string; node?: string }
-  /** The project's Tries (`Try N×`), each a link to its page. */
-  | { name: "tries"; projectId: string }
-  /** The attempts of a Try, compared. */
-  | { name: "trial"; projectId: string; trialId: string }
   /** `tab`: the chat, or its screen or browser at full size. `side`: what stands beside the conversation (the
    * chat's screen or browser; the branch's Terminal and App are places only).
    * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
@@ -92,8 +88,6 @@ export function parseRoute(full: string): Route {
     const node = q.get("node");
     return { name: "terminal", projectId: parts[1], ...(branch ? { branch } : {}), ...(node ? { node } : {}) };
   }
-  if (parts[0] === "projects" && parts[1] && parts[2] === "tries" && parts[3]) return { name: "trial", projectId: parts[1], trialId: parts[3] };
-  if (parts[0] === "projects" && parts[1] && parts[2] === "tries") return { name: "tries", projectId: parts[1] };
   if (parts[0] === "projects" && parts[1] && parts[2] === "artifacts") {
     const path = new URLSearchParams(search).get("path");
     return { name: "artifacts", projectId: parts[1], ...(path ? { path } : {}) };
@@ -134,10 +128,6 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/app${search([["branch", r.branch]])}`;
     case "terminal":
       return `#/projects/${e(r.projectId)}/terminal${search([["branch", r.branch], ["node", r.node]])}`;
-    case "tries":
-      return `#/projects/${e(r.projectId)}/tries`;
-    case "trial":
-      return `#/projects/${e(r.projectId)}/tries/${e(r.trialId)}`;
     case "block":
       return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["side", r.tab === "session" ? r.side : undefined], ["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":

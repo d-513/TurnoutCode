@@ -99,7 +99,6 @@ pub async fn create(
             step_input: (req.step.is_some() || req.task.is_some())
                 .then(|| req.step_input.unwrap_or_default()),
             task: req.task,
-            trial: None,
             reviews: None,
             depends_on: req.depends_on,
             title_source: turnout_protocol::model::TitleSource::Prompt,

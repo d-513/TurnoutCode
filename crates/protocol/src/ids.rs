@@ -64,8 +64,6 @@ id_type!(/// `credentials.id`
 id_type!(/// `credential_grants.id`: a credential handed to (or asked for by) one chat. Also the id of
     /// the request in the chat.
     GrantId);
-id_type!(/// `trials.id`: one *Try N×* ([`crate::tasks::Trial`]).
-    TrialId);
 id_type!(/// One run of a command of `.turnout.toml` on a branch ([`crate::apps::AppRun`]). On its node it is
     /// also the owner of the run's port block and process groups, in the place a chat's `BlockId` has
     /// ([`RunId::owner`]).

@@ -29,15 +29,10 @@ pub fn verdict(args: &Value) -> Result<SessionPayload, String> {
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .collect();
-    let pick = args["pick"]
-        .as_str()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned);
     match (ok, problems.is_empty()) {
         (false, true) => Err("name the problems, or say ok".into()),
         (true, false) => Err("ok means there are no problems left; leave them out".into()),
-        _ => Ok(SessionPayload::Verdict { ok, problems, pick }),
+        _ => Ok(SessionPayload::Verdict { ok, problems }),
     }
 }
 
@@ -117,7 +112,6 @@ mod tests {
             Ok(SessionPayload::Verdict {
                 ok: true,
                 problems: vec![],
-                pick: None,
             })
         );
         assert_eq!(
@@ -125,20 +119,11 @@ mod tests {
             Ok(SessionPayload::Verdict {
                 ok: false,
                 problems: vec!["no test for login".into()],
-                pick: None,
             })
         );
         assert!(verdict(&json!({"ok": false, "problems": []})).is_err());
         assert!(verdict(&json!({"ok": true, "problems": ["x"]})).is_err());
         assert!(verdict(&json!({"problems": ["x"]})).is_err());
-        assert_eq!(
-            verdict(&json!({"ok": true, "pick": " feat-2 "})),
-            Ok(SessionPayload::Verdict {
-                ok: true,
-                problems: vec![],
-                pick: Some("feat-2".into()),
-            })
-        );
     }
 
     #[tokio::test]

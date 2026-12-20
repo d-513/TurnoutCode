@@ -160,9 +160,6 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             get(commands::models),
         )
         .route(cmd_routes::BLOCK_CLEAR, post(commands::clear))
-        .route(routes::PROJECT_TRIALS, post(tasks::create_trial))
-        .route(routes::TRIAL, get(tasks::get))
-        .route(routes::TRIAL_KEEP, post(tasks::keep))
         .route(routes::NODES, get(nodes::list))
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
         .route(routes::NODE_LINKS, get(nodes::links))

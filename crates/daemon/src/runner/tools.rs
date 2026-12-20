@@ -356,7 +356,6 @@ fn definitions() -> Value {
                 "properties": {
                     "ok": {"type": "boolean", "description": "Good as it is"},
                     "problems": {"type": "array", "items": {"type": "string"}, "description": "What has to change; empty when ok"},
-                    "pick": {"type": "string", "description": "Only when Turnout asks you to compare branches: the one you recommend"},
                 },
                 "required": ["ok"],
                 "additionalProperties": false,

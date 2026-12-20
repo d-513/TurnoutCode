@@ -1,14 +1,14 @@
 // Where you are, as project › branch › place, and where a branch takes you back to.
 //
 // A branch has four fixed places, the same on every branch and never closed: Chat, Code, Terminal, App. The project
-// has three: Timeline (its home), Artifacts, Tries. Screen and Browser are not places: they stand beside a chat
+// has two: Timeline (its home), Artifacts. Screen and Browser are not places: they stand beside a chat
 // (`?side=`), with a full view of their own. Each branch remembers its last place, its last chat and Code's open
 // file, so going to a branch (sidebar, breadcrumb, palette) returns you where you were (`store/remembered.ts` keeps
 // it per project in localStorage). Pure and tested (`places.test.ts`).
 import { href, type Route } from "./router";
 
 export type BranchPlace = "chat" | "code" | "terminal" | "app";
-export type ProjectPlace = "timeline" | "artifacts" | "tries";
+export type ProjectPlace = "timeline" | "artifacts";
 export type Place = BranchPlace | ProjectPlace;
 
 export const BRANCH_PLACES: { place: BranchPlace; label: string }[] = [
@@ -21,7 +21,6 @@ export const BRANCH_PLACES: { place: BranchPlace; label: string }[] = [
 export const PROJECT_PLACES: { place: ProjectPlace; label: string }[] = [
   { place: "timeline", label: "Timeline" },
   { place: "artifacts", label: "Artifacts" },
-  { place: "tries", label: "Tries" },
 ];
 
 export const placeLabel = (p: Place): string => [...BRANCH_PLACES, ...PROJECT_PLACES].find((x) => x.place === p)!.label;
@@ -49,9 +48,6 @@ export function placeOfRoute(route: Route): Place | null {
       return "timeline";
     case "artifacts":
       return "artifacts";
-    case "tries":
-    case "trial":
-      return "tries";
     default:
       return null;
   }
@@ -121,7 +117,7 @@ export function enterBranch(projectId: string, branch: string, mem: ProjectMemor
 }
 
 export function projectPlaceHref(projectId: string, place: ProjectPlace): string {
-  return href(place === "timeline" ? { name: "project", projectId } : place === "artifacts" ? { name: "artifacts", projectId } : { name: "tries", projectId });
+  return href(place === "timeline" ? { name: "project", projectId } : { name: "artifacts", projectId });
 }
 
 /** Cmd/Ctrl+1…4: the place of that number, in the order of the switch. */

@@ -140,8 +140,8 @@ pub struct Scheduler {
     pub(crate) artifacts: Arc<crate::artifacts::Artifacts>,
     /// What nodes have not synced yet ([`sync`]).
     sync_states: sync::SyncStates,
-    /// Tasks and Tries that Turnout is moving on right now ([`tasks`]).
-    advancing: Arc<std::sync::Mutex<HashSet<tasks::Busy>>>,
+    /// Tasks that Turnout is moving on right now ([`tasks`]).
+    advancing: Arc<std::sync::Mutex<HashSet<BlockId>>>,
     /// One chat that an agent starts at a time, so that the limits hold ([`agents`]).
     agent_lock: Arc<Mutex<()>>,
     /// How long a `wait` of an agent holds the call (ms).

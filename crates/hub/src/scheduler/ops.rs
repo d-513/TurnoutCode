@@ -47,9 +47,8 @@ pub struct NewBlock {
     /// Make it a task ([`super::tasks`]): on a new branch, `prompt` a Build step.
     pub task: Option<turnout_protocol::tasks::TaskSpec>,
     /// One attempt of a Try (with `task`).
-    pub trial: Option<turnout_protocol::tasks::TrialPart>,
     /// A reviewer Turnout starts: hidden from the user's chats.
-    pub reviews: Option<db::tasks::Reviews>,
+    pub reviews: Option<BlockId>,
     pub depends_on: Vec<DependsOn>,
     /// Where `title` comes from: `Prompt` (the user's cut-down message: a helper names the chat
     /// after its first message) or `Turnout` (named by Turnout or the spawning agent: kept).
@@ -297,8 +296,7 @@ impl Scheduler {
                 .record_prompt(block.id, text, attachments, step, briefed)
                 .await?;
             if let Some(spec) = task {
-                self.begin_task(block.id, spec, nb.trial.clone(), ev.id)
-                    .await?;
+                self.begin_task(block.id, spec, ev.id).await?;
             }
         }
         if nb.submit {
@@ -720,7 +718,6 @@ impl Scheduler {
             )),
             attachments: vec![],
             task: None,
-            trial: None,
             reviews: None,
             depends_on: vec![],
             title_source: turnout_protocol::model::TitleSource::Turnout,

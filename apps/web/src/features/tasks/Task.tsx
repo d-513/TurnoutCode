@@ -5,7 +5,7 @@ import { taskAction } from "../../store/app";
 import { href } from "../../lib/router";
 import { harnessLabel } from "../../lib/format";
 import { roundFacts, taskState } from "../../lib/tasks";
-import { Button, ButtonLink } from "../../components/ui";
+import { Button } from "../../components/ui";
 import { Gate, Mark, Stop } from "../blocks/EventStream";
 import { openArtifact } from "../blocks/Attachments";
 import { Markdown } from "../blocks/Markdown";
@@ -75,7 +75,6 @@ export function TaskEnd({ block, task }: { block: Block; task: Task }) {
           </>
         ) : null}
       </p>
-      {task.trial ? <TrialLink block={block} task={task} /> : null}
     </div>
   );
 }
@@ -87,25 +86,6 @@ function Line({ children }: { children: React.ReactNode }) {
         <Stop className="border border-faint bg-bg" />
       </Mark>
       {children}
-    </p>
-  );
-}
-
-function TrialLink({ block, task }: { block: Block; task: Task }) {
-  const t = task.trial!;
-  return (
-    <p className="mt-1 text-muted">
-      Try {t.index} of {t.of}.{" "}
-      <a
-        href={href({
-          name: "trial",
-          projectId: block.project_id,
-          trialId: t.id,
-        })}
-        className="text-fg underline underline-offset-2"
-      >
-        Compare the tries
-      </a>
     </p>
   );
 }
@@ -140,18 +120,6 @@ function TaskGate({ block, task }: { block: Block; task: Task }) {
           >
             Accept as it is
           </Button>
-          {task.trial ? (
-            <ButtonLink
-              variant="ghost"
-              href={href({
-                name: "trial",
-                projectId: block.project_id,
-                trialId: task.trial.id,
-              })}
-            >
-              Compare the tries
-            </ButtonLink>
-          ) : null}
         </>
       }
     >

@@ -215,7 +215,7 @@ settled; its branch goes through normal clean-up. Rewind of the parent message t
 - Should user messages also steer running turns? Today they wait so they can be edited (`delivered_seq`); steering would trade that away.
 - Rewinding a parent message that spawned helpers: stop, keep, or ask?
 - Do agents pick `spawn` sensibly with ≤ 60-word descriptions? Anthropic cut task time 40 % by rewriting tool descriptions; plan an eval of ~20 prompts.
-- Should Tasks, Try N× and hidden reviewers be rebuilt on `helpers`? Less code, but they work now.
+- Should Tasks and hidden reviewers be rebuilt on `helpers`? Less code, but they work now.
 - Token accounting per family needs usage from every adapter; none is stored today.
 - A2A as an outward interface (other systems delegating into Turnout): no demand yet.
 

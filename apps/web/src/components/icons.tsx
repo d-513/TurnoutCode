@@ -471,12 +471,6 @@ export const IconTask = (p: P) => (
     <path d="M4 12h11M11 8l4 4-4 4M19.5 6v12" />
   </Svg>
 );
-/** A project's Tries: one task started several times over, the attempts spreading out and one carried on. */
-export const IconTries = (p: P) => (
-  <Svg {...p}>
-    <path d="M3 12h4M7 12c4 0 5-6 9-6h4M7 12h13M7 12c4 0 5 6 9 6h4M18 10l2 2-2 2" />
-  </Svg>
-);
 /** A port something listens on. */
 export const IconPlug = (p: P) => (
   <Svg {...p}>

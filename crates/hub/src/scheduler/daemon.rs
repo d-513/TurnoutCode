@@ -319,8 +319,8 @@ impl Scheduler {
                         }
                     }
                     SessionPayload::Plan { .. } => self.emit_block(b.id).await,
-                    SessionPayload::Verdict { ok, problems, pick } => {
-                        self.verdict(b.id, *ok, problems, pick.as_deref()).await?
+                    SessionPayload::Verdict { ok, problems } => {
+                        self.verdict(b.id, *ok, problems).await?
                     }
                     _ => {}
                 }
@@ -1038,7 +1038,6 @@ impl Scheduler {
                 )),
                 attachments: vec![],
                 task: None,
-                trial: None,
                 reviews: None,
                 depends_on: vec![],
                 title_source: turnout_protocol::model::TitleSource::Turnout,

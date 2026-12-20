@@ -3,7 +3,7 @@
 import type { ReactElement } from "react";
 import { IconArtifacts } from "../features/artifacts/glyphs";
 import type { Place } from "../lib/places";
-import { IconApp, IconChat, IconCode, IconGraph, IconTerminal, IconTries, type IconProps } from "./icons";
+import { IconApp, IconChat, IconCode, IconGraph, IconTerminal, type IconProps } from "./icons";
 
 const ICONS: Record<Place, (p: IconProps) => ReactElement> = {
   chat: IconChat,
@@ -12,7 +12,6 @@ const ICONS: Record<Place, (p: IconProps) => ReactElement> = {
   app: IconApp,
   timeline: IconGraph,
   artifacts: IconArtifacts,
-  tries: IconTries,
 };
 
 export function PlaceIcon({ place, ...rest }: IconProps & { place: Place }) {

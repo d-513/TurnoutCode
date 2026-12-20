@@ -462,7 +462,6 @@ impl Scheduler {
                 step: None,
                 step_input: None,
                 task: None,
-                trial: None,
                 reviews: None,
                 depends_on: Vec::new(),
                 title_source: turnout_protocol::model::TitleSource::Turnout,

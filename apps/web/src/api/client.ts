@@ -4,10 +4,7 @@
 import type {
   DesktopState,
   DesktopTakeRequest,
-  CreateTrialRequest,
-  KeepTryResponse,
   TaskAction,
-  TrialView,
   GoBackRequest,
   ResolveRewriteRequest,
   ResolveRewriteResponse,
@@ -345,9 +342,6 @@ export const api = {
     request<Page<Block>>("GET", `/projects/${enc(id)}/blocks${query({ cursor, limit })}`),
   createBlock: (id: ProjectId, req: CreateBlockRequest) =>
     request<Block>("POST", `/projects/${enc(id)}/blocks`, req),
-  createTrial: (id: ProjectId, req: CreateTrialRequest) => request<TrialView>("POST", `/projects/${enc(id)}/trials`, req),
-  getTrial: (id: string) => request<TrialView>("GET", `/trials/${enc(id)}`),
-  keepTry: (id: string, blockId: BlockId) => request<KeepTryResponse>("POST", `/trials/${enc(id)}/keep`, { block_id: blockId }),
   listPrs: (id: ProjectId) => request<PullRequest[]>("GET", `/projects/${enc(id)}/prs`),
   prAction: (id: ProjectId, action: PrAction) =>
     request<Block>("POST", `/projects/${enc(id)}/prs/action`, { action }),

@@ -60,7 +60,7 @@ describe("steps", () => {
     const items = chat(
       [say("plan", "auth"), brief(), wrote("plans/auth.md"), { type: "agent_msg", text: "Written.", harness: "claude_code" }],
       [say("build"), brief({ plan: "plans/auth.md" }), { type: "agent_msg", text: "Built.", harness: "claude_code" }],
-      [say("review"), brief({ plan: "plans/auth.md", base: "main" }), { type: "verdict", ok: false, problems: ["no tests"], pick: null }],
+      [say("review"), brief({ plan: "plans/auth.md", base: "main" }), { type: "verdict", ok: false, problems: ["no tests"] }],
     );
     const out = stepOutcomes(items, false);
     expect(out.map((o) => [o.kind, o.plan, o.next?.kind ?? null, o.latest])).toEqual([
@@ -77,7 +77,7 @@ describe("steps", () => {
   });
 
   it("offer nothing after a good review, a plan that only asked, or a message that came after", () => {
-    const good = chat([say("review"), brief(), { type: "verdict", ok: true, problems: [], pick: null }]);
+    const good = chat([say("review"), brief(), { type: "verdict", ok: true, problems: [] }]);
     expect(nextMove(stepOutcomes(good, false))).toBeNull();
     const asked = chat([say("plan", "x"), brief(), { type: "agent_msg", text: "Which database?", harness: "claude_code" }]);
     expect(stepOutcomes(asked, false)).toEqual([]);
