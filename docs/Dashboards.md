@@ -68,7 +68,7 @@ A dropdown on the dashboard's page (`DashboardMode`), chosen by the user only, k
 
 Without a choice of the user a dashboard works as *Read project*. If `backend.js` or `dashboard.toml` was last written from a sandbox it works as *Own data
 only* (`sandbox_default`): a sandbox's chats see nothing of the project's other chats, so what they write doesn't either, until the user chooses.
-The Hub notes the **content** a sandbox wrote (`sandbox_files`), not the path or the node, so moving, copying, a conflict's second copy or
+The Hub notes the **content** a sandbox wrote in the project (`sandbox_files`), not the path or the node, so moving, copying, a conflict's second copy or
 removing the sandbox doesn't change it. The same content written by a computer later still counts as the sandbox's.
 
 A mode that allows more than that default holds for what the user saw: `backend.js` and the manifest's `branches`, `events` and `timers`. When one of them changes the

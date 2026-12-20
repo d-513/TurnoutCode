@@ -602,7 +602,7 @@ impl H {
     }
 
     /// Files written in the project's folder on a node (`None`: deleted), as its watcher reports them.
-    async fn from_node(&self, node: NodeId, p: ProjectId, files: &[(&str, Option<&str>)]) {
+    async fn node_writes(&self, node: NodeId, p: ProjectId, files: &[(&str, Option<&str>)]) {
         let at = db::artifacts::list(&self.state.db, p).await.unwrap();
         let mut changes = Vec::new();
         for (path, text) in files {
@@ -2886,7 +2886,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
     let own = (DashboardMode::OwnData, true);
     let read = (DashboardMode::ReadProject, false);
 
-    h.from_node(
+    h.node_writes(
         sandbox,
         p,
         &[(MANIFEST, Some(&manifest(""))), (CODE, Some(BACKEND))],
@@ -2903,7 +2903,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
         .unwrap();
     assert_eq!(mode("e").await, own);
     let code = ("dashboards/copy/backend.js", Some(BACKEND));
-    h.from_node(
+    h.node_writes(
         laptop,
         p,
         &[
@@ -2912,7 +2912,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
         ],
     )
     .await;
-    h.from_node(
+    h.node_writes(
         laptop,
         p,
         &[
@@ -2932,7 +2932,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
 
     // A computer's own.
     let fine = "export const post = () => 'fine'\n";
-    h.from_node(
+    h.node_writes(
         laptop,
         p,
         &[(MANIFEST, Some("title = \"D\"")), (CODE, Some(fine))],
@@ -2942,7 +2942,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
     h.ask(p, "d", chats.clone()).await.unwrap();
 
     // A sandbox changes it, and both changed at once: the other version is next to it.
-    h.from_node(
+    h.node_writes(
         sandbox,
         p,
         &[(CODE, Some("export const post = () => project.chats()\n"))],
@@ -2969,7 +2969,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
         .iter()
         .find(|a| a.path.starts_with("dashboards/d/backend ("))
         .expect("a copy");
-    h.from_node(laptop, p, &[(CODE, Some(fine))]).await;
+    h.node_writes(laptop, p, &[(CODE, Some(fine))]).await;
     assert_eq!(mode("d").await, read);
     h.sched.delete_artifact(p, CODE).await.unwrap();
     h.sched.move_artifact(p, &copy.path, CODE).await.unwrap();
@@ -2979,7 +2979,7 @@ async fn what_a_sandbox_wrote_sees_nothing_of_the_project_until_the_user_says_so
     let d = h.mode(p, "d", DashboardMode::ReadProject).await;
     assert_eq!((d.mode, d.sandbox_default), read);
     h.ask(p, "d", chats.clone()).await.unwrap();
-    h.from_node(sandbox, p, &[(CODE, Some("export const post = () => 4\n"))])
+    h.node_writes(sandbox, p, &[(CODE, Some("export const post = () => 4\n"))])
         .await;
     let d = h.one(p, "d").await;
     assert_eq!(
@@ -3098,14 +3098,11 @@ async fn one_event_reaches_all_fifty_dashboards_of_a_project() {
     let mut left: HashSet<String> = (0..50).map(|n| format!("d{n:02}")).collect();
     while !left.is_empty() {
         let next = tokio::time::timeout(Duration::from_secs(60), changed.recv()).await;
-        match next
-            .unwrap_or_else(|_| panic!("{left:?} heard nothing"))
-            .unwrap()
+        let next = next.unwrap_or_else(|_| panic!("{left:?} heard nothing"));
+        if let ServerEvent::DashboardChanged { name, data, .. } = next.unwrap()
+            && data
         {
-            ServerEvent::DashboardChanged {
-                name, data: true, ..
-            } => drop(left.remove(&name)),
-            _ => {}
+            left.remove(&name);
         }
     }
     assert!(h.list(p).await.iter().all(|d| d.last_error.is_none()));
