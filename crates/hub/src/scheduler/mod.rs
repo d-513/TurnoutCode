@@ -77,7 +77,7 @@ use turnout_protocol::{
     },
 };
 
-pub(crate) use agents::Delivery;
+pub(crate) use agents::{Delivery, finished};
 pub use ops::NewBlock;
 
 /// Sends Hub -> daemon requests. Production: [`RegistryDispatch`] (iroh control stream).
@@ -350,6 +350,7 @@ pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
     let code = match &e {
         ApiErr::NotFound(_) => rpc_error_codes::NOT_FOUND,
         ApiErr::Rejected(_) => rpc_error_codes::REJECTED,
+        ApiErr::Busy(_) => rpc_error_codes::BUSY,
         ApiErr::Unauthorized
         | ApiErr::BadRequest(_)
         | ApiErr::Conflict(_)

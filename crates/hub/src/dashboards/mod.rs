@@ -52,8 +52,14 @@ use turnout_protocol::{
     now_ms,
 };
 
-/// Lines of log kept per dashboard.
+/// Lines of log kept per dashboard, and how much text: there may be many dashboards.
 const LOG_LINES: usize = 200;
+const LOG_BYTES: usize = 256 * 1024;
+/// Queued posts of one node that may wait here; a node keeps no more than that itself.
+const MAX_QUEUED: usize = 500;
+/// A queued post that finds its dashboard busy tries again this often, this many times.
+const QUEUED_AGAIN: Duration = Duration::from_millis(500);
+const QUEUED_TRIES: usize = 240;
 
 /// Runs one function of a backend. [`Engine`] is the real one; tests put a fake here.
 #[async_trait::async_trait]
@@ -107,16 +113,19 @@ struct Gate {
     inside: AtomicUsize,
 }
 
-/// A call's place in its dashboard's line. Calls of one dashboard run one at a time.
-pub struct Turn {
-    _run: OwnedMutexGuard<()>,
-    gate: Arc<Gate>,
+/// A place in a dashboard's line, also while it waits: whoever goes away gives it back.
+struct Place(Arc<Gate>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.inside.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
-impl Drop for Turn {
-    fn drop(&mut self) {
-        self.gate.inside.fetch_sub(1, Ordering::SeqCst);
-    }
+/// A call's turn. Calls of one dashboard run one at a time.
+pub struct Turn {
+    _run: OwnedMutexGuard<()>,
+    _place: Place,
 }
 
 struct Inner {
@@ -129,6 +138,9 @@ struct Inner {
     logs: Mutex<HashMap<Key, VecDeque<DashboardLogLine>>>,
     errors: Mutex<HashMap<Key, String>>,
     seen: Mutex<HashMap<ProjectId, Arc<rules::Seen>>>,
+    /// Posts from nodes' outboxes, each dashboard's run one after the other; it is in here while
+    /// something does that.
+    queued: Mutex<HashMap<Key, VecDeque<(NodeId, DashboardPost)>>>,
     /// One chat started or message sent at a time, so that the budget holds.
     budget: tokio::sync::Mutex<()>,
     events: tokio::sync::mpsc::UnboundedSender<Fired>,
@@ -173,6 +185,7 @@ impl Dashboards {
             logs: Default::default(),
             errors: Default::default(),
             seen: Default::default(),
+            queued: Default::default(),
             budget: Default::default(),
             events,
             events_rx: Mutex::new(Some(rx)),
@@ -191,8 +204,12 @@ impl Dashboards {
     }
 
     pub(crate) fn cached(&self, p: ProjectId, version: i64) -> Option<Arc<rules::Seen>> {
-        let seen = self.0.seen.lock().unwrap();
-        seen.get(&p).filter(|s| s.version == version).cloned()
+        self.last_seen(p).filter(|s| s.version == version)
+    }
+
+    /// As of some version.
+    pub(crate) fn last_seen(&self, p: ProjectId) -> Option<Arc<rules::Seen>> {
+        self.0.seen.lock().unwrap().get(&p).cloned()
     }
 
     pub(crate) fn remember(&self, p: ProjectId, s: Arc<rules::Seen>) {
@@ -250,6 +267,45 @@ impl Dashboards {
             }
             log.push_back(l);
         }
+        let mut bytes: usize = log.iter().map(|l| l.text.len()).sum();
+        while bytes > LOG_BYTES
+            && let Some(l) = log.pop_front()
+        {
+            bytes -= l.text.len();
+        }
+    }
+
+    /// Its folder is gone: nobody can ask for these any more.
+    fn forget(&self, p: ProjectId, name: &str) {
+        let key = (p, name.to_owned());
+        self.0.logs.lock().unwrap().remove(&key);
+        self.0.errors.lock().unwrap().remove(&key);
+    }
+
+    /// Keep a post for later. `true`: nothing runs this dashboard's yet.
+    fn queue(&self, key: &Key, node: NodeId, post: DashboardPost) -> ApiResult<bool> {
+        let mut queued = self.0.queued.lock().unwrap();
+        let of_node = queued.values().flatten().filter(|(n, _)| *n == node);
+        if of_node.count() >= MAX_QUEUED {
+            return Err(ApiErr::Busy(format!(
+                "{MAX_QUEUED} posts of this node are waiting already"
+            )));
+        }
+        let first = !queued.contains_key(key);
+        queued
+            .entry(key.clone())
+            .or_default()
+            .push_back((node, post));
+        Ok(first)
+    }
+
+    fn next_queued(&self, key: &Key) -> Option<(NodeId, DashboardPost)> {
+        let mut queued = self.0.queued.lock().unwrap();
+        let next = queued.get_mut(key)?.pop_front();
+        if next.is_none() {
+            queued.remove(key);
+        }
+        next
     }
 
     fn say(&self, p: ProjectId, name: &str, error: bool, text: impl Into<String>) {
@@ -272,15 +328,19 @@ impl Dashboards {
             .or_default()
             .clone();
         // The one that runs and those that wait.
-        if gate.inside.fetch_add(1, Ordering::SeqCst) > self.0.limits.queue {
-            gate.inside.fetch_sub(1, Ordering::SeqCst);
-            return Err(ApiErr::Conflict(format!(
+        let before = gate.inside.fetch_add(1, Ordering::SeqCst);
+        let place = Place(gate.clone());
+        if before > self.0.limits.queue {
+            return Err(ApiErr::Busy(format!(
                 "{name} is busy: {} calls are waiting for it already. Try again in a moment.",
                 self.0.limits.queue
             )));
         }
         let run = gate.run.clone().lock_owned().await;
-        Ok(Turn { _run: run, gate })
+        Ok(Turn {
+            _run: run,
+            _place: place,
+        })
     }
 
     /// One of the helpers that may run at once.
@@ -291,7 +351,7 @@ impl Dashboards {
         );
         match wait.await {
             Ok(Ok(p)) => Ok(p),
-            _ => Err(ApiErr::Conflict(
+            _ => Err(ApiErr::Busy(
                 "Turnout is running as many dashboards as it may at once. Try again in a moment."
                     .into(),
             )),
@@ -341,6 +401,25 @@ fn is_function(name: &str) -> bool {
         && c.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
+fn check_post(post: &DashboardPost) -> ApiResult<()> {
+    if !valid_name(&post.name) {
+        return Err(ApiErr::BadRequest(format!(
+            "{:?} is not a dashboard",
+            post.name
+        )));
+    }
+    if post.id.is_empty() || post.id.len() > 100 {
+        return Err(ApiErr::BadRequest("a post needs an id".into()));
+    }
+    if serde_json::to_vec(&post.data.0).map_or(usize::MAX, |b| b.len()) > MAX_ARGS_BYTES {
+        return Err(ApiErr::BadRequest(
+            "the post is longer than 256 KiB: post less, or put the details in a file in the artifacts"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Scheduler {
     fn dashboards(&self) -> &Dashboards {
         &self.state.dashboards
@@ -356,7 +435,41 @@ impl Scheduler {
 
     // ---- what chats do ---------------------------------------------------------------------
 
-    /// `DaemonRequest::DashboardPost` and `DaemonEvent::DashboardPost`: run the backend's `post`
+    /// `DaemonEvent::DashboardPost`: a post that waited in a node's outbox. Nobody waits for the answer
+    /// (the dashboard's log has it), so it runs after the dashboard's earlier ones, and
+    /// waits while it is busy.
+    pub(crate) async fn dashboard_post_later(
+        &self,
+        node: NodeId,
+        post: DashboardPost,
+    ) -> ApiResult<()> {
+        let chat = self.chat_of(node, post.block_id).await?;
+        check_post(&post)?;
+        let key = (chat.project_id, post.name.clone());
+        if !self.dashboards().queue(&key, node, post)? {
+            return Ok(());
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            while let Some((node, post)) = me.dashboards().next_queued(&key) {
+                for tries in 1.. {
+                    match me.dashboard_post(node, post.clone()).await {
+                        Err(ApiErr::Busy(_)) if tries < QUEUED_TRIES => {
+                            tokio::time::sleep(QUEUED_AGAIN).await;
+                        }
+                        Err(e) => {
+                            tracing::info!(%node, dashboard = post.name, error = %e, "a queued post failed");
+                            break;
+                        }
+                        Ok(_) => break,
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// `DaemonRequest::DashboardPost`, and [`Self::dashboard_post_later`]: run the backend's `post`
     /// once per post id. `Err(ApiErr::Rejected)`: what the backend threw.
     ///
     /// A node is not trusted (it may be a sandbox): the chat must belong to it, the dashboard must be one
@@ -369,22 +482,8 @@ impl Scheduler {
     ) -> ApiResult<serde_json::Value> {
         let state = &self.state;
         let chat = self.chat_of(node, post.block_id).await?;
-        if !valid_name(&post.name) {
-            return Err(ApiErr::BadRequest(format!(
-                "{:?} is not a dashboard",
-                post.name
-            )));
-        }
-        if post.id.is_empty() || post.id.len() > 100 {
-            return Err(ApiErr::BadRequest("a post needs an id".into()));
-        }
+        check_post(&post)?;
         let data = post.data.0;
-        if serde_json::to_vec(&data).map_or(usize::MAX, |b| b.len()) > MAX_ARGS_BYTES {
-            return Err(ApiErr::BadRequest(
-                "the post is longer than 256 KiB: post less, or put the details in a file in the artifacts"
-                    .into(),
-            ));
-        }
         let (found, _) = rules::for_chat(state, &chat, &post.name).await?;
         found.runnable().map_err(ApiErr::Conflict)?;
         let parent = db::agents::get(&state.db, chat.id)
@@ -503,18 +602,20 @@ impl Scheduler {
         once: Option<String>,
     ) -> ApiResult<(Value, bool)> {
         let d = self.dashboards();
-        let seen = rules::seen(&self.state, p).await?;
-        let found = seen
-            .get(name)
-            .ok_or_else(|| ApiErr::NotFound(format!("dashboard {name}")))?;
-        found.runnable().map_err(ApiErr::Conflict)?;
+        let runnable = async || {
+            let found = self.dashboard_found(p, name).await?;
+            found.runnable().map(|_| ()).map_err(ApiErr::Conflict)
+        };
+        runnable().await?;
+        let _turn = d.enter(p, name).await?;
+        let _helper = d.helper().await?;
+        // The files as they are now, not as they were when the wait began; and only those that run are
+        // in memory.
+        runnable().await?;
         let (backend, bytes) =
             artifacts::read(&self.state, p, &format!("{DIR}/{name}/{BACKEND}")).await?;
         let source = String::from_utf8(bytes)
             .map_err(|_| ApiErr::Conflict(format!("{BACKEND} is not text")))?;
-
-        let _turn = d.enter(p, name).await?;
-        let _helper = d.helper().await?;
         let store = d.store(p, name);
         if let Some(dir) = store.path.parent() {
             tokio::fs::create_dir_all(dir)
@@ -693,7 +794,10 @@ impl Scheduler {
         for name in names {
             if seen.get(name).is_some() {
                 db::dashboards::set_gone(db, p, name, None).await?;
-            } else if db::dashboards::get(db, p, name).await?.is_some()
+                continue;
+            }
+            self.dashboards().forget(p, name);
+            if db::dashboards::get(db, p, name).await?.is_some()
                 || tokio::fs::try_exists(self.dashboards().store(p, name).path)
                     .await
                     .unwrap_or(false)

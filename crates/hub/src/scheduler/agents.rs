@@ -130,7 +130,7 @@ fn ended(b: &Block) -> bool {
 }
 
 /// A one-shot subagent that is done: not working, not waiting.
-pub(super) fn finished(b: &Block) -> bool {
+pub(crate) fn finished(b: &Block) -> bool {
     crate::branches::finished_one_shot(b)
 }
 

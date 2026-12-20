@@ -208,6 +208,8 @@ impl Dashboards {
             return token.clone();
         }
         let token = hex::encode(rand::random::<[u8; 32]>());
+        // Not for those who read what the chat says: whoever has it posts as this chat.
+        self.0.link.masker().add([token.clone()]);
         t.by_chat.insert(chat, token.clone());
         t.by_token.insert(token.clone(), chat);
         token
@@ -849,6 +851,17 @@ mod tests {
         assert_eq!(d.chat(Some(&ta)), None, "dies with the chat");
         assert_eq!(d.chat(Some(&tb)), Some(b));
         assert_ne!(env(a)[1].1, ta);
+    }
+
+    /// Other agents read what a chat says, and whoever has the token posts as that chat.
+    #[tokio::test]
+    async fn a_chat_that_prints_its_token_does_not_give_it_away() {
+        let link = HubLink::new(LocalCache::in_memory().await.unwrap());
+        let chat = BlockId::new();
+        let token = Dashboards::new(link.clone()).env(chat, 4000)[1].1.clone();
+        let mut said = json!(format!("{ENV_TOKEN}={token}"));
+        link.masker().mask_json(&mut said);
+        assert!(!said.to_string().contains(&token), "{said}");
     }
 
     fn n(name: &str, d: &str) -> DashboardNote {

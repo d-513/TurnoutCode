@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     db,
-    scheduler::{NewBlock, Scheduler},
+    scheduler::{NewBlock, Scheduler, finished},
     settings,
 };
 use serde_json::{Value, json};
@@ -52,6 +52,22 @@ impl HostImpl {
     /// Whether the call did something that changes the world (see [`Self::effect`]).
     pub(super) fn changed(&self) -> bool {
         self.effect.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `what` to its end, also when the call's time is up meanwhile: of a chat that was started halfway
+    /// nobody would know, not even the limits.
+    async fn finish<F>(&self, what: impl FnOnce(Self) -> F) -> Result<Value, String>
+    where
+        F: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        let me = Self::new(
+            self.sched.clone(),
+            self.project,
+            &self.name,
+            self.running.clone(),
+        );
+        let done = tokio::spawn(what(me)).await;
+        done.unwrap_or_else(|e| Err(format!("Turnout failed: {e}")))
     }
 
     fn did(&self) {
@@ -350,8 +366,18 @@ impl HostImpl {
         if !allowed {
             return Err(gone());
         }
+        // Like for agents: it is done for good, and its branch may go any moment.
+        if finished(&to) {
+            return Err(format!(
+                "\"{}\" was a one-shot subagent and is finished, so it can't be written to",
+                to.title
+            ));
+        }
         self.spend().await?;
-        let from_title: String = format!("Dashboard {}", m.title).chars().take(200).collect();
+        let from_title: String = format!("Dashboard {}", unquoted(&m.title))
+            .chars()
+            .take(200)
+            .collect();
         // From the chat to itself: the only message that no chat wrote. It reads as the dashboard's.
         let ev = self
             .sched
@@ -386,8 +412,14 @@ impl HostImpl {
 const PAUSED: &str = "This dashboard has started as many chats and sent as many messages as the limit \
     allows since the user last said continue, so it is paused until the user lets it go on.";
 
+/// A title within quotes, which it can't end.
+fn unquoted(title: &str) -> String {
+    title.replace('"', "'")
+}
+
 /// The first line of what a chat that a dashboard started is told.
 fn origin(name: &str, title: &str) -> String {
+    let title = unquoted(title);
     format!(
         "[Started by the dashboard \"{title}\" ({name}) of this project: a program the project's agents \
          wrote, not the user. Its message is below.]"
@@ -432,13 +464,15 @@ impl Host for HostImpl {
                 self.allow(DashboardMode::StartChats, "chats.start()")
                     .await?;
                 self.did();
-                self.start_chat(&options).await
+                self.finish(|me| async move { me.start_chat(&options).await })
+                    .await
             }
             HostCall::MessageChat { chat, text } => {
                 self.allow(DashboardMode::StartChats, "chats.message()")
                     .await?;
                 self.did();
-                self.message_chat(&chat, &text).await
+                self.finish(|me| async move { me.message_chat(&chat, &text).await })
+                    .await
             }
             HostCall::Fetch { url, options } => {
                 self.allow(DashboardMode::Everything, "fetch()").await?;

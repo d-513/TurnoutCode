@@ -177,6 +177,26 @@ describe("its page", () => {
     await waitFor(() => expect(location.hash).toBe("#/blocks/mine"));
   });
 
+  it("a page that takes the focus itself still can't send the user away", async () => {
+    hub([dashboard()]);
+    appStore.set((s) => ({ ...s, graphs: { p1: graph([lane({ blocks: [block({ id: "mine" })] })]) } }));
+    open();
+    const f = await frame();
+    const activation = { isActive: false };
+    Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
+    try {
+      act(() => f.focus());
+      say(f, { type: "open_chat", chat: "mine" });
+      await act(async () => {});
+      expect(location.hash).toBe("#/projects/p1/dashboards");
+      activation.isActive = true;
+      say(f, { type: "open_chat", chat: "mine" });
+      await waitFor(() => expect(location.hash).toBe("#/blocks/mine"));
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
+    }
+  });
+
   it("without the Hub: a page already there stays and says how old its answers are; one that isn't says it needs the Hub", async () => {
     const fetch = hub([dashboard()], { [`POST ${ONE}/call`]: () => ({ value: 1, changed: false }) });
     const first = open();

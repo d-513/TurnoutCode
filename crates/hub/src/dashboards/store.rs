@@ -103,10 +103,11 @@ impl Store {
     }
 
     /// Start a call's transaction. Nothing is kept unless it ends with [`Data::commit`].
-    pub(super) async fn begin(&self, deadline: Instant) -> Result<Data, Fault> {
+    pub(super) async fn begin(&self, deadline: Instant, work: Duration) -> Result<Data, Fault> {
         let mut data = Data {
             path: self.path.clone(),
             deadline,
+            left: work,
             conn: None,
             tables: false,
             wrote: false,
@@ -124,7 +125,10 @@ impl Store {
 /// The data within one call.
 pub(super) struct Data {
     path: PathBuf,
+    /// Of the call.
     deadline: Instant,
+    /// What is left for questions: the Hub works for them, not the helper, whose CPU is limited.
+    left: Duration,
     /// None: there is no file yet, and nothing was written.
     conn: Option<SqliteConnection>,
     /// The file has its tables (it is empty after a first call that failed).
@@ -230,8 +234,21 @@ impl Data {
         }
     }
 
-    /// Answer `db.<collection>.<op>(...)`.
+    /// Answer `db.<collection>.<op>(...)`, as long as the call has time for it.
     pub async fn ask(&mut self, op: &str, args: Vec<Value>) -> Result<Value, Fault> {
+        let from = Instant::now();
+        let answer = self.answer(op, args).await;
+        self.left = self.left.saturating_sub(from.elapsed());
+        match self.left.is_zero() {
+            true => Err(Fault::Stop(
+                "its questions to db took too long in all: ask less often, or narrower, or keep less"
+                    .into(),
+            )),
+            false => answer,
+        }
+    }
+
+    async fn answer(&mut self, op: &str, args: Vec<Value>) -> Result<Value, Fault> {
         let mut args = args.into_iter();
         let mut arg = || args.next().unwrap_or_default();
         let c = match arg() {
@@ -306,7 +323,7 @@ impl Data {
         let sql = "SELECT id, at, data FROM records WHERE collection = ? AND id = ?";
         let row = sqlx::query_as(sql).bind(c).bind(id).fetch_optional(conn);
         Ok(match row.await? {
-            Some(row) => Some(whole(row)?),
+            Some(row) => Some(whole(&row)?),
             None => None,
         })
     }
@@ -347,7 +364,8 @@ impl Data {
             _ => ("seq", false),
         };
         let limit = options.limit.unwrap_or(usize::MAX);
-        let mut found = Vec::new();
+        // As stored, until it is known which ones are wanted: parsed they take many times as much.
+        let mut found: Vec<(Vec<Value>, Row)> = Vec::new();
         let mut skip = if sorted { options.offset } else { 0 };
         let mut bytes = 0;
         let fits = |bytes: &mut usize, more: usize| {
@@ -363,7 +381,7 @@ impl Data {
         if limit == 0 {
             return Ok(json!([]));
         }
-        self.scan(c, order, |record, size| {
+        self.scan(c, order, |record, row| {
             if !filter.holds(&record) {
                 return Ok(true);
             }
@@ -372,24 +390,22 @@ impl Data {
                 return Ok(true);
             }
             if sorted {
-                fits(&mut bytes, size)?;
+                fits(&mut bytes, row.2.len())?;
             }
             let key = if sorted { vec![] } else { options.key(&record) };
-            found.push((key, record, size));
+            found.push((key, row));
             Ok(!(sorted && found.len() == limit))
         })
         .await?;
         if !sorted {
             found.sort_by(|a, b| options.order(&a.0, &b.0));
             found = found.into_iter().skip(options.offset).take(limit).collect();
-            for (_, _, size) in &found {
-                fits(&mut bytes, *size)?;
+            for (_, row) in &found {
+                fits(&mut bytes, row.2.len())?;
             }
         }
-        Ok(found
-            .into_iter()
-            .map(|(_, r, _)| Value::Object(r))
-            .collect())
+        let records = found.into_iter().map(|(_, row)| whole(&row));
+        records.map(|r| r.map(Value::Object)).collect()
     }
 
     async fn count(&mut self, c: &str, filter: Filter) -> Result<Value, Fault> {
@@ -408,31 +424,32 @@ impl Data {
         Ok(n.into())
     }
 
-    /// Hand every record of a collection and its size to `each` until that says false.
+    /// Hand every record of a collection, and as it is stored, to `each` until that says false.
     async fn scan(
         &mut self,
         c: &str,
         order: &'static str,
-        mut each: impl FnMut(Record, usize) -> Result<bool, Fault>,
+        mut each: impl FnMut(Record, Row) -> Result<bool, Fault>,
     ) -> Result<(), Fault> {
-        let deadline = self.deadline;
+        let deadline = self.deadline.min(Instant::now() + self.left);
         let Some(conn) = self.reader() else {
             return Ok(());
         };
         let sql = format!("SELECT id, at, data FROM records WHERE collection = ? ORDER BY {order}");
         let mut rows = sqlx::query_as::<_, Row>(&sql).bind(c).fetch(conn);
-        let mut n = 0u32;
+        let (mut n, mut bytes) = (0, 0);
         while let Some(row) = rows.try_next().await? {
             n += 1;
-            if n.is_multiple_of(128) {
+            bytes += row.2.len();
+            if n == 128 || bytes > 1 << 20 {
+                (n, bytes) = (0, 0);
                 // Rows may come without ever waiting: let others run, and look at the time.
                 tokio::task::yield_now().await;
                 if Instant::now() > deadline {
                     return Err(Fault::too_long());
                 }
             }
-            let size = row.2.len();
-            if !each(whole(row)?, size)? {
+            if !each(whole(&row)?, row)? {
                 break;
             }
         }
@@ -442,11 +459,11 @@ impl Data {
 
 type Row = (String, i64, String);
 
-fn whole((id, at, data): Row) -> Result<Record, Fault> {
+fn whole((id, at, data): &Row) -> Result<Record, Fault> {
     let mut record = Map::new();
-    record.insert("id".into(), id.into());
-    record.insert("at".into(), at.into());
-    let data: Record = serde_json::from_str(&data).map_err(|e| Fault::Ours(e.into()))?;
+    record.insert("id".into(), id.as_str().into());
+    record.insert("at".into(), (*at).into());
+    let data: Record = serde_json::from_str(data).map_err(|e| Fault::Ours(e.into()))?;
     record.extend(data);
     Ok(record)
 }

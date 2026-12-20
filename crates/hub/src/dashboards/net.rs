@@ -59,6 +59,8 @@ pub struct Reply {
 #[async_trait::async_trait]
 pub trait Net: Send + Sync {
     async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String>;
+    /// This computer's own addresses, each with how many bits of it are its network's.
+    fn own(&self) -> Result<Vec<(IpAddr, u32)>, String>;
     /// Send `hop` and read the answer (at most [`MAX_BODY`]). Connect only to `pinned`.
     async fn send(&self, hop: &Hop, pinned: &[SocketAddr]) -> Result<Reply, String>;
 }
@@ -72,6 +74,10 @@ impl Net for SystemNet {
             .await
             .map_err(|e| format!("{host} can't be looked up: {e}"))?;
         Ok(found.map(|a| a.ip()).collect())
+    }
+
+    fn own(&self) -> Result<Vec<(IpAddr, u32)>, String> {
+        interfaces().map_err(|e| format!("this computer's addresses can't be read: {e}"))
     }
 
     async fn send(&self, hop: &Hop, pinned: &[SocketAddr]) -> Result<Reply, String> {
@@ -201,6 +207,77 @@ fn public_v6(a: Ipv6Addr) -> bool {
     let protocol_assignments = s[0] == 0x2001 && s[1] < 0x0200; // 2001::/23: Teredo, ORCHID, ...
     let documentation = (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && s[1] < 0x1000);
     !(protocol_assignments || documentation)
+}
+
+/// Whether `ip` is this computer or one in a network it is in. With IPv6 (and on rented servers) those
+/// have public addresses too, but a firewall usually lets only neighbours in.
+fn is_near(ip: IpAddr, own: &[(IpAddr, u32)]) -> bool {
+    let ip = reached(ip);
+    own.iter().any(|(mine, bits)| match (ip, mine) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            let far = 32 - (*bits).clamp(16, 32);
+            u32::from(a) >> far == u32::from(*b) >> far
+        }
+        // An address handed out alone (/128) is in a /64 like the others.
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            let far = 128 - (*bits).clamp(48, 64);
+            u128::from(a) >> far == u128::from(*b) >> far
+        }
+        _ => false,
+    })
+}
+
+/// The IPv4 address that a public IPv6 one stands for, see [`public_v6`].
+fn reached(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(a) = ip else { return ip };
+    let s = a.segments();
+    let v4 = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)).into();
+    match s[0] {
+        0 | 0x64 => v4(s[6], s[7]),
+        0x2002 => v4(s[1], s[2]),
+        _ => ip,
+    }
+}
+
+fn interfaces() -> std::io::Result<Vec<(IpAddr, u32)>> {
+    let read = |a: *const libc::sockaddr| -> Option<IpAddr> {
+        // SAFETY: null, or an address of the family it names, from `getifaddrs`.
+        unsafe {
+            match i32::from(a.as_ref()?.sa_family) {
+                libc::AF_INET => {
+                    let a = &*a.cast::<libc::sockaddr_in>();
+                    Some(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)).into())
+                }
+                libc::AF_INET6 => {
+                    let a = &*a.cast::<libc::sockaddr_in6>();
+                    Some(Ipv6Addr::from(a.sin6_addr.s6_addr).into())
+                }
+                _ => None,
+            }
+        }
+    };
+    let mut list = std::ptr::null_mut();
+    // SAFETY: `list` is ours; what it points to is read before it is given back.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut out = Vec::new();
+        let mut at = list;
+        while let Some(i) = at.as_ref() {
+            if let Some(ip) = read(i.ifa_addr) {
+                let bits = match read(i.ifa_netmask) {
+                    Some(IpAddr::V4(m)) => m.to_bits().leading_ones(),
+                    Some(IpAddr::V6(m)) => m.to_bits().leading_ones(),
+                    None => u32::MAX,
+                };
+                out.push((ip, bits));
+            }
+            at = i.ifa_next;
+        }
+        libc::freeifaddrs(list);
+        Ok(out)
+    }
 }
 
 // ---- fetch ------------------------------------------------------------------------------------
@@ -343,7 +420,11 @@ async fn check_url(net: &dyn Net, url: &reqwest::Url) -> Result<Vec<SocketAddr>,
     if ips.is_empty() {
         return Err("fetch: that name has no address".into());
     }
-    if let Some(bad) = ips.iter().find(|ip| !is_public(**ip)) {
+    let own = net.own()?;
+    let bad = ips
+        .iter()
+        .find(|ip| !is_public(**ip) || is_near(**ip, &own));
+    if let Some(bad) = bad {
         return Err(format!(
             "fetch: {bad} is not a public address: dashboards may reach the internet, never this network"
         ));
@@ -406,5 +487,34 @@ mod tests {
         ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn what_is_near() {
+        let own = [
+            ("203.0.115.7".parse().unwrap(), 24),
+            ("198.50.0.9".parse().unwrap(), 0),
+            ("2a01:4f8:1:2::5".parse().unwrap(), 128),
+        ];
+        for (ip, near) in [
+            ("203.0.115.7", true),
+            ("203.0.115.200", true),
+            ("203.0.116.7", false),
+            ("::ffff:203.0.115.7", true),
+            ("64:ff9b::cb00:7307", true),
+            ("2002:cb00:7307::1", true),
+            // A network that is said to be everything is not.
+            ("198.50.3.1", true),
+            ("8.8.8.8", false),
+            ("2a01:4f8:1:2:aaaa::1", true),
+            ("2a01:4f8:1:3::1", false),
+        ] {
+            assert_eq!(is_near(ip.parse().unwrap(), &own), near, "{ip}");
+        }
+        let here = SystemNet.own().unwrap();
+        assert!(
+            here.contains(&("127.0.0.1".parse().unwrap(), 8)),
+            "{here:?}"
+        );
     }
 }

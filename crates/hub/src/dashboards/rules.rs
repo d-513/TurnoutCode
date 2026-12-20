@@ -30,6 +30,8 @@ pub struct Found {
     pub name: String,
     /// What is wrong with the manifest, in words.
     pub manifest: Result<Manifest, String>,
+    /// The file that was read for it.
+    manifest_hash: Option<BlobHash>,
     /// What is wrong with the files other than the manifest.
     pub trouble: Option<String>,
     pub backend: Option<BlobHash>,
@@ -114,9 +116,15 @@ pub async fn seen(state: &AppState, p: ProjectId) -> ApiResult<Arc<Seen>> {
                 .push((file.to_owned(), a));
         }
     }
+    // Any change of the artifacts comes here, also while a chat starts: only what changed is read again.
+    let before = state.dashboards.last_seen(p);
     let mut items = BTreeMap::new();
     for (name, files) in by_name {
-        items.insert(name.clone(), Arc::new(build(state, &name, files).await));
+        let was = before.as_ref().and_then(|s| s.get(&name)).map(|f| &**f);
+        items.insert(
+            name.clone(),
+            Arc::new(build(state, &name, files, was).await),
+        );
     }
     let s = Arc::new(Seen {
         version: listed.version,
@@ -130,15 +138,20 @@ async fn build(
     state: &AppState,
     name: &str,
     files: Vec<(String, turnout_protocol::artifacts::Artifact)>,
+    was: Option<&Found>,
 ) -> Found {
     let mut backend = None;
     let mut has_page = false;
     let mut manifest = Err(format!("{MANIFEST} is missing"));
+    let mut manifest_hash = None;
     let mut trouble = None;
     let updated_at = files.iter().map(|(_, a)| a.updated_at).max().unwrap_or(0);
     for (file, a) in &files {
         if file == MANIFEST {
-            manifest = if a.size > MAX_MANIFEST {
+            manifest_hash = Some(a.hash.clone());
+            manifest = if let Some(was) = was.filter(|w| w.manifest_hash == manifest_hash) {
+                was.manifest.clone()
+            } else if a.size > MAX_MANIFEST {
                 Err(format!("{MANIFEST} is longer than 64 KiB"))
             } else {
                 match state.vault.read_bytes(&a.hash).await {
@@ -148,6 +161,7 @@ async fn build(
                     },
                     Err(e) => {
                         tracing::warn!(dashboard = name, error = %e, "reading a manifest failed");
+                        manifest_hash = None;
                         Err(format!("{MANIFEST} can't be read right now"))
                     }
                 }
@@ -164,6 +178,7 @@ async fn build(
     Found {
         name: name.to_owned(),
         manifest,
+        manifest_hash,
         trouble,
         backend,
         has_page,
@@ -291,6 +306,7 @@ mod tests {
         Found {
             name: "d".into(),
             manifest: Manifest::parse("title = \"T\"\ndescription = \"x\""),
+            manifest_hash: None,
             trouble: None,
             backend: backend.map(|b| BlobHash::from_bytes(*blake3::hash(b.as_bytes()).as_bytes())),
             has_page: true,

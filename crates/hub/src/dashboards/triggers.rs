@@ -294,6 +294,11 @@ impl Scheduler {
                     let Ok(_turn) = d.enter(p, &name).await else {
                         continue;
                     };
+                    // It may have come back while this waited.
+                    match db::dashboards::get(db, p, &name).await {
+                        Ok(Some(s)) if s.gone_at.is_some_and(|at| at < now - KEEP_MS) => {}
+                        _ => continue,
+                    }
                     d.remove_data(p, &name).await;
                     if let Err(e) = db::dashboards::delete(db, p, &name).await {
                         tracing::warn!(error = %e, "forgetting a dashboard failed");

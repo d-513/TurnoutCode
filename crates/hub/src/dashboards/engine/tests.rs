@@ -774,7 +774,7 @@ async fn lies_of_the_helper() {
             log: VecDeque::new(),
             host: &b.host,
         };
-        let mut data = b.store.begin(call.deadline).await.unwrap();
+        let mut data = b.store.begin(call.deadline, WALL).await.unwrap();
         let start = Start {
             source: String::new(),
             function: "f".into(),
@@ -814,4 +814,24 @@ async fn a_helper_that_cannot_start_is_our_failure() {
             .to_string()
             .contains("starting /nonexistent")
     );
+}
+
+/// Questions about data cost the Hub's time, not the helper's, whose CPU is limited.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_for_data_is_limited() {
+    let b = bench(Engine::InProcess);
+    let fill =
+        "for (let i = 0; i < 20000; i++) l.push(i); for (let i = 0; i < 100; i++) db.x.add({l})";
+    b.body(&format!("const l = []; {fill}")).await.unwrap();
+    let c = call(
+        "export function f() { for (;;) try { db.x.count({q: 1}) } catch {} }",
+        "f",
+        json!([]),
+    );
+    let wall = Duration::from_secs(12);
+    let from = Instant::now();
+    let o = b.engine.run_within(wall, &b.store, c, &b.host).await;
+    let why = o.unwrap().result.unwrap_err();
+    assert!(why.contains("too long in all"), "{why}");
+    assert!(from.elapsed() < wall / 2, "{:?}", from.elapsed());
 }
