@@ -102,6 +102,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         ports: Default::default(),
         apps: Default::default(),
         terminals: Default::default(),
+        dashboards: dashboards::Dashboards::new(cfg.hub_data_dir.join("dashboards")),
     };
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {
@@ -112,6 +113,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     tokio::spawn(transport::serve(state.clone(), endpoint.clone(), handler));
     tokio::spawn(forge::spawn_sync(state.clone()));
     tokio::spawn(scheduler::run_background(sched.clone()));
+    tokio::spawn(sched.clone().run_dashboards());
     tokio::spawn(gc::run_background(state.clone()));
 
     let app = api::router_with(state.clone(), sched);

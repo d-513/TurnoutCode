@@ -77,6 +77,7 @@ use turnout_protocol::{
     },
 };
 
+pub(crate) use agents::Delivery;
 pub use ops::NewBlock;
 
 /// Sends Hub -> daemon requests. Production: [`RegistryDispatch`] (iroh control stream).

@@ -78,6 +78,7 @@ pub async fn hub() -> Hub {
         ports: Default::default(),
         apps: Default::default(),
         terminals: Default::default(),
+        dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
     };
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(

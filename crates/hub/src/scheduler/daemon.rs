@@ -272,6 +272,7 @@ impl Scheduler {
                         let _g = self.lock.lock().await;
                         db::blocks::set_status(db, b.id, BlockStatus::NeedsApproval, now).await?;
                         self.emit_block(b.id).await;
+                        self.dashboard_chat_event(&b, BlockStatus::NeedsApproval);
                     }
                     SessionPayload::ApprovalRes { .. }
                         if b.status == BlockStatus::NeedsApproval
@@ -306,7 +307,20 @@ impl Scheduler {
                                     block_id: b.id,
                                     finished_at: now,
                                 };
-                                db::checks::finished(db, p, branch, &r).await?
+                                db::checks::finished(db, p, branch, &r).await?;
+                                self.state.dashboards.fire(crate::dashboards::Fired::new(
+                                    p,
+                                    turnout_protocol::dashboards::DashboardEvent::CheckFinished,
+                                    Some(b.id),
+                                    vec![branch.to_owned()],
+                                    serde_json::json!({
+                                        "state": state.as_str(),
+                                        "command": command,
+                                        "exit_code": exit_code,
+                                        "duration_ms": duration_ms,
+                                        "commit": commit,
+                                    }),
+                                ));
                             }
                         }
                         branches::changed(&self.state, p);
@@ -622,6 +636,7 @@ impl Scheduler {
             {
                 db::blocks::set_status(db, bid, s, now).await?;
                 self.emit_block(bid).await;
+                self.dashboard_chat_event(&b, s);
             }
             next.is_some()
         };

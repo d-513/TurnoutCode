@@ -20,6 +20,7 @@ pub mod collab;
 pub mod commands;
 pub mod commits;
 pub mod credentials;
+pub mod dashboards;
 pub mod deleted;
 pub mod edits;
 pub mod events;

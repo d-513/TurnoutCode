@@ -777,6 +777,9 @@ impl Scheduler {
             block_id: by,
         };
         db::merges::insert(db, p.id, head_tip, &merge).await?;
+        self.state
+            .dashboards
+            .fire(crate::dashboards::merged(p.id, &merge));
         // The "merge quarantined work back" reminder for this very merge is settled.
         for b in db::blocks::list_for_branch(db, p.id, base).await? {
             if b.status == BlockStatus::Planned && b.parent_branch.as_deref() == Some(head) {
