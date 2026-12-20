@@ -464,6 +464,31 @@ impl Scheduler {
     }
 
     /// Stop what listens on `port` for this chat, on the node that reported it.
+    /// The user takes a chat's screen over or gives it back (`docs/Computer_Use.md`).
+    pub async fn take_desktop(
+        &self,
+        id: BlockId,
+        node: NodeId,
+        taken: bool,
+        focus: Option<i64>,
+    ) -> ApiResult<turnout_protocol::desktop::DesktopState> {
+        let req = HubRequest::DesktopTake {
+            block_id: id,
+            taken,
+            focus,
+        };
+        match self.dispatch.request(node, req).await {
+            Ok(turnout_protocol::rpc::DaemonResponse::Desktop(s)) => Ok(s),
+            Ok(other) => Err(ApiErr::Internal(anyhow::anyhow!(
+                "unexpected answer {other:?}"
+            ))),
+            Err(e) if e.code == codes::NOT_FOUND => {
+                Err(ApiErr::NotFound("the chat has no screen".into()))
+            }
+            Err(e) => Err(ApiErr::NodeOffline(e.message)),
+        }
+    }
+
     pub async fn stop_port(&self, id: BlockId, node: NodeId, port: u16) -> ApiResult<()> {
         let req = HubRequest::StopPort { block_id: id, port };
         match self.dispatch.request(node, req).await {

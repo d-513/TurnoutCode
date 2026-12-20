@@ -34,6 +34,8 @@ pub const EXTRA: &[&str] = &[
     "oci_network",
     "lsp_idle_secs",
     "lsp_path",
+    "desktop",
+    "desktop_tools",
     "harness_cmd_",
     "lsp_cmd_",
 ];

@@ -81,6 +81,13 @@ blake3 = "1"
 base64 = "0.22"
 # Pictures handed to a model are shrunk first (`runner/media.rs::for_model`): decoders only, no rayon.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# A chat's screen (`runner/desktop/`): the daemon speaks Wayland to its sway itself (pure Rust, no
+# libwayland) and reads apps' accessibility trees over D-Bus. The same versions as the desktop app's.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 # --- crypto / misc ---
 chacha20poly1305 = "0.10"

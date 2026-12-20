@@ -32,6 +32,14 @@ What each larger piece of work did, newest first, including what was not tested.
   `settings` as a `node.toml`, the container reads `/etc/turnout/hub.toml`. **Not tested:** the NixOS VM test (`checks.hub-service`), a
   home-manager switch, the container build, the desktop app with a `node.toml`; an existing `.env` with `GITHUB_TOKEN` is now ignored
   (rename it).
+* **Computer use: a screen per chat (`docs/Computer_Use.md`, AGENTS.md §5.19).** A private headless sway (pixman) per chat with its own D-Bus,
+  accessibility registry, HOME and Xwayland, started at the agent's first `desktop_*` call; 17 tools speaking Wayland from the daemon (virtual
+  pointer/keyboard with its own Unicode keymap, `ext-image-copy-capture` screenshots, data-control clipboard), sway IPC for windows and AT-SPI over
+  zbus for a tree with refs and diffs like the browser's. wayvnc relayed over the `Vnc` stream (input only while taken over), noVNC panel in the chat
+  (lazy), `TURNOUT_VNC_PORT` removed, display variables stripped from every chat process. Nix `turnout-desktop-tools`, module option `screens`,
+  dev shell, guest bootstrap. Tested live with sway 1.12 and a GTK3 app (`yad`). **Not tested:** the panel against a real Hub and browser,
+  take-over input end to end, Qt/GTK4/Electron/Tauri trees, X11 apps, `isolate_network` with a screen, a sandbox guest, the Nix modules.
+  Not built: `desktop_record`, `marks`, per-window capture, node settings (env vars instead), socket activation.
 
 * **Chat titles and renaming.** A chat's title is no longer only the cut-down first message: the user's own name wins, then the agent's
   `session_info_update` title, then a one-shot helper's title written after the first message (same machinery as commit messages), then the

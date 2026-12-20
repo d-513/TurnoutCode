@@ -125,6 +125,7 @@ pub async fn detail(
     Ok(Json(BlockDetail {
         live: state.live.of(b.id),
         browser: state.browsers.of(b.id),
+        desktop: state.desktops.of(b.id),
         ports: state.ports.of(b.id),
         pins: db::pins::list(db, b.id).await?,
         block: b,
@@ -262,6 +263,23 @@ pub async fn stop_port(
         .ok_or_else(|| ApiErr::NotFound(format!("nothing of this chat listens on port {port}")))?;
     sched.stop_port(b.id, node, port).await?;
     Ok(Json(b))
+}
+
+/// The user takes the chat's screen over or gives it back. Only the node that reports the screen.
+pub async fn take_desktop(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+    Json(req): Json<turnout_protocol::desktop::DesktopTakeRequest>,
+) -> ApiResult<Json<turnout_protocol::desktop::DesktopState>> {
+    let b = block(&state, &id).await?;
+    let node = state
+        .desktops
+        .node_of(b.id)
+        .ok_or_else(|| ApiErr::NotFound("the chat has no screen".into()))?;
+    Ok(Json(
+        sched.take_desktop(b.id, node, req.taken, req.focus).await?,
+    ))
 }
 
 pub async fn unpin(

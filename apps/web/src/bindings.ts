@@ -462,6 +462,8 @@ export type BlockDetail = {
 	browser?: BrowserState | null,
 	/**  The chat's ports on its node (kept in the Hub's memory only). */
 	ports?: ChatPorts | null,
+	/**  The chat's screen, while one exists (kept in the Hub's memory only). */
+	desktop?: DesktopState | null,
 };
 
 /**  `blocks.id` */
@@ -1103,6 +1105,36 @@ export type DeletedBranch = {
 export type DependsOn = {
 	block_id: BlockId,
 	require_approval: boolean,
+};
+
+/**  What the chat's screen shows now. `None` where an `Option<DesktopState>` is = no screen. */
+export type DesktopState = {
+	width: number,
+	height: number,
+	scale: number,
+	/**  Its windows, topmost last. */
+	windows: DesktopWindow[],
+	/**  The user has taken over: the agent's input waits. */
+	taken_over: boolean,
+};
+
+/**
+ *  `POST /blocks/{id}/desktop/take`: take the screen over (`true`) or give it back. Answer:
+ *  [`DesktopState`].
+ */
+export type DesktopTakeRequest = {
+	taken: boolean,
+	/**  Focus this window too (the panel's window list). */
+	focus?: number | null,
+};
+
+export type DesktopWindow = {
+	/**  Sway's container id (what `desktop_window` and the panel's focus use). */
+	id: number,
+	/**  Wayland `app_id`, or the X11 class. */
+	app: string,
+	title: string,
+	focused: boolean,
 };
 
 /**
@@ -2233,6 +2265,8 @@ export type ServerEvent =
  *  than `offset` reloads `GET /apps/runs/{id}/output`.
  */
 { type: "app_output"; run_id: RunId; offset: number; text: string } | 
+/**  A chat's screen started, changed (windows, size, taken over) or closed (`None`). */
+{ type: "desktop_changed"; block_id: BlockId; state?: DesktopState | null } | 
 /**  A chat's browser opened, changed page, was taken over or closed (`None`). */
 { type: "browser_changed"; block_id: BlockId; state?: BrowserState | null } | { type: "session_event_appended"; event: SessionEvent } | 
 /**  The user went back: these are no longer part of the chat. */

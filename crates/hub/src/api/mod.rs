@@ -138,6 +138,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::BLOCK_EVENTS, get(blocks::events))
         .route(routes::BLOCK_TASK, post(tasks::action))
         .route(routes::BLOCK_PORT_STOP, post(blocks::stop_port))
+        .route(routes::BLOCK_DESKTOP_TAKE, post(blocks::take_desktop))
         .route(routes::PROJECT_APPS, get(apps::project))
         .route(routes::PROJECT_APP_RUNS, post(apps::start))
         .route(routes::APP_RUN, delete(apps::forget))

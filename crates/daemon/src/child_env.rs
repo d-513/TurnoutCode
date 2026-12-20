@@ -37,6 +37,32 @@ pub fn private_names() -> Vec<String> {
         .collect()
 }
 
+/// The user's display and desktop session. Never in a chat's processes: an app an agent starts
+/// must not open on the user's screen or reach their session bus. A chat with a screen gets its
+/// own (`runner/desktop/`).
+const DISPLAY: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "AT_SPI_BUS_ADDRESS",
+    "SWAYSOCK",
+    "I3SOCK",
+];
+
+pub fn display_names() -> &'static [&'static str] {
+    DISPLAY
+}
+
+/// Names to remove from a chat's processes (agents, terminals, commands, language servers):
+/// Turnout's own and the user's display.
+pub fn chat_private_names() -> Vec<String> {
+    let mut names = private_names();
+    names.extend(DISPLAY.iter().map(|s| (*s).to_owned()));
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

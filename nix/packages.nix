@@ -37,7 +37,7 @@ let
       src = webDepsSrc;
       pnpm = pkgs.pnpm_11;
       fetcherVersion = 3;
-      hash = "sha256-wwuWilC+NPs5ZGiKjs+KrQh6b8r/pe5mm57dM/j9rdA=";
+      hash = "sha256-8ihjzoe7z4bKvEolqB+b3L16a5k7CwzKILZN7gHZ2QM=";
     };
     nativeBuildInputs = [
       pkgs.nodejs
@@ -182,6 +182,24 @@ let
     };
   });
 
+  # A screen per chat for agents (computer use, AGENTS.md §5.19): sway headless, wayvnc for the user's view, a private
+  # D-Bus and the accessibility registry (`libexec/at-spi2-registryd`, found beside `bin/`). Given to nodes as
+  # TURNOUT_DESKTOP_TOOLS by the modules (option `screens`) and the desktop app.
+  turnout-desktop-tools = pkgs.buildEnv {
+    name = "turnout-desktop-tools";
+    paths = with pkgs; [
+      sway
+      wayvnc
+      dbus
+      xwayland
+      at-spi2-core
+    ];
+    pathsToLink = [
+      "/bin"
+      "/libexec"
+    ];
+  };
+
   turnout-hub =
     (wrap {
       pname = "turnout-hub";
@@ -279,6 +297,7 @@ let
         gappsWrapperArgs+=(
           --suffix PATH : ${lib.makeBinPath runtimePath}
           --set-default TURNOUT_LSP_PATH ${turnout-language-servers}/bin
+          --set-default TURNOUT_DESKTOP_TOOLS ${turnout-desktop-tools}
           # The tray library is dlopen'ed, so the binary's RUNPATH doesn't cover it.
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.libayatana-appindicator ]}
           # Microphone (dictation): WebKit reads it through GStreamer.
@@ -310,6 +329,7 @@ in
     turnout
     turnout-desktop
     turnout-language-servers
+    turnout-desktop-tools
     ;
   turnout-web = web;
   turnout-unwrapped = workspace;

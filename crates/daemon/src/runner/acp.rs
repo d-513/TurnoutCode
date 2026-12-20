@@ -1135,7 +1135,7 @@ pub(super) fn build_agent(start: &AcpStart) -> anyhow::Result<AcpAgent> {
         given.extend(p.env.iter().map(|(k, _)| k));
     }
     let ident = |k: &String| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    let unset: String = crate::child_env::private_names()
+    let unset: String = crate::child_env::chat_private_names()
         .iter()
         .filter(|k| ident(k) && !given.contains(k))
         .map(|k| format!("unset {k}; "))
@@ -1631,7 +1631,7 @@ async fn run_session(
                 .await?;
             let caps = &init["agentCapabilities"];
             let profile = start.profile.as_deref();
-            let private = crate::child_env::private_names();
+            let private = crate::child_env::chat_private_names();
             let lookup = |name: &str| {
                 let own = profile.and_then(|p| p.env.iter().find(|(k, _)| k == name));
                 own.map(|(_, v)| v.clone()).or_else(|| {

@@ -365,7 +365,7 @@ impl Browser {
         tokio::fs::create_dir_all(&profile).await?;
         let proxy = policy::Proxy::start(ports).await?;
         let mut cmd = tokio::process::Command::new(exe);
-        for k in crate::child_env::private_names() {
+        for k in crate::child_env::chat_private_names() {
             cmd.env_remove(k);
         }
         // Its own home: nothing of the user's (certificates, keyrings) is used.
@@ -1269,7 +1269,12 @@ impl super::Runner {
 
     /// Like `show`, but it doesn't need the Hub: the bytes stay here and go up when it is back
     /// (`media::send_unsent`).
-    async fn show_screenshot(&self, chat: BlockId, jpeg: Vec<u8>, url: String) {
+    pub(in crate::runner) async fn show_screenshot(
+        &self,
+        chat: BlockId,
+        jpeg: Vec<u8>,
+        url: String,
+    ) {
         use turnout_protocol::{media::MediaSource, model::SessionPayload};
         let hash = turnout_cas::hash_bytes(&jpeg);
         if let Err(e) = super::media::keep_or_later(&self.link, &self.cas.store, &hash, &jpeg).await

@@ -1,4 +1,4 @@
-//! Hub-opened `StreamHeader::Tcp` / `Vnc` streams -> `127.0.0.1:<port>`. OWNER: W4.
+//! Hub-opened `StreamHeader::Tcp` streams -> `127.0.0.1:<port>`. OWNER: W4.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 

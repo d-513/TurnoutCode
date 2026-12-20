@@ -32,6 +32,7 @@ pub mod commands;
 pub mod commit_message;
 pub mod config;
 pub mod credentials;
+pub mod desktop;
 pub mod events;
 pub mod framing;
 pub mod ids;
@@ -96,6 +97,10 @@ pub fn specta_types() -> specta::Types {
     t.register_mut::<browser::BrowserState>()
         .register_mut::<browser::BrowserViewMsg>()
         .register_mut::<browser::BrowserIn>();
+    // desktop
+    t.register_mut::<desktop::DesktopState>()
+        .register_mut::<desktop::DesktopWindow>()
+        .register_mut::<desktop::DesktopTakeRequest>();
     // model
     t.register_mut::<model::Project>()
         .register_mut::<model::Node>()

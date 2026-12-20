@@ -101,6 +101,22 @@ pub struct Line {
     inline: bool,
 }
 
+impl Line {
+    /// A line made elsewhere (a screen's tree, `runner/desktop/snapshot.rs`), for [`diff`].
+    pub fn plain(depth: usize, text: String, r: Option<u32>, kind: Kind) -> Self {
+        Self {
+            depth,
+            raw: text.clone(),
+            text,
+            r,
+            kind,
+            in_view: true,
+            group: 0,
+            inline: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub lines: Vec<Line>,

@@ -5,7 +5,7 @@
 //!     `StreamHeader::Pty`. Binary frames = raw bytes both ways. Text frames are raw input,
 //!     except JSON `{"type":"resize","cols":N,"rows":M}` -> `HubRequest::PtyResize`.
 //!   - `GET /blocks/{block_id}/vnc` — noVNC WebSocket (subprotocol `binary`) bridged to
-//!     `StreamHeader::Vnc`.
+//!     `StreamHeader::Vnc` on the node that reports the chat's screen (`desktop.rs`).
 //!   - `GET /blocks/{block_id}/tcp/{port}` — raw TCP forward (`turnout forward`); only ports the
 //!     chat reports open or that lie in its block.
 //! * `preview_routes()`: installs the **root fallback**: requests whose `Host` is
@@ -190,8 +190,12 @@ async fn vnc_ws(
     Path(block_id): Path<BlockId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let route = resolve_block(&state, block_id).await?;
-    let (send, recv) = open(&state, route.node_id, StreamHeader::Vnc { block_id }).await?;
+    // Only the node that reports the chat's screen (`docs/Computer_Use.md`).
+    let node_id = state
+        .desktops
+        .node_of(block_id)
+        .ok_or_else(|| ApiErr::NotFound("the chat has no screen".into()))?;
+    let (send, recv) = open(&state, node_id, StreamHeader::Vnc { block_id }).await?;
     Ok(ws
         .protocols(["binary"])
         .on_upgrade(move |socket| bridge(socket, send, recv, None)))

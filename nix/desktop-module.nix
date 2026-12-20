@@ -54,7 +54,7 @@ in
     ]
     ++ lib.optional cfg.cli self.packages.${pkgs.stdenv.hostPlatform.system}.turnout;
 
-    # The app's own node (in-process) finds the language servers and node.toml the daemon options chose.
+    # The app's own node (in-process) finds the language servers, screen programs and node.toml the daemon options chose.
     environment.sessionVariables = nodeMode // (shared.sessionEnvironment cfg.daemon);
     environment.etc."xdg/autostart/dev.turnout.code.desktop" = lib.mkIf cfg.autostart { source = autostartEntry; };
 

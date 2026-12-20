@@ -84,7 +84,9 @@ pub enum StreamHeader {
         cols: u16,
         rows: u16,
     },
-    /// VNC (RFB) byte stream from the workspace's headless WayVNC (hub -> daemon).
+    /// RFB (VNC) bytes of the chat's screen (`crate::desktop`), hub -> daemon. The node relays
+    /// them to the screen's wayvnc and drops keys, pointer and clipboard unless the user has taken
+    /// over.
     Vnc { block_id: BlockId },
     /// Raw TCP forward to `127.0.0.1:<port>` on the node (hub -> daemon).
     /// Used for `turnout forward` and HTTP web previews.
@@ -266,6 +268,12 @@ pub enum DaemonEvent {
     Browser {
         block_id: BlockId,
         state: Option<crate::browser::BrowserState>,
+    },
+    /// A chat's screen started, changed (size, windows, taken over) or closed (`state: None`).
+    /// Never queued: the node resends all open ones when it connects.
+    Desktop {
+        block_id: BlockId,
+        state: Option<crate::desktop::DesktopState>,
     },
     /// A chat's ports changed (block given, a port opened or closed). `None`: the chat has no
     /// block on this node any more and nothing of it listens. Never queued: the node resends all
@@ -566,6 +574,13 @@ pub enum HubRequest {
         run_id: RunId,
         forget: bool,
     },
+    /// The user takes the chat's screen over (`true`) or gives it back; `focus` a window too.
+    /// Answered with [`DaemonResponse::Desktop`]. `NOT_FOUND`: the chat has no screen.
+    DesktopTake {
+        block_id: BlockId,
+        taken: bool,
+        focus: Option<i64>,
+    },
     /// Stop whatever of this chat listens on `port` (its process group). `NOT_FOUND`: nothing does.
     /// Also for the port of a run: `block_id` is its [`RunId::owner`].
     StopPort {
@@ -805,6 +820,8 @@ pub enum DaemonResponse {
     Ack,
     /// A run, as the node has it now.
     App(crate::apps::AppRun),
+    /// A chat's screen, as the node has it now.
+    Desktop(crate::desktop::DesktopState),
     Snapshotted {
         seq: i64,
     },

@@ -1,9 +1,8 @@
 # Computer use: a screen per chat
 
-**PLAN (2026-12-19). Nothing is built yet. What exists today: `StreamHeader::Vnc`, the Hub route `GET /blocks/{id}/vnc`, a daemon splice to
-`TURNOUT_VNC_PORT` (the last port of the chat's block) and `NodeCapabilities.gui` (`capabilities.rs::detect_gui`). Nothing starts a display, and
-there is no viewer.** When this is built, update AGENTS.md (§3, §5.1 stream headers, §5.8 tools, a new §5 section, env vars) and `docs/V1_Blueprint.md`
-(its "Xvfb/Weston + WayVNC via noVNC" line) in the same piece of work.
+**BUILT (2026-12-20), with the differences listed in [As built](#as-built); AGENTS.md §5.19 is the map.** Not built: `desktop_record`,
+`marks` on screenshots, per-window capture, the node settings `desktop` / `desktop_limit` / `desktop_gpu` / `desktop_tools` (environment variables
+instead), socket activation, the phone's tap-to-take, the toolkit test table beyond GTK3.
 
 An agent building a desktop app (GTK, Qt, Electron, Tauri, a game) can run it, see it and use it the way a person would, on **its own invisible
 screen**. Nothing appears on the user's desktop, nothing touches their windows, clipboard or keyboard. The user can watch any chat's screen live in the
@@ -167,6 +166,30 @@ Never installed by the daemon. Needed: `sway`, `Xwayland`, `wayvnc`, `dbus-daemo
 
 The agent's side needs no Hub: the screen, tools and screenshots work, Media is kept and uploaded later (`media::keep_or_later`). Watching needs the
 Hub (as for the browser); the panel says so with `NEEDS_HUB`. Later: the desktop app could view its own node's screens over IPC.
+
+## As built
+
+What differs from the plan below, and why:
+* **Start**: at the first `desktop_*` call (no socket activation). The chat's environment carries the screen's fixed `WAYLAND_DISPLAY`, bus and
+  accessibility addresses from the chat's start on every node that has the programs, so an app started before the screen fails to connect instead of
+  opening on the user's desktop; `DISPLAY` is added once Xwayland exists.
+* **Accessibility bus**: no `at-spi-bus-launcher` (on NixOS it starts the system's `dbus-broker-launch`). The screen's one D-Bus session is also its
+  accessibility bus; the daemon itself serves `org.a11y.Bus.GetAddress` and `org.a11y.Status` (`IsEnabled`, `ScreenReaderEnabled` = true) on it
+  (`atspi.rs`, zbus), then starts `at-spi2-registryd`. No `atspi` crate: plain zbus calls.
+* **Windows** come from sway's IPC (`sway.rs`, `get_tree`), not foreign-toplevel; Xwayland's display number is written by sway's config (`exec`).
+* **Socket paths**: the screen's runtime folder is `<runtime_dir>/desktop/<last 16 hex of the chat>`, or `$TMPDIR/turnout-desktop-<uid>/…` when that
+  would be too long for a unix socket.
+* **Leftovers**: the screen's process group is written to `<state_dir>/desktop/<chat>/group`; every screen program carries `TURNOUT_DESKTOP_OF=<chat>`;
+  at daemon start a group whose leader still carries it is killed and both roots are wiped.
+* **Settings**: `TURNOUT_DESKTOP=off` and `TURNOUT_DESKTOP_TOOLS=<folder>` only (no `settings.json` keys yet). The Nix modules' option is `screens`
+  (default true), which sets `TURNOUT_DESKTOP_TOOLS` to the package `turnout-desktop-tools`; the desktop app's wrapper sets it too.
+* **Take over** is `POST /blocks/{id}/desktop/take {taken, focus?}` (answer `DesktopState`); focusing a window from the panel goes the same way.
+  When the last viewer leaves, the screen is given back and wayvnc stops 30 s later.
+* **Tested live** (`runner/desktop/tests.rs`, programs from nixpkgs via `make test`): start (~120 ms), screenshot, clipboard, RFB handshake through the
+  relay, a GTK3 app (`yad`) found by `desktop_wait`, its AT-SPI tree, `desktop_type` into a ref (Unicode), `desktop_set`, a semantic press that
+  closes the app, a stale ref refused, close leaves no process. **Not tested live**: noVNC through a real Hub in a browser, take-over input from a
+  real viewer, Qt / GTK4 / Electron / Tauri trees, Xwayland apps, `isolate_network` with a screen, a sandbox guest with the packages, the Nix modules
+  on a real machine.
 
 ## Implementation steps
 

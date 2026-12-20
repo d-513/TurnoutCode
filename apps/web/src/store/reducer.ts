@@ -233,6 +233,11 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, browser: ev.state } } } : s;
     }
 
+    case "desktop_changed": {
+      const d = s.details[ev.block_id];
+      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, desktop: ev.state } } } : s;
+    }
+
     case "ports_changed": {
       const d = s.details[ev.block_id];
       const next = { ...s, portsRev: s.portsRev + 1 };

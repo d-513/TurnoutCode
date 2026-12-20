@@ -2,6 +2,8 @@
 // crates/protocol — never hand-edit). Route table: crates/protocol/src/api.rs.
 // OWNER: W5 (web). One method per route.
 import type {
+  DesktopState,
+  DesktopTakeRequest,
   CreateTrialRequest,
   KeepTryResponse,
   TaskAction,
@@ -375,6 +377,8 @@ export const api = {
   stopAppPort: (run: RunId, port: number) => request<AppRun>("POST", `/apps/runs/${enc(run)}/ports/${port}/stop`, {}),
   /** Stop what of this chat listens on a port. */
   stopPort: (id: BlockId, port: number) => request<Block>("POST", `/blocks/${enc(id)}/ports/${port}/stop`, {}),
+  /** Take the chat's screen over (the agent waits) or give it back; `focus` a window too. */
+  takeDesktop: (id: BlockId, req: DesktopTakeRequest) => request<DesktopState>("POST", `/blocks/${enc(id)}/desktop/take`, req),
   continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),
   /** Edit an earlier message of yours (`text`), or delete it and everything after it. */
   rewind: (id: BlockId, req: RewindRequest) => request<Block>("POST", `/blocks/${enc(id)}/rewind`, req),

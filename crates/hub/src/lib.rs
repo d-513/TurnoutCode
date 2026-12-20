@@ -39,6 +39,7 @@ pub mod config;
 pub mod credentials;
 pub mod crypto;
 pub mod db;
+pub mod desktop;
 pub mod edit;
 pub mod error;
 pub mod forge;
@@ -95,6 +96,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         branches: Default::default(),
         live: Default::default(),
         browsers: Default::default(),
+        desktops: Default::default(),
         ports: Default::default(),
         apps: Default::default(),
     };

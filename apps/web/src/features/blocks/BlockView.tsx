@@ -44,6 +44,8 @@ import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
 import { BrowserPanel } from "./BrowserPanel";
 import { browserLine } from "./browserView";
+import { DesktopPanel } from "./DesktopPanel";
+import { screenLine } from "./desktopView";
 import { ChatPorts } from "./ChatPorts";
 import { Rounds } from "../tasks/Rounds";
 import { taskState } from "../../lib/tasks";
@@ -64,7 +66,9 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
   const [revising, setRevising] = useState<Revising | null>(null);
-  const [showBrowser, setShowBrowser] = useState(false);
+  // One side panel at a time: the agent's browser or its screen.
+  const [side, setSide] = useState<"browser" | "screen" | null>(null);
+  const showBrowser = side === "browser";
 
   // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
   const attaching = attach?.join("\n");
@@ -107,7 +111,7 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
       {/* Before the page's actions: both go to the end of the top bar, in this order. */}
-      <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} browserOpen={showBrowser} onBrowser={() => setShowBrowser((v) => !v)} />
+      <ChatFacts detail={detail} project={project} lane={lane} dirty={dirty} browserOpen={showBrowser} onBrowser={() => setSide((v) => (v === "browser" ? null : "browser"))} screenOpen={side === "screen"} onScreen={() => setSide((v) => (v === "screen" ? null : "screen"))} />
       <PageHeader title={b.title} actions={<SessionActions detail={detail} project={project} />} />
       <BranchSwitcher block={b} node={node} view={tab} />
 
@@ -171,7 +175,11 @@ export function BlockView({ blockId, tab, artifact, attach }: { blockId: string;
           </aside>
         ) : detail.browser && showBrowser && tab === "session" ? (
           <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
-            <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setShowBrowser(false)} />
+            <BrowserPanel blockId={blockId} browser={detail.browser} onClose={() => setSide(null)} />
+          </aside>
+        ) : detail.desktop && side === "screen" && tab === "session" ? (
+          <aside className="flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:w-[min(46rem,50%)] lg:shrink-0 lg:border-l lg:border-line">
+            <DesktopPanel blockId={blockId} desktop={detail.desktop} onClose={() => setSide(null)} />
           </aside>
         ) : null}
       </div>
@@ -188,6 +196,8 @@ function ChatFacts({
   dirty,
   browserOpen,
   onBrowser,
+  screenOpen,
+  onScreen,
 }: {
   detail: BlockDetail;
   project: Project | undefined;
@@ -195,6 +205,8 @@ function ChatFacts({
   dirty: UncommittedInfo | null | undefined;
   browserOpen: boolean;
   onBrowser: () => void;
+  screenOpen: boolean;
+  onScreen: () => void;
 }) {
   const { el, phone } = useContext(BranchSlot);
   const header = useContext(HeaderSlot);
@@ -229,6 +241,18 @@ function ChatFacts({
           className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
         >
           Browser: {browserLine(detail.browser)}
+        </button>
+      ) : null}
+      {detail.desktop ? (
+        <button
+          type="button"
+          disabled={hubOffline}
+          title={hubOffline ? NEEDS_HUB : "Watch the agent's screen"}
+          aria-expanded={screenOpen}
+          onClick={onScreen}
+          className="shrink-0 underline-offset-2 transition-colors hover:text-fg hover:underline disabled:opacity-50"
+        >
+          {screenLine(detail.desktop)}
         </button>
       ) : null}
       <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />

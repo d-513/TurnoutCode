@@ -157,7 +157,7 @@ impl PtySession {
         }
         builder.cwd(cwd);
         builder.env("TERM", "xterm-256color");
-        for k in crate::child_env::private_names() {
+        for k in crate::child_env::chat_private_names() {
             builder.env_remove(k);
         }
         for (k, v) in env {

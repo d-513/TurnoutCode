@@ -117,6 +117,7 @@
 //! | POST   | `/projects/{project_id}/trials`        | `CreateTrialRequest` | `TrialView` (Try N×)    |
 //! | GET    | `/trials/{trial_id}`                   | –                    | `TrialView`             |
 //! | POST   | `/trials/{trial_id}/keep`              | `KeepTryRequest`     | `KeepTryResponse` (the others' branches are deleted) |
+//! | POST   | `/blocks/{block_id}/desktop/take`      | `DesktopTakeRequest` | `DesktopState` (the chat's screen; `desktop`) |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //! | GET    | `/projects/{project_id}/lsp`           | `?branch&server&token` | WS of JSON text messages: LSP to and from a language server in the branch's folder on its node (`lsp`) |
 //!
@@ -158,7 +159,10 @@ pub mod routes {
     pub const BLOCK_PROMPT: &str = "/blocks/{block_id}/prompt";
     pub const BLOCK_EVENTS: &str = "/blocks/{block_id}/events";
     pub const BLOCK_PTY: &str = "/blocks/{block_id}/pty";
+    /// WebSocket (subprotocol `binary`): RFB of the chat's screen, for noVNC ([`crate::desktop`]).
     pub const BLOCK_VNC: &str = "/blocks/{block_id}/vnc";
+    /// `POST` [`crate::desktop::DesktopTakeRequest`]: take the chat's screen over or give it back.
+    pub const BLOCK_DESKTOP_TAKE: &str = "/blocks/{block_id}/desktop/take";
     /// Raw TCP forward WebSocket to a port inside the block's workspace.
     pub const BLOCK_TCP: &str = "/blocks/{block_id}/tcp/{port}";
     /// WebSocket: a language server for a branch's folder, `?branch=&server=` ([`crate::lsp`]).
@@ -487,6 +491,8 @@ pub struct BlockDetail {
     pub browser: Option<crate::browser::BrowserState>,
     /// The chat's ports on its node (kept in the Hub's memory only).
     pub ports: Option<crate::ports::ChatPorts>,
+    /// The chat's screen, while one exists (kept in the Hub's memory only).
+    pub desktop: Option<crate::desktop::DesktopState>,
 }
 
 /// Go back to an earlier message of the user: it, later ones and all that belongs to them leave

@@ -151,6 +151,12 @@ impl Scheduler {
                 state: None,
             });
         }
+        for block_id in self.state.desktops.forget_node(node_id) {
+            self.state.emit(ServerEvent::DesktopChanged {
+                block_id,
+                state: None,
+            });
+        }
         self.apps_forget_node(node_id);
         for block_id in self.state.ports.forget_node(node_id) {
             self.state.emit(ServerEvent::PortsChanged {
@@ -380,6 +386,14 @@ impl Scheduler {
                 {
                     self.state
                         .emit(ServerEvent::BrowserChanged { block_id, state });
+                }
+            }
+            DaemonEvent::Desktop { block_id, state } => {
+                if self.owns_block(node_id, block_id).await?
+                    && self.state.desktops.set(block_id, node_id, state.clone())
+                {
+                    self.state
+                        .emit(ServerEvent::DesktopChanged { block_id, state });
                 }
             }
             DaemonEvent::App(_) | DaemonEvent::AppOutput { .. } | DaemonEvent::AppGone { .. } => {

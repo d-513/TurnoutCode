@@ -13,12 +13,20 @@ let
     else
       "${self.packages.${pkgs.stdenv.hostPlatform.system}.turnout-language-servers.env cfg.languageServers}/bin";
 
+  # TURNOUT_DESKTOP_TOOLS, or TURNOUT_DESKTOP=off.
+  screenVariables =
+    cfg:
+    if cfg.screens then
+      { TURNOUT_DESKTOP_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.turnout-desktop-tools}"; }
+    else
+      { TURNOUT_DESKTOP = "off"; };
   # Variables the desktop app's own node needs too (session variables in the modules).
   sessionEnvironment =
     cfg:
     {
       TURNOUT_LSP_PATH = languageServerPath cfg;
     }
+    // screenVariables cfg
     // lib.optionalAttrs (cfg.settings != { }) {
       TURNOUT_NODE_CONFIG = "${(pkgs.formats.toml { }).generate "node.toml" cfg.settings}";
     };
@@ -143,6 +151,16 @@ in
         default = null;
         example = lib.literalExpression "pkgs.chromium";
         description = "Browser for the agents' browser_* tools (TURNOUT_BROWSER_PATH). Null: whatever is on PATH, else no browser tools.";
+      };
+
+      screens = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          A screen per chat for agents (computer use): GUI apps they start open on a private headless sway they see
+          and drive with the desktop_* tools, and the user watches in the chat. Ships turnout-desktop-tools
+          (TURNOUT_DESKTOP_TOOLS); false sets TURNOUT_DESKTOP=off.
+        '';
       };
 
       environmentFile = mkOption {

@@ -25,7 +25,7 @@ pub fn starts() -> impl Iterator<Item = u16> {
 
 /// Variables of every process of a chat whose block starts at `start`: `PORT` (its dev server),
 /// `API_PORT` = `PORT + 1`, `DB_PORT` = `PORT + 2`, `TURNOUT_PORT_OFFSET` = `PORT`,
-/// `TURNOUT_PORT_RANGE_START`/`_END` (the whole block) and `TURNOUT_VNC_PORT` (its last port).
+/// and `TURNOUT_PORT_RANGE_START`/`_END` (the whole block).
 pub fn block_env(start: u16) -> Vec<(String, String)> {
     let end = start + BLOCK_SIZE - 1;
     [
@@ -35,7 +35,6 @@ pub fn block_env(start: u16) -> Vec<(String, String)> {
         ("TURNOUT_PORT_OFFSET", start),
         ("TURNOUT_PORT_RANGE_START", start),
         ("TURNOUT_PORT_RANGE_END", end),
-        ("TURNOUT_VNC_PORT", end),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_string()))
@@ -94,6 +93,5 @@ mod tests {
             ("20010".into(), "20011".into())
         );
         assert_eq!(get("TURNOUT_PORT_RANGE_END"), "20019");
-        assert_eq!(get("TURNOUT_VNC_PORT"), "20019");
     }
 }

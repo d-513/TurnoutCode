@@ -37,6 +37,8 @@ pub struct AppState {
     pub live: Live,
     /// What each chat's browser shows (`docs/Browser.md`).
     pub browsers: crate::browser::Browsers,
+    /// What each chat's screen shows (`docs/Computer_Use.md`).
+    pub desktops: crate::desktop::Desktops,
     /// What listens on each chat's ports; also the ports tunnels may reach.
     pub ports: crate::ports::Ports,
     /// The commands running on nodes, with their output (`docs/Applications.md`).

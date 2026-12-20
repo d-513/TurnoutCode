@@ -451,6 +451,10 @@ fi
 if ! has chromium && ! has chrome-headless-shell && has apt-get; then
   {{ apt-get update -qq && apt-get install -y -qq --no-install-recommends chromium; }} >/dev/null 2>&1 || echo "chromium not installed: no browser tools here" >&2
 fi
+# The agent's screen (docs/Computer_Use.md); best effort, the desktop_* tools just aren't offered without it.
+if ! has sway && has apt-get; then
+  {{ apt-get update -qq && apt-get install -y -qq --no-install-recommends sway wayvnc xwayland dbus at-spi2-core; }} >/dev/null 2>&1 || echo "sway not installed: no screen here" >&2
+fi
 # turnoutd from the Hub, with the join token this guest is about to use.
 rm -rf {GUEST_DIR}.new && mkdir -p {GUEST_DIR}.new
 curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \

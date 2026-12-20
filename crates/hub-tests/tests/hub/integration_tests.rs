@@ -124,6 +124,7 @@ async fn start_hub() -> Hub {
         branches: Default::default(),
         live: Default::default(),
         browsers: Default::default(),
+        desktops: Default::default(),
         ports: Default::default(),
         apps: Default::default(),
     };

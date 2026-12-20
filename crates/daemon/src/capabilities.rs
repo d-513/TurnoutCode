@@ -99,11 +99,10 @@ pub async fn git_version() -> Option<String> {
     )
 }
 
-/// Headless GUI stack: (Xvfb or Weston) and WayVNC (or x11vnc).
+/// A screen agents can open apps on (`runner/desktop/`): sway, wayvnc and dbus-daemon found,
+/// and not turned off.
 pub fn detect_gui() -> bool {
-    let display = which("Xvfb").is_some() || which("weston").is_some();
-    let vnc = which("wayvnc").is_some() || which("x11vnc").is_some();
-    display && vnc
+    !crate::runner::desktop::turned_off() && crate::runner::desktop::programs().is_ok()
 }
 
 pub fn memory_bytes() -> Option<u64> {

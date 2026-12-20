@@ -349,7 +349,7 @@ impl Lsps {
         };
         let mut child = tokio::process::Command::new(&program);
         child.args(&cmd.args);
-        for k in crate::child_env::private_names() {
+        for k in crate::child_env::chat_private_names() {
             child.env_remove(k);
         }
         child

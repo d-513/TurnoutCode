@@ -89,6 +89,11 @@ pub enum ServerEvent {
         offset: u64,
         text: String,
     },
+    /// A chat's screen started, changed (windows, size, taken over) or closed (`None`).
+    DesktopChanged {
+        block_id: BlockId,
+        state: Option<crate::desktop::DesktopState>,
+    },
     /// A chat's browser opened, changed page, was taken over or closed (`None`).
     BrowserChanged {
         block_id: BlockId,

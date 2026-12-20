@@ -148,6 +148,7 @@ impl HubLink {
                 | DaemonEvent::Sync(_)
                 | DaemonEvent::Commands { .. }
                 | DaemonEvent::Browser { .. }
+                | DaemonEvent::Desktop { .. }
                 | DaemonEvent::Ports { .. }
                 | DaemonEvent::Models { .. }
                 | DaemonEvent::App(_)

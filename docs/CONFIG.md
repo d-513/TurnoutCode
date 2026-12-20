@@ -76,6 +76,8 @@ Flags belong to `turnoutd run`. Options marked *no flag* are read where they are
 | `harness_cmd_<kind>` | built in | | agent's ACP command (`harness_cmd_claude_code`, `…_codex`, …); no flag |
 | `lsp_cmd_<kind>` | table | | language server command (`lsp_cmd_rust`, …); no flag |
 | `lsp_path` | none (Nix packages set it) | | folders of shipped language servers, after `PATH`; no flag |
+| `desktop` | `on` | | `off` = no screens for agents (Linux); no flag |
+| `desktop_tools` | none (Nix packages set it) | | folder with sway, wayvnc, dbus-daemon, Xwayland, at-spi2-registryd, before `PATH`; no flag |
 | `lsp_idle_secs` | `600` | | stop a language server this long after its last viewer; no flag |
 | `fc_kernel`, `fc_rootfs` | none | | Firecracker guest kernel and rootfs (both required); no flag |
 | `fc_bin`, `fc_jailer` | `firecracker`, `jailer` on `PATH` | | Firecracker programs; no flag |

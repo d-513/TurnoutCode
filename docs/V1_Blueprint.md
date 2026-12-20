@@ -182,7 +182,7 @@ include_ignored = [".env.local", ".env.test"]  # Included in BLAKE3 CAS snapshot
 *   **Multiplexed over `iroh`:**
     *   **Web Preview:** Hub reverse-proxies `<branch>.<project>.turnout.local` to the Node port.
     *   **PTY Terminal:** `portable-pty` + 64KB ring buffer streamed to `@xterm/xterm` or `turnout ssh <block>`.
-    *   **GUI Apps:** Headless `Xvfb`/`Weston` + `WayVNC` streamed to browser via `noVNC`.
+    *   **GUI Apps:** a private headless `sway` screen per chat (Xwayland inside); agents see and drive it with `desktop_*` tools (Wayland + AT-SPI, from the daemon); the user watches and takes over through `wayvnc`, relayed by the daemon, in `noVNC` (`docs/Computer_Use.md`).
     *   **TCP Forward:** `turnout forward <branch> <port>` tunnels raw TCP through Hub to target Node.
 *   **Cross-Harness ACP Handoff:** Hub owns canonical `session_events`. Switching harnesses mid-Block (e.g., Claude → Codex) synthesizes a Handoff Context Block (goal, decisions, `git diff --stat`, recent turns) and injects it into the new ACP session.
 

@@ -3,7 +3,8 @@
 //! [`Runner`] ties the subsystems together and implements the runner half of
 //! `HubRequest` handling (`StartBlock`, `ResolvePermission`, `CancelBlock`,
 //! `Snapshot`, `FlushAndRelease`, `RevokeLease`, `FastForward`, `EditBranch`, `ResetBranch`,
-//! `PtyResize`, `StopPort`, `StartApp`, `StopApp`) plus hub-opened `Pty` / `Vnc` / `Tcp` streams.
+//! `PtyResize`, `StopPort`, `StartApp`, `StopApp`, `DesktopTake`) plus hub-opened `Pty` / `Vnc` /
+//! `Tcp` streams.
 
 pub mod acp;
 pub mod agents;
@@ -14,6 +15,7 @@ pub mod cas_sync;
 pub mod check;
 mod cleanup;
 pub mod credentials;
+pub mod desktop;
 mod edit;
 mod follow;
 pub mod git;
@@ -122,6 +124,8 @@ pub struct Runner {
     reviewing: Mutex<HashMap<BlockId, (PathBuf, readonly::Before)>>,
     /// The chats' browsers ([`browser`]).
     pub browsers: Arc<browser::Browsers>,
+    /// The chats' screens ([`desktop`]).
+    pub desktops: Arc<desktop::Desktops>,
     /// The chats' ports and processes ([`ports`]).
     pub ports: Arc<ports::Ports>,
     /// Commands of `.turnout.toml` that run in the background ([`apps`]).
@@ -260,6 +264,13 @@ impl Runner {
                 link.clone(),
                 shutdown.clone(),
             ),
+            desktops: desktop::Desktops::new(
+                &cfg.runtime_dir(),
+                cfg.state_dir().join("desktop"),
+                link.clone(),
+                Arc::downgrade(&ports),
+                shutdown.clone(),
+            ),
             apps: apps::Apps::new(
                 link.clone(),
                 cache,
@@ -270,11 +281,15 @@ impl Runner {
             ),
             ports: ports.clone(),
         });
-        // A chat whose agent failed is done with its browser.
+        // A chat whose agent failed is done with its browser and its screen.
         let browsers = Arc::downgrade(&runner.browsers);
+        let desktops = Arc::downgrade(&runner.desktops);
         runner.acp.on_failed(move |id| {
             if let Some(b) = browsers.upgrade() {
                 b.close(id, false);
+            }
+            if let Some(d) = desktops.upgrade() {
+                d.close(id);
             }
         });
         // A command may have started (or stopped) a server.
@@ -574,6 +589,8 @@ impl Runner {
         env.extend(ws.env());
         env.extend(self.ports.env(id));
         env.extend(self.credentials.env(id));
+        // GUI apps open on the chat's own screen, never on the user's.
+        env.extend(self.desktops.env(id));
         env
     }
 
@@ -1039,6 +1056,7 @@ impl Runner {
         self.ptys.close_block(block_id);
         self.ports.leave(block_id);
         self.browsers.close(block_id, true);
+        self.desktops.close(block_id);
         self.blocks.lock().unwrap().remove(&block_id);
         self.opened.lock().unwrap().remove(&block_id);
         self.credentials.close(block_id);
@@ -1170,6 +1188,24 @@ impl Runner {
                     e => internal(e.into()),
                 })?;
                 Ok(DaemonResponse::App(run))
+            }
+            HubRequest::DesktopTake {
+                block_id,
+                taken,
+                focus,
+            } => {
+                let Some(d) = self.desktops.get(block_id) else {
+                    let why = anyhow::anyhow!("the chat has no screen");
+                    return Err(rpc_err(codes::NOT_FOUND, why));
+                };
+                if let Some(id) = focus
+                    && let Err(e) = d.sway.run(&format!("[con_id={id}] focus")).await
+                {
+                    return Err(rpc_err(codes::NOT_FOUND, e));
+                }
+                d.set_taken(taken).await;
+                d.touch();
+                Ok(DaemonResponse::Desktop(d.state()))
             }
             HubRequest::StopPort { block_id, port } => {
                 if !self.ports.stop(block_id, port).await {
@@ -1599,6 +1635,7 @@ impl Runner {
                             let mut env = self.nix.vars(&ws.path);
                             env.extend(ws.env());
                             env.extend(self.ports.env(block_id));
+                            env.extend(self.desktops.env(block_id));
                             (ws.path.clone(), env)
                         }
                     };
@@ -1621,16 +1658,7 @@ impl Runner {
                     }
                     tunnels::forward_tcp(port, recv, send).await
                 }
-                StreamHeader::Vnc { block_id } => {
-                    self.block(block_id)
-                        .ok_or_else(|| anyhow::anyhow!("unknown block {block_id}"))?;
-                    let port = self
-                        .ports
-                        .start_of(block_id)
-                        .map(|s| s + turnout_protocol::ports::BLOCK_SIZE - 1)
-                        .ok_or_else(|| anyhow::anyhow!("the chat has no ports here"))?;
-                    tunnels::forward_tcp(port, recv, send).await
-                }
+                StreamHeader::Vnc { block_id } => self.desktops.view(block_id, send, recv).await,
                 StreamHeader::Browser { block_id } => {
                     self.browsers.view(block_id, send, recv).await
                 }
@@ -1686,6 +1714,7 @@ impl Runner {
         self.cas.report_all().await;
         // Nor of which chats have a browser open, or which ports.
         self.browsers.report_all().await;
+        self.desktops.report_all().await;
         self.apps.report_all().await;
         self.ports.report_all().await;
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {

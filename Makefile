@@ -23,9 +23,12 @@ DESKTOP_LIBS := glib-2.0 gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3
 
 # Tests run with nextest: every test in its own process, all binaries at once (4x faster than
 # `cargo test`, and the tests with a real node must be alone in their process anyway).
-# Linux: pasta (passt) for the per-chat network tests (`isolate_network`), from nixpkgs if missing.
+# Linux: pasta (passt) for the per-chat network tests (`isolate_network`), and a chat's screen with a GTK app
+# for the computer-use tests (`runner/desktop/`), from nixpkgs if missing.
+SCREEN_PKGS := nixpkgs\#sway nixpkgs\#wayvnc nixpkgs\#dbus nixpkgs\#xwayland nixpkgs\#at-spi2-core nixpkgs\#yad
 TEST_PKGS := $(if $(shell command -v cargo-nextest),,nixpkgs\#cargo-nextest) \
-  $(if $(filter Linux,$(shell uname -s)),$(if $(shell command -v pasta),,nixpkgs\#passt))
+  $(if $(filter Linux,$(shell uname -s)),$(if $(shell command -v pasta),,nixpkgs\#passt)) \
+  $(if $(filter Linux,$(shell uname -s)),$(if $(shell command -v sway),,$(SCREEN_PKGS)))
 TEST_PKGS := $(strip $(if $(shell command -v nix),$(TEST_PKGS),$(filter %cargo-nextest,$(TEST_PKGS))))
 NEXTEST := $(if $(TEST_PKGS),nix shell $(TEST_PKGS) -c $(CARGO),$(CARGO)) nextest run
 

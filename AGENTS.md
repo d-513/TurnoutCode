@@ -77,7 +77,7 @@ crates/
               sandboxes/, plus one file per topic (branches, code, edit, gc, live, ports, browser, proxy, voice, artifacts, credentials, …)
   hub-tests/  the Hub's integration tests: ONE binary, tests/hub/main.rs + <topic>_tests.rs modules; real/mod.rs = real Hub + nodes
   daemon/     src/ (config, hub_client, link, ipc, local_cache, local_view, enroll, child_env, agent_config, …),
-              runner/ (everything a chat needs: acp, stream, cas_sync, workspace, tools, ports/, browser/, netns/, …), executor/
+              runner/ (everything a chat needs: acp, stream, cas_sync, workspace, tools, ports/, browser/, desktop/, netns/, …), executor/
   cli/        bin `turnout`
   desktop/    Tauri v2 app; bundles apps/web/dist
 apps/web/src/
@@ -151,12 +151,12 @@ Always through `make` (`make help`).
 | `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`) and the row structs (`Project, Node, Block, SessionEvent + SessionPayload, …`). Every `*_at` is Unix **ms** (`now_ms()`) |
 | `api` | `API_PREFIX=/api/v1`, `routes::*` (axum `{param}` syntax), all DTOs, `ApiError` + `error_codes`. **The route table is the module doc of `api.rs`** |
 | `events` | `ServerEvent`: WS JSON tagged by `type` |
-| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
+| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `voice`, `lsp`, `commit_message`, `models`, `apps`: each topic's shared types, described below |
+| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -164,8 +164,8 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.2 Hub
 
-* **State** (`state.rs`): `AppState { config, db, events, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, ports }`.
-  Memory-only registries (`live`, `browsers`, `ports`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
+* **State** (`state.rs`): `AppState { config, db, events, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports }`.
+  Memory-only registries (`live`, `browsers`, `desktops`, `ports`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
 * **Seams**: trait `DaemonHandler` (implemented by `scheduler::Scheduler`, called by `transport`); trait `scheduler::Dispatch` (prod
   `RegistryDispatch`, tests `MockDispatch`), reached from handlers via `Extension<Arc<Scheduler>>`; trait `forge::Forge` (git hosts).
   Placement only considers `online` nodes; `NodeStatus::Draining` = connected, no new placements.
@@ -445,6 +445,7 @@ picks, keep deletes the others. `resume_tasks` at Hub start.
 * **Tool server** (`runner/tools.rs`): MCP on 127.0.0.1, a token per chat, added to every session whose agent supports HTTP MCP and
   `session/resume`. Branch tools `status`, `open_branch`, `close_branch`, `switch_branch`, `move_to_node` → `scheduler/moves.rs` (the
   rules live there); `archive_branch`/`unarchive_branch` via `AgentTool`. No merge tools: agents open a branch and use plain git.
+  Also `browser_*` (§5.12) and `desktop_*` (§5.19), both listed lazily and only when the node can run them.
 * `switch_branch` (`runner/switch.rs`) moves a working chat into the other branch's folder; its process resumes there next turn. If an
   agent uses plain `git switch`, `Runner::settle` moves the chat at turn end and puts the folder back (another chat still there → folder
   goes back at once). Uncommitted work passes through `refs/turnout/carried/`.
@@ -659,6 +660,31 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Page** (`AppsView.tsx`, `RunOutput.tsx`): a run panel, the one page whose buttons carry icons (DESIGN.md, The Run Panel Exception). How a run reads is pure in
   `lib/apps.ts` (`runMark`, `runWords`, `runWhen`, `branchSummary`, `errorLine` for red output lines); the output pane uses the terminal's font (`font-code`).
 
+### 5.19 Computer use (a screen per chat)
+
+`docs/Computer_Use.md` (plan + as built), contract `protocol/src/desktop.rs`, daemon `runner/desktop/`, Hub `desktop.rs`, web `blocks/DesktopPanel.tsx` + `desktopView.ts`.
+* **Screen** (`desktop/mod.rs`, `session.rs`): a headless sway (pixman, 1280×800, no key bindings, windows floating and centred) per chat, started by the
+  first `desktop_*` call, with its own D-Bus (minimal config, no service dirs; also the accessibility bus), `at-spi2-registryd`, Xwayland, `HOME` and
+  `XDG_RUNTIME_DIR`; one process group (`ports.groups`), every program through `procs::command` with `TURNOUT_DESKTOP_OF=<chat>`. ≤ 4 per node, idle
+  close after 15 min without windows, closed on stop/move/fail/`desktop_close`; never restarted: leftovers are killed at daemon start (`stop_leftovers`).
+* **Environment**: `child_env::chat_private_names` strips `DISPLAY`, `WAYLAND_DISPLAY`, the D-Bus/AT-SPI addresses and sway's socket from every chat
+  process (screen or not: an agent's app must never open on the user's desktop). `Runner::chat_env` adds `Desktops::env` (the screen's fixed paths
+  whenever the node has the programs; `DISPLAY` once Xwayland runs).
+* **Agent's hands** (`wl.rs`): the daemon is a Wayland client on its own thread: one virtual pointer and keyboard (own XKB keymap, any Unicode,
+  `keys.rs`), `ext-image-copy-capture` screenshots, `ext-data-control` clipboard. Never `uinput`/`ydotool`. Windows from sway IPC (`sway.rs`).
+* **Tree** (`atspi.rs`, zbus; `snapshot.rs`, pure): the daemon serves `org.a11y.Bus`/`org.a11y.Status` on the screen's bus, reads apps' trees with refs
+  `e<n>` (stale refs refused before any input) and diffs them with the browser's `diff`. **Screen text starts with `HEADER`**.
+* **Tools** (`tools.rs`, 17 `desktop_*`, listed lazily only when the node has the programs): actions return one line + a tree diff, screenshots are JPEG
+  (≤ 1568 px, 1.15 MP, coordinates mapped back) and chat Media. While the user has taken over, actions wait ≤ 60 s.
+* **View** (`view.rs`): `StreamHeader::Vnc` → wayvnc on the screen's unix socket (started by the first viewer, stopped 30 s after the last), relayed
+  as RFB; Key/Pointer/ClientCutText pass only while taken over, unknown messages end the stream. `DaemonEvent::Desktop` → Hub `Desktops` (from the
+  owning node only) → `ServerEvent::DesktopChanged`, `BlockDetail.desktop`; `GET /blocks/{id}/vnc` goes only to the node that reports the screen;
+  `POST /blocks/{id}/desktop/take {taken, focus?}` → `HubRequest::DesktopTake`. Web: "Screen: …" in the chat facts opens the panel (noVNC, lazy).
+* **Programs** (`session.rs::find`): `TURNOUT_DESKTOP_TOOLS`, then `PATH`, registryd also in `../libexec` and distro paths; `detect_gui` =
+  available. Nix `turnout-desktop-tools` (modules' `screens`, default on; dev shell; app wrapper); guests install them best-effort.
+  `make test` brings them from nixpkgs for the live test (`runner/desktop/tests.rs`).
+* **Offline**: the screen and tools need no Hub (Media is kept and sent later); watching needs the Hub (`NEEDS_HUB`).
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -755,7 +781,7 @@ there needs you. Subagents fold under their parent. Settled is client-only (`sto
   one closed line each (`ToolCall.tsx`, pure `lib/tools.ts`). `lib/timeline.ts::buildTimeline` reuses unchanged items.
   `MessageActions.tsx` is the only place for message actions. Drafts in `drafts.ts`.
 * Chats come from `store/chats.ts` (`useProjectChats`, `useFamily`, `useChat`). Subagent UI: `ChatFamily.tsx`, `AgentMessage.tsx`, pure `lib/family.ts`.
-* Other chat parts: `Plan.tsx`, `Question.tsx`, `CredentialRequest.tsx`, `Media.tsx`, `ChatPorts.tsx`, `BrowserPanel.tsx`, `CheckRun.tsx`,
+* Other chat parts: `Plan.tsx`, `Question.tsx`, `CredentialRequest.tsx`, `Media.tsx`, `ChatPorts.tsx`, `BrowserPanel.tsx`, `DesktopPanel.tsx`, `CheckRun.tsx`,
   `Subagent.tsx`, `StepResult.tsx`, `SendNow.tsx`, `features/tasks/`.
 
 ### Other pages
@@ -818,4 +844,4 @@ Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespac
 | Variable | Purpose |
 |---|---|
 | `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |
-| *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_VNC_PORT`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER` | per chat / internal, never configured |
+| *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER`, `TURNOUT_DESKTOP_OF` | per chat / internal, never configured |

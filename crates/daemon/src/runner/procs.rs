@@ -36,7 +36,7 @@ pub fn command(argv: Vec<String>, cwd: &Path, env: &[(String, String)]) -> tokio
     let argv = launch(argv, cwd, env);
     let mut c = tokio::process::Command::new(&argv[0]);
     c.args(&argv[1..]);
-    for k in crate::child_env::private_names() {
+    for k in crate::child_env::chat_private_names() {
         c.env_remove(k);
     }
     c.current_dir(cwd)
