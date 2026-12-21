@@ -7,6 +7,7 @@ use super::{
     git,
     memory::Input,
     profile::MaterializedProfile,
+    workspace::read_repo_config,
 };
 use agent_client_protocol::{
     Agent, Client, UntypedMessage,
@@ -30,6 +31,7 @@ use turnout_cas::unfinished::{self, Op};
 use turnout_protocol::{
     api::{CommitGroup, CommitSuggestion, FileStatus},
     commit_message,
+    config::{CommitConfig, CommitStyle},
     ids::BlockId,
     model::{Effort, HarnessKind, PermissionMode},
 };
@@ -151,12 +153,13 @@ fn name_status(out: &str) -> Vec<(String, FileStatus)> {
     files
 }
 
-/// What an agent is asked for a commit message.
-pub fn commit_prompt(c: &Changes) -> String {
+/// What an agent is asked for a commit message. `cfg` is the repo's `[commit]`.
+pub fn commit_prompt(c: &Changes, cfg: &CommitConfig) -> String {
+    let wanted = cfg.style == Some(CommitStyle::Conventional);
     let style = match c.subjects.as_slice() {
         [] => "This repository has no commits yet.".to_owned(),
         s => {
-            let conventional = match commit_message::conventional(s) {
+            let conventional = match !wanted && commit_message::conventional(s) {
                 true => {
                     " They follow Conventional Commits (`type(scope): subject`); so must yours."
                 }
@@ -166,6 +169,26 @@ pub fn commit_prompt(c: &Changes) -> String {
             format!("Its latest commits, newest first:{conventional}\n{list}")
         }
     };
+    let mut rules = String::new();
+    if wanted {
+        rules.push_str(
+            "\nThis repository uses Conventional Commits, whatever its latest commits look like: \
+             the subject, and that of every group, is `type(scope): subject`. The type is feat, \
+             fix, docs, style, refactor, perf, test, build, ci, chore or revert; the scope is \
+             optional; a breaking change has `!` before the colon.\n",
+        );
+    }
+    if let Some(p) = cfg
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        rules.push_str(&format!(
+            "\nThe project's own instructions for commit messages. Where they differ from the \
+             style and length asked for here, they win:\n{p}\n"
+        ));
+    }
     let cut = match c.cut {
         true => " (cut off; the list of files above is complete)",
         false => "",
@@ -179,7 +202,7 @@ pub fn commit_prompt(c: &Changes) -> String {
          no remarks. Don't use any tools.\n\n\
          Only if the changes are clearly several unrelated things that belong in separate commits: \
          after the message, a line `Groups:` and then one line per commit, in the order to make \
-         them: `- <subject> :: <file>, <file>`, every changed file in one of them.\n\n\
+         them: `- <subject> :: <file>, <file>`, every changed file in one of them.\n{rules}\n\
          Changed files:\n{}\n\nDiff{cut}:\n{}\n",
         c.stat, c.diff
     )
@@ -250,6 +273,7 @@ pub fn parse_suggestion(
 /// wrote it.
 pub async fn suggest_commit(wt: &Path, agent: Option<Asked>) -> anyhow::Result<CommitSuggestion> {
     let c = changes(wt).await?;
+    let cfg = read_repo_config(wt).await.unwrap_or_default().commit;
     let plain = |message: String| CommitSuggestion {
         message,
         agent: None,
@@ -259,7 +283,7 @@ pub async fn suggest_commit(wt: &Path, agent: Option<Asked>) -> anyhow::Result<C
         return Ok(plain(m));
     }
     if let Some(a) = agent.filter(|_| !c.files.is_empty()) {
-        match tokio::time::timeout(LIMIT, ask(&a, commit_prompt(&c))).await {
+        match tokio::time::timeout(LIMIT, ask(&a, commit_prompt(&c, &cfg))).await {
             Ok(Ok(answer)) => match parse_suggestion(&answer, &c.files) {
                 Some((message, groups)) => {
                     return Ok(CommitSuggestion {
@@ -278,7 +302,11 @@ pub async fn suggest_commit(wt: &Path, agent: Option<Asked>) -> anyhow::Result<C
             Err(_) => tracing::warn!(harness = %a.harness.as_str(), "no commit message in time"),
         }
     }
-    Ok(plain(commit_message::fallback(&c.files, &c.subjects)))
+    Ok(plain(commit_message::fallback(
+        &c.files,
+        &c.subjects,
+        cfg.style,
+    )))
 }
 
 /// Most of a chat's first message an agent is shown for its title.
@@ -765,18 +793,29 @@ mod tests {
             cut: true,
             merging: None,
         };
-        let p = commit_prompt(&c);
+        let p = commit_prompt(&c, &CommitConfig::default());
         assert!(p.contains("- feat: a\n- fix: b\n"));
         assert!(p.contains("Conventional Commits"));
         assert!(p.contains(" x.rs | 2 +-"));
         assert!(p.contains("Diff (cut off"));
         assert!(p.contains("+new"));
-        let plain = commit_prompt(&Changes {
+        let plain = Changes {
             subjects: vec!["Add a thing".into()],
             ..Default::default()
-        });
-        assert!(!plain.contains("Conventional"));
-        assert!(commit_prompt(&Changes::default()).contains("no commits yet"));
+        };
+        let none = CommitConfig::default();
+        assert!(!commit_prompt(&plain, &none).contains("Conventional"));
+        assert!(commit_prompt(&Changes::default(), &none).contains("no commits yet"));
+        let own = CommitConfig {
+            style: Some(CommitStyle::Conventional),
+            prompt: Some(" Write in German. \n".into()),
+        };
+        let p = commit_prompt(&plain, &own);
+        assert!(p.contains("uses Conventional Commits"), "{p}");
+        assert!(
+            p.contains("they win:\nWrite in German.\n\nChanged files:"),
+            "{p}"
+        );
     }
 
     #[test]
@@ -983,6 +1022,20 @@ mod tests {
         assert_eq!((got.message.as_str(), got.agent), ("Update f0.txt", None));
         let got = suggest_commit(r.path(), None).await.unwrap();
         assert_eq!((got.message.as_str(), got.agent), ("Update f0.txt", None));
+    }
+
+    #[tokio::test]
+    async fn the_repo_says_how_messages_are_written() {
+        let r = repo(&["Add one"]);
+        let toml = "[commit]\nstyle = \"conventional\"\nprompt = \"Write in German.\"\n";
+        std::fs::write(r.path().join(".turnout.toml"), toml).unwrap();
+        let (agent, asked) = scripted("feat: neu");
+        let got = suggest_commit(r.path(), Some(asked)).await.unwrap();
+        assert_eq!(got.message, "feat: neu");
+        let log = std::fs::read_to_string(agent.path().join("log")).unwrap();
+        assert!(log.contains("they win:\\nWrite in German."), "{log}");
+        let got = suggest_commit(r.path(), None).await.unwrap();
+        assert_eq!(got.message, "chore: add .turnout.toml");
     }
 
     #[test]

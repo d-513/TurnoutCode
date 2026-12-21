@@ -172,6 +172,10 @@ Hub stores encrypted **Harness Profiles** (CLI OAuth/API credentials, structured
 setup_cmd = "pnpm install --frozen-lockfile"   # Run on cold VM / fresh worktree
 check_cmd = "cargo test"                       # Run by Agent-Managed Merge Blocks
 include_ignored = [".env.local", ".env.test"]  # Included in BLAKE3 CAS snapshots
+
+[commit]                                       # Suggested commit messages; default: like the latest commits
+style = "conventional"                         # Conventional Commits: feat(ui): add a button
+prompt = "Write in German."                    # Own instructions, instead of a style or on top of it
 ```
 
 ---

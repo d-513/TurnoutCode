@@ -160,7 +160,7 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
 | others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
@@ -381,7 +381,8 @@ A tool call with an empty title is still being written. A WS client that falls b
 * Check (`runner/check.rs`): after a turn the user didn't stop, `check_cmd` runs once nobody works in the folder (own process group,
   10 min, last 64 KiB); skipped when the last run passed and nothing changed. `Check` events → `BranchLane.check`.
 * Commit (`scheduler/commit.rs`): `POST …/code/commit` → committed, or queued in `pending_commits` while an agent works.
-  `…/commit/suggest` asks the holder for a one-shot message (`runner/oneshot.rs`; keep one-shot code out of `acp.rs`), may name `groups` to split.
+  `…/commit/suggest` asks the holder for a one-shot message (`runner/oneshot.rs`; keep one-shot code out of `acp.rs`), may name `groups` to split. Style: the latest commits', unless `.turnout.toml` `[commit]` sets
+  `style` and/or `prompt` (read from the branch's folder in `suggest_commit`; the fallback without an agent follows `style` only).
   **Agent, model and effort for small jobs** (commit messages and chat titles; `protocol/src/models.rs`, `HubSettings.helper_agent {harness, model, effort}`, `settings::helper_agent`; Settings → Hub "Agent for small jobs"): `harness: null` =
   automatic (the branch's latest chat's agent, else the node's first, and the quickest model); a chosen agent the node doesn't have falls back to
   automatic, and a model only goes with the agent it was chosen for (`HubRequest::SuggestCommitMessage.model`). The daemon's one-shot sets it

@@ -279,8 +279,10 @@ impl Scheduler {
             .into_iter()
             .map(|c| c.subject)
             .collect();
+        let cfg = crate::apps::repo_config(&self.state, p, branch).await;
+        let style = cfg.unwrap_or_default().commit.style;
         Ok(CommitSuggestion {
-            message: commit_message::fallback(&files, &subjects),
+            message: commit_message::fallback(&files, &subjects, style),
             agent: None,
             groups: vec![],
         })

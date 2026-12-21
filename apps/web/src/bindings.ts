@@ -895,6 +895,23 @@ export type CommandKind =
 /**  Runs and ends: a build, a seed, a migration. */
 "task";
 
+/**
+ *  `[commit]`: how the agent writes the commit messages Turnout suggests. Without it they follow
+ *  the style of the branch's latest commits. Both may be set; where they disagree `prompt` wins.
+ * 
+ *  ```toml
+ *  [commit]
+ *  style = "conventional"
+ *  prompt = "Write in German. End the subject with the ticket from the branch's name."
+ *  ```
+ */
+export type CommitConfig = {
+	/**  A ready-made style. */
+	style?: CommitStyle | null,
+	/**  The project's own instructions, in plain words. */
+	prompt?: string | null,
+};
+
 /**  One of several commits the uncommitted work should be. */
 export type CommitGroup = {
 	message: string,
@@ -931,6 +948,10 @@ export type CommitRequest = {
 	/**  Then push the branch to origin. */
 	push?: boolean,
 };
+
+export type CommitStyle = 
+/**  Conventional Commits: `feat(ui): add a button`. */
+"conventional";
 
 /**  A commit message for what is uncommitted on a branch. */
 export type CommitSuggestion = {
@@ -2097,6 +2118,8 @@ export type RepoConfig = {
 	include_ignored?: string[],
 	/**  The tools a chat runs with (`[env]`); see [`EnvConfig`]. */
 	env?: EnvConfig,
+	/**  How commit messages are written (`[commit]`); see [`CommitConfig`]. */
+	commit?: CommitConfig,
 	/**
 	 *  `[[commands]]`: what can be started in the background from the Application page or by an
 	 *  agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].

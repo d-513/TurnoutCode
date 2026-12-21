@@ -16,6 +16,8 @@ pub struct RepoConfig {
     pub include_ignored: Vec<String>,
     /// The tools a chat runs with (`[env]`); see [`EnvConfig`].
     pub env: EnvConfig,
+    /// How commit messages are written (`[commit]`); see [`CommitConfig`].
+    pub commit: CommitConfig,
     /// `[[commands]]`: what can be started in the background from the Application page or by an
     /// agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
     pub commands: Vec<AppCommand>,
@@ -137,6 +139,30 @@ pub struct EnvConfig {
     pub nix: Option<bool>,
 }
 
+/// `[commit]`: how the agent writes the commit messages Turnout suggests. Without it they follow
+/// the style of the branch's latest commits. Both may be set; where they disagree `prompt` wins.
+///
+/// ```toml
+/// [commit]
+/// style = "conventional"
+/// prompt = "Write in German. End the subject with the ticket from the branch's name."
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommitConfig {
+    /// A ready-made style.
+    pub style: Option<CommitStyle>,
+    /// The project's own instructions, in plain words.
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitStyle {
+    /// Conventional Commits: `feat(ui): add a button`.
+    Conventional,
+}
+
 impl RepoConfig {
     /// Parse and check. `Err` says what is wrong, in words for the user.
     pub fn from_toml_str(s: &str) -> Result<Self, String> {
@@ -190,6 +216,17 @@ include_ignored = [".env.local", ".env.test"]
         assert_eq!(c.env.packages, ["nodejs_22"]);
         assert_eq!(c.env.nix, Some(false));
         assert!(RepoConfig::from_toml_str("[env]\nflak = \".\"").is_err());
+    }
+
+    #[test]
+    fn parses_the_commit_table() {
+        let c = RepoConfig::from_toml_str(
+            "[commit]\nstyle = \"conventional\"\nprompt = \"Write in German.\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.commit.style, Some(CommitStyle::Conventional));
+        assert_eq!(c.commit.prompt.as_deref(), Some("Write in German."));
+        assert!(RepoConfig::from_toml_str("[commit]\nstyle = \"fancy\"").is_err());
     }
 
     #[test]

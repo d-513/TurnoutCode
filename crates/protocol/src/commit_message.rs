@@ -1,7 +1,7 @@
 //! Commit messages that Hub and nodes both make: the style of a repository's recent history, and
 //! a message made from the changed files for when no agent writes one.
 
-use crate::api::FileStatus;
+use crate::{api::FileStatus, config::CommitStyle};
 
 /// How many recent subjects show a repository's style.
 pub const RECENT: usize = 20;
@@ -71,9 +71,13 @@ fn ranked<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     seen.into_iter().map(|(s, _)| s).collect()
 }
 
-/// A plain message from the changed files, in the repository's style: "Update a.rs and b.rs",
+/// A plain message from the changed files, in the style `.turnout.toml` names, else the repository's: "Update a.rs and b.rs",
 /// "Add hub, web and 2 more", "docs: update README.md".
-pub fn fallback(files: &[(String, FileStatus)], subjects: &[String]) -> String {
+pub fn fallback(
+    files: &[(String, FileStatus)],
+    subjects: &[String],
+    style: Option<CommitStyle>,
+) -> String {
     let files: Vec<_> = files
         .iter()
         .filter(|(_, s)| *s != FileStatus::Env)
@@ -99,7 +103,7 @@ pub fn fallback(files: &[(String, FileStatus)], subjects: &[String]) -> String {
             n => format!("{} and {} more", areas[..2].join(", "), n - 2),
         }
     };
-    if !conventional(subjects) {
+    if style != Some(CommitStyle::Conventional) && !conventional(subjects) {
         return format!("{verb} {what}");
     }
     let docs = files.iter().all(|(p, _)| p.ends_with(".md"));
@@ -146,21 +150,22 @@ mod tests {
     fn names_few_files() {
         let none: Vec<String> = vec![];
         assert_eq!(
-            fallback(&files(&[("README.md", Modified)]), &none),
+            fallback(&files(&[("README.md", Modified)]), &none, None),
             "Update README.md"
         );
         assert_eq!(
             fallback(
                 &files(&[("src/a.rs", Added), ("src/b.rs", Added), (".env", Env)]),
-                &none
+                &none,
+                None
             ),
             "Add a.rs and b.rs"
         );
         assert_eq!(
-            fallback(&files(&[("old.txt", Deleted)]), &none),
+            fallback(&files(&[("old.txt", Deleted)]), &none, None),
             "Remove old.txt"
         );
-        assert_eq!(fallback(&[], &none), "Update files");
+        assert_eq!(fallback(&[], &none, None), "Update files");
     }
 
     #[test]
@@ -172,7 +177,7 @@ mod tests {
             ("apps/web/src/c.tsx", Added),
             ("README.md", Modified),
         ]);
-        assert_eq!(fallback(&f, &none), "Update hub, web and README.md");
+        assert_eq!(fallback(&f, &none, None), "Update hub, web and README.md");
         let f = files(&[
             ("a/1", Modified),
             ("b/1", Modified),
@@ -180,19 +185,25 @@ mod tests {
             ("d/1", Modified),
             ("d/2", Modified),
         ]);
-        assert_eq!(fallback(&f, &none), "Update d, a and 2 more");
+        assert_eq!(fallback(&f, &none, None), "Update d, a and 2 more");
     }
 
     #[test]
     fn follows_conventional_style() {
         let conv = subjects(&["feat: a", "fix(x): b"]);
         assert_eq!(
-            fallback(&files(&[("src/main.rs", Modified)]), &conv),
+            fallback(&files(&[("src/main.rs", Modified)]), &conv, None),
             "chore: update main.rs"
         );
         assert_eq!(
-            fallback(&files(&[("docs/a.md", Added)]), &conv),
+            fallback(&files(&[("docs/a.md", Added)]), &conv, None),
             "docs: add a.md"
+        );
+        // The repo's `.turnout.toml` asks for it, whatever its history looks like.
+        let style = Some(CommitStyle::Conventional);
+        assert_eq!(
+            fallback(&files(&[("src/main.rs", Modified)]), &[], style),
+            "chore: update main.rs"
         );
     }
 }

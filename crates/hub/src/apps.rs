@@ -261,13 +261,25 @@ impl Apps {
     }
 }
 
-/// A branch's commands, from the branch's `.turnout.toml` as the Hub knows it: the committed file
-/// with the uncommitted work the node last synced laid over it. `Err`: what is wrong with it.
+/// A branch's commands, from its `.turnout.toml`, and what is wrong with the file.
 pub async fn commands_of(
     state: &AppState,
     p: ProjectId,
     branch: &str,
 ) -> (Vec<AppCommand>, Option<String>) {
+    match repo_config(state, p, branch).await {
+        Ok(c) => (c.commands, None),
+        Err(e) => (vec![], Some(e)),
+    }
+}
+
+/// A branch's `.turnout.toml` as the Hub knows it: the committed file with the uncommitted work the
+/// node last synced laid over it; the defaults without one. `Err`: what is wrong with it.
+pub async fn repo_config(
+    state: &AppState,
+    p: ProjectId,
+    branch: &str,
+) -> Result<RepoConfig, String> {
     let q = CodeQuery {
         branch: Some(branch.to_owned()),
         version: CodeVersion::Local,
@@ -276,19 +288,16 @@ pub async fn commands_of(
     };
     let file = match code::file(state, p, &q).await {
         Ok(f) => f,
-        // No file, no branch yet: nothing to run.
-        Err(ApiErr::NotFound(_)) => return (vec![], None),
+        // No file, no branch yet: nothing is set.
+        Err(ApiErr::NotFound(_)) => return Ok(RepoConfig::default()),
         Err(e) => {
             tracing::debug!(%p, branch, error = ?e, "reading .turnout.toml failed");
-            return (vec![], None);
+            return Ok(RepoConfig::default());
         }
     };
-    let Some(text) = file.text else {
-        return (vec![], None);
-    };
-    match RepoConfig::from_toml_str(&text) {
-        Ok(c) => (c.commands, None),
-        Err(e) => (vec![], Some(e)),
+    match file.text {
+        Some(text) => RepoConfig::from_toml_str(&text),
+        None => Ok(RepoConfig::default()),
     }
 }
 
