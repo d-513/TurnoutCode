@@ -535,6 +535,9 @@ impl Host for Silent {
 #[tokio::test]
 async fn waiting_is_limited_too() {
     let b = bench(process());
+    // Create the SQLite file and tables beforehand so a busy host doesn't exhaust the 1s/6 DB budget
+    // on initial DDL before `project.chats()` is even called.
+    b.body("db.x.remove(db.x.add({}))").await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let host = Silent(tx);
     let c = call(
