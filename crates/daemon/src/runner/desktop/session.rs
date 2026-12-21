@@ -114,6 +114,7 @@ pub fn app_env(p: &Paths) -> Vec<(String, String)> {
         ("DBUS_SESSION_BUS_ADDRESS", bus.clone()),
         // One bus is also the accessibility bus: apps and the registry meet there.
         ("AT_SPI_BUS_ADDRESS", bus),
+        ("NO_AT_BRIDGE", "0".into()),
         ("GTK_A11Y", "atspi".into()),
         ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1".into()),
         ("ACCESSIBILITY_ENABLED", "1".into()),
