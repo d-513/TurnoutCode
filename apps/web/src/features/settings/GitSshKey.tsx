@@ -1,8 +1,9 @@
 // Settings → Hub → SSH key for Git: the one key the Hub's own `git` uses for origins over ssh.
 // Made on the Hub or pasted; only the public half ever comes back.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { GitSshKey as Key } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
 import { copyText } from "../../lib/clipboard";
 import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Field, TextArea } from "../../components/form";
@@ -10,15 +11,28 @@ import { notify } from "../../store/app";
 import { SectionHead } from "./parts";
 
 export function GitSshKey() {
+  const offline = useHubLink().state === "offline";
   // undefined = loading, null = none.
   const [key, setKey] = useState<Key | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"make" | "remove" | null>(null);
   const [dialog, setDialog] = useState<"paste" | "make" | "remove" | null>(null);
 
+  const load = useCallback(
+    () =>
+      api.gitSshKey().then(
+        (k) => {
+          setKey(k);
+          setError(null);
+        },
+        (e) => setError(errorMessage(e)),
+      ),
+    [],
+  );
   useEffect(() => {
-    api.gitSshKey().then(setKey, (e) => setError(errorMessage(e)));
-  }, []);
+    void load();
+    return onHubBack(() => void load());
+  }, [load]);
 
   const make = async () => {
     setBusy("make");
@@ -66,10 +80,10 @@ export function GitSshKey() {
       ) : key === null ? (
         <div className="flex flex-wrap items-center gap-2 border-y border-line py-3">
           <span className="mr-auto text-xs text-muted">No key yet.</span>
-          <Button size="sm" variant="ghost" onClick={() => setDialog("paste")}>
+          <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog("paste")}>
             Paste a private key
           </Button>
-          <Button size="sm" busy={busy === "make"} onClick={() => void make()}>
+          <Button size="sm" busy={busy === "make"} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => void make()}>
             Make a key
           </Button>
         </div>
@@ -85,13 +99,13 @@ export function GitSshKey() {
             <Button size="sm" onClick={() => void copy(key)}>
               Copy public key
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDialog("make")}>
+            <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog("make")}>
               Make a new one
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDialog("paste")}>
+            <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog("paste")}>
               Paste another
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDialog("remove")}>
+            <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog("remove")}>
               Remove
             </Button>
           </div>

@@ -7,9 +7,9 @@ import { IconAlert } from "../../components/icons";
 /** Title, one sentence and the section's own actions. Use it when the body is not a plain list of rows. */
 export function SectionHead({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-3 flex items-end justify-between gap-3">
+    <div className="mb-3 flex items-end justify-between gap-3 max-sm:flex-col max-sm:items-start">
       <div className="min-w-0">
-        <h2 className="text-base font-semibold tracking-tight text-fg">{title}</h2>
+        <h2 className="text-lg font-semibold tracking-tight text-fg">{title}</h2>
         {description ? <p className="mt-1 max-w-prose text-xs leading-relaxed text-pretty text-muted">{description}</p> : null}
       </div>
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
@@ -35,7 +35,7 @@ export function Group({
   return (
     <section className="mb-12" aria-label={title} data-setting={id}>
       <SectionHead title={title} description={description} actions={actions} />
-      <div className="divide-y divide-line border-y border-line">{children}</div>
+      <div className="@container divide-y divide-line border-y border-line">{children}</div>
     </section>
   );
 }
@@ -47,8 +47,8 @@ export function Setting({ id, children }: { id: string; children: ReactNode }) {
 
 export function InfoRow({ label, value, copy, mono = true }: { label: string; value: ReactNode; copy?: string; mono?: boolean }) {
   return (
-    <div className="flex items-center gap-4 py-2.5">
-      <span className="w-36 shrink-0 text-xs text-muted">{label}</span>
+    <div className="flex min-h-10 items-center gap-4 py-1.5">
+      <span className="w-40 shrink-0 text-xs text-muted">{label}</span>
       <span className={cx("min-w-0 flex-1 text-xs text-fg", mono ? "truncate font-mono" : "text-pretty")} title={typeof value === "string" ? value : undefined}>
         {value}
       </span>

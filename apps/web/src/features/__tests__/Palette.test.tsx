@@ -136,4 +136,13 @@ describe("command palette", () => {
     await userEvent.keyboard("{Enter}");
     expect(location.hash).toBe("#/projects/p1/dashboards?name=fan-out");
   });
+
+  it("jumps directly to a setting anchor from the command palette", async () => {
+    mount();
+    act(() => openPalette());
+    await userEvent.type(screen.getByRole("combobox", { name: /Search chats/ }), "sign out");
+    await waitFor(() => expect(options()[0].textContent).toContain("Sign out"));
+    await userEvent.keyboard("{Enter}");
+    expect(location.hash).toBe("#/settings/hub?at=hub.sign_out");
+  });
 });

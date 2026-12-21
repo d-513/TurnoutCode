@@ -375,7 +375,11 @@ export function usePaletteItems(route: Route): PaletteItem[] {
         title: e.label,
         detail: e.section === TAB_LABEL[e.tab] ? `Settings › ${e.section}` : `Settings › ${TAB_LABEL[e.tab]} › ${e.section}`,
         keywords: e.text,
-        href: href(e.agent ? { name: "settings", tab: "agents", agent: e.agent } : { name: "settings", tab: e.tab }),
+        href: href(
+          e.agent
+            ? { name: "settings", tab: "agents", agent: e.agent }
+            : { name: "settings", tab: e.tab, at: e.at ?? e.id },
+        ),
       });
     out.push({ id: "page:settings", kind: "place", title: "Settings", href: href({ name: "settings" }) });
     out.push({ id: "page:nodes", kind: "place", title: "Nodes", keywords: "computers sandboxes", href: href({ name: "nodes" }) });

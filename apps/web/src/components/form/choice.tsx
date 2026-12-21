@@ -46,7 +46,7 @@ export function Checkbox({
           {label}
         </span>
         {description ? (
-          <span id={`${id}-d`} className="mt-0.5 block text-2xs text-pretty text-faint">
+          <span id={`${id}-d`} className="mt-0.5 block text-2xs leading-relaxed text-pretty text-faint">
             {description}
           </span>
         ) : null}
@@ -212,7 +212,7 @@ export function SwitchRow({
           {title}
         </span>
         {description ? (
-          <span id={`${id}-d`} className="mt-0.5 block text-2xs text-pretty text-faint">
+          <span id={`${id}-d`} className="mt-0.5 block text-2xs leading-relaxed text-pretty text-faint">
             {description}
           </span>
         ) : null}

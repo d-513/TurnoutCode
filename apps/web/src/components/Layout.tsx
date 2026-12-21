@@ -313,7 +313,7 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
           ) : projectId ? (
             <PlaceRow projectId={projectId} branch={branch} place={place} paneRef={setPaneEl} />
           ) : away ? (
-            <div className="flex h-9 items-center border-t border-line px-3">
+            <div className="flex h-9 items-center border-t border-line px-3 empty:hidden">
               <ReturnLink />
             </div>
           ) : null}

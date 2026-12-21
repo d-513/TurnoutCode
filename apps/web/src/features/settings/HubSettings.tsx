@@ -1,9 +1,10 @@
-// Settings → Hub (`#/settings/hub`): global settings (`/settings`), then accounts on Git hosts (`GitHosts`) and the SSH key
-// for Git (`GitSshKey`).
-import { useEffect, useState } from "react";
+// Settings → Hub (`#/settings/hub`): Git hosts (`GitHosts`) and the SSH key (`GitSshKey`), then global settings (`/settings`),
+// read-only Hub facts, and signing this device out.
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentLimits, AgentModels, Effort, HelperAgent, HarnessKind, HubSettings, SyncMode } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { Button, cx, ErrorLine } from "../../components/ui";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
+import { Button, ErrorLine, Modal } from "../../components/ui";
 import { FieldRow, FormActions, NumberInput, Select, TextField } from "../../components/form";
 import { EFFORT_LABEL, EFFORTS, harnessLabel } from "../../lib/format";
 import { appStore, logout, notify, useApp } from "../../store/app";
@@ -19,7 +20,7 @@ type LimitsDraft = Record<keyof AgentLimits, number | null>;
 const LIMITS: { key: keyof AgentLimits; label: string; unit: string; hint: string }[] = [
   { key: "max_depth", label: "Depth", unit: "levels", hint: "How far down chats can start chats: yours is level 0, what it starts is 1." },
   { key: "max_running_per_chat", label: "Running at once per chat", unit: "chats", hint: "Subagents of one chat that work or wait to work at the same time." },
-  { key: "max_per_family", label: "Chats per family", unit: "chats", hint: "All that agents started from one of your chats, stopped ones not counted." },
+  { key: "max_per_family", label: "Chats in total", unit: "chats", hint: "All chats agents started from one of yours. Stopped ones don't count." },
   { key: "max_agent_turns", label: "Turns before it asks you", unit: "turns", hint: "Turns agents start in a family after you last wrote in it. Then it waits for Continue." },
 ];
 const validLimit = (n: number | null): n is number => n !== null && Number.isInteger(n) && n >= 1 && n <= MAX_LIMIT;
@@ -37,19 +38,47 @@ function limitsOf(d: LimitsDraft): AgentLimits | null {
     : null;
 }
 
-/** Settings → Hub: the Hub's own settings, its Git accounts and key, then what to sign out of. */
+/** Settings → Hub: Git hosts and SSH key first (self-saving), then the Hub form, info, and sign out. */
 export function HubSettingsTab() {
+  const offline = useHubLink().state === "offline";
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   return (
     <>
-      <HubGlobalSettings />
       <GitHosts />
       <GitSshKey />
-      <Group id="hub.sign_out" title="This device">
+      <HubGlobalSettings />
+      <Group id="hub.sign_out" title="Sign out">
         <div className="flex flex-wrap items-center gap-3 py-3.5">
           <p className="min-w-0 flex-1 text-xs text-muted">Sign this device out of the Hub. Your chats and folders stay where they are.</p>
-          <Button onClick={logout}>Sign out on this device</Button>
+          <Button onClick={() => (offline ? setConfirmSignOut(true) : logout())}>Sign out on this device</Button>
         </div>
       </Group>
+      {confirmSignOut ? (
+        <Modal
+          size="sm"
+          title="Sign out while offline?"
+          description="The Hub can't be reached right now, so you won't be able to sign back in until it is back."
+          onClose={() => setConfirmSignOut(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setConfirmSignOut(false)}>
+                Stay signed in
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConfirmSignOut(false);
+                  logout();
+                }}
+              >
+                Sign out
+              </Button>
+            </>
+          }
+        >
+          {null}
+        </Modal>
+      ) : null}
     </>
   );
 }
@@ -117,6 +146,7 @@ function useModels(harness: HarnessKind | ""): AgentModels | null {
 
 function HubGlobalSettings() {
   const version = useApp((s) => s.hubVersion);
+  const offline = useHubLink().state === "offline";
   const [hub, setHub] = useState<HubSettings | null>(null);
   const [draft, setDraft] = useState<Draft>({
     preview_domain: "",
@@ -131,14 +161,22 @@ function HubGlobalSettings() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const models = useModels(draft.helper_harness);
+  const dirtyRef = useRef(false);
 
-  const apply = (h: HubSettings) => {
+  const apply = useCallback((h: HubSettings) => {
     setHub(h);
     setDraft(draftOf(h));
-  };
-  useEffect(() => {
-    api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
+    setError(null);
   }, []);
+  const load = useCallback(() => {
+    api.getHubSettings().then(apply, (e) => setError(errorMessage(e)));
+  }, [apply]);
+  useEffect(() => {
+    load();
+    return onHubBack(() => {
+      if (!dirtyRef.current) load();
+    });
+  }, [load]);
 
   if (!hub) {
     return error ? (
@@ -167,6 +205,7 @@ function HubGlobalSettings() {
     helper_agent: helperChanged ? helper : null,
   };
   const dirty = poll !== hub.origin_poll_secs || LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) || Object.values(changed).some((v) => v !== null);
+  dirtyRef.current = dirty;
 
   const save = async () => {
     setSaving(true);
@@ -199,161 +238,161 @@ function HubGlobalSettings() {
 
   return (
     <>
-    <form
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (dirty && !pollBad && !limitsBad && !saving) void save();
-      }}
-    >
-      <ErrorLine error={error} />
-      <Group id="hub.origin" title="Previews, branches and origin">
-        <Setting id="hub.preview_domain">
-          <FieldRow
-            label="Preview domain"
-            hint={
-              <>
-                Previews open at <span className="font-mono">&lt;branch&gt;.&lt;project&gt;.{draft.preview_domain || "…"}</span>
-              </>
-            }
-          >
-            <TextField mono value={draft.preview_domain} onValue={(preview_domain) => setDraft((d) => ({ ...d, preview_domain }))} />
-          </FieldRow>
-        </Setting>
-        <Setting id="hub.default_branch">
-          <FieldRow label="Default branch" hint="For new projects without a detectable default.">
-            <TextField mono value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
-          </FieldRow>
-        </Setting>
-        <Setting id="hub.poll">
-          <FieldRow label="Origin poll interval" hint="How often origins, pull requests and CI are checked." error={pollBad ? "At least 10 whole seconds" : null}>
-            <NumberInput
-              label="poll interval"
-              className="sm:max-w-40"
-              unit="seconds"
-              min={10}
-              step={10}
-              value={draft.origin_poll_secs}
-              onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
-            />
-          </FieldRow>
-        </Setting>
-      </Group>
-
-      <Group id="hub.sync_group" title="Sync" description="Nodes keep their folders and the Hub in step. Pushing to origin is always yours to do.">
-        <Setting id="hub.sync">
-          <FieldRow
-            label="Sync"
-            hint={
-              draft.sync_mode === "manual"
-                ? "Work stays on the node until you press Sync on a branch. What isn't synced is marked. Turnout still syncs when it must: moving a chat, merging, committing, editing, checks, or opening the Code page."
-                : "Every change reaches the Hub a moment after it is made, so any device sees it and you can move a chat at any time."
-            }
-          >
-            <Select<SyncMode>
-              label="Sync"
-              className="sm:max-w-60"
-              value={draft.sync_mode}
-              onChange={(sync_mode) => setDraft((d) => ({ ...d, sync_mode }))}
-              options={[
-                { value: "automatic", label: "Automatic" },
-                { value: "manual", label: "When I press Sync" },
-              ]}
-            />
-          </FieldRow>
-        </Setting>
-      </Group>
-
-      <Group
-        id="hub.helper_agent"
-        title="Agent for small jobs"
-        description="Writes commit messages and names chats. Each is a short one-off session of an agent: no tools, nothing remembered afterwards."
+      <form
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (dirty && !offline && !pollBad && !limitsBad && !saving) void save();
+        }}
       >
-        <Setting id="hub.helper_agent.harness">
-          <FieldRow
-            label="Agent"
-            hint={
-              agent
-                ? `A computer that doesn't have ${harnessLabel(agent)} uses the automatic choice.`
-                : "Automatic: the agent of the branch's latest chat, else the first one the computer has."
-            }
-          >
-            <Select<HarnessKind | "">
-              label="Agent for small jobs"
-              className="sm:max-w-60"
-              value={draft.helper_harness}
-              onChange={(helper_harness) => setDraft((d) => ({ ...d, helper_harness, helper_model: helper_harness === d.helper_harness ? d.helper_model : "" }))}
-              options={HELPER_AGENTS}
-            />
-          </FieldRow>
-        </Setting>
-        <Setting id="hub.helper_agent.model">
-          <FieldRow label="Model" hint={modelHint}>
-            <TextField
-              mono
-              className="sm:max-w-80"
-              aria-label="Model for small jobs"
-              disabled={!agent}
-              placeholder={agent ? "Quickest the agent offers" : "Automatic"}
-              value={draft.helper_model}
-              suggestions={suggestions}
-              maxLength={200}
-              onValue={(helper_model) => setDraft((d) => ({ ...d, helper_model }))}
-            />
-          </FieldRow>
-        </Setting>
-        <Setting id="hub.helper_agent.effort">
-          <FieldRow label="Effort" hint={effortHint}>
-            <Select<Effort | "">
-              label="Effort for small jobs"
-              className="sm:max-w-60"
-              disabled={!!agent && !EFFORTS[agent].length}
-              value={draft.helper_effort}
-              onChange={(helper_effort) => setDraft((d) => ({ ...d, helper_effort }))}
-              options={helperEffortOptions(agent, draft.helper_effort)}
-            />
-          </FieldRow>
-        </Setting>
-      </Group>
-
-      <Group
-        id="hub.limits"
-        title="Chats that agents start"
-        description="An agent can start other chats, on its branch or another one. The Hub holds them to these limits and tells the agent which one it hit."
-      >
-        {LIMITS.map((l) => (
-          <Setting key={l.key} id={`hub.limits.${l.key}`}>
-            <FieldRow label={l.label} hint={l.hint} error={!validLimit(draft.limits[l.key]) ? `A whole number from 1 to ${MAX_LIMIT}` : null}>
-              <NumberInput
-                label={l.label.toLowerCase()}
-                className="sm:max-w-40"
-                unit={l.unit}
-                min={1}
-                max={MAX_LIMIT}
-                value={draft.limits[l.key]}
-                onValue={(v) => setDraft((d) => ({ ...d, limits: { ...d.limits, [l.key]: v } }))}
+        <Group
+          id="hub.helper_agent"
+          title="Agent for small jobs"
+          description="Writes commit messages and names chats. Each is a short one-off session of an agent: no tools, nothing remembered afterwards."
+        >
+          <Setting id="hub.helper_agent.harness">
+            <FieldRow
+              label="Agent"
+              hint={
+                agent
+                  ? `A computer that doesn't have ${harnessLabel(agent)} uses the automatic choice.`
+                  : "Automatic: the agent of the branch's latest chat, else the first one the computer has."
+              }
+            >
+              <Select<HarnessKind | "">
+                label="Agent for small jobs"
+                value={draft.helper_harness}
+                onChange={(helper_harness) => setDraft((d) => ({ ...d, helper_harness, helper_model: helper_harness === d.helper_harness ? d.helper_model : "" }))}
+                options={HELPER_AGENTS}
               />
             </FieldRow>
           </Setting>
-        ))}
-      </Group>
+          <Setting id="hub.helper_agent.model">
+            <FieldRow label="Model" hint={modelHint}>
+              <TextField
+                mono
+                aria-label="Model for small jobs"
+                disabled={!agent}
+                placeholder={agent ? "Quickest the agent offers" : "Automatic"}
+                value={draft.helper_model}
+                suggestions={suggestions}
+                maxLength={200}
+                onValue={(helper_model) => setDraft((d) => ({ ...d, helper_model }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.helper_agent.effort">
+            <FieldRow label="Effort" hint={effortHint}>
+              <Select<Effort | "">
+                label="Effort for small jobs"
+                disabled={!!agent && !EFFORTS[agent].length}
+                value={draft.helper_effort}
+                onChange={(helper_effort) => setDraft((d) => ({ ...d, helper_effort }))}
+                options={helperEffortOptions(agent, draft.helper_effort)}
+              />
+            </FieldRow>
+          </Setting>
+        </Group>
 
-      <FormActions className={cx("mb-12", dirty && "sticky bottom-0 z-10 border-t border-line bg-bg py-3")} status={dirty ? "Unsaved changes" : null}>
-        {dirty ? (
-          <Button variant="ghost" disabled={saving} onClick={() => apply(hub)}>
-            Discard
-          </Button>
+        <Group
+          id="hub.limits"
+          title="Subagent limits"
+          description="An agent can start other chats, on its branch or another one. The Hub holds them to these limits and tells the agent which one it hit."
+        >
+          {LIMITS.map((l) => (
+            <Setting key={l.key} id={`hub.limits.${l.key}`}>
+              <FieldRow label={l.label} hint={l.hint} error={!validLimit(draft.limits[l.key]) ? `A whole number from 1 to ${MAX_LIMIT}` : null}>
+                <NumberInput
+                  label={l.label.toLowerCase()}
+                  className="sm:max-w-44"
+                  unit={l.unit}
+                  min={1}
+                  max={MAX_LIMIT}
+                  value={draft.limits[l.key]}
+                  onValue={(v) => setDraft((d) => ({ ...d, limits: { ...d.limits, [l.key]: v } }))}
+                />
+              </FieldRow>
+            </Setting>
+          ))}
+        </Group>
+
+        <Group id="hub.sync_group" title="Sync" description="Nodes keep their folders and the Hub in step. Pushing to origin is always yours to do.">
+          <Setting id="hub.sync">
+            <FieldRow
+              label="Sync"
+              hint={
+                draft.sync_mode === "manual"
+                  ? "Work stays on the node until you press Sync on a branch. What isn't synced is marked. Turnout still syncs when it must: moving a chat, merging, committing, editing, checks, or opening the Code page."
+                  : "Every change reaches the Hub a moment after it is made, so any device sees it and you can move a chat at any time."
+              }
+            >
+              <Select<SyncMode>
+                label="Sync"
+                value={draft.sync_mode}
+                onChange={(sync_mode) => setDraft((d) => ({ ...d, sync_mode }))}
+                options={[
+                  { value: "automatic", label: "Automatic" },
+                  { value: "manual", label: "When I press Sync" },
+                ]}
+              />
+            </FieldRow>
+          </Setting>
+        </Group>
+
+        <Group id="hub.origin" title="Previews, branches and origin">
+          <Setting id="hub.preview_domain">
+            <FieldRow
+              label="Preview domain"
+              hint={
+                <>
+                  Previews open at <span className="font-mono">&lt;branch&gt;.&lt;project&gt;.{draft.preview_domain || "…"}</span>
+                </>
+              }
+            >
+              <TextField mono value={draft.preview_domain} onValue={(preview_domain) => setDraft((d) => ({ ...d, preview_domain }))} />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.default_branch">
+            <FieldRow label="Default branch" hint="For new projects without a detectable default.">
+              <TextField mono value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.poll">
+            <FieldRow label="Origin poll interval" hint="How often origins, pull requests and CI are checked." error={pollBad ? "At least 10 whole seconds" : null}>
+              <NumberInput
+                label="poll interval"
+                className="sm:max-w-44"
+                unit="seconds"
+                min={10}
+                step={10}
+                value={draft.origin_poll_secs}
+                onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
+              />
+            </FieldRow>
+          </Setting>
+        </Group>
+
+        {dirty || error ? (
+          <FormActions
+            className="sticky bottom-0 z-10 mb-12 border-t border-line bg-bg py-3"
+            status={error ? <span role="alert" className="text-err">{error}</span> : "Unsaved changes"}
+          >
+            {dirty ? (
+              <Button variant="ghost" disabled={saving} onClick={() => apply(hub)}>
+                Discard
+              </Button>
+            ) : null}
+            <Button variant="primary" type="submit" busy={saving} disabled={!dirty || offline || pollBad || limitsBad} title={offline ? NEEDS_HUB : undefined}>
+              Save Hub settings
+            </Button>
+          </FormActions>
         ) : null}
-        <Button variant="primary" type="submit" busy={saving} disabled={!dirty || pollBad || limitsBad}>
-          Save Hub settings
-        </Button>
-      </FormActions>
-    </form>
-    <Group id="hub.status" title="This Hub">
-      <InfoRow label="Version" value={version ?? "unknown"} />
-      <InfoRow label="Data folder" value={hub.hub_data_dir} />
-      <InfoRow label="Endpoint ID" value={hub.endpoint_id} copy={hub.endpoint_id} />
-    </Group>
+      </form>
+      <Group id="hub.status" title="This Hub">
+        <InfoRow label="Version" value={version ?? "unknown"} />
+        <InfoRow label="Data folder" value={hub.hub_data_dir} />
+        <InfoRow label="Endpoint ID" value={hub.endpoint_id} copy={hub.endpoint_id} />
+      </Group>
     </>
   );
 }

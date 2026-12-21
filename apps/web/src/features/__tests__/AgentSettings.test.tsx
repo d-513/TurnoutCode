@@ -51,7 +51,7 @@ function mount({
     const env = (b as UpdateAgentAccessRequest).env ?? {};
     const set = new Set(current.env);
     for (const [k, v] of Object.entries(env)) v == null ? set.delete(k) : set.add(k);
-    return (current = { ...current, env: [...set] });
+    return (current = { ...current, env: [...set], updated_at: (current.updated_at ?? 0) + 1 });
   };
   const read = (_: unknown, url: URL) => {
     const q = url.searchParams;
@@ -200,6 +200,24 @@ describe("SettingsView — Agents", () => {
     fireEvent.change(box, { target: { value: '{"env":{"K":"real"}}' } });
     await userEvent.click(save);
     await waitFor(() => expect(callBody(fetch, "PATCH /agent-access/claude_code")).toEqual({ files: { [path]: '{"env":{"K":"real"}}' } }));
+  });
+
+  it("keeps unsaved instructions when adding a variable, and returns focus to the button after Escape", async () => {
+    mount();
+    const box = (await screen.findByRole("textbox", { name: "Instructions" })) as HTMLTextAreaElement;
+    await userEvent.type(box, "Always run make lint");
+    const addVar = screen.getByRole("button", { name: "Add variable" });
+    await userEvent.click(addVar);
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(addVar);
+
+    await userEvent.click(addVar);
+    const d = within(screen.getByRole("dialog"));
+    await userEvent.type(d.getByLabelText("Name"), "FOO_TOKEN");
+    await userEvent.type(d.getByLabelText("Value"), "secret123");
+    await userEvent.click(d.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("FOO_TOKEN")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Instructions" }) as HTMLTextAreaElement).value).toBe("Always run make lint");
   });
 
   it("compares nodes: what differs, what is only there, and who couldn't be asked", async () => {

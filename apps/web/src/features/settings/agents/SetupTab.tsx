@@ -1,7 +1,8 @@
 // What one agent brings into every chat: sign-in, MCP servers, instructions, files, variables.
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AgentAccess, AgentSyncReport, HarnessKind, UpdateAgentAccessRequest } from "../../../bindings";
 import { api, errorMessage } from "../../../api/client";
+import { NEEDS_HUB, useHubLink } from "../../../api/hub";
 import { AgentLogo } from "../../../components/AgentLogo";
 import { CodeInput, Field, parseProblem, SecretInput, TextArea, TextField } from "../../../components/form";
 import { Button, ButtonLink, cx, ErrorLine, Menu, Modal, Skeleton } from "../../../components/ui";
@@ -14,6 +15,7 @@ import { listed } from "./compare";
 import { ImportDialog } from "./ImportDialog";
 import { addressOf, isMasked, MASK, parseMcp, type McpConfig } from "./mcp";
 import { McpDialog, Transport, type McpStart } from "./McpDialog";
+import { SectionHead } from "../parts";
 import { CodeText, RemoveButton, Section } from "./parts";
 
 type Dialog =
@@ -33,6 +35,7 @@ export function SetupTab({
   report: AgentSyncReport | null | undefined;
   onChanged: (agents: HarnessKind[]) => void;
 }) {
+  const offline = useHubLink().state === "offline";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const vars = a.env;
@@ -59,7 +62,7 @@ export function SetupTab({
         id="agents.mcp"
         title="MCP servers"
         actions={
-          <Button size="sm" onClick={() => setDialog({ kind: "mcp" })}>
+          <Button size="sm" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog({ kind: "mcp" })}>
             Add server
           </Button>
         }
@@ -72,6 +75,7 @@ export function SetupTab({
             access={a}
             others={agents.filter((x) => x.harness !== a.harness && x.mcp_servers.includes(m)).map((x) => x.harness)}
             busy={busy === `mcp:${m}`}
+            offline={offline}
             onEdit={(config) => setDialog({ kind: "mcp", edit: true, start: { name: m, config } })}
             onShare={(config) =>
               setDialog({
@@ -85,7 +89,7 @@ export function SetupTab({
         ))}
       </Section>
 
-      <Instructions key={`${a.harness}:${a.updated_at ?? 0}`} value={a.instructions ?? ""} name={name} onSave={(instructions) => save({ instructions })} />
+      <Instructions key={a.harness} value={a.instructions ?? ""} name={name} offline={offline} onSave={(instructions) => save({ instructions })} />
 
       <Section
         id="agents.files"
@@ -93,10 +97,10 @@ export function SetupTab({
         hint="Go into sandboxes. On your own computers, agents use the files already there."
         actions={
           <>
-            <Button size="sm" onClick={() => setDialog({ kind: "import" })}>
+            <Button size="sm" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog({ kind: "import" })}>
               Copy from a computer
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "file" })}>
+            <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog({ kind: "file" })}>
               Write one
             </Button>
           </>
@@ -104,7 +108,7 @@ export function SetupTab({
         empty={files.length ? undefined : "Settings, subagents and commands from your home directory. Copy them once from a computer where everything is set up the way you like it."}
       >
         {files.map((f) => (
-          <FileRow key={f} path={f} access={a} busy={busy === f} onSave={(text) => save({ files: { [f]: text } })} onRemove={() => remove(f, { files: { [f]: null } })} />
+          <FileRow key={f} path={f} access={a} busy={busy === f} offline={offline} onSave={(text) => save({ files: { [f]: text } })} onRemove={() => remove(f, { files: { [f]: null } })} />
         ))}
       </Section>
 
@@ -112,7 +116,7 @@ export function SetupTab({
         id="agents.variables"
         title="Variables"
         actions={
-          <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "variable" })}>
+          <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDialog({ kind: "variable" })}>
             Add variable
           </Button>
         }
@@ -125,10 +129,10 @@ export function SetupTab({
               {MASK}
             </span>
             <span className="ml-auto flex items-center gap-1">
-              <Button size="sm" variant="ghost" aria-label={`Replace ${v}`} onClick={() => setDialog({ kind: "variable", name: v })}>
+              <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} aria-label={`Replace ${v}`} onClick={() => setDialog({ kind: "variable", name: v })}>
                 Replace
               </Button>
-              <RemoveButton what={v} busy={busy === v} onClick={() => remove(v, { env: { [v]: null } })} />
+              <RemoveButton what={v} busy={busy === v} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => remove(v, { env: { [v]: null } })} />
             </span>
           </li>
         ))}
@@ -167,7 +171,7 @@ function SignIn({ access: a, report }: { access: AgentAccess; report: AgentSyncR
           Credentials
         </ButtonLink>
       }
-      empty={mine.length + nodes.length ? undefined : `Sign in to ${name} on one of your computers, then add its login under Credentials ("Use my login") for the sandboxes, or paste a key there.`}
+      empty={mine.length + nodes.length ? undefined : `Computers use the login you made for ${name} there. Sandboxes need one from Credentials, with “In sandboxes” turned on.`}
     >
       {mine.map((c) => (
         <li key={c.id} className="flex items-center gap-3 py-2.5 pr-2 ">
@@ -211,6 +215,7 @@ function McpRow({
   access: a,
   others,
   busy,
+  offline,
   onEdit,
   onShare,
   onRemove,
@@ -219,6 +224,7 @@ function McpRow({
   access: AgentAccess;
   others: HarnessKind[];
   busy: boolean;
+  offline: boolean;
   onEdit: (c: McpConfig) => void;
   onShare: (c: McpConfig) => void;
   onRemove: () => void;
@@ -260,15 +266,15 @@ function McpRow({
         )}
       </div>
       <span className="flex shrink-0 items-center gap-1">
-        <Button size="sm" variant="ghost" disabled={!config} aria-label={`Edit ${name}`} onClick={() => config && onEdit(config)}>
+        <Button size="sm" variant="ghost" disabled={!config || offline} title={offline ? NEEDS_HUB : undefined} aria-label={`Edit ${name}`} onClick={() => config && onEdit(config)}>
           Edit
         </Button>
         <Menu
           label={`More for ${name}`}
           items={[
-            { label: "Add to other agents", disabled: !config, icon: <IconPlus size={13} />, onSelect: () => config && onShare(config) },
+            { label: "Add to other agents", disabled: !config || offline, icon: <IconPlus size={13} />, onSelect: () => config && onShare(config) },
             "separator",
-            { label: "Remove", danger: true, disabled: busy, onSelect: onRemove },
+            { label: "Remove", danger: true, disabled: busy || offline, onSelect: onRemove },
           ]}
         />
       </span>
@@ -278,10 +284,17 @@ function McpRow({
 
 // --- instructions -----------------------------------------------------------------------------
 
-function Instructions({ value, name, onSave }: { value: string; name: string; onSave: (v: string) => Promise<void> }) {
+function Instructions({ value, name, offline, onSave }: { value: string; name: string; offline: boolean; onSave: (v: string) => Promise<void> }) {
   const [text, setText] = useState(value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const prev = useRef(value);
+  useEffect(() => {
+    if (value !== prev.current) {
+      if (text === prev.current) setText(value);
+      prev.current = value;
+    }
+  }, [value, text]);
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -294,9 +307,8 @@ function Instructions({ value, name, onSave }: { value: string; name: string; on
     }
   };
   return (
-    <section aria-label="Instructions" className="mb-10" data-setting="agents.instructions">
-      <h3 className="text-base font-semibold text-fg">Instructions</h3>
-      <p className="mt-0.5 mb-2.5 text-sm text-muted">Told to {name} in every chat, on every project.</p>
+    <section aria-label="Instructions" className="mb-12" data-setting="agents.instructions">
+      <SectionHead title="Instructions" description={`Told to ${name} in every chat, on every project.`} />
       <ErrorLine error={error} />
       <TextArea aria-label="Instructions" autoGrow maxHeight={420} rows={4} placeholder="Use pnpm, never npm. Ask before adding a dependency." value={text} onValue={setText} />
       {text !== value ? (
@@ -305,7 +317,7 @@ function Instructions({ value, name, onSave }: { value: string; name: string; on
           <Button size="sm" variant="ghost" onClick={() => setText(value)}>
             Discard
           </Button>
-          <Button size="sm" variant="primary" busy={busy} onClick={() => void save()}>
+          <Button size="sm" variant="primary" busy={busy} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => void save()}>
             Save instructions
           </Button>
         </div>
@@ -316,7 +328,7 @@ function Instructions({ value, name, onSave }: { value: string; name: string; on
 
 // --- files ------------------------------------------------------------------------------------
 
-function FileRow({ path, access: a, busy, onSave, onRemove }: { path: string; access: AgentAccess; busy: boolean; onSave: (text: string) => Promise<void>; onRemove: () => void }) {
+function FileRow({ path, access: a, busy, offline, onSave, onRemove }: { path: string; access: AgentAccess; busy: boolean; offline: boolean; onSave: (text: string) => Promise<void>; onRemove: () => void }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -355,7 +367,7 @@ function FileRow({ path, access: a, busy, onSave, onRemove }: { path: string; ac
           {label ? <span className="shrink-0 text-xs text-faint max-sm:hidden">{label}</span> : null}
           <IconChevron size={13} className={cx("ml-auto shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
         </button>
-        <RemoveButton what={`~/${path}`} busy={busy} onClick={onRemove} />
+        <RemoveButton what={`~/${path}`} busy={busy} disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={onRemove} />
       </div>
       {open ? (
         <div className="border-t border-line">
@@ -368,7 +380,7 @@ function FileRow({ path, access: a, busy, onSave, onRemove }: { path: string; ac
               <CodeText path={path} text={data.content ?? ""} />
               <div className="flex items-center gap-3 border-t border-line px-4 py-2">
                 <p className="min-w-0 flex-1 text-xs text-faint">{data.masked ? "Secret values are shown as •••." : ""}</p>
-                <Button size="sm" variant="ghost" onClick={() => setDraft(data.content ?? "")}>
+                <Button size="sm" variant="ghost" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDraft(data.content ?? "")}>
                   Edit
                 </Button>
               </div>

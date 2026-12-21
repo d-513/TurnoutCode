@@ -60,40 +60,42 @@ export const SETTINGS: SettingEntry[] = [
   { id: "voice.local", tab: "voice", section: "This device", label: "Local speech model", text: "whisper download offline transcription nothing leaves this device", at: "voice.device" },
 
   { id: "local.node", tab: "local", section: "Node on this computer", label: "Node status", text: "turnoutd daemon process socket pid build running connected background service join systemd launchd", desktop: true },
-  { id: "local.app", tab: "local", section: "This app", label: "Which node this app uses", text: "turnoutd in app external off viewer background service join", desktop: true },
-  { id: "local.tray", tab: "local", section: "This app", label: "Keep running in the tray", text: "close window quit autostart start at login hidden", at: "local.app", desktop: true },
+  { id: "local.app", tab: "local", section: "This app", label: "Run the node", text: "which node this app uses turnoutd in app external off viewer background service join", desktop: true },
+  { id: "local.tray", tab: "local", section: "This app", label: "Keep running in the tray", text: "close window quit hidden", at: "local.app", desktop: true },
+  { id: "local.autostart", tab: "local", section: "This app", label: "Start at login", text: "startup autostart boot open automatically tray hidden", at: "local.app", desktop: true },
   { id: "local.roles", tab: "local", section: "What this computer does", label: "Run chats, run sandboxes", text: "runner built-in sandboxes firecracker microVM kvm podman docker oci containers role", desktop: true },
   { id: "local.ports", tab: "local", section: "Ports", label: "A network per chat", text: "isolate network namespace bubblewrap pasta port block", desktop: true },
-  { id: "local.folders", tab: "local", section: "Folders", label: "Projects folder and worktrees folder", text: "code root checkouts clone branch worktree directory path", desktop: true },
-  { id: "local.name", tab: "local", section: "Node", label: "Node name", text: "this computer's name shown on the Nodes page", at: "local.identity", desktop: true },
-  { id: "local.hub_url", tab: "local", section: "Node", label: "Hub URL", text: "address server discovery enroll join", at: "local.identity", desktop: true },
-  { id: "local.sync_delay", tab: "local", section: "Node", label: "Sync delay", text: "debounce milliseconds uncommitted work copied to the Hub", at: "local.identity", desktop: true },
+  { id: "local.folders", tab: "local", section: "Folders", label: "Projects folder and worktrees folder", text: "code root checkouts clone branch worktree directory path move change location", desktop: true },
+  { id: "local.name", tab: "local", section: "Name and Hub", label: "Node name", text: "this computer's name shown on the Nodes page", at: "local.identity", desktop: true },
+  { id: "local.hub_url", tab: "local", section: "Name and Hub", label: "Hub URL", text: "address server discovery enroll join", at: "local.identity", desktop: true },
+  { id: "local.sync_delay", tab: "local", section: "Name and Hub", label: "Sync delay", text: "debounce milliseconds uncommitted work copied to the Hub", at: "local.identity", desktop: true },
   { id: "local.browser", tab: "local", section: "Browser for agents", label: "Browser for agents", text: "chrome chromium headless shell path browser tools", desktop: true },
 
-  { id: "hub.preview_domain", tab: "hub", section: "Previews, branches and origin", label: "Preview domain", text: "web preview host name subdomain branch project localhost" },
-  { id: "hub.default_branch", tab: "hub", section: "Previews, branches and origin", label: "Default branch", text: "main master new projects" },
-  { id: "hub.poll", tab: "hub", section: "Previews, branches and origin", label: "Origin poll interval", text: "how often origins pull requests CI are checked seconds fetch" },
-  { id: "hub.sync", tab: "hub", section: "Sync", label: "Sync", text: "automatic manual when I press sync nodes folders Hub uncommitted" },
+  { id: "hub.git_hosts", tab: "hub", section: "Git hosts", label: "Git hosts", text: "GitHub GitLab Gitea Forgejo Codeberg token login account pull requests merge requests CI accounts" },
+  { id: "hub.ssh_key", tab: "hub", section: "SSH key for Git", label: "SSH key for Git", text: "private key public key deploy key push fetch origin git@" },
   { id: "hub.helper_agent.harness", tab: "hub", section: "Agent for small jobs", label: "Agent for small jobs", text: "commit message chat title name chats rename small jobs helper one-shot which agent writes" },
   { id: "hub.helper_agent.model", tab: "hub", section: "Agent for small jobs", label: "Model for small jobs", text: "commit message chat title quickest model haiku mini flash" },
   { id: "hub.helper_agent.effort", tab: "hub", section: "Agent for small jobs", label: "Effort for small jobs", text: "commit message chat title effort thinking reasoning level low medium high" },
-  { id: "hub.limits.max_depth", tab: "hub", section: "Chats that agents start", label: "Depth of chats started by chats", text: "subagents levels limit" },
-  { id: "hub.limits.max_running_per_chat", tab: "hub", section: "Chats that agents start", label: "Subagents running at once per chat", text: "subagents limit parallel" },
-  { id: "hub.limits.max_per_family", tab: "hub", section: "Chats that agents start", label: "Chats per family", text: "subagents limit total" },
-  { id: "hub.limits.max_agent_turns", tab: "hub", section: "Chats that agents start", label: "Turns before it asks you", text: "subagents limit continue pause" },
+  { id: "hub.limits.max_depth", tab: "hub", section: "Subagent limits", label: "Depth of chats started by chats", text: "subagents levels limit runaway loop stop cost" },
+  { id: "hub.limits.max_running_per_chat", tab: "hub", section: "Subagent limits", label: "Subagents running at once per chat", text: "subagents limit parallel runaway loop stop cost" },
+  { id: "hub.limits.max_per_family", tab: "hub", section: "Subagent limits", label: "Chats in total", text: "chats per family subagents limit total runaway loop stop cost" },
+  { id: "hub.limits.max_agent_turns", tab: "hub", section: "Subagent limits", label: "Turns before it asks you", text: "subagents limit continue pause runaway loop stop cost" },
+  { id: "hub.sync", tab: "hub", section: "Sync", label: "Sync", text: "automatic manual when I press sync nodes folders Hub uncommitted" },
+  { id: "hub.preview_domain", tab: "hub", section: "Previews, branches and origin", label: "Preview domain", text: "web preview host name subdomain branch project localhost" },
+  { id: "hub.default_branch", tab: "hub", section: "Previews, branches and origin", label: "Default branch", text: "main master new projects" },
+  { id: "hub.poll", tab: "hub", section: "Previews, branches and origin", label: "Origin poll interval", text: "polling how often origins pull requests CI are checked seconds fetch" },
   { id: "hub.status", tab: "hub", section: "This Hub", label: "Version, data folder and endpoint ID", text: "about hub build iroh node id copy" },
-  { id: "hub.git_hosts", tab: "hub", section: "Git hosts", label: "Git hosts", text: "GitHub GitLab Gitea Forgejo Codeberg token pull requests merge requests CI accounts" },
-  { id: "hub.ssh_key", tab: "hub", section: "SSH key for Git", label: "SSH key for Git", text: "private key public key deploy key push fetch origin git@" },
-  { id: "hub.sign_out", tab: "hub", section: "This device", label: "Sign out", text: "log out token session" },
+  { id: "hub.sign_out", tab: "hub", section: "Sign out", label: "Sign out", text: "log out logout token session this device" },
 ];
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /**
  * The entries every word of `query` is in (as the start of a word, else anywhere in the text), best first: a word in the
- * label beats one in the section, which beats one in the rest; then the shorter label. Nothing for an empty query.
+ * label beats one in the section, which beats one in the rest; then the shorter label. Desktop-only entries go last in a
+ * browser (`desktop: false`). Nothing for an empty query.
  */
-export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS): SettingEntry[] {
+export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS, { desktop = true }: { desktop?: boolean } = {}): SettingEntry[] {
   const wanted = words(query);
   if (!wanted.length) return [];
   const ranked: { e: SettingEntry; rank: number; at: number }[] = [];
@@ -112,5 +114,7 @@ export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS
     }
     ranked.push({ e, rank, at });
   });
-  return ranked.sort((a, b) => a.rank - b.rank || a.e.label.length - b.e.label.length || a.at - b.at).map((r) => r.e);
+  return ranked
+    .sort((a, b) => Number(!!a.e.desktop && !desktop) - Number(!!b.e.desktop && !desktop) || a.rank - b.rank || a.e.label.length - b.e.label.length || a.at - b.at)
+    .map((r) => r.e);
 }

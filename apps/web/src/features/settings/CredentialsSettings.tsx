@@ -2,10 +2,11 @@
 // tools (gh, wrangler, gcloud, npm, ..., and the agents' own logins). Values go to the Hub and
 // never come back; a row lists the names of its variables and files, where it may go, and which
 // chats have it. "Use my login" copies it from a computer after showing it masked.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Credential, CredentialCheck, CredentialPolicy, CredentialPreset, LoginPreview, Node, SaveCredentialRequest } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { Button, ErrorLine, Modal, Skeleton } from "../../components/ui";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
+import { Button, ErrorLine, Menu, Modal, Skeleton } from "../../components/ui";
 import { Checkbox, FieldRow, FormActions, KeyValueList, RadioCards, Select, SwitchRow, TextArea, TextField, type KeyValue } from "../../components/form";
 import { loadNodes, loadProjects, notify, useApp } from "../../store/app";
 import { relativeTime } from "../../lib/format";
@@ -106,6 +107,7 @@ export function saveRequest(d: Draft, before: Credential | null): SaveCredential
 }
 
 export function CredentialsSettings() {
+  const offline = useHubLink().state === "offline";
   const projects = useApp((s) => s.projects);
   const allNodes = useApp((s) => s.nodes);
   const [list, setList] = useState<Credential[] | null>(null);
@@ -122,13 +124,27 @@ export function CredentialsSettings() {
     [allNodes],
   );
 
-  const load = () => api.listCredentials().then(setList, (e) => setError(errorMessage(e)));
-  useEffect(() => {
+  const load = useCallback(
+    () =>
+      api.listCredentials().then(
+        (c) => {
+          setList(c);
+          setError(null);
+        },
+        (e) => setError(errorMessage(e)),
+      ),
+    [],
+  );
+  const loadAll = useCallback(() => {
     void load();
     api.credentialPresets().then(setPresets, (e) => setError(errorMessage(e)));
     void loadProjects().catch(() => {});
     void loadNodes().catch(() => {});
-  }, []);
+  }, [load]);
+  useEffect(() => {
+    loadAll();
+    return onHubBack(loadAll);
+  }, [loadAll]);
 
   const presetOf = (tool: string | null) => presets.find((p) => p.id === tool) ?? null;
 
@@ -166,9 +182,18 @@ export function CredentialsSettings() {
     <section aria-label="Credentials" data-setting="credentials.list">
       <SectionHead
         title="Credentials"
-        description="Logins for agents and the tools they run: the agents' own, GitHub, Cloudflare, Google, npm, a deploy key. Values stay encrypted on the Hub and are never shown again. Agents ask for them by name; what they get is in a private folder of the chat, gone when the chat leaves the node, and hidden in the chat's output."
+        description={
+          <>
+            Logins for agents and the tools they run, such as gh, npm or a deploy key. Stored encrypted, never shown again, and hidden in chats. For pull
+            requests in Turnout, add a{" "}
+            <a className="underline" href="#/settings/hub?at=hub.git_hosts">
+              Git host under Hub
+            </a>
+            .
+          </>
+        }
         actions={
-          <Button variant="primary" onClick={() => setDraft(fresh(null, computers))}>
+          <Button variant="primary" disabled={offline} title={offline ? NEEDS_HUB : undefined} onClick={() => setDraft(fresh(null, computers))}>
             Add credential
           </Button>
         }
@@ -187,31 +212,46 @@ export function CredentialsSettings() {
             const r = checks[c.id];
             const given = c.uses.filter((u) => u.state === "given");
             const what = [...c.env, ...c.files.map((f) => `~/${f}`)];
+            const policy = p?.agents.length ? "Always" : c.policy === "ask" ? "Asks you" : "Given";
+            const scope = c.computers && c.sandboxes ? "everywhere" : c.computers ? "computers" : "sandboxes";
             return (
-              <li key={c.id} className="py-2.5">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span className="min-w-0 text-sm font-medium text-fg sm:w-44 sm:shrink-0 sm:truncate">{c.name}</span>
-                  <span className="text-xs text-muted sm:w-28 sm:shrink-0">{p?.label ?? c.tool}</span>
-                  <span className="min-w-0 basis-full truncate font-mono text-xs text-fg sm:flex-1 sm:basis-0" title={what.join(", ")}>
-                    {what.join(", ") || "Nothing stored"}
-                  </span>
-                  <span className="text-xs text-muted">
-                    {p?.agents.length ? "Always" : c.policy === "ask" ? "Asks you" : "Given"} ·{" "}
-                    {c.computers && c.sandboxes ? "everywhere" : c.computers ? "computers" : "sandboxes"}
-                  </span>
+              <li key={c.id} className="py-3">
+                <div className="flex items-start gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                      <span className="min-w-0 truncate text-sm font-medium text-fg">{c.name}</span>
+                      <span className="text-xs text-muted">{p?.label ?? c.tool}</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs">
+                      <span className="min-w-0 truncate font-mono text-fg" title={what.join(", ")}>
+                        {what.join(", ") || "Nothing stored"}
+                      </span>
+                      <span className="shrink-0 text-muted">
+                        {policy}, {scope}
+                      </span>
+                    </div>
+                  </div>
                   <span className="flex shrink-0 items-center gap-1">
-                    <Button size="sm" busy={r === "busy"} disabled={!c.check} title={c.check ? c.check : "No check command"} onClick={() => void check(c)}>
+                    <Button
+                      size="sm"
+                      busy={r === "busy"}
+                      disabled={!c.check || offline}
+                      title={offline ? NEEDS_HUB : c.check ? c.check : "No check command"}
+                      onClick={() => void check(c)}
+                    >
                       Check
                     </Button>
                     <Button size="sm" variant="ghost" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
                       {given.length ? `In ${given.length} chat${given.length === 1 ? "" : "s"}` : "Where"}
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setDraft(editing(c))}>
-                      Change
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setRemoving({ c, all: false })}>
-                      Delete
-                    </Button>
+                    <Menu
+                      label={`More for ${c.name}`}
+                      items={[
+                        { label: "Change", disabled: offline, onSelect: () => setDraft(editing(c)) },
+                        "separator",
+                        { label: "Delete", danger: true, disabled: offline, onSelect: () => setRemoving({ c, all: false }) },
+                      ]}
+                    />
                   </span>
                 </div>
                 {c.read_from ? (
@@ -227,7 +267,7 @@ export function CredentialsSettings() {
                     {r.output ? `\n${r.output}` : ""}
                   </pre>
                 ) : null}
-                {open === c.id ? <Uses c={c} onRemoveAll={() => setRemoving({ c, all: true })} /> : null}
+                {open === c.id ? <Uses c={c} offline={offline} onRemoveAll={() => setRemoving({ c, all: true })} /> : null}
               </li>
             );
           })
@@ -284,7 +324,7 @@ export function CredentialsSettings() {
   );
 }
 
-function Uses({ c, onRemoveAll }: { c: Credential; onRemoveAll: () => void }) {
+function Uses({ c, offline, onRemoveAll }: { c: Credential; offline: boolean; onRemoveAll: () => void }) {
   const STATE: Record<string, string> = { asked: "Asked, not answered", given: "Has it", denied: "Denied", removed: "Taken back" };
   return (
     <div className="mt-2 border-l border-line pl-3" aria-label={`Where ${c.name} is`}>
@@ -305,7 +345,14 @@ function Uses({ c, onRemoveAll }: { c: Credential; onRemoveAll: () => void }) {
           ))}
         </ul>
       )}
-      <Button size="sm" variant="danger" className="mt-2" disabled={!c.uses.some((u) => u.state === "given" || u.state === "asked")} onClick={onRemoveAll}>
+      <Button
+        size="sm"
+        variant="danger"
+        className="mt-2"
+        disabled={offline || !c.uses.some((u) => u.state === "given" || u.state === "asked")}
+        title={offline ? NEEDS_HUB : undefined}
+        onClick={onRemoveAll}
+      >
         Remove everywhere
       </Button>
     </div>
@@ -404,11 +451,11 @@ function Editor({
             }}
           />
         </FieldRow>
-        <FieldRow label="Name" hint="What agents ask for. One word or two.">
+        <FieldRow label="Name" hint="What agents ask for.">
           <TextField value={d.name} placeholder="GitHub" onValue={(name) => set({ name })} />
         </FieldRow>
         {d.tool ? (
-          <FieldRow label="Values" hint={d.id ? "Stored values are kept; type only what changes." : undefined}>
+          <FieldRow group label="Values" hint={d.id ? "Stored values are kept; type only what changes." : undefined}>
             <RadioCards<Source>
               label="Where the values come from"
               columns={2}
@@ -440,7 +487,7 @@ function Editor({
                 <TextField mono value={d.path} onValue={(path) => set({ path })} />
               </FieldRow>
             ) : null}
-            <FieldRow label="Preview">
+            <FieldRow group label="Preview">
               <div>
                 <Button size="sm" busy={preview === "busy"} disabled={!d.node || (preset?.named_file && !d.path.trim())} onClick={() => void look()}>
                   Show what would be copied
@@ -453,7 +500,7 @@ function Editor({
         {d.tool && d.source === "typed" ? (
           <>
             {d.keptEnv.length + d.keptFiles.length > 0 ? (
-              <FieldRow label="Stored">
+              <FieldRow group label="Stored">
                 <ul className="space-y-1">
                   {[...d.keptEnv.map((k) => ({ k, file: false })), ...d.keptFiles.map((k) => ({ k: `~/${k}`, file: true, raw: k }))].map((x) => (
                     <li key={x.k} className="flex items-center gap-2 text-xs">
@@ -475,10 +522,10 @@ function Editor({
                 </ul>
               </FieldRow>
             ) : null}
-            <FieldRow label="Variables">
+            <FieldRow group label="Variables">
               <KeyValueList secret rows={d.env} onChange={(env) => set({ env })} keyPlaceholder="GH_TOKEN" addLabel="Add variable" />
             </FieldRow>
-            <FieldRow label="Files" hint="Path in a home directory and its content, e.g. ~/.config/gh/hosts.yml. Tools are pointed at it.">
+            <FieldRow group label="Files" hint="Path in a home directory and its content, e.g. ~/.config/gh/hosts.yml. Tools are pointed at it.">
               <div className="space-y-2">
                 {d.files.map((f, i) => (
                   <div key={i} className="space-y-1">
@@ -500,7 +547,7 @@ function Editor({
           </>
         ) : null}
         {!isAgent ? (
-          <FieldRow label="When an agent asks">
+          <FieldRow group label="When an agent asks">
             <RadioCards<CredentialPolicy> label="When an agent asks" columns={2} value={d.policy} onChange={(policy) => set({ policy })} options={POLICY} />
           </FieldRow>
         ) : null}
@@ -511,7 +558,7 @@ function Editor({
           checked={d.sandboxes}
           onChange={(sandboxes) => set({ sandboxes })}
         />
-        <FieldRow label="Projects">
+        <FieldRow group label="Projects">
           <div className="space-y-1.5">
             <Checkbox label="Every project" checked={d.allProjects} onValue={(allProjects) => set({ allProjects })} />
             {!d.allProjects

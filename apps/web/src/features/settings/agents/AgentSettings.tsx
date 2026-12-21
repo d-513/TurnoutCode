@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentAccess, AgentSyncReport, HarnessKind, HarnessProfileMeta } from "../../../bindings";
 import { api, errorMessage } from "../../../api/client";
+import { onHubBack } from "../../../api/hub";
 import { AgentLogo } from "../../../components/AgentLogo";
 import { Button, cx, ErrorLine, Segmented, Skeleton, toneText } from "../../../components/ui";
 import { IconBack } from "../../../components/icons";
@@ -39,7 +40,10 @@ export function AgentSettings() {
       (e) => setError(errorMessage(e)),
     );
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    return onHubBack(load);
+  }, [load]);
 
   const check = useCallback(async (h: HarnessKind) => {
     setChecking((s) => new Set(s).add(h));
@@ -163,7 +167,7 @@ function Detail({
       <header className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-4">
         <AgentLogo agent={a.harness} size={32} />
         <div className="min-w-36 flex-1">
-          <h2 className="text-lg font-semibold text-fg">{name}</h2>
+          <h2 className="text-xl font-semibold text-fg">{name}</h2>
           <p className="flex flex-wrap items-center gap-x-2 text-xs">
             {truth ? (
               <span className={cx("inline-flex items-center gap-1.5", truth.tone === "ok" ? "text-muted" : toneText(truth.tone))}>

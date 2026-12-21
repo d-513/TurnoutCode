@@ -10,24 +10,59 @@ import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "../../components/Layout";
 import { SearchInput } from "../../components/form";
 import { cx, EmptyState } from "../../components/ui";
-import { href, navigate, type Route, type SettingsTab } from "../../lib/router";
+import { href, navigate, replaceRoute, useRoute, type Route, type SettingsTab } from "../../lib/router";
 import { isTauri } from "../../lib/tauri";
 import { AgentSettings } from "./agents/AgentSettings";
 import { CredentialsSettings } from "./CredentialsSettings";
 import { HubSettingsTab } from "./HubSettings";
 import { AppAndNode, LocalNodeSettings } from "./LocalSettings";
-import { searchSettings, TAB_LABEL, TABS, type SettingEntry } from "./searchIndex";
+import { searchSettings, SETTINGS, TAB_LABEL, TABS, type SettingEntry } from "./searchIndex";
 import { VoiceSettings } from "../voice/VoiceSettings";
 
-/** Agent settings are an agent's own page; the first one is what opens by itself. */
-const routeOf = (e: SettingEntry): Route => ({ name: "settings", tab: e.tab, ...(e.tab === "agents" && { agent: e.agent ?? "claude_code" }) });
+/** Agent settings are an agent's own page; keep the agent already open when jumping to one of its sections. */
+const routeOf = (e: SettingEntry, currentAgent?: string): Route => ({
+  name: "settings",
+  tab: e.tab,
+  ...(e.tab === "agents" && { agent: e.agent ?? currentAgent ?? "claude_code" }),
+});
 
-export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
+/** Group search results by tab, ordered by each tab's best-ranked entry so the first shown is the best match. */
+function groupResults(results: SettingEntry[]): { tab: SettingsTab; entries: SettingEntry[] }[] {
+  const byTab = new Map<SettingsTab, SettingEntry[]>();
+  for (const e of results) {
+    const list = byTab.get(e.tab);
+    if (list) list.push(e);
+    else byTab.set(e.tab, [e]);
+  }
+  return [...byTab.entries()].map(([tab, entries]) => ({ tab, entries }));
+}
+
+export function SettingsView({ tab = "agents", at }: { tab?: SettingsTab; at?: string }) {
+  const route = useRoute();
+  const currentAgent = route.name === "settings" ? route.agent : undefined;
   const [query, setQuery] = useState("");
-  const [jump, setJump] = useState<string | null>(null);
+  const [jump, setJump] = useState<string | null>(at ?? null);
+  const [active, setActive] = useState(0);
   const searching = query.trim() !== "";
-  const results = useMemo(() => searchSettings(query), [query]);
-  useJump(jump, () => setJump(null));
+  const desktop = isTauri();
+  const results = useMemo(() => searchSettings(query, SETTINGS, { desktop }), [query, desktop]);
+  const groups = useMemo(() => groupResults(results), [results]);
+  const flat = useMemo(() => groups.flatMap((g) => g.entries), [groups]);
+
+  useEffect(() => {
+    setActive(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (at) setJump(at);
+  }, [at]);
+
+  useJump(jump, () => {
+    setJump(null);
+    if (route.name === "settings" && route.at) {
+      replaceRoute({ name: "settings", tab: route.tab, agent: route.agent, compare: route.compare });
+    }
+  });
 
   const open = (e: SettingEntry) => {
     setQuery("");
@@ -38,7 +73,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
     <div className="md:[--settings-bar:3rem]">
       <PageHeader title="Settings" />
       <div className="sticky top-0 z-20 border-b border-line bg-bg">
-        <div className="mx-auto flex max-w-6xl flex-col px-4 md:h-[var(--settings-bar)] md:flex-row md:items-center md:gap-8 md:px-8">
+        <div className="mx-auto flex max-w-6xl flex-col px-4 md:h-[var(--settings-bar)] md:flex-row md:items-center md:gap-6 md:px-8">
           <nav aria-label="Settings sections" role="tablist" className="scrollbar-none -mx-4 flex shrink-0 overflow-x-auto overscroll-x-contain px-4 md:mx-0 md:px-0">
             {TABS.map((t) => (
               <button
@@ -59,17 +94,26 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
               </button>
             ))}
           </nav>
-          <div className="py-2 md:ml-auto md:w-72 md:py-0">
+          <div className="py-2 md:ml-auto md:min-w-0 md:flex-1 md:max-w-72 md:py-0">
             <SearchInput
               aria-label="Search settings"
               placeholder="Search settings"
               value={query}
               onValue={setQuery}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && results[0]) {
+                if (!flat.length) return;
+                if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  open(results[0]);
-                  navigate(routeOf(results[0]));
+                  setActive((i) => (i + 1) % flat.length);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive((i) => (i - 1 + flat.length) % flat.length);
+                } else if (e.key === "Enter") {
+                  const chosen = flat[active] ?? flat[0];
+                  if (!chosen) return;
+                  e.preventDefault();
+                  open(chosen);
+                  navigate(routeOf(chosen, currentAgent));
                 }
               }}
             />
@@ -78,7 +122,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
       </div>
       <div className="mx-auto w-full max-w-6xl px-4 pt-8 pb-16 md:px-8">
         {searching ? (
-          <Results query={query.trim()} results={results} onOpen={open} />
+          <Results query={query.trim()} groups={groups} activeId={flat[active]?.id} currentAgent={currentAgent} onOpen={open} />
         ) : (
           <div className={cx(tab !== "agents" && "max-w-3xl")} role="tabpanel" aria-label={TAB_LABEL[tab]}>
             {tab === "agents" ? (
@@ -89,7 +133,7 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
               <VoiceSettings />
             ) : tab === "local" ? (
               <>
-                {isTauri() ? <AppAndNode /> : null}
+                {desktop ? <AppAndNode /> : null}
                 <LocalNodeSettings />
               </>
             ) : (
@@ -102,38 +146,49 @@ export function SettingsView({ tab = "agents" }: { tab?: SettingsTab }) {
   );
 }
 
-function Results({ query, results, onOpen }: { query: string; results: SettingEntry[]; onOpen: (e: SettingEntry) => void }) {
+function Results({
+  query,
+  groups,
+  activeId,
+  currentAgent,
+  onOpen,
+}: {
+  query: string;
+  groups: { tab: SettingsTab; entries: SettingEntry[] }[];
+  activeId?: string;
+  currentAgent?: string;
+  onOpen: (e: SettingEntry) => void;
+}) {
   const desktop = isTauri();
-  if (!results.length) {
+  if (!groups.length) {
     return <EmptyState title={`No setting matches “${query}”`} description="Try one word, such as sync, model, token or folder." />;
   }
   return (
     <div className="max-w-3xl" role="region" aria-label="Search results">
-      {TABS.map((t) => {
-        const here = results.filter((e) => e.tab === t);
-        if (!here.length) return null;
-        return (
-          <section key={t} className="mb-10" aria-label={TAB_LABEL[t]}>
-            <h2 className="mb-2 text-base font-semibold tracking-tight text-fg">{TAB_LABEL[t]}</h2>
-            <ul className="divide-y divide-line border-y border-line">
-              {here.map((e) => (
-                <li key={e.id}>
-                  <a
-                    href={href(routeOf(e))}
-                    onClick={() => onOpen(e)}
-                    className="flex min-h-12 flex-col gap-0.5 py-2.5 hover:bg-fg/[0.04] sm:flex-row sm:items-baseline sm:gap-6 pointer-coarse:min-h-14"
-                  >
-                    <span className="min-w-0 flex-1 text-sm font-medium text-fg">{e.label}</span>
-                    <span className="text-xs text-faint sm:text-right">
-                      {[e.section === TAB_LABEL[e.tab] || e.section === e.label ? "" : e.section, e.desktop && !desktop ? "desktop app only" : ""].filter(Boolean).join(", ")}
-                    </span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+      {groups.map(({ tab, entries }) => (
+        <section key={tab} className="mb-10" aria-label={TAB_LABEL[tab]}>
+          <h2 className="mb-2 text-lg font-semibold tracking-tight text-fg">{TAB_LABEL[tab]}</h2>
+          <ul className="divide-y divide-line border-y border-line">
+            {entries.map((e) => (
+              <li key={e.id}>
+                <a
+                  href={href(routeOf(e, currentAgent))}
+                  onClick={() => onOpen(e)}
+                  className={cx(
+                    "flex min-h-12 flex-col gap-0.5 py-2.5 hover:bg-fg/[0.04] sm:flex-row sm:items-baseline sm:gap-6 pointer-coarse:min-h-14",
+                    e.id === activeId && "bg-fg/[0.05]",
+                  )}
+                >
+                  <span className="min-w-0 flex-1 text-sm font-medium text-fg">{e.label}</span>
+                  <span className="text-xs text-faint sm:text-right">
+                    {[e.section === TAB_LABEL[e.tab] || e.section === e.label ? "" : e.section, e.desktop && !desktop ? "desktop app only" : ""].filter(Boolean).join(", ")}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   );
 }

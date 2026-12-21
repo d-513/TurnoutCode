@@ -22,8 +22,8 @@ export type Route =
    * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
   | { name: "block"; blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }
   | { name: "nodes" }
-  /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. */
-  | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean };
+  /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. `at` scrolls to a setting (`data-setting`). */
+  | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean; at?: string };
 
 /** Code browser position, kept in the URL so it can be linked and Back works. */
 export type CodeLocation = {
@@ -111,8 +111,10 @@ export function parseRoute(full: string): Route {
   if (parts[0] === "nodes") return { name: "nodes" };
   if (parts[0] === "settings") {
     const tab = SETTINGS_TABS.find((t) => t === parts[1]);
-    if (tab === "agents" && parts[2]) return { name: "settings", tab, agent: parts[2], ...(parts[3] === "compare" && { compare: true }) };
-    return tab ? { name: "settings", tab } : { name: "settings" };
+    const at = new URLSearchParams(search).get("at") || undefined;
+    if (tab === "agents" && parts[2])
+      return { name: "settings", tab, agent: parts[2], ...(parts[3] === "compare" && { compare: true }), ...(at ? { at } : {}) };
+    return tab ? { name: "settings", tab, ...(at ? { at } : {}) } : { name: "settings", ...(at ? { at } : {}) };
   }
   return { name: "projects" };
 }
@@ -140,9 +142,11 @@ export function href(r: Route): string {
       return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["side", r.tab === "session" ? r.side : undefined], ["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":
       return "#/nodes";
-    case "settings":
-      if (r.tab === "agents" && r.agent) return `#/settings/agents/${e(r.agent)}${r.compare ? "/compare" : ""}`;
-      return r.tab ? `#/settings/${r.tab}` : "#/settings";
+    case "settings": {
+      const q = search([["at", r.at]]);
+      if (r.tab === "agents" && r.agent) return `#/settings/agents/${e(r.agent)}${r.compare ? "/compare" : ""}${q}`;
+      return (r.tab ? `#/settings/${r.tab}` : "#/settings") + q;
+    }
   }
 }
 

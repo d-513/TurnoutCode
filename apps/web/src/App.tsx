@@ -72,7 +72,7 @@ function Authed() {
       ) : route.name === "block" ? (
         <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} side={route.side} artifact={route.artifact} attach={route.attach} />
       ) : route.name === "settings" ? (
-        <SettingsView tab={route.tab} />
+        <SettingsView tab={route.tab} at={route.at} />
       ) : (
         <NodesView />
       )}

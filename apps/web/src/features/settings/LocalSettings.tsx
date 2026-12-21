@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { relocateHub } from "../../api/hub";
-import { Button, cx, EmptyState, ErrorLine } from "../../components/ui";
+import { Button, EmptyState, ErrorLine } from "../../components/ui";
 import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextField } from "../../components/form";
 import {
   getAppSettings,
@@ -44,7 +44,7 @@ function nodeLine(s: DaemonStatus): string {
     case "absent":
       return "No turnoutd is running";
     case "off":
-      return "None: this app only shows what the Hub and this computer's folders have";
+      return "Off. This app only shows your work. Change it under This app.";
     case "failed":
       return "The node in this app stopped";
     case "stopped":
@@ -98,32 +98,36 @@ export function AppAndNode() {
   const differs = status?.build && status.build !== status.app_build;
   return (
     <>
+      {status?.problem ? <Notice>{status.problem}</Notice> : null}
+      {status?.warnings.map((w) => (
+        <Notice key={w}>{w}</Notice>
+      ))}
       <Group id="local.node" title="Node on this computer" description={<>The program that runs chats here and keeps this computer's folders in sync with the Hub. <span className="font-mono text-fg">turnoutd join &lt;hub-url&gt;</span> in a terminal adds it as a background service that runs without this app; the app then uses it.</>}>
         {status ? (
           <>
             <InfoRow label="Node" value={nodeLine(status)} mono={false} />
+            {status.mode === "in_app" || status.mode === "external" ? (
+              <InfoRow
+                label="Hub"
+                value={status.hub_online === null ? "Unknown" : status.hub_online ? "Connected" : "Not connected. Check the Hub URL below."}
+                mono={false}
+              />
+            ) : null}
             {status.pid !== null ? <InfoRow label="Process" value={`pid ${status.pid}`} /> : null}
             {status.state_dir ? <InfoRow label="Data folder" value={status.state_dir} copy={status.state_dir} /> : null}
             {status.socket ? <InfoRow label="Socket" value={status.socket} copy={status.socket} /> : null}
             {status.build ? <InfoRow label="Built from" value={differs ? `${status.build} (this app: ${status.app_build})` : status.build} /> : null}
-            {status.mode === "in_app" || status.mode === "external" ? (
-              <InfoRow label="Hub" value={status.hub_online === null ? "Unknown" : status.hub_online ? "Connected" : "Not connected"} mono={false} />
-            ) : null}
           </>
         ) : (
           <InfoRow label="Node" value="Looking…" mono={false} />
         )}
       </Group>
-      {status?.problem ? <Notice>{status.problem}</Notice> : null}
-      {status?.warnings.map((w) => (
-        <Notice key={w}>{w}</Notice>
-      ))}
 
       {app ? (
         <Group id="local.app" title="This app" description={<>Stored in <span className="font-mono text-fg">{app.settings_path}</span>.</>}>
-          <FieldRow label="Node" hint="Applies the next time the app starts.">
+          <FieldRow wide label="Run the node" hint="Applies the next time the app starts.">
             {(id) => (
-              <Select<NodeMode> id={id} label="Node" value={app.node} options={NODE_MODES} disabled={saving} onChange={(node) => void change({ node })} />
+              <Select<NodeMode> id={id} label="Run the node" value={app.node} options={NODE_MODES} disabled={saving} onChange={(node) => void change({ node })} />
             )}
           </FieldRow>
           <SwitchRow
@@ -223,11 +227,19 @@ export function LocalNodeSettings() {
   const debounceBad = draft.cas_debounce_ms !== null && (!Number.isInteger(draft.cas_debounce_ms) || draft.cas_debounce_ms < 0);
   const set = <K extends keyof ValueDraft>(k: K) => (v: ValueDraft[K]) => setDraft((d) => (d ? { ...d, [k]: v } : d));
 
-  const save = async (p: LocalSettingsPatch, msg: string) => {
+  const save = async (p: LocalSettingsPatch, msg: string, resetKey?: keyof ValueDraft) => {
     setSaving(true);
     setError(null);
     try {
-      apply(await updateLocalSettings(p));
+      const updated = await updateLocalSettings(p);
+      if (resetKey) {
+        // Keep the user's other unsaved edits when resetting a single field.
+        setSettings(updated);
+        const next = draftOf(updated);
+        setDraft((d) => (d ? { ...d, [resetKey]: next[resetKey] } : next));
+      } else {
+        apply(updated);
+      }
       // The app talks to the Hub this computer is set up for.
       if (p.hub_url !== undefined) void relocateHub();
       notify("info", msg);
@@ -259,9 +271,15 @@ export function LocalNodeSettings() {
   );
   const noNetwork = settings.isolate_network_unavailable;
 
-  const reset = (k: keyof ValueDraft) =>
+  const reset = (k: keyof ValueDraft, label: string) =>
     settings.saved[k] !== undefined ? (
-      <Button size="sm" variant="ghost" disabled={saving} onClick={() => void save({ [k]: k === "cas_debounce_ms" ? 0 : "" }, "Reset to default")}>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={`Reset ${label}`}
+        disabled={saving}
+        onClick={() => void save({ [k]: k === "cas_debounce_ms" ? 0 : "" }, "Reset to default", k)}
+      >
         Reset
       </Button>
     ) : null;
@@ -274,18 +292,12 @@ export function LocalNodeSettings() {
         if (dirty && !debounceBad && !saving) void save(patch, "Local settings saved");
       }}
     >
-      <p className="mb-5 text-xs leading-relaxed text-muted">
-        Stored locally on this computer (<span className="font-mono text-fg">{settings.settings_path}</span>) and used by your local turnoutd daemon.
-      </p>
-
       {settings.restart_required ? (
         <Notice>
           Some changes take effect after restarting the daemon: quit Turnout from its tray icon and open it again, or restart turnoutd if you run it
           yourself.
         </Notice>
       ) : null}
-
-      <ErrorLine error={error} />
 
       <Group
         id="local.roles"
@@ -310,10 +322,10 @@ export function LocalNodeSettings() {
       )}
 
       <Group id="local.folders" title="Folders" description="Where project checkouts and branch worktrees live on this device.">
-        <FieldRow label="Projects folder" hint="Each project is cloned to <folder>/<repo>." action={reset("code_root")}>
+        <FieldRow wide label="Projects folder" hint="New projects are cloned to <folder>/<repo>. Existing ones stay where they are." action={reset("code_root", "Projects folder")}>
           <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
         </FieldRow>
-        <FieldRow label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." action={reset("worktree_root")}>
+        <FieldRow wide label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." action={reset("worktree_root", "Worktrees folder")}>
           {(id) => (
             <>
               <PathInput
@@ -331,25 +343,26 @@ export function LocalNodeSettings() {
         </FieldRow>
       </Group>
 
-      <Group id="local.identity" title="Node" description="How this device identifies itself and reaches the Hub.">
-        <FieldRow label="Node name" hint="Shown on the Nodes page." action={reset("node_name")}>
+      <Group id="local.identity" title="Name and Hub" description="How this device identifies itself and reaches the Hub.">
+        <FieldRow label="Node name" hint="Shown on the Nodes page." action={reset("node_name", "Node name")}>
           <TextField value={draft.node_name} onValue={set("node_name")} maxLength={64} autoComplete="off" spellCheck={false} />
         </FieldRow>
-        <FieldRow label="Hub URL" hint="Used for discovery and auto-enrollment." action={reset("hub_url")}>
+        <FieldRow wide label="Hub URL" hint="The Hub this computer connects to." action={reset("hub_url", "Hub URL")}>
           <TextField mono inputMode="url" value={draft.hub_url} placeholder="http://localhost:7878" onValue={set("hub_url")} />
         </FieldRow>
         <FieldRow
           label="Sync delay"
           hint="How long after a file change uncommitted work is copied to the Hub."
           error={debounceBad ? "A whole number, 0 or more" : null}
-          action={reset("cas_debounce_ms")}
+          action={reset("cas_debounce_ms", "Sync delay")}
         >
-          <NumberInput label="sync delay" className="sm:max-w-40" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
+          <NumberInput label="sync delay" className="sm:max-w-44" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
         </FieldRow>
       </Group>
 
       <Group id="local.browser" title="Browser for agents" description="Agents use it to open and try the app they work on. Chrome, Chromium or chrome-headless-shell.">
         <FieldRow
+          wide
           label="Browser"
           hint={
             settings.browser
@@ -358,27 +371,31 @@ export function LocalNodeSettings() {
                 ? `Not a file: ${settings.browser_path}. Agents have no browser tools here.`
                 : "None found on this computer, so agents have no browser tools here. Install one or set its path."
           }
-          action={reset("browser_path")}
+          action={reset("browser_path", "Browser")}
         >
           <TextField mono value={draft.browser_path} placeholder="Look for one on PATH" onValue={set("browser_path")} autoComplete="off" spellCheck={false} />
         </FieldRow>
       </Group>
 
-      <FormActions className={cx("mb-12", dirty && "sticky bottom-0 z-10 border-t border-line bg-bg py-3")} status={dirty ? "Unsaved changes" : null}>
-        {dirty ? (
-          <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
-            Discard
+      {dirty || error ? (
+        <FormActions
+          className="sticky bottom-0 z-10 mb-12 border-t border-line bg-bg py-3"
+          status={error ? <span role="alert" className="text-err">{error}</span> : "Unsaved changes"}
+        >
+          {dirty ? (
+            <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
+              Discard
+            </Button>
+          ) : null}
+          <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
+            Save local settings
           </Button>
-        ) : null}
-        <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
-          Save local settings
-        </Button>
-      </FormActions>
+        </FormActions>
+      ) : null}
 
-      <Group id="local.files" title="Where it lives">
-        <InfoRow label="Data folder" value={settings.state_dir} />
-        <InfoRow label="Settings file" value={settings.settings_path} />
-      </Group>
+      <p className="text-xs text-faint">
+        Stored locally in <span className="font-mono text-muted">{settings.settings_path}</span>.
+      </p>
     </form>
   );
 }

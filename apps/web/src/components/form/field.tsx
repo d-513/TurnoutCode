@@ -98,6 +98,8 @@ export function FieldRow({
   hint,
   error,
   action,
+  wide,
+  group,
   children,
 }: {
   label: ReactNode;
@@ -105,26 +107,40 @@ export function FieldRow({
   error?: ReactNode;
   /** Sits next to the control, e.g. a Reset button. */
   action?: ReactNode;
+  /** Keep a wider control column (paths, URLs, tokens, radio cards). */
+  wide?: boolean;
+  /** Several controls share the label (radio cards, checkboxes, lists): becomes a labelled group. */
+  group?: boolean;
   children: ReactNode | ((id: string) => ReactNode);
 }) {
   const id = useId();
+  const labelId = `${id}-label`;
   const describedBy = cx(!!hint && `${id}-hint`, !!error && `${id}-message`) || undefined;
   return (
-    <div className="flex flex-col gap-2 py-3.5 md:flex-row md:items-start md:gap-6">
-      <div className="min-w-0 md:w-56 md:shrink-0 md:pt-1.5">
-        <label htmlFor={id} className="block text-sm font-medium text-fg">
-          {label}
-        </label>
+    <div
+      className={cx("flex flex-col gap-2 py-3.5 md:flex-row md:items-start md:gap-6", !wide && "@min-[44rem]:justify-between")}
+      {...(group ? { role: "group", "aria-labelledby": labelId, "aria-describedby": describedBy } : {})}
+    >
+      <div className={cx("min-w-0 md:w-52 md:shrink-0 md:pt-1.5", !wide && "@min-[44rem]:w-auto @min-[44rem]:flex-1 @min-[44rem]:max-w-[26rem]")}>
+        {group ? (
+          <span id={labelId} className="block text-sm font-medium text-fg">
+            {label}
+          </span>
+        ) : (
+          <label id={labelId} htmlFor={id} className="block text-sm font-medium text-fg">
+            {label}
+          </label>
+        )}
         {hint ? (
           <p id={`${id}-hint`} className="mt-0.5 text-2xs leading-relaxed text-pretty text-faint">
             {hint}
           </p>
         ) : null}
       </div>
-      <div className="min-w-0 flex-1">
+      <div className={cx("min-w-0 flex-1", !wide && "@min-[44rem]:w-80 @min-[44rem]:flex-none @min-[44rem]:shrink-0")}>
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
-            <FieldContext value={{ id, describedBy, invalid: !!error }}>{typeof children === "function" ? children(id) : children}</FieldContext>
+            <FieldContext value={group ? null : { id, describedBy, invalid: !!error }}>{typeof children === "function" ? children(id) : children}</FieldContext>
           </div>
           {action}
         </div>

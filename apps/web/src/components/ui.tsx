@@ -263,13 +263,18 @@ export function Modal({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
+  // Capture before commit: a child with `autoFocus` has already stolen focus by the time `useEffect` runs.
+  const opener = useRef<HTMLElement | null | undefined>(undefined);
+  if (opener.current === undefined) {
+    opener.current = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+  }
   const close = useRef(onClose);
   useEffect(() => {
     close.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
-    const prevFocus = document.activeElement as HTMLElement | null;
+    const prevFocus = opener.current ?? null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
@@ -298,7 +303,7 @@ export function Modal({
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
-      prevFocus?.focus?.();
+      if (prevFocus && prevFocus.isConnected && !ref.current?.contains(prevFocus)) prevFocus.focus();
     };
   }, []);
 
@@ -331,7 +336,7 @@ export function Modal({
             <IconX size={14} />
           </IconButton>
         </header>
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">{children}</div>
+        <div className="@container min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">{children}</div>
         {footer ? (
           <footer className="form-actions rounded-b-xl border-t border-line px-5 py-3">
             {footer}

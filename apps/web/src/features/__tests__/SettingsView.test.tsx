@@ -57,15 +57,14 @@ describe("SettingsView — This computer", () => {
     const name = (await screen.findByLabelText("Node name")) as HTMLInputElement;
     expect(name.value).toBe("laptop");
     expect(screen.getByText("/Users/me/code/<repo>-turnout/<branch>", { selector: "[data-testid=worktree-preview]" })).toBeTruthy();
-    const save = screen.getByRole("button", { name: "Save local settings" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save local settings" })).toBeNull();
     expect(screen.queryByText(/take effect after restarting the daemon/)).toBeNull();
 
     await userEvent.clear(name);
     await userEvent.type(name, "studio");
     await userEvent.type(screen.getByLabelText("Worktrees folder"), "/Users/me/wt");
     expect(screen.getByTestId("worktree-preview").textContent).toBe("/Users/me/wt/<repo>/<branch>");
-    await userEvent.click(save);
+    await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
 
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { node_name: "studio", worktree_root: "/Users/me/wt" } }));
     expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
@@ -90,8 +89,30 @@ describe("SettingsView — This computer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { browser_path: "/opt/chrome/chrome" } }));
     expect(await screen.findByText("Found: /opt/chrome/chrome")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reset Browser" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { browser_path: "" } }));
+  });
+
+  it("resetting one local field keeps other unsaved edits", async () => {
+    let current = local({ node_name: "studio", saved: { node_name: "studio" } });
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_local_settings") return current;
+      if (cmd === "update_local_settings") {
+        const patch = args?.patch as LocalSettingsPatch;
+        if (patch.node_name === "") current = local({ node_name: "laptop", saved: {} });
+        return current;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    render(<SettingsView tab="local" />);
+    const hubUrl = (await screen.findByLabelText("Hub URL")) as HTMLInputElement;
+    await userEvent.clear(hubUrl);
+    await userEvent.type(hubUrl, "http://hub.internal:7878");
+    await userEvent.click(screen.getByRole("button", { name: "Reset Node name" }));
+    await waitFor(() => expect((screen.getByLabelText("Node name") as HTMLInputElement).value).toBe("laptop"));
+    expect((screen.getByLabelText("Hub URL") as HTMLInputElement).value).toBe("http://hub.internal:7878");
+    expect(screen.getByRole("button", { name: "Save local settings" })).toBeTruthy();
   });
 
   it("says plainly when no browser is found", async () => {
@@ -168,7 +189,7 @@ describe("SettingsView — the node and the app", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { autostart: true } }));
     await userEvent.click(screen.getByRole("switch", { name: /Keep running in the tray/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { close_to_tray: false } }));
-    await pick("Node", "Only use the background service (set up with turnoutd join)");
+    await pick("Run the node", "Only use the background service (set up with turnoutd join)");
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_app_settings", { patch: { node: "external" } }));
     expect(await screen.findByText(/The node setting applies after you quit Turnout/)).toBeTruthy();
   });
@@ -238,17 +259,17 @@ describe("SettingsView — Hub", () => {
     });
     render(<SettingsView tab="hub" />);
     const poll = (await screen.findByLabelText("Origin poll interval")) as HTMLInputElement;
-    const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save Hub settings" })).toBeNull();
 
     await userEvent.clear(poll);
     await userEvent.type(poll, "5");
+    const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true); // below the 10s minimum
     await userEvent.type(poll, "0");
     await userEvent.click(save);
     await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
     expect(callBody(fetch, "PATCH /settings")).toEqual({ preview_domain: null, default_branch: null, origin_poll_secs: 50, sync_mode: null, agent_limits: null, helper_agent: null });
-    expect(save.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save Hub settings" })).toBeNull();
   });
 
   it("sets the limits of chats that agents start, all four together, and refuses nonsense", async () => {
@@ -262,9 +283,10 @@ describe("SettingsView — Hub", () => {
     const depth = (await screen.findByLabelText("Depth")) as HTMLInputElement;
     expect(depth.value).toBe("3");
     expect((screen.getByLabelText("Turns before it asks you") as HTMLInputElement).value).toBe("200");
-    const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
+    expect(screen.queryByRole("button", { name: "Save Hub settings" })).toBeNull();
 
     await userEvent.clear(depth);
+    const save = screen.getByRole("button", { name: "Save Hub settings" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     expect(screen.getAllByText("A whole number from 1 to 10000").length).toBeGreaterThan(0);
     await userEvent.type(depth, "5");
@@ -353,18 +375,21 @@ describe("SettingsView — Hub", () => {
     await userEvent.click(within(list).getByRole("button", { name: "Check" }));
     expect(await within(list).findByText("Works, signed in as octo.")).toBeTruthy();
 
-    const add = screen.getByRole("button", { name: "Add Git host" }) as HTMLButtonElement;
+    await userEvent.click(within(list).getByRole("button", { name: "Add Git host" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const add = dialog.getByRole("button", { name: "Add Git host" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     await pick("Kind", "GitLab");
-    const address = screen.getByLabelText("Address") as HTMLInputElement;
+    const address = dialog.getByLabelText("Address") as HTMLInputElement;
     expect(address.value).toBe("https://gitlab.com");
     await userEvent.clear(address);
     await userEvent.type(address, "https://git.example.com:8443/");
-    await userEvent.type(screen.getByLabelText("Token"), "glpat-secret");
+    await userEvent.type(dialog.getByLabelText("Token"), "glpat-secret");
     await userEvent.click(add);
     await waitFor(() => expect(callBody(fetch, "POST /git-hosts")).toEqual({ kind: "gitlab", base_url: "https://git.example.com:8443/", token: "glpat-secret" }));
     // Saving checks the new account at once.
     expect(await within(list).findByText("Doesn't work: GitLab API 401 Unauthorized")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByDisplayValue("glpat-secret")).toBeNull();
 
     await userEvent.click(within(list).getByRole("button", { name: "Remove" }));
@@ -442,6 +467,16 @@ describe("SettingsView — search", () => {
     expect(ids("   ")).toEqual([]);
     // A label beats a mention.
     expect(ids("sync")[0]).toBe("hub.sync");
+    // Common synonyms find their setting; desktop-only entries sort last in a browser.
+    expect(ids("logout")).toContain("hub.sign_out");
+    expect(ids("runaway")).toContain("hub.limits.max_agent_turns");
+    expect(ids("polling")).toContain("hub.poll");
+    expect(ids("move folder")).toContain("local.folders");
+    expect(ids("startup")).toContain("local.autostart");
+    expect(ids("github login")).toContain("hub.git_hosts");
+    const webCommit = searchSettings("commit", SETTINGS, { desktop: false }).map((e) => e.id);
+    expect(webCommit[0]).toBe("hub.helper_agent.harness");
+    expect(webCommit.at(-1)).toBe("local.sync_delay");
   });
 
   it("every entry is unique and points to a section of its own tab", () => {
@@ -483,6 +518,23 @@ describe("SettingsView — search", () => {
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByText(/No setting matches/)).toBeNull();
     expect(await screen.findByLabelText("Origin poll interval")).toBeTruthy();
+  });
+
+  it("orders search groups by best rank, supports arrows, and jumps via the `at` route parameter", async () => {
+    mockFetch(hubRoutes());
+    const view = render(<SettingsView tab="hub" />);
+    const box = screen.getByRole("searchbox", { name: "Search settings" });
+    await userEvent.type(box, "commit");
+    const results = screen.getByRole("region", { name: "Search results" });
+    const headings = within(results).getAllByRole("heading").map((h) => h.textContent);
+    expect(headings[0]).toBe("Hub");
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(screen.queryByRole("region", { name: "Search results" })).toBeNull();
+    view.unmount();
+
+    const jumped = render(<SettingsView tab="hub" at="hub.sign_out" />);
+    await waitFor(() => expect(document.querySelector('[data-setting="hub.sign_out"]')?.classList.contains("found")).toBe(true));
+    jumped.unmount();
   });
 
   it("every anchor of the Hub, Voice and Credentials sections is on the page", async () => {

@@ -1,8 +1,9 @@
 // Settings → Voice (`#/settings/voice`): the Hub's cloud provider for every device, and this device's own choice with
 // the local model.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { VoiceProvider, VoiceSettings as HubVoice } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
 import { Button, ErrorLine, Skeleton } from "../../components/ui";
 import { FieldRow, FormActions, RadioCards, SecretInput, Select, SwitchRow, TextField } from "../../components/form";
 import { notify } from "../../store/app";
@@ -30,14 +31,29 @@ type Draft = { provider: VoiceProvider | "off"; model: string; language: string;
 const draftOf = (v: HubVoice): Draft => ({ provider: v.provider ?? "off", model: v.model, language: v.language ?? "", key: "" });
 
 function HubVoiceSettings() {
+  const offline = useHubLink().state === "offline";
   const hub = useHubVoice();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const dirtyRef = useRef(false);
 
-  useEffect(() => {
-    loadHubVoice(true).then((v) => (v ? setDraft(draftOf(v)) : setError("Couldn't load the Hub's voice settings")));
+  const load = useCallback(() => {
+    void loadHubVoice(true).then((v) => {
+      if (v) {
+        setDraft(draftOf(v));
+        setError(null);
+      } else {
+        setError("Couldn't load the Hub's voice settings");
+      }
+    });
   }, []);
+  useEffect(() => {
+    load();
+    return onHubBack(() => {
+      if (!dirtyRef.current) load();
+    });
+  }, [load]);
 
   if (!hub || !draft) {
     return error ? <ErrorLine error={error} /> : <Skeleton className="mb-12 h-40 rounded-xl" />;
@@ -50,6 +66,7 @@ function HubVoiceSettings() {
   const dirty =
     draft.provider !== (hub.provider ?? "off") ||
     (!!provider && (draft.model.trim() !== hub.model || draft.language.trim() !== (hub.language ?? "") || !!draft.key.trim()));
+  dirtyRef.current = dirty;
 
   const save = async () => {
     setSaving(true);
@@ -76,7 +93,7 @@ function HubVoiceSettings() {
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty && !needsKey && !saving) void save();
+        if (dirty && !offline && !needsKey && !saving) void save();
       }}
     >
       <ErrorLine error={error} />
@@ -101,6 +118,7 @@ function HubVoiceSettings() {
         {provider && info ? (
           <>
             <FieldRow
+              wide
               label="API key"
               hint={
                 <>
@@ -127,16 +145,23 @@ function HubVoiceSettings() {
             </FieldRow>
           </>
         ) : null}
-        <FormActions className="py-3" status={dirty ? "Unsaved changes" : hub.ready ? `${hub.providers.find((p) => p.provider === hub.provider)?.label} is ready` : null}>
-          {dirty ? (
-            <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(hub))}>
-              Discard
-            </Button>
-          ) : null}
-          <Button type="submit" variant="primary" busy={saving} disabled={!dirty || needsKey}>
-            Save
-          </Button>
-        </FormActions>
+        {dirty || hub.ready || error ? (
+          <FormActions
+            className="py-3"
+            status={error ? <span role="alert" className="text-err">{error}</span> : dirty ? "Unsaved changes" : hub.ready ? `${hub.providers.find((p) => p.provider === hub.provider)?.label} is ready` : null}
+          >
+            {dirty ? (
+              <>
+                <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(hub))}>
+                  Discard
+                </Button>
+                <Button type="submit" variant="primary" busy={saving} disabled={offline || needsKey} title={offline ? NEEDS_HUB : undefined}>
+                  Save
+                </Button>
+              </>
+            ) : null}
+          </FormActions>
+        ) : null}
       </Group>
     </form>
   );
@@ -157,13 +182,13 @@ function DeviceVoiceSettings() {
           : `${"why" in choice ? choice.why : ""}.`;
   return (
     <Group id="voice.device" title="This device" description={`Kept in this browser or app only. Dictate with the mic in a message bar, or ${DICTATE_SHORTCUT}; hold to talk.`}>
-      <FieldRow label="Dictation" hint={now}>
+      <FieldRow wide group label="Dictation" hint={now}>
         <RadioCards<VoiceMode>
           label="Dictation"
           value={prefs.mode}
           onChange={(mode) => setVoicePrefs({ mode })}
           options={[
-            { value: "hub", title: "Like the Hub", description: "The Hub's provider, or the local model when it has none" },
+            { value: "hub", title: "Like the Hub", description: "The Hub's provider; without one, the local model or the browser's own" },
             { value: "cloud", title: "Cloud", description: cloud ? `Always ${cloud}, through the Hub` : "The Hub has no provider yet" },
             { value: "local", title: "Local", description: "Nothing leaves this device" },
           ]}
@@ -200,6 +225,7 @@ function LocalModel({ model }: { model: LocalModelId }) {
           : `Not downloaded (${LOCAL_MODELS.find((m) => m.id === model)?.size}).`;
   return (
     <FieldRow
+      wide
       label="Local model"
       hint={`Whisper, run in this page on the CPU and downloaded from Hugging Face once. ${status}`}
       action={

@@ -3,20 +3,15 @@ import type { ReactNode } from "react";
 import { cx, IconButton, Spinner } from "../../../components/ui";
 import { IconTrash } from "../../../components/icons";
 import { highlight } from "../../code/highlight";
+import { SectionHead } from "../parts";
 
-/** A titled group of rows. `empty` replaces the rows. */
+/** A titled group of rows. `empty` replaces the rows, framed by lines like the rest of Settings. */
 export function Section({ id, title, hint, actions, empty, children }: { id?: string; title: string; hint?: ReactNode; actions?: ReactNode; empty?: ReactNode; children?: ReactNode }) {
   return (
-    <section aria-label={title} className="mb-10" data-setting={id}>
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="min-w-0">
-          <h3 className="text-base font-semibold text-fg">{title}</h3>
-          {hint ? <p className="mt-0.5 text-sm text-pretty text-muted">{hint}</p> : null}
-        </div>
-        {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
-      </div>
+    <section aria-label={title} className="mb-12" data-setting={id}>
+      <SectionHead title={title} description={hint} actions={actions} />
       {empty ? (
-        <p className="max-w-prose text-sm text-pretty text-muted">{empty}</p>
+        <p className="border-y border-line py-3 text-xs leading-relaxed text-pretty text-muted">{empty}</p>
       ) : children ? (
         <ul className="divide-y divide-line border-y border-line">{children}</ul>
       ) : null}
@@ -24,9 +19,9 @@ export function Section({ id, title, hint, actions, empty, children }: { id?: st
   );
 }
 
-export function RemoveButton({ what, busy, onClick }: { what: string; busy?: boolean; onClick: () => void }) {
+export function RemoveButton({ what, busy, disabled, title, onClick }: { what: string; busy?: boolean; disabled?: boolean; title?: string; onClick: () => void }) {
   return (
-    <IconButton label={`Remove ${what}`} tooltip={false} size="sm" disabled={busy} onClick={onClick}>
+    <IconButton label={`Remove ${what}`} tooltip={false} size="sm" disabled={busy || disabled} title={title} onClick={onClick}>
       {busy ? <Spinner size={11} /> : <IconTrash size={14} />}
     </IconButton>
   );
