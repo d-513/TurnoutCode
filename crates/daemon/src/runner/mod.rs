@@ -16,6 +16,10 @@ pub mod cas_sync;
 pub mod check;
 mod cleanup;
 pub mod credentials;
+#[cfg(target_os = "linux")]
+pub mod desktop;
+#[cfg(not(target_os = "linux"))]
+#[path = "desktop/stub.rs"]
 pub mod desktop;
 mod edit;
 mod follow;
