@@ -70,6 +70,7 @@ export const SETTINGS: SettingEntry[] = [
   { id: "local.hub_url", tab: "local", section: "Name and Hub", label: "Hub URL", text: "address server discovery enroll join", at: "local.identity", desktop: true },
   { id: "local.sync_delay", tab: "local", section: "Name and Hub", label: "Sync delay", text: "debounce milliseconds uncommitted work copied to the Hub", at: "local.identity", desktop: true },
   { id: "local.browser", tab: "local", section: "Browser for agents", label: "Browser for agents", text: "chrome chromium headless shell path browser tools", desktop: true },
+  { id: "local.desktop", tab: "local", section: "Virtual screen for agents", label: "Virtual screen for agents", text: "sway wayvnc tart macos vm virtual screen desktop gui tools", desktop: true },
 
   { id: "hub.git_hosts", tab: "hub", section: "Git hosts", label: "Git hosts", text: "GitHub GitLab Gitea Forgejo Codeberg token login account pull requests merge requests CI accounts" },
   { id: "hub.ssh_key", tab: "hub", section: "SSH key for Git", label: "SSH key for Git", text: "private key public key deploy key push fetch origin git@" },

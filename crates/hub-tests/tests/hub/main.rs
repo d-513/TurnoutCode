@@ -14,6 +14,7 @@ mod core_tests;
 mod dashboard_node_tests;
 mod dashboard_tests;
 mod dashboard_view_tests;
+mod desktop_capabilities_tests;
 mod editing_tests;
 mod env_tests;
 mod history_tests;

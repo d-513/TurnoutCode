@@ -274,6 +274,13 @@ pub struct Project {
     /// Path of the repository on its host (`group/sub/repo`); `None` for a folder origin.
     pub repo: Option<String>,
     pub default_branch: String,
+    /// Default for new chats: allow Turnout's built-in headless browser (`browser_*`).
+    #[serde(default = "default_true")]
+    pub default_use_browser: bool,
+    /// Default for new chats: allow Turnout's isolated virtual screen (`desktop_*`).
+    /// Opt-in (`false`) by default.
+    #[serde(default)]
+    pub default_use_desktop: bool,
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
 }

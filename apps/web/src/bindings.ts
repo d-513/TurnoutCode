@@ -747,6 +747,22 @@ export type CallDashboardRequest = {
 };
 
 /**
+ *  `[capabilities]`: optional repo-level defaults for per-chat agent capabilities.
+ * 
+ *  ```toml
+ *  [capabilities]
+ *  browser = true
+ *  desktop = true
+ *  ```
+ */
+export type CapabilitiesConfig = {
+	/**  Whether chats in this repo use Turnout's headless browser by default. */
+	browser?: boolean | null,
+	/**  Whether chats in this repo use Turnout's isolated virtual screen by default. */
+	desktop?: boolean | null,
+};
+
+/**
  *  Monotonic dirty-tree snapshot for `(project, branch)`. Stored as
  *  `cas_snapshots.manifest_json`. Paths are repo-relative, `/`-separated.
  */
@@ -991,9 +1007,9 @@ export type CreateBlockRequest = {
 	model?: string | null,
 	/**  `None` = the agent's default. */
 	effort?: Effort | null,
-	/**  Allow Turnout's built-in browser (`browser_*`); `None` = enabled (`true`). */
+	/**  Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`. */
 	use_browser?: boolean | null,
-	/**  Allow Turnout's virtual screen (`desktop_*`, sway); `None` = enabled (`true`). */
+	/**  Allow Turnout's isolated virtual screen (`desktop_*`); `None` = project's `default_use_desktop`. */
 	use_desktop?: boolean | null,
 	/**  `None` = let the scheduler pick (or resolve `sandbox_backend_id`). */
 	target_node_id?: NodeId | null,
@@ -1035,6 +1051,10 @@ export type CreateProjectRequest = {
 	/**  GitHub/Git origin to mirror into the Hub bare repo. `None` = empty local repo. */
 	origin_url?: string | null,
 	default_branch?: string | null,
+	/**  Default for new chats: allow Turnout's built-in headless browser (`None` = `true`). */
+	default_use_browser?: boolean | null,
+	/**  Default for new chats: allow Turnout's isolated virtual screen (`None` = `false`, opt-in). */
+	default_use_desktop?: boolean | null,
 };
 
 export type CreateSandboxBackendRequest = {
@@ -2047,6 +2067,13 @@ export type Project = {
 	/**  Path of the repository on its host (`group/sub/repo`); `None` for a folder origin. */
 	repo?: string | null,
 	default_branch: string,
+	/**  Default for new chats: allow Turnout's built-in headless browser (`browser_*`). */
+	default_use_browser?: boolean,
+	/**
+	 *  Default for new chats: allow Turnout's isolated virtual screen (`desktop_*`).
+	 *  Opt-in (`false`) by default.
+	 */
+	default_use_desktop?: boolean,
 	created_at: number,
 };
 
@@ -2190,6 +2217,8 @@ export type RepoConfig = {
 	env?: EnvConfig,
 	/**  How commit messages are written (`[commit]`); see [`CommitConfig`]. */
 	commit?: CommitConfig,
+	/**  Optional repo-level capability defaults (`[capabilities]`); see [`CapabilitiesConfig`]. */
+	capabilities?: CapabilitiesConfig,
 	/**
 	 *  `[[commands]]`: what can be started in the background from the Application page or by an
 	 *  agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
@@ -2996,6 +3025,10 @@ export type UpdateProjectRequest = {
 	 *  computer. Refused, with nothing changed, if the Hub can't reach it.
 	 */
 	origin_url?: string | null,
+	/**  Default for new chats: allow Turnout's built-in browser (`None` = unchanged). */
+	default_use_browser?: boolean | null,
+	/**  Default for new chats: allow Turnout's isolated virtual screen (`None` = unchanged). */
+	default_use_desktop?: boolean | null,
 };
 
 export type UpdateSandboxBackendRequest = {

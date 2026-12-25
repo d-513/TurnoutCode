@@ -15,6 +15,8 @@ export const project = (o: Partial<Project> = {}): Project => ({
   forge: "github",
   repo: "acme/api",
   default_branch: "main",
+  default_use_browser: true,
+  default_use_desktop: false,
   created_at: Date.now() - 86_400_000,
   ...o,
 });
@@ -31,7 +33,7 @@ export const block = (o: Partial<Block> = {}): Block => ({
   target_node_id: null,
   model: null,
   use_browser: true,
-  use_desktop: true,
+  use_desktop: false,
   files_changed: 2,
   lines_added: 10,
   lines_deleted: 3,

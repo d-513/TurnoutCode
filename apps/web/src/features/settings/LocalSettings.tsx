@@ -377,6 +377,24 @@ export function LocalNodeSettings() {
         </FieldRow>
       </Group>
 
+      <Group
+        id="local.desktop"
+        title="Virtual screen for agents"
+        description={
+          settings.desktop?.detail ??
+          "Opt-in isolated desktop per chat for GUI apps (Sway on Linux, Tart macOS VM or Podman/Docker sandbox on macOS)."
+        }
+      >
+        <InfoRow label="Status" value={settings.desktop?.summary ?? "Unknown"} mono={false} />
+        {settings.desktop?.available ? (
+          <InfoRow
+            label="Backend"
+            value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend === "tart_vm" ? "Tart (Apple Virtualization)" : settings.desktop.backend}
+            mono={false}
+          />
+        ) : null}
+      </Group>
+
       {dirty || error ? (
         <FormActions
           className="sticky bottom-0 z-10 mb-12 border-t border-line bg-bg py-3"

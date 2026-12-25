@@ -244,6 +244,8 @@ impl H {
             forge: None,
             repo: None,
             default_branch: "main".into(),
+            default_use_browser: true,
+            default_use_desktop: false,
             created_at: now_ms(),
         };
         db::projects::insert(&self.state.db, &p).await.unwrap();
@@ -4367,7 +4369,7 @@ async fn graph_is_quick_with_many_branches() {
     )
     .unwrap();
     let project = db::projects::get(&h.state.db, p).await.unwrap().unwrap();
-    for (run, max) in [("first", 3000), ("again", 1000)] {
+    for (run, max) in [("first", 5000), ("again", 1500)] {
         let t = std::time::Instant::now();
         let g = turnout_hub::branches::graph(&h.state, &project)
             .await

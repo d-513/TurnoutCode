@@ -7,10 +7,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Programs needed for a screen; `xwayland` and `registryd` make it better but aren't needed.
+/// Programs needed for a screen; `xwayland`, `registryd` and `swaybar` make it better but aren't needed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Programs {
     pub sway: PathBuf,
+    pub swaybar: Option<PathBuf>,
     pub wayvnc: PathBuf,
     pub dbus_daemon: PathBuf,
     /// X11 apps; without it they don't start.
@@ -59,8 +60,14 @@ pub fn find(tools: Option<&Path>, path: Option<&std::ffi::OsStr>) -> Result<Prog
             .map(|d| d.join("at-spi2-registryd"))
             .find(|p| executable(p))
     });
+    let swaybar = sway
+        .parent()
+        .map(|d| d.join("swaybar"))
+        .filter(|p| executable(p))
+        .or_else(|| look("swaybar"));
     Ok(Programs {
         sway,
+        swaybar,
         wayvnc,
         dbus_daemon,
         xwayland: look("Xwayland"),
@@ -99,9 +106,57 @@ impl Paths {
     pub fn display_file(&self) -> PathBuf {
         self.rt.join("display")
     }
+    /// One-line status text written by the daemon and read by swaybar.
+    pub fn bar_status_file(&self) -> PathBuf {
+        self.rt.join("bar_status")
+    }
     pub fn bus_address(&self) -> String {
         format!("unix:path={}", self.bus().display())
     }
+}
+
+/// Format the one-line text displayed in sway's top status bar.
+pub fn format_bar_status(state: &turnout_protocol::desktop::DesktopState) -> String {
+    let size = if state.scale > 1 {
+        format!("{}x{} ({}x)", state.width, state.height, state.scale)
+    } else {
+        format!("{}x{}", state.width, state.height)
+    };
+    let n = state.windows.len();
+    let wins = if n == 1 {
+        "1 window".to_owned()
+    } else {
+        format!("{n} windows")
+    };
+    let focused = state
+        .windows
+        .iter()
+        .find(|w| w.focused)
+        .or_else(|| state.windows.last())
+        .map(|w| {
+            let label = match (w.title.trim(), w.app.trim()) {
+                ("", "") => "untitled".to_owned(),
+                (t, "") => t.to_owned(),
+                ("", a) => a.to_owned(),
+                (t, a) if t.eq_ignore_ascii_case(a) => t.to_owned(),
+                (t, a) => format!("{t} ({a})"),
+            };
+            // Keep the status bar crisp even for very long window titles.
+            if label.chars().count() > 64 {
+                let head: String = label.chars().take(63).collect();
+                format!("{head}…")
+            } else {
+                label
+            }
+        });
+    let mut parts = vec!["Turnout".to_owned(), size, wins];
+    if state.taken_over {
+        parts.push("Taken over".to_owned());
+    }
+    if let Some(f) = focused {
+        parts.push(f);
+    }
+    parts.join("  |  ")
 }
 
 /// Variables of every process of a chat with a screen: GUI apps it starts open there. Set before
@@ -132,28 +187,60 @@ pub fn app_env(p: &Paths) -> Vec<(String, String)> {
 }
 
 /// sway's configuration: one headless output of `width`×`height` at `scale`, windows floating
-/// and centred at the size they ask for (as on a normal desktop), no bar, no background program
-/// and **no key bindings**: every key the agent or the user sends reaches the app.
+/// and centred with clean ink-on-paper titlebars, a lightweight top status bar (`swaybar`), no
+/// wallpaper program, and **no key bindings**: every key the agent or user sends reaches the app.
 pub fn sway_config(
     width: u32,
     height: u32,
     scale: u32,
     xwayland: bool,
     display_file: &Path,
+    bar_status_file: &Path,
+    swaybar: Option<&Path>,
 ) -> String {
     let (w, h) = (width / scale.max(1), height / scale.max(1));
+    let bar_path = bar_status_file.display().to_string().replace('\'', "'\\''");
+    let swaybar_line = swaybar
+        .map(|p| {
+            let escaped = p.display().to_string().replace('\'', "'\\''");
+            format!("    swaybar_command '{escaped}'\n")
+        })
+        .unwrap_or_default();
     format!(
-        "output HEADLESS-1 mode {width}x{height} scale {scale} bg #e6e6e6 solid_color\n\
+        "output HEADLESS-1 mode {width}x{height} scale {scale} bg #eceae5 solid_color\n\
          swaybg_command -\n\
          swaynag_command -\n\
-         default_border none\n\
-         default_floating_border none\n\
+         font pango:monospace 10\n\
+         default_border normal 2\n\
+         default_floating_border normal 2\n\
+         titlebar_border_thickness 1\n\
+         titlebar_padding 6 3\n\
+         client.focused          #1c1b18 #252420 #f5f4f0 #252420 #1c1b18\n\
+         client.focused_inactive #b8b5ae #e5e3dd #4a4843 #b8b5ae #b8b5ae\n\
+         client.unfocused        #c8c5be #eeece7 #615f59 #c8c5be #c8c5be\n\
+         client.urgent           #a83226 #a83226 #f5f4f0 #a83226 #a83226\n\
          focus_follows_mouse no\n\
          focus_on_window_activation focus\n\
          floating_maximum_size {w} x {h}\n\
          xwayland {}\n\
-         for_window [app_id=\".*\"] floating enable, move position center\n\
-         for_window [class=\".*\"] floating enable, move position center\n\
+         for_window [app_id=\".*\"] floating enable, move position center, title_format \"%title — %app_id\"\n\
+         for_window [class=\".*\"] floating enable, move position center, title_format \"%title — %class\"\n\
+         bar {{\n\
+             position top\n\
+             height 24\n\
+             font pango:monospace 10\n\
+         {swaybar_line}\
+             status_command sh -c 'while :; do s=$(cat \"{bar_path}\" 2>/dev/null || printf \"Turnout\"); printf \"%s  |  %s\\n\" \"$s\" \"$(date +%H:%M)\" || exit 0; sleep 2; done'\n\
+             colors {{\n\
+                 background #f4f2ed\n\
+                 statusline #252420\n\
+                 separator  #b8b5ae\n\
+                 focused_workspace  #252420 #252420 #f5f4f0\n\
+                 active_workspace   #c8c5be #e5e3dd #252420\n\
+                 inactive_workspace #f4f2ed #f4f2ed #615f59\n\
+                 urgent_workspace   #a83226 #a83226 #f5f4f0\n\
+             }}\n\
+         }}\n\
          exec printf %s \"$DISPLAY\" > '{}'\n",
         if xwayland { "enable" } else { "disable" },
         display_file.display(),
@@ -201,17 +288,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sway_has_no_bindings_and_floats_windows() {
-        let c = sway_config(1280, 800, 1, true, Path::new("/rt/display"));
+    fn sway_has_titlebars_top_bar_no_bindings_and_floats_windows() {
+        let c = sway_config(
+            1280,
+            800,
+            1,
+            true,
+            Path::new("/rt/display"),
+            Path::new("/rt/bar_status"),
+            Some(Path::new("/tools/bin/swaybar")),
+        );
         assert!(c.contains("output HEADLESS-1 mode 1280x800 scale 1"));
         assert!(!c.contains("bindsym") && !c.contains("bindcode"));
+        assert!(c.contains("default_border normal 2"));
+        assert!(c.contains("default_floating_border normal 2"));
+        assert!(c.contains("client.focused"));
+        assert!(c.contains("title_format \"%title — %app_id\""));
+        assert!(c.contains("title_format \"%title — %class\""));
+        assert!(c.contains("bar {"));
+        assert!(c.contains("position top"));
+        assert!(c.contains("swaybar_command '/tools/bin/swaybar'"));
+        assert!(c.contains("/rt/bar_status"));
         assert!(c.contains("floating enable"));
         assert!(c.contains("xwayland enable"));
         assert!(c.contains("floating_maximum_size 1280 x 800"));
         assert!(c.contains("> '/rt/display'"));
-        let hidpi = sway_config(2560, 1600, 2, false, Path::new("/d"));
+        let hidpi = sway_config(2560, 1600, 2, false, Path::new("/d"), Path::new("/b"), None);
         assert!(hidpi.contains("floating_maximum_size 1280 x 800"));
         assert!(hidpi.contains("xwayland disable"));
+        assert!(!hidpi.contains("swaybar_command"));
+    }
+
+    #[test]
+    fn bar_status_summarizes_size_windows_and_focus() {
+        use turnout_protocol::desktop::{DesktopState, DesktopWindow};
+        let empty = DesktopState {
+            width: 1280,
+            height: 800,
+            scale: 1,
+            windows: vec![],
+            taken_over: false,
+        };
+        assert_eq!(
+            format_bar_status(&empty),
+            "Turnout  |  1280x800  |  0 windows"
+        );
+        let active = DesktopState {
+            width: 2560,
+            height: 1600,
+            scale: 2,
+            windows: vec![DesktopWindow {
+                id: 1,
+                app: "yad".into(),
+                title: "Turnout test".into(),
+                focused: true,
+            }],
+            taken_over: true,
+        };
+        assert_eq!(
+            format_bar_status(&active),
+            "Turnout  |  2560x1600 (2x)  |  1 window  |  Taken over  |  Turnout test (yad)"
+        );
     }
 
     #[test]

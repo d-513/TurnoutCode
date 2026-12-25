@@ -18,6 +18,8 @@ pub struct RepoConfig {
     pub env: EnvConfig,
     /// How commit messages are written (`[commit]`); see [`CommitConfig`].
     pub commit: CommitConfig,
+    /// Optional repo-level capability defaults (`[capabilities]`); see [`CapabilitiesConfig`].
+    pub capabilities: CapabilitiesConfig,
     /// `[[commands]]`: what can be started in the background from the Application page or by an
     /// agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
     pub commands: Vec<AppCommand>,
@@ -163,6 +165,22 @@ pub enum CommitStyle {
     Conventional,
 }
 
+/// `[capabilities]`: optional repo-level defaults for per-chat agent capabilities.
+///
+/// ```toml
+/// [capabilities]
+/// browser = true
+/// desktop = true
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct CapabilitiesConfig {
+    /// Whether chats in this repo use Turnout's headless browser by default.
+    pub browser: Option<bool>,
+    /// Whether chats in this repo use Turnout's isolated virtual screen by default.
+    pub desktop: Option<bool>,
+}
+
 impl RepoConfig {
     /// Parse and check. `Err` says what is wrong, in words for the user.
     pub fn from_toml_str(s: &str) -> Result<Self, String> {
@@ -227,6 +245,15 @@ include_ignored = [".env.local", ".env.test"]
         assert_eq!(c.commit.style, Some(CommitStyle::Conventional));
         assert_eq!(c.commit.prompt.as_deref(), Some("Write in German."));
         assert!(RepoConfig::from_toml_str("[commit]\nstyle = \"fancy\"").is_err());
+    }
+
+    #[test]
+    fn parses_the_capabilities_table() {
+        let c =
+            RepoConfig::from_toml_str("[capabilities]\nbrowser = false\ndesktop = true\n").unwrap();
+        assert_eq!(c.capabilities.browser, Some(false));
+        assert_eq!(c.capabilities.desktop, Some(true));
+        assert!(RepoConfig::from_toml_str("[capabilities]\nunknown = true\n").is_err());
     }
 
     #[test]

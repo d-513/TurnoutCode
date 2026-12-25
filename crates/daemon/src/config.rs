@@ -36,6 +36,7 @@ pub const EXTRA: &[&str] = &[
     "lsp_path",
     "desktop",
     "desktop_tools",
+    "desktop_vm",
     "hub_ca_cert",
     "harness_cmd_",
     "lsp_cmd_",
@@ -615,6 +616,9 @@ pub struct LocalSettings {
     pub browser_path: Option<String>,
     /// The browser agents get, as found now (`None`: no browser tools on this node).
     pub browser: Option<String>,
+    /// Isolated virtual screen availability on this computer (Linux Sway, macOS Tart VM, or why
+    /// unavailable).
+    pub desktop: crate::runner::desktop::DesktopStatusInfo,
     /// Runner role: chats run on this node.
     pub run_chats: bool,
     /// Executor role: this node runs sandboxes (Firecracker).
@@ -904,6 +908,7 @@ impl SettingsStore {
             browser: crate::runner::browser::find(cfg.browser_path.as_deref())
                 .as_deref()
                 .map(path_string),
+            desktop: crate::runner::desktop::desktop_status(),
             run_chats: cfg.run_chats,
             host_sandboxes: cfg.host_sandboxes,
             isolate_network: cfg.isolate_network,

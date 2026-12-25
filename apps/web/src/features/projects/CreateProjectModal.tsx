@@ -7,6 +7,8 @@ import { IconAlert, IconCheckCircle } from "../../components/icons";
 import { navigate } from "../../lib/router";
 import { inspectLocalDir, isTauri, pickFolder, setProjectFolder, type LocalDirInfo } from "../../lib/tauri";
 import { BranchName } from "../../components/BranchName";
+import { CapabilityList } from "../blocks/Capabilities";
+import { DEFAULT_PROJECT_CAPABILITIES, type CapabilityValues } from "../../lib/capabilities";
 
 /** Derive a project name from a git URL: `git@github.com:acme/api.git` → `api`. */
 export function nameFromOrigin(url: string): string {
@@ -54,6 +56,7 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
   const [nameTouched, setNameTouched] = useState(false);
   const [branch, setBranch] = useState("");
   const [branchTouched, setBranchTouched] = useState(false);
+  const [capabilities, setCapabilities] = useState<CapabilityValues>(DEFAULT_PROJECT_CAPABILITIES);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -115,6 +118,8 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
         name: effectiveName.trim(),
         origin_url: originUrl,
         default_branch: effectiveBranch.trim() || null,
+        default_use_browser: capabilities.browser,
+        default_use_desktop: capabilities.desktop,
       });
       if (local && desktop) {
         await setProjectFolder(p.id, path, true);
@@ -215,6 +220,16 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
               }}
             />
           </Field>
+        </div>
+
+        <div className="border-t border-line-soft pt-3">
+          <p className="mb-1 text-xs font-medium text-muted">Default capabilities for new chats</p>
+          <CapabilityList
+            values={capabilities}
+            onChange={(k, enabled) => setCapabilities((v) => ({ ...v, [k]: enabled }))}
+            disabled={busy}
+            compact
+          />
         </div>
       </form>
     </Modal>

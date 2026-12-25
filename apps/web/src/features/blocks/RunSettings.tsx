@@ -1,5 +1,5 @@
 // How the agent works on a message: which agent, model, how hard it thinks, how far it may go,
-// built-in browser / virtual screen (sway) toggles, and (for a new chat) where it runs.
+// and (for a new chat) where it runs.
 // Effort always has its own quiet picker right beside the agent button ("High", "Default"), direct
 // in the message bar and not duplicated inside the panel; only an agent without effort steps has none.
 // Shared by both message bars (`Composer`, `ChatComposer`). Choices apply at once; the panel stays open for the next.
@@ -7,9 +7,8 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import type { AgentModel, Effort, HarnessKind, NodeId } from "../../bindings";
 import { api } from "../../api/client";
 import { AgentLogo } from "../../components/AgentLogo";
-import { Switch } from "../../components/form";
 import { Picker, Popover, type PickerOption } from "../../components/Popover";
-import { IconChevronDown, IconGlobe, IconMonitor, IconServer } from "../../components/icons";
+import { IconChevronDown, IconServer } from "../../components/icons";
 import { Spinner, cx } from "../../components/ui";
 import { EFFORTS, EFFORT_LABEL, HARNESSES, harnessLabel } from "../../lib/format";
 
@@ -21,13 +20,6 @@ export const ACCESS: AccessChoice[] = [
   { value: "auto", label: "Auto", hint: "Edits freely, asks before risky commands." },
   { value: "bypass", label: "Full access", hint: "Never asks." },
 ];
-
-export type ToolToggles = {
-  browser: boolean;
-  onBrowser: (enabled: boolean) => void;
-  desktop: boolean;
-  onDesktop: (enabled: boolean) => void;
-};
 
 /** Cached models reported per `(harness, nodeId)` so opening the picker feels instant. */
 const modelCache = new Map<string, AgentModel[]>();
@@ -92,7 +84,6 @@ export function RunSettings({
   accessOptions,
   usualAccess,
   onAccess,
-  tools,
   node,
   busy,
   disabled,
@@ -116,11 +107,9 @@ export function RunSettings({
   /** The access nobody needs to be told about; the button names any other. */
   usualAccess?: string;
   onAccess: (v: string) => void;
-  /** Built-in browser and virtual screen (sway) toggles. */
-  tools?: ToolToggles;
   /** Only where the chat has not started: where it runs. `named` says so on the button when it is not the usual place. */
   node?: { value?: string; options?: PickerOption<string>[]; onChange?: (v: string) => void; control?: ReactNode; named?: string | null };
-  busy?: "harness" | "model" | "effort" | "access" | "browser" | "desktop" | null;
+  busy?: "harness" | "model" | "effort" | "access" | null;
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -160,7 +149,7 @@ export function RunSettings({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Agent and how it works: ${agent}${facts ? `, ${facts}` : ""}`}
-        title="Agent, model, access and tools"
+        title="Agent, model and access"
         aria-busy={!!busy || undefined}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
@@ -197,7 +186,6 @@ export function RunSettings({
             access={access}
             accessOptions={accessOptions}
             onAccess={onAccess}
-            tools={tools}
             node={node}
             busy={busy}
             disabled={disabled}
@@ -218,13 +206,12 @@ function Panel({
   access,
   accessOptions,
   onAccess,
-  tools,
   node,
   busy,
   disabled,
 }: Pick<
   Parameters<typeof RunSettings>[0],
-  "harness" | "onHarness" | "agentNote" | "model" | "onModel" | "access" | "accessOptions" | "onAccess" | "tools" | "node" | "busy" | "disabled"
+  "harness" | "onHarness" | "agentNote" | "model" | "onModel" | "access" | "accessOptions" | "onAccess" | "node" | "busy" | "disabled"
 > & {
   models: AgentModel[];
 }) {
@@ -313,38 +300,6 @@ function Panel({
               onChange={node.onChange ?? (() => {})}
             />
           )}
-        </div>
-      ) : null}
-      {tools ? (
-        <div className="grid grid-cols-2 gap-1.5 border-t border-line-soft pt-2.5">
-          <label
-            title="Allow the agent to use Turnout's built-in browser"
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-fg/[0.04] px-2.5 py-1.5 text-xs hover:bg-fg/[0.065]"
-          >
-            <IconGlobe size={13} className="shrink-0 text-faint" />
-            <span className="min-w-0 flex-1 truncate font-medium text-fg">Browser</span>
-            <Switch
-              checked={tools.browser}
-              onChange={tools.onBrowser}
-              busy={busy === "browser"}
-              disabled={disabled}
-              label="Built-in browser"
-            />
-          </label>
-          <label
-            title="Allow the agent to use a virtual Sway screen for GUI apps"
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-fg/[0.04] px-2.5 py-1.5 text-xs hover:bg-fg/[0.065]"
-          >
-            <IconMonitor size={13} className="shrink-0 text-faint" />
-            <span className="min-w-0 flex-1 truncate font-medium text-fg">Screen</span>
-            <Switch
-              checked={tools.desktop}
-              onChange={tools.onDesktop}
-              busy={busy === "desktop"}
-              disabled={disabled}
-              label="Virtual screen"
-            />
-          </label>
         </div>
       ) : null}
     </div>

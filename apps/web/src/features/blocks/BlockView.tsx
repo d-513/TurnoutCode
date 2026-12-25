@@ -132,7 +132,7 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
       {tab === "screen" ? (
         detail.desktop ? (
           <div className="min-h-0 flex-1">
-            <DesktopPanel blockId={blockId} desktop={detail.desktop} actions={paneActions("screen")} />
+            <DesktopPanel blockId={blockId} projectId={b.project_id} desktop={detail.desktop} actions={paneActions("screen")} />
           </div>
         ) : (
           <Gone what="screen" blockId={blockId} />
@@ -191,7 +191,7 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
           </SidePaneFrame>
         ) : pane === "screen" && detail.desktop ? (
           <SidePaneFrame label="Screen">
-            <DesktopPanel blockId={blockId} desktop={detail.desktop} actions={paneActions("screen")} />
+            <DesktopPanel blockId={blockId} projectId={b.project_id} desktop={detail.desktop} actions={paneActions("screen")} />
           </SidePaneFrame>
         ) : null}
       </div>

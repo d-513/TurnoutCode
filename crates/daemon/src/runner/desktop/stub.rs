@@ -1,6 +1,7 @@
 //! Non-Linux stub for a chat's screen (`runner/desktop/`): headless sway, Wayland, wayvnc and
 //! AT-SPI2 only exist on Linux, so this keeps non-Linux builds free of Wayland/D-Bus dependencies.
 
+use super::DesktopStatusInfo;
 use crate::hub_client::HubLink;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -8,12 +9,17 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use turnout_protocol::{desktop::DesktopState, ids::BlockId};
 
-pub fn turned_off() -> bool {
-    true
+pub fn programs() -> Result<(), String> {
+    Err("unsupported platform".into())
 }
 
-pub fn programs() -> Result<(), String> {
-    Err("Linux only".into())
+pub fn desktop_status() -> DesktopStatusInfo {
+    DesktopStatusInfo {
+        available: false,
+        backend: "none".into(),
+        summary: "Unavailable".into(),
+        detail: "Isolated virtual screens are supported on Linux (Sway) and macOS (Tart VM or Podman/Docker sandbox).".into(),
+    }
 }
 
 pub struct Desktops;
@@ -59,17 +65,7 @@ impl Desktops {
     }
 }
 
-pub struct Sway;
-
-impl Sway {
-    pub async fn run(&self, _cmd: &str) -> anyhow::Result<()> {
-        anyhow::bail!("the chat has no screen (only available on Linux)")
-    }
-}
-
-pub struct Desktop {
-    pub sway: Sway,
-}
+pub struct Desktop;
 
 impl Desktop {
     pub fn state(&self) -> DesktopState {
@@ -80,6 +76,10 @@ impl Desktop {
             windows: vec![],
             taken_over: false,
         }
+    }
+
+    pub async fn focus_window(&self, _id: i64) -> anyhow::Result<()> {
+        anyhow::bail!("the chat has no screen")
     }
 
     pub async fn set_taken(&self, _taken: bool) {}

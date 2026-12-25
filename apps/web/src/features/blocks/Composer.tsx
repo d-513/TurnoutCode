@@ -16,6 +16,8 @@ import { changeDraft, chooseStep, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
 import { NextStep, StepLine } from "./StepLine";
 import { ACCESS, RunSettings } from "./RunSettings";
+import { CapabilitiesButton } from "./Capabilities";
+import type { CapabilityKey } from "../../lib/capabilities";
 import { NodePicker } from "./MoveControls";
 import { latestPlan, newestPlan, stepRequest, stepSends, type Chosen } from "../../lib/steps";
 import { useKnownArtifacts } from "../artifacts/data";
@@ -55,11 +57,13 @@ export function Composer({
   // What Build and Review work from unless another plan is picked: the newest this chat wrote, else its branch's.
   const plan = (events ? latestPlan(events) : null) ?? newestPlan(files ?? [], b.branch);
   const lanes = useApp((s) => s.graphs[b.project_id]?.lanes);
+  const nodes = useApp((s) => s.nodes ?? NONE);
   // The same node the chat's page names: where its folder is, else where it was sent.
-  const node = useApp((s) => s.nodes?.find((n) => n.id === (detail.workspace?.node_id ?? b.target_node_id)));
+  const node = nodes.find((n) => n.id === (detail.workspace?.node_id ?? b.target_node_id));
   const project = useApp((s) => s.projects?.find((p) => p.id === b.project_id));
   const from = b.parent_branch ?? project?.default_branch ?? "main";
   const [busy, setBusy] = useState<"send" | "stop" | "run" | null>(null);
+  const [capBusy, setCapBusy] = useState<CapabilityKey | null>(null);
   const [armed, setArmed] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const offered = useAgentCommands(b.harness, { blockId: b.id });
@@ -234,6 +238,28 @@ export function Composer({
           <div className="flex items-center gap-1 px-2.5 pt-0.5 pb-2.5">
             {attach.menu}
             <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
+            <CapabilitiesButton
+              values={{ browser: b.use_browser ?? true, desktop: b.use_desktop ?? false }}
+              onChange={(key, enabled) => {
+                setCapBusy(key);
+                const req: UpdateBlockRequest = key === "browser" ? { use_browser: enabled } : { use_desktop: enabled };
+                const label =
+                  key === "browser"
+                    ? enabled
+                      ? "Enable headless browser"
+                      : "Disable headless browser"
+                    : enabled
+                      ? "Enable virtual screen"
+                      : "Disable virtual screen";
+                void updateBlock(b.id, req, label)
+                  .catch(() => {})
+                  .finally(() => setCapBusy(null));
+              }}
+              context={{ node, nodes }}
+              busy={capBusy}
+              disabled={offline}
+              scopeNote="For this chat; applies immediately"
+            />
             {/* Where it runs and how it works, together on the right; narrow, the node keeps only its icon. */}
             <div className="@container/run flex min-w-0 flex-1 items-center justify-end">
               <NodePicker block={b} node={node} />
@@ -293,10 +319,10 @@ export function Composer({
 
 const OFFLINE_SEND = "The Hub can't be reached, so nothing can be sent. What you write stays here until it is back.";
 
-/** Agent, model, effort, access and built-in tools. They can change at any time and count from the next message on. */
+/** Agent, model, effort and access. They can change at any time and count from the next message on. */
 function HowItWorks({ block: b, nodeId }: { block: Block; nodeId: string | null }) {
-  const [busy, setBusy] = useState<"harness" | "model" | "effort" | "access" | "browser" | "desktop" | null>(null);
-  const change = async (what: "harness" | "model" | "effort" | "access" | "browser" | "desktop", req: UpdateBlockRequest, label: string) => {
+  const [busy, setBusy] = useState<"harness" | "model" | "effort" | "access" | null>(null);
+  const change = async (what: "harness" | "model" | "effort" | "access", req: UpdateBlockRequest, label: string) => {
     setBusy(what);
     await updateBlock(b.id, req, label).catch(() => {});
     setBusy(null);
@@ -314,12 +340,6 @@ function HowItWorks({ block: b, nodeId }: { block: Block; nodeId: string | null 
       accessOptions={ACCESS}
       usualAccess="auto"
       onAccess={(v) => void change("access", { permission_mode: v as PermissionMode }, "Change access")}
-      tools={{
-        browser: b.use_browser ?? true,
-        onBrowser: (use_browser) => void change("browser", { use_browser }, use_browser ? "Enable browser" : "Disable browser"),
-        desktop: b.use_desktop ?? true,
-        onDesktop: (use_desktop) => void change("desktop", { use_desktop }, use_desktop ? "Enable screen" : "Disable screen"),
-      }}
       busy={busy}
     />
   );

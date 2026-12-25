@@ -4,7 +4,7 @@ import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useEffect, useState, type FormEvent } from "react";
 import type { BranchLane, ForgeKind, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { deleteProject, loadGraph, loadProjects, notify, renameProject, setProjectOrigin, useApp } from "../../store/app";
+import { deleteProject, loadGraph, loadProjects, notify, renameProject, setProjectOrigin, updateProjectCapabilities, useApp } from "../../store/app";
 import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch } from "../../lib/format";
 import { unarchived } from "../../lib/graph";
@@ -12,8 +12,10 @@ import { PageHeader } from "../../components/Layout";
 import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
 import { Field, PathInput, TextField } from "../../components/form";
 import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
-import { IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
+import { IconPlus, IconRefresh, IconSettings, IconTool, IconTrash } from "../../components/icons";
 import { getProjectFolders, isTauri, pickFolder, setProjectFolder } from "../../lib/tauri";
+import { CapabilityList } from "../blocks/Capabilities";
+import { projectCapabilityDefaults, type CapabilityValues } from "../../lib/capabilities";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
 import { BranchName } from "../../components/BranchName";
@@ -118,7 +120,7 @@ function ProjectCard({
   const graph = useApp((s) => s.graphs[project.id]);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [dialog, setDialog] = useState<"rename" | "origin" | "folder" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "origin" | "folder" | "capabilities" | "delete" | null>(null);
   useEffect(() => {
     loadGraph(project.id).catch((e) => setError(errorMessage(e)));
   }, [project.id]);
@@ -159,6 +161,7 @@ function ProjectCard({
           <p className="truncate font-mono text-2xs text-faint">
             {repo ?? "Only on the Hub, no origin"}
             {folder ? <> · {folder}</> : null}
+            {project.default_use_desktop ? <> · virtual screen on by default</> : null}
           </p>
         </div>
         {project.origin_url ? (
@@ -170,6 +173,7 @@ function ProjectCard({
           label={`Actions for ${project.name}`}
           items={[
             { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
+            { label: "Default capabilities…", icon: <IconSettings size={14} />, onSelect: () => setDialog("capabilities") },
             { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
             { label: project.origin_url ? "Change origin…" : "Set origin…", icon: <IconTool size={14} />, onSelect: () => setDialog("origin") },
             ...(onFolderChange
@@ -229,6 +233,7 @@ function ProjectCard({
           <Skeleton className="h-3 w-2/3" />
         </div>
       )}
+      {dialog === "capabilities" ? <CapabilitiesModal project={project} onClose={() => setDialog(null)} /> : null}
       {dialog === "rename" ? <RenameModal project={project} onClose={() => setDialog(null)} /> : null}
       {dialog === "origin" ? <OriginModal project={project} onClose={() => setDialog(null)} /> : null}
       {dialog === "folder" && onFolderChange ? (
@@ -236,6 +241,59 @@ function ProjectCard({
       ) : null}
       {dialog === "delete" ? <DeleteModal project={project} chats={sessions.length} onClose={() => setDialog(null)} /> : null}
     </section>
+  );
+}
+
+function CapabilitiesModal({ project, onClose }: { project: Project; onClose: () => void }) {
+  const initial = projectCapabilityDefaults(project);
+  const [values, setValues] = useState<CapabilityValues>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = values.browser !== initial.browser || values.desktop !== initial.desktop;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await updateProjectCapabilities(project.id, {
+        default_use_browser: values.browser,
+        default_use_desktop: values.desktop,
+      });
+      notify("info", `Updated default capabilities for ${project.name}`);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Default capabilities"
+      description={`Applied to new chats in ${project.name}. Individual chats can still change these at any time.`}
+      size="sm"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="project-capabilities" busy={busy} disabled={!dirty || busy}>
+            Save defaults
+          </Button>
+        </>
+      }
+    >
+      <form id="project-capabilities" onSubmit={submit} className="pt-1">
+        <ErrorLine error={error} />
+        <CapabilityList
+          values={values}
+          onChange={(k, enabled) => setValues((v) => ({ ...v, [k]: enabled }))}
+          disabled={busy}
+        />
+      </form>
+    </Modal>
   );
 }
 

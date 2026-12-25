@@ -206,18 +206,35 @@ impl Scheduler {
             before.permission_mode,
             before.use_browser,
             before.use_desktop,
-        ) && let Some(h) = db::leases::get_hold(&self.state.db, id).await?
-        {
-            let req = HubRequest::ConfigureBlock {
-                block_id: id,
-                harness: b.harness,
-                permission_mode: b.permission_mode,
-                model: b.model.clone(),
-                effort: b.effort,
-                use_browser: b.use_browser,
-                use_desktop: b.use_desktop,
+        ) {
+            // Reach whichever node currently holds or runs this chat's session, screen or browser,
+            // including idle chats whose screen/browser is still open on the branch holder.
+            let target_node = match db::leases::get_hold(&self.state.db, id).await? {
+                Some(h) => Some(h.node_id),
+                None => self
+                    .state
+                    .desktops
+                    .node_of(id)
+                    .or_else(|| self.state.browsers.node_of(id))
+                    .or(
+                        match db::leases::get(&self.state.db, b.project_id, &b.branch).await? {
+                            Some(l) => l.holder_node_id,
+                            None => None,
+                        },
+                    ),
             };
-            self.best_effort(h.node_id, req).await;
+            if let Some(node_id) = target_node {
+                let req = HubRequest::ConfigureBlock {
+                    block_id: id,
+                    harness: b.harness,
+                    permission_mode: b.permission_mode,
+                    model: b.model.clone(),
+                    effort: b.effort,
+                    use_browser: b.use_browser,
+                    use_desktop: b.use_desktop,
+                };
+                self.best_effort(node_id, req).await;
+            }
         }
         if let Some(n) = req.target_node_id.filter(|n| Some(*n) != b.target_node_id) {
             let to = MoveChat {

@@ -8,8 +8,7 @@ An agent building a desktop app (GTK, Qt, Electron, Tauri, a game) can run it, s
 screen**. Nothing appears on the user's desktop, nothing touches their windows, clipboard or keyboard. The user can watch any chat's screen live in the
 chat and take over mouse and keyboard; the agent waits while they drive.
 
-The screen is **on by default** wherever the node has the programs (see [Finding the programs](#finding-the-programs)). It starts at the agent's
-first `desktop_*` call or the first app it launches on it, never before, so a chat that never needs it costs nothing.
+The screen is **opt-in by default** (`projects.default_use_desktop = 0`, `projects.default_use_browser = 1`). Users can enable or disable it per project (Project Settings → Default capabilities, or `.turnout.toml` `[capabilities]`) and override it per chat at any time from the composer's Capabilities popover (`CapabilitiesButton`). When disabled for a chat, `desktop_*` tools are not listed or callable, `session::app_env` is not injected (while `child_env` still strips host display variables), and any open screen is closed immediately. When enabled, it starts at the agent's first `desktop_*` call, never before, so a chat that never needs it costs nothing.
 
 Research behind this: three reports of 2026-12-19 (tool design across Anthropic, OpenAI, Gemini, UI-TARS, Agent S, UFO2, OSWorld and ScreenSpot;
 headless Wayland compositors **run on this machine**; a survey of Turnout's own code). Sources are linked where a decision depends on them.
@@ -25,7 +24,7 @@ headless Wayland compositors **run on this machine**; a survey of Turnout's own 
 | Agent's eyes and hands | The daemon speaks Wayland itself (`wayland-client`, pure Rust), not `grim`/`wtype` processes | Screenshots via `ext-image-copy-capture` (whole output or one window), input through **one** virtual pointer and keyboard it creates at start (a headless seat has no devices otherwise: verified, nothing receives input), clipboard via data-control. Its own keymap lets it type any Unicode (the `wtype` trick). Never `uinput`/`ydotool`: kernel-global, would drive the user's real desktop. |
 | Structure | AT-SPI tree with refs as the **first** observation, pixels second | Same pattern as our browser and as Anthropic's and Playwright's tools: read the tree, act on refs, screenshot or zoom when the tree doesn't say enough. Verified: GTK3, Qt 6 and Electron (with flags) trees read from outside the session. |
 | Isolation | Private `XDG_RUNTIME_DIR`, `HOME`, D-Bus session and accessibility bus per screen; inside the chat's network namespace when it has one | Anything that can connect to a Wayland socket can see every window and inject input: one screen per chat, never shared. |
-| macOS | Not in V1 | No public virtual-display API (only private `CGVirtualDisplay`), input goes into the user's real session. Later, if wanted: a macOS VM (Tart, `--vnc --no-graphics`) as a sandbox backend. |
+| macOS | Isolated virtualization (Podman/Docker sandbox or Tart macOS VM) | Native macOS WindowServer enforces a single hardware cursor, single key focus, single menubar/Dock, and single pasteboard per Aqua login session. Even with private `CGVirtualDisplay`, `CGEventPost` warps the user's real cursor and steals focus, and `CGEventPostToPid` drops mouse clicks for background AppKit/Electron windows. Turnout never hijacks the user's desktop: use a built-in Podman/Docker sandbox (Linux Sway screen) or the **Tart macOS VM backend** (`TURNOUT_DESKTOP_VM=<base-vm>`, Apple `Virtualization.framework` headless VNC). |
 
 ## The session
 
@@ -39,9 +38,7 @@ headless Wayland compositors **run on this machine**; a survey of Turnout's own 
 2. `dbus-daemon --session --address=unix:path=$RT/bus --nofork` with a **minimal config** (no `<servicedir>` from the user's `XDG_DATA_DIRS`).
    Verified: a plain `dbus-run-session` on NixOS auto-starts the user's real `xdg-desktop-portal` and permission store inside it.
 3. `sway -c <generated config>` with `WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman`. Config: `output HEADLESS-1 mode
-   1280x800 scale 1`, `default_border none`, `xwayland enable`, `for_window [app_id=".*"] floating enable` plus centring (apps keep the size they ask
-   for, as on a normal desktop; tiling would halve them), `focus_follows_mouse no`, no bar, no keybindings at all (every key the agent or user sends must reach
-   the app).
+   1280x800 scale 1`, simple ink-on-paper window titlebars (`default_border normal 2`, `default_floating_border normal 2`, `title_format "%title — %app_id"` / `"%title — %class"`), a lightweight top status bar (`bar { position top; height 24; ... }` powered by `swaybar` reading `<rt>/bar_status` written by the daemon), `xwayland enable`, `for_window [app_id=".*"] floating enable` plus centring, `focus_follows_mouse no`, and no keybindings at all (every key the agent or user sends reaches the app).
 4. The daemon connects to the compositor: binds the virtual pointer and keyboard **before** any app starts, the capture manager, data-control and
    foreign-toplevel.
 5. `at-spi-bus-launcher --launch-immediately`, then **`at-spi2-registryd` explicitly** (verified: on NixOS its D-Bus activation goes through a
@@ -133,9 +130,15 @@ Rules (all copied from what already works in `browser/` or from the research):
   text control channel next to it (a second WebSocket message kind, or `POST /blocks/{id}/desktop/take`). `TURNOUT_VNC_PORT` goes away (the port block
   gets it back).
 * While taken over, `desktop_*` actions wait (≤ 60 s) and then say "the user is using the screen". Screenshots and snapshots still work.
-* **Web**: `blocks/DesktopPanel.tsx` like `BrowserPanel.tsx`: a "Screen" tab after the chat's tab while a screen exists (`#/blocks/:id/screen`,
-  full size; or beside the chat with `?side=screen`, AGENTS.md §6), with noVNC (`@novnc/novnc`, **lazily loaded**, view-only until "Take over", scaled to fit, whole-pixel at 1:1). Phone: view and tap-to-take,
-  keyboard via the OS keyboard. Window list as text buttons that focus a window.
+* **Web**: `blocks/DesktopPanel.tsx` like `BrowserPanel.tsx`: a "Screen" pane beside the chat (`?side=screen`) or full size (`#/blocks/:id/screen`), with noVNC (`@novnc/novnc`, **lazily loaded**, view-only until "Take over", scaled to fit, whole-pixel at 1:1). In view-only mode (`!taken`), the panel forces a visible browser cursor (`crosshair` when open, `default` otherwise — overriding noVNC's `cursor: none`) and lets the user click-and-drag directly on the canvas to capture a region screenshot (or click **Screenshot** for the full screen) in both `fit` and `actual` zoom modes, with inline **Copy PNG**, **Save PNG**, and **Attach to chat** actions. When taken over, `showDotCursor` stays on so the pointer remains visible even when the server renders the cursor into the framebuffer. Window list as text buttons that focus a window.
+
+## macOS research and backend (`runner/desktop/macos.rs`, `rfb.rs`)
+
+Investigated empirically on Apple Silicon macOS:
+1. **Why host WindowServer cannot be isolated**: macOS Aqua maintains one hardware pointer, one key focus, one menubar/Dock, and one pasteboard per login session. `CGVirtualDisplay` is a private CoreGraphics API that only attaches another monitor to the user's real session; `CGEventPost` moves the user's real cursor and steals focus; `CGEventPostToPid` works only partially for keyboard events and is dropped/ignored by AppKit and Electron/Chromium for background mouse clicks; `AXUIElement` only covers semantic native actions and cannot launch or isolate GUI windows from the user's Dock/focus. Turnout refuses to hijack the user's desktop.
+2. **Linux/web GUI apps on macOS (Podman/Docker sandbox)**: Turnout's built-in OCI executor (`executor/oci.rs`) runs `turnoutd` inside a rootless Podman/Docker Linux container (`sandboxes/Containerfile` already bakes in `sway`, `wayvnc`, `Xwayland`, `dbus-daemon`, and `at-spi2-core`). Chats placed on that sandbox automatically get the full isolated Linux virtual screen.
+3. **Native macOS GUI apps (Tart VM backend)**: When `tart` (`brew install cirruslabs/cli/tart`, Apple `Virtualization.framework`) is installed and `TURNOUT_DESKTOP_VM=<base-vm>` is set (in env or `node.toml`), Turnout advertises `gui: true` (`backend: "tart_vm"`). Starting a chat's screen clones `<base-vm>` instantaneously via APFS copy-on-write (`tart clone <base> turnout-screen-<short>`), boots headlessly with `tart run --no-graphics --vnc-experimental --dir=workspace:<cwd>`, parses the `vnc://[:pass]@127.0.0.1:<port>` endpoint, and drives `desktop_*` tools over a pure-Rust RFB 3.8 client (`rfb.rs`, supporting both None and VNC DES authentication, zero new crates). Viewing streams through `rfb::proxy_vnc` + `view::Filter`, translating backend VNC auth to None for Turnout's authenticated noVNC viewer and gating input until "Take over". Closing stops and deletes the ephemeral VM clone.
+4. **Honest status reporting**: `LocalSettings.desktop` (`DesktopStatusInfo`) surfaces the exact backend and setup instructions in **Settings → This computer** (`Virtual screen for agents`) and in the composer's Capabilities popover.
 * The desktop app needs nothing extra (the panel is the web UI).
 
 ## Finding the programs

@@ -118,6 +118,8 @@ impl World {
             forge: None,
             repo: None,
             default_branch: "main".into(),
+            default_use_browser: true,
+            default_use_desktop: false,
             created_at: now_ms(),
         };
         db::projects::insert(&state.db, &project).await.unwrap();

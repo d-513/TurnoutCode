@@ -203,6 +203,72 @@ fn key_sym(k: &str) -> anyhow::Result<String> {
     Ok(k.to_owned())
 }
 
+/// X11 / RFB keysym number for a keysym name produced by [`char_sym`] or [`chord`].
+/// Used by RFB `KeyEvent` (macOS Tart VM backend).
+pub fn keysym_code(sym: &str) -> Option<u32> {
+    if let Some(hex) = sym.strip_prefix('U')
+        && let Ok(cp) = u32::from_str_radix(hex, 16)
+    {
+        return Some(if cp <= 0xff { cp } else { 0x0100_0000 | cp });
+    }
+    if let Some(n) = sym
+        .strip_prefix('F')
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (1..=24).contains(n))
+    {
+        return Some(0xffbd + n);
+    }
+    Some(match sym {
+        "Return" => 0xff0d,
+        "Tab" => 0xff09,
+        "Escape" => 0xff1b,
+        "BackSpace" => 0xff08,
+        "Delete" => 0xffff,
+        "Insert" => 0xff63,
+        "Home" => 0xff50,
+        "End" => 0xff57,
+        "Prior" => 0xff55,
+        "Next" => 0xff56,
+        "Left" => 0xff51,
+        "Up" => 0xff52,
+        "Right" => 0xff53,
+        "Down" => 0xff54,
+        "space" => 0x0020,
+        "Menu" => 0xff67,
+        "Print" => 0xff61,
+        "Caps_Lock" => 0xffe5,
+        "Shift_L" => 0xffe1,
+        "Control_L" => 0xffe3,
+        "Alt_L" => 0xffe9,
+        "Super_L" => 0xffeb,
+        "minus" => 0x002d,
+        "plus" => 0x002b,
+        "equal" => 0x003d,
+        "comma" => 0x002c,
+        "period" => 0x002e,
+        "slash" => 0x002f,
+        _ => return None,
+    })
+}
+
+/// X11 keysyms of active modifier bits (`SHIFT | CONTROL | ALT | SUPER`).
+pub fn modifier_keysyms(mods: u32) -> Vec<u32> {
+    let mut out = vec![];
+    if mods & SHIFT != 0 {
+        out.push(0xffe1);
+    }
+    if mods & CONTROL != 0 {
+        out.push(0xffe3);
+    }
+    if mods & ALT != 0 {
+        out.push(0xffe9);
+    }
+    if mods & SUPER != 0 {
+        out.push(0xffeb);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +340,11 @@ mod tests {
         assert_eq!(char_sym('\n'), "Return");
         assert_eq!(char_sym('ż'), "U017C");
         assert_eq!(char_sym('😀'), "U1F600");
+        assert_eq!(keysym_code("U0061"), Some(0x0061));
+        assert_eq!(keysym_code("U017C"), Some(0x0100_017c));
+        assert_eq!(keysym_code("Return"), Some(0xff0d));
+        assert_eq!(keysym_code("F4"), Some(0xffc1));
+        assert_eq!(keysym_code("Super_L"), Some(0xffeb));
+        assert_eq!(modifier_keysyms(CONTROL | SHIFT), vec![0xffe1, 0xffe3]);
     }
 }
