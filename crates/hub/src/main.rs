@@ -9,13 +9,23 @@ fn main() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn hub() -> anyhow::Result<()> {
-    let _ = dotenvy::dotenv();
+    if !dotenv_disabled() {
+        let _ = dotenvy::dotenv();
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,turnout_hub=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
     let cfg = turnout_hub::config::HubConfig::load();
     turnout_hub::run(cfg).await
+}
+
+fn dotenv_disabled() -> bool {
+    std::env::var("TURNOUT_NO_DOTENV").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }

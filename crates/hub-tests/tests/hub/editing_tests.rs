@@ -79,7 +79,7 @@ impl T {
         panic!("{}", self.hub.get(&url).await);
     }
     fn folder(&self) -> PathBuf {
-        self.hub.dir.path().join("laptop/code/app-turnout/main")
+        self.hub.dir.path().join("laptop/code/app")
     }
     fn on_disk(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(self.folder().join(path)).ok()

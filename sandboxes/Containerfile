@@ -1,0 +1,189 @@
+# syntax=docker/dockerfile:1
+# Opinionated Turnout Code sandbox base image (Fedora bootc).
+#
+# One shared base image for:
+#   - Bootable VMs (Incus VM via bootc-image-builder qcow2 -> `incus image import`)
+#   - OCI containers (Podman / Docker / Incus OCI container, running the same image directly)
+#
+# Everything an agent needs is baked in so cold sandbox start only downloads `turnoutd` from the Hub.
+# Build: `make sandbox-image` (OCI), `make sandbox-vm-image` (Incus VM image).
+
+ARG BASE_IMAGE=quay.io/fedora/fedora-bootc:latest
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.title="Turnout Code Sandbox" \
+      org.opencontainers.image.description="Opinionated Fedora bootc sandbox image for Turnout Code VMs and containers" \
+      dev.turnout.sandbox-base="fedora-bootc"
+
+# Core dev tools, compilers, browser (Chromium), virtual screen (Sway + WayVNC), and VM guest support.
+RUN dnf -y install --setopt=install_weak_deps=False \
+      git \
+      ripgrep \
+      fd-find \
+      curl \
+      jq \
+      tar \
+      gzip \
+      xz \
+      unzip \
+      procps-ng \
+      openssh-clients \
+      ca-certificates \
+      gcc \
+      gcc-c++ \
+      make \
+      pkgconf-pkg-config \
+      openssl-devel \
+      which \
+      findutils \
+      diffutils \
+      tmux \
+      iproute \
+      shadow-utils \
+      util-linux \
+      cloud-init \
+      qemu-guest-agent \
+      chromium \
+      sway \
+      wayvnc \
+      xorg-x11-server-Xwayland \
+      dbus-daemon \
+      at-spi2-core \
+      wl-clipboard \
+      grim \
+      slurp \
+      foot \
+      dejavu-sans-fonts \
+ && dnf clean all \
+ && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+# Ensure standard directories exist (bootc keeps mutable state under /var and /etc).
+RUN mkdir -p /etc/turnout /var/lib/turnout /var/lib/turnout/code /var/opt/turnout /opt /var/nix \
+ && ln -sfn /var/opt/turnout /opt/turnout \
+ && ln -sfn /var/nix /nix \
+ && printf '%s\n' \
+      'd /var/lib/turnout 0755 root root -' \
+      'd /var/lib/turnout/code 0755 root root -' \
+      'd /var/opt/turnout 0755 root root -' \
+      'd /var/nix 0755 root root -' \
+      > /usr/lib/tmpfiles.d/turnout-sandbox.conf
+
+# Incus VM agent bootstrap: mounts Incus's 9p/virtiofs `config` drive and launches `incus-agent`
+# so `incus exec` and file push work on Fedora bootc VMs without external cloud-init scripts.
+RUN mkdir -p /usr/libexec/turnout \
+ && cat > /usr/libexec/turnout/incus-agent-setup <<'EOF'
+#!/bin/sh
+set -eu
+mkdir -p /run/incus_agent /run/incus_agent_bin
+if ! mountpoint -q /run/incus_agent; then
+  mount -t 9p config /run/incus_agent -o access=0,trans=virtio,size=1048576 2>/dev/null \
+    || mount -t virtiofs config /run/incus_agent 2>/dev/null \
+    || exit 0
+fi
+if [ -f /run/incus_agent/incus-agent ]; then
+  cp -f /run/incus_agent/incus-agent /run/incus_agent_bin/incus-agent
+  chmod 0700 /run/incus_agent_bin/incus-agent
+  cd /run/incus_agent
+  exec /run/incus_agent_bin/incus-agent
+fi
+EOF
+RUN chmod 0755 /usr/libexec/turnout/incus-agent-setup \
+ && cat > /etc/systemd/system/incus-agent.service <<'EOF'
+[Unit]
+Description=Incus virtual machine agent
+ConditionVirtualization=vm
+After=local-fs.target systemd-udev-settle.service
+Before=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/turnout/incus-agent-setup
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Node.js 24 LTS + pnpm + ACP coding agents (Claude Code, Codex, OpenCode).
+RUN set -eux; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64)  node_arch="x64" ;; \
+      aarch64) node_arch="arm64" ;; \
+      *) echo "unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    base="https://nodejs.org/dist/latest-v24.x"; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL --retry 3 -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"; \
+    file="$(sed -n "s/^[0-9a-f]*  \(node-v[0-9.]*-linux-${node_arch}.tar.xz\)$/\1/p" "$tmp/SHASUMS256.txt")"; \
+    curl -fsSL --retry 3 -o "$tmp/$file" "$base/$file"; \
+    (cd "$tmp" && grep "  $file$" SHASUMS256.txt | sha256sum -c -); \
+    tar -xJf "$tmp/$file" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -rf "$tmp"; \
+    npm install -g --no-fund --no-audit \
+      pnpm@11 \
+      @agentclientprotocol/claude-agent-acp \
+      @agentclientprotocol/codex-acp \
+      opencode-ai; \
+    npm cache clean --force
+
+# Antigravity CLI (`agy`) — best-effort so offline/arch differences don't break image builds.
+RUN set -eu; \
+    tmp="$(mktemp -d)"; \
+    if curl -fsSL --retry 3 --max-time 60 -o "$tmp/install.sh" https://antigravity.google/cli/install.sh; then \
+      timeout 300 bash "$tmp/install.sh" --dir /usr/local/bin || true; \
+    fi; \
+    rm -rf "$tmp"
+
+# Python package & toolchain manager (`uv` / `uvx`).
+RUN set -eux; \
+    curl -fsSL --retry 3 https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+
+# Rust toolchain (`rustup`, `cargo`, `rustc`) in /usr/local so both containers and VMs share it.
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo
+RUN set -eux; \
+    curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable; \
+    chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+# Nix (single-user, sandbox=false inside the sandbox boundary so flakes work in both VMs and containers).
+# The official `--no-daemon` installer refuses UID 0, so run it as a temporary unprivileged user
+# into `/var/nix` (symlinked at `/nix`), then transfer ownership to root.
+RUN set -eux; \
+    mkdir -p /var/nix /etc/nix; \
+    ln -sfn /var/nix /nix; \
+    printf '%s\n' \
+      'experimental-features = nix-command flakes' \
+      'sandbox = false' \
+      'filter-syscalls = false' \
+      'build-users-group =' \
+      > /etc/nix/nix.conf; \
+    useradd -m -s /bin/sh nixinstall; \
+    chown -R nixinstall:nixinstall /var/nix; \
+    curl -fsSL --retry 3 -o /tmp/nix-install https://nixos.org/nix/install; \
+    su -s /bin/sh nixinstall -c 'USER=nixinstall HOME=/home/nixinstall sh /tmp/nix-install --no-daemon --no-modify-profile'; \
+    rm -f /tmp/nix-install; \
+    mkdir -p /nix/var/nix/profiles/default; \
+    if [ -e /home/nixinstall/.nix-profile ]; then \
+      ln -sfn "$(readlink -f /home/nixinstall/.nix-profile)" /nix/var/nix/profiles/default; \
+    fi; \
+    ln -sfn /nix/var/nix/profiles/default /root/.nix-profile; \
+    userdel -r nixinstall; \
+    chown -R root:root /var/nix
+
+# Put all baked toolchains on PATH for login shells, non-login shells, and systemd units.
+ENV PATH="/usr/local/cargo/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    IS_SANDBOX=1
+
+RUN printf '%s\n' \
+    'export RUSTUP_HOME=/usr/local/rustup' \
+    'export CARGO_HOME=/usr/local/cargo' \
+    'export NIX_PROFILES="/nix/var/nix/profiles/default"' \
+    'export PATH="/usr/local/cargo/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:$PATH"' \
+    > /etc/profile.d/turnout-sandbox.sh \
+ && chmod 0644 /etc/profile.d/turnout-sandbox.sh
+
+# Enable incus-agent + qemu-guest-agent for VMs and mark this as an opinionated Turnout base image.
+RUN systemctl enable incus-agent.service qemu-guest-agent.service || true \
+ && printf 'base=fedora-bootc\nversion=1\n' > /etc/turnout-sandbox-image

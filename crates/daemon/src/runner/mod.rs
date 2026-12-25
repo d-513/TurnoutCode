@@ -85,6 +85,10 @@ pub struct BlockState {
     pub acp: AcpStart,
     /// Turnout's reviewer of a task: changes nothing, and its turns don't run the check.
     pub reviewer: bool,
+    /// Allow this chat's agent to use Turnout's built-in browser (`browser_*`).
+    pub use_browser: bool,
+    /// Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway).
+    pub use_desktop: bool,
 }
 
 pub struct Runner {
@@ -609,15 +613,44 @@ impl Runner {
         Ok(Some(Arc::new(p)))
     }
 
+    /// Whether this chat may use Turnout's built-in browser (`browser_*`).
+    pub(super) fn chat_allows_browser(&self, id: BlockId) -> bool {
+        self.blocks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_none_or(|b| b.use_browser)
+    }
+
+    /// Whether this chat may use Turnout's virtual screen (`desktop_*`, sway).
+    pub(super) fn chat_allows_desktop(&self, id: BlockId) -> bool {
+        self.blocks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_none_or(|b| b.use_desktop)
+    }
+
     /// Variables of a chat's processes: its folder's, its ports, and its credentials.
     fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
+        self.chat_env_for(id, ws, self.chat_allows_desktop(id))
+    }
+
+    fn chat_env_for(
+        &self,
+        id: BlockId,
+        ws: &WorkspaceInfo,
+        use_desktop: bool,
+    ) -> Vec<(String, String)> {
         // The folder's own tools first: what a chat gets by name wins.
         let mut env = self.nix.vars(&ws.path);
         env.extend(ws.env());
         env.extend(self.ports.env(id));
         env.extend(self.credentials.env(id));
         // GUI apps open on the chat's own screen, never on the user's.
-        env.extend(self.desktops.env(id));
+        if use_desktop {
+            env.extend(self.desktops.env(id));
+        }
         // Where to post to dashboards, for every agent whatever it supports.
         env.extend(self.dashboards.env(id, self.tools.port()));
         env
@@ -753,9 +786,28 @@ impl Runner {
         let config = AgentConfig {
             permission_mode: block.permission_mode,
             step: spec.step,
+            model: block.model.clone(),
             effort: block.effort,
         };
-        self.configure(block.id, config);
+        let tools_changed = self
+            .blocks
+            .lock()
+            .unwrap()
+            .get_mut(&block.id)
+            .is_some_and(|b| {
+                let changed =
+                    b.use_browser != block.use_browser || b.use_desktop != block.use_desktop;
+                b.use_browser = block.use_browser;
+                b.use_desktop = block.use_desktop;
+                changed
+            });
+        if !block.use_browser {
+            self.browsers.close(block.id, true);
+        }
+        if !block.use_desktop {
+            self.desktops.close(block.id);
+        }
+        self.configure(block.id, config.clone());
         let mut input = Input {
             messages: spec.prompts.clone(),
             again: spec.again,
@@ -801,7 +853,7 @@ impl Runner {
             return Ok(());
         }
         // Follow-up on a chat whose agent is still alive (idle after its last turn).
-        if self.acp.harness(block.id) == Some(block.harness) {
+        if !tools_changed && self.acp.harness(block.id) == Some(block.harness) {
             let memory = AgentMemory::new(
                 block.id,
                 block.harness,
@@ -828,7 +880,7 @@ impl Runner {
             harness: block.harness,
             config,
             cwd: ws.path.clone(),
-            env: self.chat_env(block.id, &ws),
+            env: self.chat_env_for(block.id, &ws, block.use_desktop),
             profile,
             input,
             command: None,
@@ -849,6 +901,8 @@ impl Runner {
                 lease_epoch: spec.lease_epoch,
                 acp: acp_start.clone(),
                 reviewer: block.reviewer,
+                use_browser: block.use_browser,
+                use_desktop: block.use_desktop,
             },
         );
         let prep = self.prepare_env(&acp_start.cwd, &emitter).await?;
@@ -926,6 +980,65 @@ impl Runner {
         if let Err(e) = self.cas.watch_branches(project_id, path).await {
             tracing::warn!(error = %e, "can't watch for new branches");
         }
+    }
+
+    /// Push local branches from a newly imported folder to the Hub over `turnout` (iroh).
+    /// Replaces Turnout's synthetic empty initial commit if the Hub has no real history yet;
+    /// otherwise pushes non-destructively so `origin` commits on the Hub are never rewound.
+    pub async fn seed_project_from_folder(
+        &self,
+        project_id: ProjectId,
+        path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        if !self.link.is_online() || !path.join(".git").exists() {
+            return Ok(());
+        }
+        // Only push if the local repo actually has commits.
+        if !git::git_ok(path, &["rev-parse", "--verify", "--quiet", "HEAD"]).await {
+            return Ok(());
+        }
+        let remote = self.git_proxy.url(project_id);
+        workspace::ensure_remote(path, &remote).await?;
+        let _ = git::git(path, &["fetch", "--quiet", workspace::TURNOUT_REMOTE]).await;
+        let refs = git::git(
+            path,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/remotes/{}/", workspace::TURNOUT_REMOTE),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        let remote_refs: Vec<&str> = refs.lines().filter(|l| !l.is_empty()).collect();
+        let hub_only_seed = if remote_refs.len() == 1 {
+            let r = remote_refs[0];
+            let parents = git::git(path, &["log", "-1", "--format=%P", r])
+                .await
+                .unwrap_or_default();
+            let subj = git::git(path, &["log", "-1", "--format=%s", r])
+                .await
+                .unwrap_or_default();
+            let files = git::git(path, &["ls-tree", "-r", "--name-only", r])
+                .await
+                .unwrap_or_default();
+            parents.trim().is_empty() && subj.trim() == "Initial commit" && files.trim().is_empty()
+        } else {
+            remote_refs.is_empty()
+        };
+        let mut args = vec!["push", "--quiet", "--no-verify"];
+        if hub_only_seed {
+            args.push("--force");
+        }
+        args.extend([workspace::TURNOUT_REMOTE, "--all"]);
+        if let Err(e) = git::git(path, &args).await {
+            if hub_only_seed {
+                return Err(e);
+            }
+            // Non-force push may partially fail if some branches are behind origin; that's fine.
+            tracing::debug!(%project_id, error = %e, "non-force seed push had non-ff branches");
+        }
+        Ok(())
     }
 
     /// Git allows a branch in one worktree only. If an agent switched the worktree of another
@@ -1098,13 +1211,13 @@ impl Runner {
         if let Some(b) = self.blocks.lock().unwrap().get_mut(&id) {
             // `agy` is told on its command line never to ask, so only a new process asks again.
             let unguarded =
-                |c: AgentConfig| c.permission_mode == PermissionMode::Bypass && !c.plan_mode();
+                |c: &AgentConfig| c.permission_mode == PermissionMode::Bypass && !c.plan_mode();
             let outdated = b.acp.harness == HarnessKind::Antigravity
-                && unguarded(b.acp.config) != unguarded(config);
+                && unguarded(&b.acp.config) != unguarded(&config);
             if outdated && self.acp.is_busy(id) {
                 return; // comes again with the next message
             }
-            b.acp.config = config;
+            b.acp.config = config.clone();
             if outdated {
                 self.acp.stop(id);
             }
@@ -1555,16 +1668,41 @@ impl Runner {
                 block_id,
                 harness,
                 permission_mode,
+                model,
                 effort,
+                use_browser,
+                use_desktop,
             } => {
                 // Without one, the next `StartBlock` brings it.
-                if let Some(b) = self.block(block_id).filter(|b| b.acp.harness == harness) {
-                    let config = AgentConfig {
-                        permission_mode,
-                        effort,
-                        ..b.acp.config
-                    };
+                let mut tools_changed = false;
+                let config = self
+                    .blocks
+                    .lock()
+                    .unwrap()
+                    .get_mut(&block_id)
+                    .and_then(|b| {
+                        tools_changed =
+                            b.use_browser != use_browser || b.use_desktop != use_desktop;
+                        b.use_browser = use_browser;
+                        b.use_desktop = use_desktop;
+                        (b.acp.harness == harness).then_some(AgentConfig {
+                            permission_mode,
+                            model,
+                            effort,
+                            step: b.acp.config.step,
+                        })
+                    });
+                if !use_browser {
+                    self.browsers.close(block_id, true);
+                }
+                if !use_desktop {
+                    self.desktops.close(block_id);
+                }
+                if let Some(config) = config {
                     self.configure(block_id, config);
+                }
+                if tools_changed {
+                    self.refresh_agent_env(block_id);
                 }
                 Ok(DaemonResponse::Ack)
             }

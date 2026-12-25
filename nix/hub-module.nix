@@ -25,6 +25,9 @@ let
       admin_user = cfg.adminUser;
     }
     // lib.optionalAttrs (cfg.corsOrigins != [ ]) { cors_origins = cfg.corsOrigins; }
+    // lib.optionalAttrs (cfg.irohAdvertiseAddrs != [ ]) {
+      hub_iroh_advertise_addrs = cfg.irohAdvertiseAddrs;
+    }
     // lib.optionalAttrs (cfg.guestUrl != null) { hub_guest_url = cfg.guestUrl; }
     // cfg.settings
   );
@@ -65,10 +68,37 @@ in
       '';
     };
 
+    irohAdvertiseAddrs = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "192.168.1.10:7879" ];
+      description = ''
+        Extra `IP:port` UDP addresses advertised in `GET /api/v1/health` ahead of bound sockets,
+        so LAN nodes dial this host directly even behind NAT or container networking.
+      '';
+    };
+
     openFirewall = mkOption {
       type = types.bool;
       default = false;
-      description = "Open the HTTP port (TCP) and the iroh port (UDP) in the firewall.";
+      description = ''
+        Open the HTTP port (TCP) and the iroh port (UDP) globally in the firewall. Prefer
+        `firewallInterfaces` when only LAN, Tailscale, or `incusbr*` bridges should reach HTTP `:7878`.
+      '';
+    };
+
+    firewallInterfaces = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "incusbr0"
+        "incusbr-1000"
+        "tailscale0"
+      ];
+      description = ''
+        Network interfaces on which to open `port` (TCP) and `irohPort` (UDP) without exposing
+        unencrypted HTTP on public interfaces.
+      '';
     };
 
     stateDirectory = mkOption {
@@ -92,13 +122,35 @@ in
       description = "Group the Hub runs as (created here).";
     };
 
+    extraGroups = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "incus-admin"
+        "podman"
+      ];
+      description = ''
+        Supplementary groups for the Hub service user (for example `incus-admin` or `incus` to talk
+        to a local Incus socket directly instead of routing through a `turnoutd` node).
+      '';
+    };
+
+    allowLocalProjects = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Relax `ProtectHome = true` so the Hub can read local-folder Git repos or user sockets under `/home`.
+      '';
+    };
+
     previewDomain = mkOption {
       type = types.str;
-      default = "turnout.local";
-      example = "preview.example.com";
+      default = "localhost";
+      example = "turnout.example.com";
       description = ''
-        Domain for chat previews (`<port>-<branch>.<project>.<domain>`). Needs wildcard DNS to this machine;
-        `*.localhost:<port>` always works on the machine itself. Also changeable in Settings -> Hub.
+        Domain for chat previews (`<port>-<branch>.<project>.<domain>`). Use the same domain as the Hub
+        (e.g. `turnout.example.com`) with wildcard DNS + TLS so the Hub's session cookie authenticates
+        previews automatically. `*.localhost:<port>` always works locally.
       '';
     };
 
@@ -125,7 +177,7 @@ in
       type = types.nullOr types.str;
       default = null;
       example = "http://10.0.0.1:7878";
-      description = "Address sandboxes (Incus, Proxmox, Firecracker, containers) reach the Hub at, when not the listen address.";
+      description = "Address sandboxes (Incus, Docker/Podman, Firecracker) reach the Hub at, when not the listen address.";
     };
 
     settings = mkOption {
@@ -178,15 +230,24 @@ in
     users.users.${cfg.user} = {
       isSystemUser = true;
       group = cfg.group;
+      extraGroups = cfg.extraGroups;
       home = dataDir;
       description = "Turnout Code Hub";
     };
     users.groups.${cfg.group} = { };
 
-    networking.firewall = mkIf cfg.openFirewall {
-      allowedTCPPorts = [ cfg.port ];
-      allowedUDPPorts = [ cfg.irohPort ];
-    };
+    networking.firewall = lib.mkMerge [
+      (mkIf cfg.openFirewall {
+        allowedTCPPorts = [ cfg.port ];
+        allowedUDPPorts = [ cfg.irohPort ];
+      })
+      (mkIf (cfg.firewallInterfaces != [ ]) {
+        interfaces = lib.genAttrs cfg.firewallInterfaces (_: {
+          allowedTCPPorts = [ cfg.port ];
+          allowedUDPPorts = [ cfg.irohPort ];
+        });
+      })
+    ];
 
     systemd.services.turnout-hub = {
       description = "Turnout Code Hub";
@@ -196,6 +257,8 @@ in
 
       environment = {
         TURNOUT_HUB_CONFIG = "${hubToml}";
+        TURNOUT_NO_DOTENV = "1";
+        RUST_LOG = "info";
         # git needs a home for its config; nothing else is writable.
         HOME = dataDir;
       }
@@ -223,7 +286,7 @@ in
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectSystem = "strict";
-        ProtectHome = true; # a local-folder project must live outside /home, or relax this
+        ProtectHome = !cfg.allowLocalProjects;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectKernelLogs = true;

@@ -1,24 +1,25 @@
 //! Sandbox backends (`turnout_protocol::sandboxes`): where sandboxes are made.
 //!
-//! * [`SandboxBackend`] is all the scheduler sees: create, destroy, status, probe.
-//! * Connected backends (Incus [`incus`], Proxmox [`proxmox`]) are driven from here, over a
+//! * [`SandboxBackend`] is all the scheduler sees: create, start, stop, destroy, status, probe.
+//! * Connected backends (Incus [`incus`], Docker/Podman [`docker`]) are driven from here, over a
 //!   [`route`]: directly, or through a computer that forwards the bytes.
-//! * Built-in backends (Firecracker, OCI containers) run on a computer; `scheduler/sandboxes.rs`
-//!   wraps them.
+//! * Built-in backends (Docker/Podman, Firecracker MicroVMs) run on a computer;
+//!   `scheduler/sandboxes.rs` wraps them and merges Hub-stored overrides (`built_in_backend_settings`).
 //! * Guests bootstrap the same way for every backend ([`guest`]).
 //!
 //! Connected backends live in `sandbox_backends` (`db::sandboxes`); their secrets are sealed
 //! with `TURNOUT_SECRET_KEY` and never leave the Hub.
 
+pub mod docker;
 pub mod guest;
 pub mod incus;
-pub mod proxmox;
 pub mod route;
 
 use crate::{
     credentials,
     db::{self, sandboxes::BackendRow},
     error::{ApiErr, ApiResult},
+    settings,
     state::AppState,
 };
 use std::{
@@ -30,8 +31,8 @@ use turnout_protocol::{
     ids::NodeId,
     model::{IsolationTier, NodeStatus},
     sandboxes::{
-        BackendRoute, BackendStatus, GuestBootstrap, IncusSettings, ProxmoxSettings,
-        SandboxBackendKind, SandboxCapabilities, parse_target, secrets,
+        BackendRoute, BackendStatus, FirecrackerSettings, GuestBootstrap, IncusSettings,
+        OciSettings, SandboxBackendKind, SandboxCapabilities, parse_target, secrets,
     },
 };
 
@@ -78,8 +79,12 @@ pub struct CreateSpec {
     pub child: NodeId,
     pub name: String,
     pub template: Option<String>,
-    pub vm: bool,
+    /// `None`: let the backend choose its opinionated default (VM for Incus, container for OCI).
+    pub vm: Option<bool>,
     pub guest: GuestBootstrap,
+    pub cpus: Option<u32>,
+    pub mem_mib: Option<u32>,
+    pub network: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -90,6 +95,8 @@ pub trait SandboxBackend: Send + Sync {
     /// Create and start the sandbox, and set it up so its `turnoutd` joins. Returns the
     /// instance id. Leaves nothing behind when it fails.
     async fn create(&self, spec: &CreateSpec) -> anyhow::Result<String>;
+    async fn start(&self, instance: &str) -> anyhow::Result<()>;
+    async fn stop(&self, instance: &str) -> anyhow::Result<()>;
     async fn destroy(&self, instance: &str) -> anyhow::Result<()>;
     async fn status(&self, instance: &str) -> anyhow::Result<NodeStatus>;
 }
@@ -97,13 +104,14 @@ pub trait SandboxBackend: Send + Sync {
 /// Secret names a kind accepts.
 pub fn secret_names(kind: SandboxBackendKind) -> &'static [&'static str] {
     match kind {
-        SandboxBackendKind::Incus => &[secrets::INCUS_CLIENT_CERT, secrets::INCUS_CLIENT_KEY],
-        SandboxBackendKind::Proxmox => &[secrets::PROXMOX_TOKEN_SECRET],
-        _ => &[],
+        SandboxBackendKind::Incus | SandboxBackendKind::Oci => {
+            &[secrets::INCUS_CLIENT_CERT, secrets::INCUS_CLIENT_KEY]
+        }
+        SandboxBackendKind::Firecracker => &[],
     }
 }
 
-/// Settings of a kind, checked and normalized.
+/// Settings of a kind, checked and normalized (for connected or built-in backends).
 pub fn normalize_settings(
     kind: SandboxBackendKind,
     v: serde_json::Value,
@@ -118,14 +126,23 @@ pub fn normalize_settings(
         SandboxBackendKind::Incus => {
             serde_json::to_value(serde_json::from_value::<IncusSettings>(v).map_err(bad)?)
         }
-        SandboxBackendKind::Proxmox => {
-            serde_json::to_value(serde_json::from_value::<ProxmoxSettings>(v).map_err(bad)?)
+        SandboxBackendKind::Oci => {
+            let s = serde_json::from_value::<OciSettings>(v).map_err(bad)?;
+            if let Some(n) = s
+                .network
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                && (n == "host" || n == "none" || n.contains(':'))
+            {
+                return Err(ApiErr::BadRequest(format!(
+                    "network `{n}` is not allowed: sandboxes need their own network"
+                )));
+            }
+            serde_json::to_value(s)
         }
-        k => {
-            return Err(ApiErr::BadRequest(format!(
-                "{} is built in: it comes from the node, it isn't configured here",
-                k.label()
-            )));
+        SandboxBackendKind::Firecracker => {
+            serde_json::to_value(serde_json::from_value::<FirecrackerSettings>(v).map_err(bad)?)
         }
     }
     .map_err(|e| ApiErr::Internal(e.into()))
@@ -187,9 +204,21 @@ pub fn open_secrets(
 }
 
 /// The Hub's address for guests of this backend.
-pub fn guest_url(state: &AppState, backend_hub_url: Option<&str>) -> Result<String, Problem> {
+///
+/// Precedence:
+/// 1. Per-backend `hub_url` override
+/// 2. Global Hub setting `hub_guest_url` (Settings → Hub)
+/// 3. `TURNOUT_HUB_GUEST_URL` env / `hub.toml`
+/// 4. `http://<hub_http_addr>` (for local OCI containers, loopback is also accepted because the
+///    container runtime rewrites it to `host.containers.internal` / `host.docker.internal`).
+pub async fn guest_url(
+    state: &AppState,
+    backend_hub_url: Option<&str>,
+    allow_loopback: bool,
+) -> Result<String, Problem> {
+    let global = settings::hub_guest_url(state).await;
     if let Some(u) = backend_hub_url
-        .or(state.config.hub_guest_url.as_deref())
+        .or(global.as_deref())
         .map(str::trim)
         .filter(|u| !u.is_empty())
     {
@@ -198,9 +227,13 @@ pub fn guest_url(state: &AppState, backend_hub_url: Option<&str>) -> Result<Stri
     let addr: Option<std::net::SocketAddr> = state.config.hub_http_addr.parse().ok();
     match addr {
         Some(a) if !a.ip().is_loopback() && !a.ip().is_unspecified() => Ok(format!("http://{a}")),
+        Some(a) if allow_loopback && a.ip().is_loopback() => Ok(format!("http://{a}")),
+        Some(a) if allow_loopback && a.ip().is_unspecified() => {
+            Ok(format!("http://127.0.0.1:{}", a.port()))
+        }
         _ => Err(Problem::misconfigured(format!(
-            "sandboxes can't reach the Hub at {}: set TURNOUT_HUB_GUEST_URL (or the backend's \
-             hub_url) to the Hub's address as guests see it",
+            "sandboxes can't reach the Hub at {}: set the Sandbox Hub URL in Settings → Hub \
+             (or this backend's hub_url, or TURNOUT_HUB_GUEST_URL)",
             state.config.hub_http_addr
         ))),
     }
@@ -223,10 +256,10 @@ pub fn open_configured(
                 secrets,
             ))
         }
-        SandboxBackendKind::Proxmox => {
-            let s: ProxmoxSettings = serde_json::from_value(row.settings.clone())
+        SandboxBackendKind::Oci => {
+            let s: OciSettings = serde_json::from_value(row.settings.clone())
                 .map_err(|e| Problem::misconfigured(format!("settings: {e}")))?;
-            Arc::new(proxmox::Proxmox::new(
+            Arc::new(docker::Docker::new(
                 state.clone(),
                 row.route.clone(),
                 s,
@@ -242,11 +275,13 @@ pub fn open_configured(
     })
 }
 
-/// The `hub_url` setting of a configured backend.
-pub fn backend_hub_url(row: &BackendRow) -> Option<String> {
-    row.settings
+/// The `hub_url` setting inside any settings JSON object.
+pub fn hub_url_from_settings(settings: &serde_json::Value) -> Option<String> {
+    settings
         .get("hub_url")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
 }
 

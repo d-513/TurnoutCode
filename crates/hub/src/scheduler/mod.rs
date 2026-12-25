@@ -149,6 +149,8 @@ pub struct Scheduler {
     agent_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Branches of finished one-shot subagents ([`tidy`]).
     tidy: Arc<std::sync::Mutex<tidy::Tidy>>,
+    /// When each online sandbox was first seen with no active work (ms), for idle auto-stop.
+    sandbox_idle: Arc<std::sync::Mutex<HashMap<NodeId, i64>>>,
 }
 
 /// Creating a guest pulls an image and installs tools into it.
@@ -194,6 +196,7 @@ impl Scheduler {
             agent_lock: Default::default(),
             agent_wait_ms: Arc::new(agents::WAIT_MS.into()),
             tidy: Default::default(),
+            sandbox_idle: Default::default(),
         }
     }
 
@@ -321,6 +324,9 @@ impl Scheduler {
         self.tidy_subagent_branches()
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Err(e) = self.stop_idle_sandboxes(now).await {
+            tracing::warn!(error = %e, "idle sandbox check failed");
+        }
         let due = {
             let mut last = self.last_follow.lock().unwrap();
             let due = last.is_none_or(|t| now - t >= FOLLOW_EVERY_MS);

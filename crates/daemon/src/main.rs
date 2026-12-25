@@ -10,8 +10,18 @@ use turnout_daemon::service::{self, Service, System};
 async fn main() -> ExitCode {
     // Started as a chat network's helper (`runner/netns.rs`)?
     turnout_daemon::runner::netns::helper_if_asked();
-    // `.env` first: its variables are the environment layer of every option.
-    let dotenv_path = dotenvy::dotenv().ok();
+    // `.env` first (unless disabled by `TURNOUT_NO_DOTENV=1` in services): its variables are the
+    // environment layer of every option.
+    let dotenv_path = if std::env::var("TURNOUT_NO_DOTENV").ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        None
+    } else {
+        dotenvy::dotenv().ok()
+    };
     let base = turnout_daemon::config::env_base(dotenv_path.as_deref());
     let cli = match parse_from(std::env::args_os(), &base) {
         Ok(cli) => cli,
@@ -73,8 +83,7 @@ async fn run(cfg: DaemonConfig, dotenv_path: Option<std::path::PathBuf>) -> anyh
     turnout_daemon::child_env::init(dotenv_path.as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,turnout_daemon=debug".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
     let shutdown = tokio_util::sync::CancellationToken::new();

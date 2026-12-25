@@ -204,6 +204,10 @@ pub mod routes {
     pub const NODE_JOIN_TOKENS: &str = "/nodes/join-tokens";
     pub const NODE_LINKS: &str = "/nodes/links";
     pub const NODE_DESTROY: &str = "/nodes/{node_id}/destroy";
+    /// `POST`: start a stopped sandbox instance.
+    pub const NODE_START: &str = "/nodes/{node_id}/start";
+    /// `POST`: stop a running sandbox instance without destroying it.
+    pub const NODE_STOP: &str = "/nodes/{node_id}/stop";
     pub const HARNESS_PROFILES: &str = "/harness-profiles";
     /// `DELETE`: remove one harness profile (its harness bindings cascade).
     pub const HARNESS_PROFILE: &str = "/harness-profiles/{profile_id}";
@@ -375,9 +379,23 @@ pub struct CreateBlockRequest {
     /// Default derived from the target node's isolation tier.
     pub permission_mode: Option<PermissionMode>,
     /// `None` = the agent's default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `None` = the agent's default.
     pub effort: Option<Effort>,
-    /// `None` = let the scheduler pick.
+    /// Allow Turnout's built-in browser (`browser_*`); `None` = enabled (`true`).
+    #[serde(default)]
+    pub use_browser: Option<bool>,
+    /// Allow Turnout's virtual screen (`desktop_*`, sway); `None` = enabled (`true`).
+    #[serde(default)]
+    pub use_desktop: Option<bool>,
+    /// `None` = let the scheduler pick (or resolve `sandbox_backend_id`).
     pub target_node_id: Option<NodeId>,
+    /// Optional sandbox provider to run this chat on: resolves to the project's sandbox on that
+    /// provider, auto-provisioning one (defaulting to a Fedora bootc VM on Incus or container on
+    /// Docker/Podman) if none exists yet. Ignored when `target_node_id` is set.
+    #[serde(default)]
+    pub sandbox_backend_id: Option<String>,
     /// Initial user prompt (becomes `session_events` seq 1).
     pub prompt: Option<String>,
     /// Paths in the project's artifacts that go with `prompt`.
@@ -415,8 +433,20 @@ pub struct UpdateBlockRequest {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    #[specta(optional, type = Option<String>)]
+    pub model: Option<Option<String>>,
+    /// Outer `None` (absent) = unchanged, `null` = back to the agent's default.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[specta(optional, type = Option<Effort>)]
     pub effort: Option<Option<Effort>>,
+    #[serde(default)]
+    pub use_browser: Option<bool>,
+    #[serde(default)]
+    pub use_desktop: Option<bool>,
 }
 
 /// Tells `"field": null` (`Some(None)`) from a missing field (`None`, by `default`).
@@ -438,6 +468,9 @@ pub struct MoveChat {
     pub with_changes: bool,
     /// `None` = where `branch` already is, else the chat's node.
     pub node_id: Option<NodeId>,
+    /// Move to a sandbox provider: resolves to (or provisions) the project's sandbox there.
+    #[serde(default)]
+    pub sandbox_backend_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -1278,6 +1311,21 @@ pub struct HubSettings {
     pub sync_mode: crate::sync::SyncMode,
     /// Which agent, model and effort do the Hub's git work ([`crate::models::HelperAgent`]).
     pub helper_agent: crate::models::HelperAgent,
+    /// Default HTTP(S) URL sandboxes connect to when joining the Hub (overrides
+    /// `TURNOUT_HUB_GUEST_URL`; a backend's own `hub_url` still wins).
+    #[serde(default)]
+    pub hub_guest_url: Option<String>,
+    /// Git `user.name` configured in newly provisioned sandboxes (falls back to the Hub's git
+    /// config, then `"Turnout"`).
+    #[serde(default)]
+    pub sandbox_git_name: Option<String>,
+    /// Git `user.email` configured in newly provisioned sandboxes (falls back to the Hub's git
+    /// config, then `"turnout@localhost"`).
+    #[serde(default)]
+    pub sandbox_git_email: Option<String>,
+    /// Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop).
+    #[serde(default)]
+    pub sandbox_idle_stop_mins: u32,
 }
 
 /// `PATCH /settings`: `None` fields are left unchanged.
@@ -1297,6 +1345,33 @@ pub struct UpdateHubSettingsRequest {
     /// Whole: `harness: null` makes it automatic again.
     #[serde(default)]
     pub helper_agent: Option<crate::models::HelperAgent>,
+    /// Outer `None` = unchanged, `Some(None)` / empty = clear override (fall back to env/listen addr).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub hub_guest_url: Option<Option<String>>,
+    /// Outer `None` = unchanged, `Some(None)` / empty = clear override.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_git_name: Option<Option<String>>,
+    /// Outer `None` = unchanged, `Some(None)` / empty = clear override.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_git_email: Option<Option<String>>,
+    /// `0` = never auto-stop idle sandboxes.
+    #[serde(default)]
+    pub sandbox_idle_stop_mins: Option<u32>,
 }
 
 /// An account on a Git host. The token is never sent back, only whether there is one.

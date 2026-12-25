@@ -6,6 +6,7 @@ import { attach as attachTo, chooseStep } from "../blocks/drafts";
 import type { UserStep } from "../../lib/steps";
 import { loadGraph, loadNodes, loadProjects, useApp } from "../../store/app";
 import { PageHeader } from "../../components/Layout";
+import { TurnoutLogo } from "../../components/icons";
 import { Skeleton } from "../../components/ui";
 import { ChatComposer } from "./ChatComposer";
 
@@ -36,7 +37,7 @@ export function NewChatView({ projectId, branch, attach, step }: { projectId: st
   const ready = nodes?.some((n) => n.status === "online" && n.capabilities.runner);
 
   return (
-    <div className="flex min-h-full flex-col items-center px-4 pt-6 pb-10 md:pt-[12vh]">
+    <div className="flex min-h-full flex-col items-center px-4 pt-8 pb-12 md:pt-[14vh]">
       <PageHeader title="New chat" />
       <div className="w-full max-w-2xl">
         {projectsLoaded && !project ? (
@@ -47,9 +48,13 @@ export function NewChatView({ projectId, branch, attach, step }: { projectId: st
             </a>
           </p>
         ) : !project ? (
-          <Skeleton className="h-32 rounded-xl" />
+          <Skeleton className="h-36 rounded-[20px]" />
         ) : (
           <>
+            <div className="mb-7 flex flex-col items-center text-center select-none">
+              <TurnoutLogo size={34} className="opacity-80" />
+              <p className="mt-3 text-lg font-medium tracking-[-0.015em] text-fg">What should we work on?</p>
+            </div>
             <ChatComposer
               project={project}
               branch={branch ?? project.default_branch}
@@ -58,14 +63,14 @@ export function NewChatView({ projectId, branch, attach, step }: { projectId: st
               variant="page"
             />
             {nodes && !ready ? (
-              <p className="mt-3 px-1 text-xs leading-relaxed text-warn">
+              <p className="mt-3.5 px-2 text-center text-xs leading-relaxed text-warn">
                 No node that can run agents is online, so the chat will wait.{" "}
                 <a href="#/nodes" className="underline underline-offset-2">
                   Check your nodes
                 </a>
               </p>
             ) : (
-              <p className="mt-3 px-1 text-xs leading-relaxed text-faint">
+              <p className="mt-3.5 px-2 text-center text-xs leading-relaxed text-faint">
                 Pick a branch in the bar to continue its work, or type a new name there to keep this change separate until you merge it.
               </p>
             )}

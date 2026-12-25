@@ -1,12 +1,13 @@
 // Add-a-computer (join token) and New-sandbox modals. The join command itself is written only in `lib/join.ts`.
 import { useState, type FormEvent, type ReactNode } from "react";
-import type { JoinTokenResponse, SandboxBackend } from "../../bindings";
+import type { JoinTokenResponse, Project, ProjectId, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { handleServerEvent, notify } from "../../store/app";
 import { Button, CopyButton, cx, ErrorLine, Modal } from "../../components/ui";
-import { CheckboxCard, Field, RadioCards, TextField } from "../../components/form";
+import { CheckboxCard, Field, RadioCards, Select, TextField } from "../../components/form";
 import { IconClock, IconTerminal } from "../../components/icons";
 import { joinCommand, type NodeRolesChoice } from "../../lib/join";
+import { DEFAULT_INCUS_CONTAINER_IMAGE, DEFAULT_INCUS_VM_IMAGE, DEFAULT_OCI_IMAGE } from "./backendForm";
 
 /** Terminal-style block with a copy button. */
 function CommandBlock({ command, testId }: { command: string; testId?: string }) {
@@ -115,7 +116,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
             />
             <CheckboxCard
               title="Run built-in sandboxes on it"
-              description="Sandboxes Turnout runs itself on this computer, with what it finds there: Firecracker microVMs (needs KVM), containers. For Incus or Proxmox, connect them under Connected instead."
+              description="Sandboxes Turnout runs itself on this computer: Docker / Podman containers and Firecracker microVMs (needs KVM). For Incus or remote Docker/Podman, connect them under Sandbox Providers."
               checked={roles.executors}
               onValue={(executors) => setRoles((r) => ({ ...r, executors }))}
             />
@@ -129,39 +130,64 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
   );
 }
 
-/** A new sandbox on one backend: a container or a VM, by name. */
-export function ProvisionModal({ backend, onClose }: { backend: SandboxBackend; onClose: () => void }) {
+/** A new sandbox on one backend, optionally scoped to a project (opinionated default: 1 per project, with Fedora bootc VMs on Incus). */
+export function ProvisionModal({
+  backend,
+  projects = [],
+  defaultProjectId = null,
+  onCreated,
+  onClose,
+}: {
+  backend: SandboxBackend;
+  projects?: Project[];
+  defaultProjectId?: ProjectId | null;
+  onCreated?: (nodeId: string) => void;
+  onClose: () => void;
+}) {
   const caps = backend.capabilities;
   const both = caps.containers && caps.vms;
-  const [vm, setVm] = useState(!caps.containers);
+  const defaultVm =
+    caps.vms && (!caps.containers || (backend.kind === "incus" && (backend.settings as Record<string, unknown> | undefined)?.default_vm !== false));
+  const [vm, setVm] = useState(defaultVm);
+  const [projectId, setProjectId] = useState<string>(defaultProjectId ?? "");
   const [name, setName] = useState("");
   const [template, setTemplate] = useState("");
   const kind = KIND_TEXT[backend.kind] ?? GENERIC;
+  const canSubmit = !!name.trim() || !!projectId;
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const label = name.trim();
-    if (!label) return;
-    // The node shows up as "Provisioning" right away; the request itself ends when it is ready.
+    if (!canSubmit) return;
+    const label = name.trim() || projects.find((p) => p.id === projectId)?.name || "sandbox";
     notify("info", `Creating ${label} on ${backend.name}…`);
-    api.provisionSandbox(backend.id, { name: label, template: template.trim() || null, vm }).then(
-      (child) => handleServerEvent({ type: "node_upserted", node: child }),
-      (err) => notify("error", `Creating ${label} failed: ${errorMessage(err)}`),
-    );
+    api
+      .provisionSandbox(backend.id, {
+        name: name.trim() || null,
+        project_id: projectId || null,
+        template: template.trim() || null,
+        vm,
+      })
+      .then(
+        (child) => {
+          handleServerEvent({ type: "node_upserted", node: child });
+          onCreated?.(child.id);
+        },
+        (err) => notify("error", `Creating ${label} failed: ${errorMessage(err)}`),
+      );
     onClose();
   }
 
   return (
     <Modal
       title="New sandbox"
-      description={`A fresh runner on ${backend.name}. Agents in it can't reach your files.`}
+      description={`A fresh runner on ${backend.name}. Agents in it can't reach your host files.`}
       onClose={onClose}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" form="provision" disabled={!name.trim()}>
+          <Button variant="primary" type="submit" form="provision" disabled={!canSubmit}>
             Create sandbox
           </Button>
         </>
@@ -175,16 +201,30 @@ export function ProvisionModal({ backend, onClose }: { backend: SandboxBackend; 
               value={vm ? "vm" : "container"}
               onChange={(v) => setVm(v === "vm")}
               options={[
-                { value: "container", title: "Container", description: "Starts in seconds, uses little memory, shares the server's kernel." },
-                { value: "vm", title: "VM", description: "Has its own kernel, so it is isolated more strongly, and needs more memory." },
+                { value: "vm", title: "Fedora bootc VM", description: "Own kernel, full isolation, pre-baked dev & agent tools." },
+                { value: "container", title: "Container", description: "Starts fast, shares the server's kernel, reuses the Fedora bootc base." },
               ]}
             />
           </Field>
         ) : null}
-        <Field label="Name">
-          <TextField autoFocus placeholder="sandbox-1" autoComplete="off" spellCheck={false} value={name} onValue={setName} />
+        {projects.length ? (
+          <Field label="Project" optional hint="Scopes this sandbox to a project so picking this provider in that project finds it automatically.">
+            <Select
+              label="Project"
+              value={projectId}
+              placeholder="Unscoped (manual)"
+              options={[
+                { value: "", label: "Unscoped (shared)" },
+                ...projects.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+              onChange={(v) => setProjectId(v ?? "")}
+            />
+          </Field>
+        ) : null}
+        <Field label="Name" optional={!!projectId} hint={projectId ? "Leave empty to auto-name after the project (e.g. my-app, my-app-2)." : undefined}>
+          <TextField autoFocus placeholder={projectId ? "Auto-named from project" : "sandbox-1"} autoComplete="off" spellCheck={false} value={name} onValue={setName} />
         </Field>
-        <Field label={kind.label} optional hint="Empty: the backend's default.">
+        <Field label={kind.label} optional hint="Empty: the backend's Fedora bootc default.">
           <TextField mono placeholder={vm ? kind.vmPlaceholder : kind.placeholder} value={template} onValue={setTemplate} />
         </Field>
       </form>
@@ -194,8 +234,7 @@ export function ProvisionModal({ backend, onClose }: { backend: SandboxBackend; 
 
 const GENERIC = { label: "Image", placeholder: "", vmPlaceholder: "" };
 const KIND_TEXT: Partial<Record<string, { label: string; placeholder: string; vmPlaceholder: string }>> = {
-  incus: { label: "Image", placeholder: "images:debian/12", vmPlaceholder: "images:debian/12/cloud" },
-  proxmox: { label: "Template VM ID", placeholder: "9000", vmPlaceholder: "9000" },
+  incus: { label: "Image", placeholder: DEFAULT_INCUS_CONTAINER_IMAGE, vmPlaceholder: DEFAULT_INCUS_VM_IMAGE },
   firecracker: { label: "Root disk image", placeholder: "/var/lib/turnout/rootfs.ext4", vmPlaceholder: "/var/lib/turnout/rootfs.ext4" },
-  oci: { label: "Image", placeholder: "docker.io/library/debian:trixie", vmPlaceholder: "docker.io/library/debian:trixie" },
+  oci: { label: "Image", placeholder: DEFAULT_OCI_IMAGE, vmPlaceholder: DEFAULT_OCI_IMAGE },
 };

@@ -24,7 +24,7 @@ export const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
 
 /** A line is a little wider than its text on both sides, so that what you point at has a ground without the text moving. */
 export const LINE =
-  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-11";
+  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-muted hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-11";
 export const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
 
 export function ToolCall({
@@ -170,7 +170,7 @@ export const ToolGroup = memo(
 
 // --- opened ------------------------------------------------------------------------------
 
-const BOX = "mt-0.5 mb-2 overflow-hidden rounded-xl border border-line bg-surface";
+const BOX = "mt-1 mb-2 overflow-hidden rounded-xl border border-line bg-surface";
 
 function ToolBody({ it, line, own, active }: { it: ItemOf<"tool">; line: ReturnType<typeof describeTool>; own: boolean; active: boolean }) {
   const raw = it.payload.raw;

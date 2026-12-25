@@ -106,14 +106,14 @@ impl Paths {
 
 /// Variables of every process of a chat with a screen: GUI apps it starts open there. Set before
 /// the screen exists (the paths are fixed), so an app started too early fails to connect rather
-/// than open on the user's desktop.
+/// than open on the user's desktop. `DBUS_SESSION_BUS_ADDRESS` is left alone so agents (`agy`,
+/// `copilot`) and tools can reach the user's keyring (`org.freedesktop.secrets`); `desktop_windows`
+/// names the screen's bus for apps that need it (Qt/Chromium accessibility, single-instance apps).
 pub fn app_env(p: &Paths) -> Vec<(String, String)> {
-    let bus = p.bus_address();
     [
         ("WAYLAND_DISPLAY", p.wayland().display().to_string()),
-        ("DBUS_SESSION_BUS_ADDRESS", bus.clone()),
         // One bus is also the accessibility bus: apps and the registry meet there.
-        ("AT_SPI_BUS_ADDRESS", bus),
+        ("AT_SPI_BUS_ADDRESS", p.bus_address()),
         ("NO_AT_BRIDGE", "0".into()),
         ("GTK_A11Y", "atspi".into()),
         ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1".into()),
@@ -230,7 +230,8 @@ mod tests {
         let env = app_env(&p);
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("WAYLAND_DISPLAY"), Some("/rt/wayland-1"));
-        assert_eq!(get("DBUS_SESSION_BUS_ADDRESS"), Some("unix:path=/rt/bus"));
+        assert_eq!(get("AT_SPI_BUS_ADDRESS"), Some("unix:path=/rt/bus"));
+        assert_eq!(get("DBUS_SESSION_BUS_ADDRESS"), None);
         assert_eq!(get("GSK_RENDERER"), Some("cairo"));
         assert_eq!(get("DISPLAY"), None);
     }

@@ -1,14 +1,15 @@
-// Sorts nodes and sandbox sources into the Nodes page, plus the small words it needs. Pure + unit-tested.
+// Sorts nodes and sandbox providers into the Nodes page and project node selectors. Pure + unit-tested.
 //
 //  * Computers: every node that is not a sandbox, whatever it does (runs chats, runs built-in
 //    sandboxes, forwards the Hub to a server, or nothing yet). Each carries its built-in sandbox
-//    types (Firecracker microVMs, containers, any kind a newer daemon reports) with the
-//    sandboxes they made, and the connected backends it is the route of.
-//  * Connected: Incus / Proxmox the Hub drives through their APIs, each with its sandboxes.
+//    providers (Docker / Podman, Firecracker MicroVMs) with the sandboxes they made, and the
+//    connected providers it is the route of.
+//  * Connected: Incus and remote Docker / Podman servers the Hub drives through their APIs, each
+//    with its sandboxes.
 //  * Orphans: sandboxes whose source the Hub no longer knows.
 //
 // Every node ends up in exactly one place.
-import type { Block, BranchGraph, BuiltInCapability, Node, NodeLink, SandboxBackend } from "../../bindings";
+import type { Block, BranchGraph, BuiltInCapability, Node, NodeLink, ProjectId, SandboxBackend } from "../../bindings";
 
 /** A backend and the sandboxes it made. */
 export interface BackendGroup {
@@ -74,10 +75,25 @@ export function mapNodes(nodes: Node[], backends: SandboxBackend[] = []): NodeMa
   };
 }
 
-/** Where a chat can run: computers that run chats, then every sandbox. Online first, by name. */
+/** Where a chat can run: standalone computers that run chats, then every sandbox. Online first, by name. */
 export function chatPlaces(nodes: Node[]): { computers: Node[]; sandboxes: Node[] } {
   const sorted = [...nodes].sort(order);
   return { computers: sorted.filter((n) => !isSandbox(n) && n.capabilities.runner), sandboxes: sorted.filter(isSandbox) };
+}
+
+/** Sandboxes belonging to one project on one provider (online first, then provisioning, then offline). */
+export function projectSandboxes(nodes: Node[], backendId: string, projectId: ProjectId): Node[] {
+  return [...nodes]
+    .filter((n) => isSandbox(n) && n.sandbox_backend === backendId && n.project_id === projectId && n.status !== "destroying")
+    .sort(order);
+}
+
+/** Sandbox providers sorted ready-first, then connected before built-in, then by name. */
+export function sortedProviders(backends: SandboxBackend[]): SandboxBackend[] {
+  const rank = (b: SandboxBackend) => (b.status === "ok" ? 0 : b.status === "route_offline" ? 1 : 2);
+  return [...backends].sort(
+    (a, b) => rank(a) - rank(b) || Number(a.family === "built_in") - Number(b.family === "built_in") || byName(a, b),
+  );
 }
 
 /** Backends that reach their server through this computer. */
@@ -104,9 +120,9 @@ export function summary(nodes: Node[]): string | undefined {
 export function builtinLabel(kind: string): string {
   switch (kind) {
     case "firecracker":
-      return "Firecracker microVMs";
+      return "MicroVMs (Firecracker)";
     case "oci":
-      return "Containers";
+      return "Docker / Podman";
     default:
       return kind ? kind[0].toUpperCase() + kind.slice(1) : "Sandboxes";
   }
@@ -116,8 +132,8 @@ export function builtinLabel(kind: string): string {
 export function computerRoles(c: Computer): string[] {
   const out: string[] = [];
   if (c.node.capabilities.runner) out.push("Runs chats");
-  if (c.builtins.some((b) => b.backend)) out.push("Built-in sandboxes");
-  if (c.routes.length) out.push("Route");
+  if (c.builtins.some((b) => b.backend)) out.push("Sandbox host");
+  if (c.routes.length) out.push("API route");
   return out;
 }
 

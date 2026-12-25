@@ -385,6 +385,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
         config: AgentConfig {
             permission_mode: PermissionMode::Ask,
             step: None,
+            model: None,
             effort: None,
         },
         cwd: cwd.clone(),

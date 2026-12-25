@@ -25,7 +25,7 @@
 //! | `git`         | W3    | `RepoStore`: bare repos, fetch/push origin, stateless-rpc       |
 //! | `forge`       | W3    | Git hosts (GitHub, GitLab, Gitea): PR/CI/review sync, PR actions |
 //! | `proxy`       | W3    | web preview reverse proxy, PTY/VNC WebSocket bridges            |
-//! | `sandboxes`   | W2    | sandbox backends: Incus/Proxmox driven here, routes, guest boot |
+//! | `sandboxes`   | W2    | sandbox backends: Incus & Docker/Podman driven here, routes, guest boot |
 
 pub mod api;
 pub mod apps;
@@ -68,8 +68,19 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     let key = crypto::SecretKey::from_hex(&cfg.secret_key)
         .map_err(|e| anyhow::anyhow!("TURNOUT_SECRET_KEY: {e}"))?;
     if key.is_placeholder() {
+        let allow_insecure = std::env::var("TURNOUT_ALLOW_INSECURE_KEY")
+            .ok()
+            .is_some_and(|v| {
+                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+            });
+        if !allow_insecure {
+            anyhow::bail!(
+                "TURNOUT_SECRET_KEY is the all-zero placeholder; generate a real key with \
+                 `openssl rand -hex 32` (or set TURNOUT_ALLOW_INSECURE_KEY=1 for throwaway dev)"
+            );
+        }
         tracing::warn!(
-            "TURNOUT_SECRET_KEY is the all-zero placeholder; set a real key (`openssl rand -hex 32`)"
+            "TURNOUT_SECRET_KEY is the all-zero placeholder (allowed by TURNOUT_ALLOW_INSECURE_KEY)"
         );
     }
     if cfg.admin_password.is_empty() {

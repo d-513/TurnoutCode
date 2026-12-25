@@ -302,7 +302,7 @@ export function LocalNodeSettings() {
       <Group
         id="local.roles"
         title="What this computer does"
-        description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Proxmox: add those on the Nodes page."
+        description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Docker/Podman: add those on the Nodes page."
       >
         {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
         {role("host_sandboxes", "Run sandboxes", "Start built-in sandboxes on this computer for agents to work in: Firecracker microVMs (needs KVM) or containers with Podman or Docker.")}
@@ -321,11 +321,11 @@ export function LocalNodeSettings() {
         </Group>
       )}
 
-      <Group id="local.folders" title="Folders" description="Where project checkouts and branch worktrees live on this device.">
-        <FieldRow wide label="Projects folder" hint="New projects are cloned to <folder>/<repo>. Existing ones stay where they are." action={reset("code_root", "Projects folder")}>
+      <Group id="local.folders" title="Folders" description="Default folders for project checkouts and branch worktrees on this device.">
+        <FieldRow wide label="Projects folder" hint="Default location (<folder>/<repo>) for projects without a custom folder here. The default branch runs in this folder." action={reset("code_root", "Projects folder")}>
           <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
         </FieldRow>
-        <FieldRow wide label="Worktrees folder" hint="Leave empty to keep worktrees next to each checkout." action={reset("worktree_root", "Worktrees folder")}>
+        <FieldRow wide label="Worktrees folder" hint="Leave empty to keep other branches' worktrees next to each project (<folder>-turnout/<branch>)." action={reset("worktree_root", "Worktrees folder")}>
           {(id) => (
             <>
               <PathInput

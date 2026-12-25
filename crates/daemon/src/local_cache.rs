@@ -1025,6 +1025,54 @@ impl LocalCache {
         Ok(())
     }
 
+    // ---------------------------------------------------------------- project folders
+
+    /// Remembered main folder for `project_id` on this node (`None` = use `<code_root>/<repo>`).
+    pub async fn project_folder(&self, project_id: ProjectId) -> anyhow::Result<Option<String>> {
+        sqlx::query_scalar("SELECT path FROM project_folders WHERE project_id = ?")
+            .bind(project_id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// All remembered per-project folders on this node.
+    pub async fn project_folders(
+        &self,
+    ) -> anyhow::Result<std::collections::BTreeMap<ProjectId, String>> {
+        let rows = sqlx::query("SELECT project_id, path FROM project_folders")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(|r| Ok((r.get::<String, _>(0).parse()?, r.get(1))))
+            .collect()
+    }
+
+    pub async fn set_project_folder(
+        &self,
+        project_id: ProjectId,
+        path: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO project_folders (project_id, path, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT(project_id) DO UPDATE SET path = excluded.path, updated_at = excluded.updated_at",
+        )
+        .bind(project_id.to_string())
+        .bind(path)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_project_folder(&self, project_id: ProjectId) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM project_folders WHERE project_id = ?")
+            .bind(project_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- port blocks
 
     /// Every chat's block, held or kept for it.

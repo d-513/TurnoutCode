@@ -190,6 +190,7 @@ async fn harness() -> H {
         preview_domain: "turnout.local".into(),
         cors_origins: vec!["http://localhost:5173".into()],
         hub_iroh_port: 0,
+        hub_iroh_advertise_addrs: vec![],
         hub_guest_url: Some("http://10.0.0.1:7878".into()),
         guest_daemon_dir: None,
     };
@@ -385,8 +386,12 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         parent_branch: None,
         harness: HarnessKind::ClaudeCode,
         permission_mode: None,
+        model: None,
         effort: None,
+        use_browser: None,
+        use_desktop: None,
         target_node_id: target,
+        sandbox_backend_id: None,
         prompt: Some("do it".into()),
         attachments: vec![],
         task: None,
@@ -884,6 +889,10 @@ async fn settings_get_and_patch() {
             "agent_limits": {"max_depth": 3, "max_running_per_chat": 10, "max_per_family": 40, "max_agent_turns": 200},
             "sync_mode": "automatic",
             "helper_agent": {"harness": null, "model": null, "effort": null},
+            "hub_guest_url": "http://10.0.0.1:7878",
+            "sandbox_git_name": null,
+            "sandbox_git_email": null,
+            "sandbox_idle_stop_mins": 0,
         })
     );
     let (st, _) = h
@@ -931,6 +940,7 @@ async fn settings_get_and_patch() {
         json!({"preview_domain": ""}),
         json!({"default_branch": "a..b"}),
         json!({"origin_poll_secs": "x"}),
+        json!({"sandbox_idle_stop_mins": 99_999}),
     ] {
         let (st, e) = srv.patch("/settings", bad.clone()).await;
         assert_eq!(
@@ -941,6 +951,54 @@ async fn settings_get_and_patch() {
     }
     let (_, s3) = srv.get("/settings").await;
     assert_eq!(s3, s2, "rejected patches change nothing");
+
+    // Login rate limiting + HTTPS Secure/Domain session cookie.
+    let _ = srv
+        .patch(
+            "/settings",
+            json!({"preview_domain": "turnout.example.com"}),
+        )
+        .await;
+    let client = turnout_hub::tls::http().build().unwrap();
+    for _ in 0..turnout_hub::auth::LOGIN_MAX_FAILURES {
+        let r = client
+            .post(srv.url("/auth/login"))
+            .header("X-Forwarded-For", "198.51.100.77")
+            .json(&json!({"username": "admin", "password": "wrong"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401);
+    }
+    let limited = client
+        .post(srv.url("/auth/login"))
+        .header("X-Forwarded-For", "198.51.100.77")
+        .json(&json!({"username": "admin", "password": ADMIN_PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), 429);
+    assert!(limited.headers().contains_key("retry-after"));
+
+    let ok_https = client
+        .post(srv.url("/auth/login"))
+        .header("X-Forwarded-For", "198.51.100.88")
+        .header("Host", "turnout.example.com")
+        .header("X-Forwarded-Proto", "https")
+        .json(&json!({"username": "admin", "password": ADMIN_PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_https.status(), 200);
+    let cookie = ok_https.headers()["set-cookie"].to_str().unwrap();
+    assert!(cookie.contains("; Secure"), "{cookie}");
+    assert!(cookie.contains("; Domain=turnout.example.com"), "{cookie}");
+    let _ = srv
+        .patch(
+            "/settings",
+            json!({"preview_domain": "preview.example.com"}),
+        )
+        .await;
 
     // The agent for git work: a model goes with an agent and is tidied.
     let (st, s) = srv
@@ -1883,9 +1941,10 @@ async fn child_node_status_from_parent() {
         .provision_sandbox(
             &fc(host),
             turnout_protocol::sandboxes::ProvisionSandboxRequest {
-                name: "vm".into(),
+                name: Some("vm".into()),
+                project_id: None,
                 template: None,
-                vm: true,
+                vm: Some(true),
             },
         )
         .await
@@ -5136,6 +5195,7 @@ async fn new_branch_can_take_the_uncommitted_changes_along() {
         new_from: Some("feat/x".into()),
         with_changes: true,
         node_id: None,
+        sandbox_backend_id: None,
     };
     let moved = h.sched.move_chat(b.id, to.clone()).await.unwrap();
     assert_eq!(
@@ -5166,6 +5226,7 @@ async fn new_branch_can_take_the_uncommitted_changes_along() {
         new_from: Some("main".into()),
         with_changes: true,
         node_id: None,
+        sandbox_backend_id: None,
     };
     assert!(h.sched.move_chat(b.id, wrong).await.is_err());
 }
@@ -5250,6 +5311,73 @@ async fn effort_over_the_api() {
         )
         .await;
     assert_eq!(st, 400, "a move to nowhere");
+}
+
+#[tokio::test]
+async fn model_and_tool_toggles_over_the_api() {
+    let h = harness().await;
+    let srv = h.serve().await;
+    let n = h.runner("laptop").await;
+    let p = h.project().await;
+    let (st, created) = srv
+        .post(
+            &format!("/projects/{p}/blocks"),
+            json!({
+                "title": "Check options",
+                "branch": "main",
+                "parent_branch": null,
+                "harness": "claude_code",
+                "permission_mode": null,
+                "model": " claude-opus-4-6 ",
+                "effort": null,
+                "use_browser": false,
+                "use_desktop": false,
+                "target_node_id": n,
+                "prompt": "hi",
+                "depends_on": []
+            }),
+        )
+        .await;
+    assert_eq!(st, 200, "{created}");
+    assert_eq!(created["model"], "claude-opus-4-6");
+    assert_eq!(created["use_browser"], false);
+    assert_eq!(created["use_desktop"], false);
+    h.mock.take();
+
+    let path = format!("/blocks/{}", created["id"].as_str().unwrap());
+    let (st, r) = srv
+        .patch(
+            &path,
+            json!({"model": "claude-sonnet-4-6", "use_browser": true, "use_desktop": true}),
+        )
+        .await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["model"], "claude-sonnet-4-6");
+    assert_eq!(r["use_browser"], true);
+    assert_eq!(r["use_desktop"], true);
+    assert!(h.mock.take().iter().any(|(_, r)| matches!(
+        r,
+        HubRequest::ConfigureBlock {
+            model: Some(m),
+            use_browser: true,
+            use_desktop: true,
+            ..
+        } if m == "claude-sonnet-4-6"
+    )));
+
+    // Switching agents clears the previous agent's model unless a new one is given.
+    let (st, r) = srv.patch(&path, json!({"harness": "codex"})).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["harness"], "codex");
+    assert_eq!(r["model"], Value::Null);
+
+    // Explicitly resetting to null returns to default; invalid control chars are refused.
+    let (st, r) = srv.patch(&path, json!({"model": "gpt-5.4"})).await;
+    assert_eq!((st, r["model"].as_str()), (200, Some("gpt-5.4")));
+    let (st, r) = srv.patch(&path, json!({"model": null})).await;
+    assert_eq!((st, &r["model"]), (200, &Value::Null));
+    let (st, _) = srv.patch(&path, json!({"model": "bad\nname"})).await;
+    assert_eq!(st, 400);
 }
 
 // ---------------------------------------------------------------------------
@@ -6876,6 +7004,7 @@ async fn a_rebase_stays_where_it_is() {
         new_from: Some("feat".into()),
         with_changes: true,
         node_id: None,
+        sandbox_backend_id: None,
     };
     refused(h.sched.move_chat(b.id, copy).await.unwrap_err()).await;
 
@@ -7522,6 +7651,7 @@ async fn chats_share_a_branch_and_its_files() {
         new_from: Some("main".into()),
         with_changes: true,
         node_id: None,
+        sandbox_backend_id: None,
     };
     h.mock.take();
     h.sched.move_chat(a.id, to).await.unwrap();

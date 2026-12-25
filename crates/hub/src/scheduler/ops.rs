@@ -34,8 +34,12 @@ pub struct NewBlock {
     pub parent_branch: Option<String>,
     pub harness: HarnessKind,
     pub permission_mode: Option<PermissionMode>,
+    pub model: Option<String>,
     pub effort: Option<Effort>,
+    pub use_browser: Option<bool>,
+    pub use_desktop: Option<bool>,
     pub target_node_id: Option<NodeId>,
+    pub sandbox_backend_id: Option<String>,
     pub prompt: Option<String>,
     /// Paths in the project's artifacts that go with `prompt`.
     pub attachments: Vec<String>,
@@ -166,8 +170,17 @@ impl Scheduler {
                     .await?
                     .ok_or_else(|| ApiErr::NotFound(format!("node {t}")))?,
             ),
-            None => None,
+            None => match nb
+                .sandbox_backend_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(bid) => Some(self.ensure_project_sandbox(project.id, bid).await?),
+                None => None,
+            },
         };
+        let target_node_id = target.as_ref().map(|n| n.id);
         for d in &nb.depends_on {
             let p = db::blocks::get(db, d.block_id).await?.ok_or_else(|| {
                 ApiErr::BadRequest(format!("dependency {} not found", d.block_id))
@@ -238,6 +251,7 @@ impl Scheduler {
                 nb.branch
             )));
         }
+        let model = turnout_protocol::models::clean_model(nb.model).map_err(ApiErr::BadRequest)?;
         let block = Block {
             id: BlockId::new(),
             project_id: nb.project_id,
@@ -247,8 +261,11 @@ impl Scheduler {
             status: BlockStatus::Planned,
             harness: nb.harness,
             permission_mode,
-            target_node_id: nb.target_node_id,
+            target_node_id,
+            model,
             effort: nb.effort,
+            use_browser: nb.use_browser.unwrap_or(true),
+            use_desktop: nb.use_desktop.unwrap_or(true),
             files_changed: 0,
             lines_added: 0,
             lines_deleted: 0,
@@ -708,8 +725,12 @@ impl Scheduler {
             parent_branch: Some(project.default_branch.clone()),
             harness: b.harness,
             permission_mode: None,
+            model: b.model.clone(),
             effort: b.effort,
+            use_browser: Some(b.use_browser),
+            use_desktop: Some(b.use_desktop),
             target_node_id: b.target_node_id,
+            sandbox_backend_id: None,
             prompt: Some(format!(
                 "Snapshot dirty files, rebase `{}` onto `{onto}`, resolve any conflicts preserving \
                  the intent of both sides, restore dirty files, run the repo check_cmd, then stop \

@@ -212,8 +212,12 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
         "ping" => Ok(json!({})),
         "tools/list" => {
             let r = s.runner.get().and_then(Weak::upgrade);
-            let browser = r.as_ref().is_some_and(|r| r.browsers.found().is_some());
-            let desktop = r.as_ref().is_some_and(|r| r.desktops.available());
+            let browser = r
+                .as_ref()
+                .is_some_and(|r| r.chat_allows_browser(chat) && r.browsers.found().is_some());
+            let desktop = r
+                .as_ref()
+                .is_some_and(|r| r.chat_allows_desktop(chat) && r.desktops.available());
             Ok(json!({ "tools": tools(ask, browser, desktop) }))
         }
         "tools/call" => {
@@ -442,9 +446,17 @@ async fn call(
     args: &Value,
 ) -> anyhow::Result<Vec<Content>> {
     if super::browser::tools::is_tool(name) {
+        anyhow::ensure!(
+            r.chat_allows_browser(chat),
+            "The built-in browser is disabled for this chat."
+        );
         return r.browser_tool(chat, name, args).await;
     }
     if super::desktop::tools::is_tool(name) {
+        anyhow::ensure!(
+            r.chat_allows_desktop(chat),
+            "The virtual screen is disabled for this chat."
+        );
         return r.desktop_tool(chat, name, args).await;
     }
     call_text(r, chat, call_id, name, args)
@@ -468,11 +480,17 @@ async fn call_text(
         "status" => {
             let s = r.overview(chat).await?;
             let ports = super::ports::describe(r.ports.of(chat).as_ref());
-            Ok(format!(
-                "{s}{}\n{}\n{ports}\n",
-                r.browsers.describe(),
+            let browser = if r.chat_allows_browser(chat) {
+                r.browsers.describe()
+            } else {
+                "Browser: disabled for this chat.".into()
+            };
+            let desktop = if r.chat_allows_desktop(chat) {
                 r.desktops.describe(chat)
-            ))
+            } else {
+                "Screen: disabled for this chat.".into()
+            };
+            Ok(format!("{s}{browser}\n{desktop}\n{ports}\n"))
         }
         "open_branch" | "switch_branch" => {
             let (branch, create) = (need("branch")?, args["create"] == true);

@@ -13,7 +13,7 @@ use turnout_protocol::{
 
 const COLS: &str = "id, project_id, branch, parent_branch, title, status, harness, \
                     permission_mode, target_node_id, files_changed, lines_added, \
-                    lines_deleted, created_at, updated_at, effort";
+                    lines_deleted, created_at, updated_at, effort, model, use_browser, use_desktop";
 /// Nobody works without a hold, so nothing has to be cleared when it goes.
 const WORK: &str = "CASE WHEN EXISTS(SELECT 1 FROM lease_holds h WHERE h.block_id = blocks.id) \
                     THEN work END AS work, \
@@ -51,7 +51,10 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
         lines_deleted: r.try_get("lines_deleted")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
+        model: r.try_get("model")?,
         effort: parse_opt("effort", r.try_get("effort")?)?,
+        use_browser: r.try_get("use_browser")?,
+        use_desktop: r.try_get("use_desktop")?,
         work: r
             .try_get::<Option<String>, _>("work")?
             .map(|w| json_col("work", &w))
@@ -99,7 +102,7 @@ pub async fn insert(
     source: TitleSource,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(&format!(
-        "INSERT INTO blocks ({COLS}, title_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO blocks ({COLS}, title_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ))
     .bind(b.id.to_string())
     .bind(b.project_id.to_string())
@@ -116,6 +119,9 @@ pub async fn insert(
     .bind(b.created_at)
     .bind(b.updated_at)
     .bind(b.effort.map(|e| e.as_str()))
+    .bind(&b.model)
+    .bind(b.use_browser)
+    .bind(b.use_desktop)
     .bind(source.as_str())
     .execute(e)
     .await?;
@@ -183,7 +189,8 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
     Ok(sqlx::query(
         "UPDATE blocks SET branch = ?, parent_branch = ?, title = ?, status = ?, \
          harness = ?, permission_mode = ?, target_node_id = ?, files_changed = ?, \
-         lines_added = ?, lines_deleted = ?, updated_at = ?, effort = ? WHERE id = ?",
+         lines_added = ?, lines_deleted = ?, updated_at = ?, effort = ?, \
+         model = ?, use_browser = ?, use_desktop = ? WHERE id = ?",
     )
     .bind(&b.branch)
     .bind(&b.parent_branch)
@@ -197,6 +204,9 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
     .bind(b.lines_deleted)
     .bind(b.updated_at)
     .bind(b.effort.map(|e| e.as_str()))
+    .bind(&b.model)
+    .bind(b.use_browser)
+    .bind(b.use_desktop)
     .bind(b.id.to_string())
     .execute(e)
     .await?

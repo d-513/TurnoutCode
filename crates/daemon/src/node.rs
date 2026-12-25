@@ -73,6 +73,9 @@ impl Node {
                 template,
                 vm,
                 guest,
+                cpus,
+                mem_mib,
+                network,
             } => {
                 let p = self.executor(kind)?;
                 self.child_status(child_node_id, NodeStatus::Provisioning, None)
@@ -83,6 +86,9 @@ impl Node {
                     template,
                     vm,
                     guest,
+                    cpus,
+                    mem_mib,
+                    network,
                 };
                 match p.provision(&spec).await {
                     Ok(instance) => Ok(DaemonResponse::Provisioned { instance }),
@@ -256,5 +262,33 @@ impl IpcHandler for Node {
         query: crate::local_view::LocalQuery,
     ) -> anyhow::Result<serde_json::Value> {
         crate::local_view::answer(&self.cache, query).await
+    }
+
+    async fn project_folders(
+        &self,
+    ) -> anyhow::Result<std::collections::BTreeMap<turnout_protocol::ids::ProjectId, String>> {
+        self.cache.project_folders().await
+    }
+
+    async fn set_project_folder(
+        &self,
+        project_id: turnout_protocol::ids::ProjectId,
+        path: Option<String>,
+        seed_hub: bool,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(raw) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            self.cache.delete_project_folder(project_id).await?;
+            return Ok(None);
+        };
+        let validated = crate::runner::workspace::validate_project_folder(project_id, raw).await?;
+        let path_s = validated.display().to_string();
+        self.cache.set_project_folder(project_id, &path_s).await?;
+        if seed_hub
+            && let Some(r) = &self.runner
+            && let Err(e) = r.seed_project_from_folder(project_id, &validated).await
+        {
+            tracing::warn!(%project_id, path = %path_s, error = %e, "seeding Hub from local folder failed");
+        }
+        Ok(Some(path_s))
     }
 }

@@ -3,12 +3,12 @@
 use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
-    ids::NodeId,
+    ids::{NodeId, ProjectId},
     model::{Node, NodeStatus},
 };
 
 const COLS: &str = "id, parent_node_id, name, endpoint_id, isolation_tier, capabilities_json, \
-                    sandbox_backend, provider_instance, status, last_seen_at";
+                    sandbox_backend, provider_instance, project_id, status, last_seen_at";
 
 fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
     Ok(Node {
@@ -23,6 +23,7 @@ fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
         )?,
         sandbox_backend: r.try_get("sandbox_backend")?,
         provider_instance: r.try_get("provider_instance")?,
+        project_id: parse_opt("project_id", r.try_get("project_id")?)?,
         status: parse_col("status", &r.try_get::<String, _>("status")?)?,
         last_seen_at: r.try_get("last_seen_at")?,
     })
@@ -32,14 +33,14 @@ fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
 pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO nodes (id, parent_node_id, name, endpoint_id, isolation_tier, \
-         capabilities_json, sandbox_backend, provider_instance, status, last_seen_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         capabilities_json, sandbox_backend, provider_instance, project_id, status, last_seen_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET parent_node_id = excluded.parent_node_id, \
          name = excluded.name, endpoint_id = excluded.endpoint_id, \
          isolation_tier = excluded.isolation_tier, capabilities_json = excluded.capabilities_json, \
          sandbox_backend = excluded.sandbox_backend, \
-         provider_instance = excluded.provider_instance, status = excluded.status, \
-         last_seen_at = excluded.last_seen_at",
+         provider_instance = excluded.provider_instance, project_id = excluded.project_id, \
+         status = excluded.status, last_seen_at = excluded.last_seen_at",
     )
     .bind(n.id.to_string())
     .bind(n.parent_node_id.map(|p| p.to_string()))
@@ -49,6 +50,7 @@ pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Er
     .bind(to_json(&n.capabilities)?)
     .bind(&n.sandbox_backend)
     .bind(&n.provider_instance)
+    .bind(n.project_id.map(|p| p.to_string()))
     .bind(n.status.as_str())
     .bind(n.last_seen_at)
     .execute(e)
@@ -196,4 +198,23 @@ pub async fn count_for_backend(
         .fetch_one(e)
         .await?;
     Ok(n as u32)
+}
+
+/// Non-destroying sandboxes of one project on one backend, oldest first.
+pub async fn list_for_project_backend(
+    e: impl SqliteExecutor<'_>,
+    project_id: ProjectId,
+    backend: &str,
+) -> Result<Vec<Node>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM nodes WHERE isolation_tier = 'sandboxed' \
+         AND project_id = ? AND sandbox_backend = ? AND status != 'destroying' ORDER BY id"
+    ))
+    .bind(project_id.to_string())
+    .bind(backend)
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
 }

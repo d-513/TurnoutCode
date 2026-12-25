@@ -70,6 +70,13 @@ in
         description = "TURNOUT_HUB_ENDPOINT_ID: the Hub's iroh id, when it should not be read from `hubUrl`.";
       };
 
+      hubCaCert = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        example = "/etc/ssl/certs/lan-ca.pem";
+        description = "TURNOUT_HUB_CA_CERT: extra PEM CA certificate trusted when talking to `hubUrl` over HTTPS.";
+      };
+
       nodeName = mkOption {
         type = types.nullOr types.str;
         default = null;
@@ -117,8 +124,8 @@ in
         image = mkOption {
           type = types.nullOr types.str;
           default = null;
-          example = "docker.io/library/debian:trixie";
-          description = "TURNOUT_OCI_IMAGE: image for new container sandboxes (null: Debian 13).";
+          example = "localhost/turnout-sandbox:latest";
+          description = "TURNOUT_OCI_IMAGE: image for new container sandboxes (null: localhost/turnout-sandbox:latest, Fedora bootc).";
         };
         cpus = mkOption {
           type = types.nullOr types.ints.positive;
@@ -251,9 +258,12 @@ in
       after = [ "network-online.target" ];
       environment = {
         PATH = lib.concatStringsSep ":" ([ (lib.makeBinPath optionalPackages) ] ++ cfg.extraPath);
+        TURNOUT_NO_DOTENV = "1";
+        RUST_LOG = "info";
       }
       // lib.optionalAttrs (cfg.hubUrl != null) { TURNOUT_HUB_URL = cfg.hubUrl; }
       // lib.optionalAttrs (cfg.hubEndpointId != null) { TURNOUT_HUB_ENDPOINT_ID = cfg.hubEndpointId; }
+      // lib.optionalAttrs (cfg.hubCaCert != null) { TURNOUT_HUB_CA_CERT = "${cfg.hubCaCert}"; }
       // lib.optionalAttrs (cfg.nodeName != null) { TURNOUT_NODE_NAME = cfg.nodeName; }
       // lib.optionalAttrs (cfg.codeRoot != null) {
         TURNOUT_CODE_ROOT = lib.replaceStrings [ "~" ] [ "%h" ] cfg.codeRoot;

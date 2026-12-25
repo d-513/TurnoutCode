@@ -4,8 +4,8 @@
 //!
 //! Started by the agent's first `desktop_*` call. Its programs ([`session`]) run in one process
 //! group with their own `XDG_RUNTIME_DIR`, `HOME` and D-Bus session; the chat's processes get its
-//! Wayland socket and bus ([`Desktops::env`]) from the start, so an app started before the
-//! screen fails instead of opening on the user's desktop. Closed after [`IDLE`] without use and
+//! Wayland socket and accessibility bus ([`Desktops::env`]) from the start, so an app started
+//! before the screen fails instead of opening on the user's desktop. Closed after [`IDLE`] without use and
 //! without windows, by `desktop_close`, when the chat stops, moves away or fails, and when the
 //! daemon exits; never started again by itself after a restart (leftovers are stopped).
 //!

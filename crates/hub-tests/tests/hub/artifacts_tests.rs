@@ -277,7 +277,7 @@ async fn shared(log: PathBuf) {
     assert_eq!(png.len(), ONE_PIXEL_PNG.len());
 
     // None of it is in the repository.
-    let main = t.hub.dir.path().join("node-a/code/app-turnout/main");
+    let main = t.hub.dir.path().join("node-a/code/app");
     assert_eq!(git(&main, &["status", "--porcelain"]).await, "");
 
     a.stop(&t.hub).await;

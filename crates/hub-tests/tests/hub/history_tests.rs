@@ -254,7 +254,7 @@ async fn going_back() {
     let (p, a) = seeded(&hub).await;
     let laptop = node(&hub, "laptop").await;
     chat(&hub, p, "Start").await;
-    let folder = hub.dir.path().join("laptop/code/app-turnout/main");
+    let folder = hub.dir.path().join("laptop/code/app");
     let bare = hub.state.repos.bare_path(p);
 
     // The agent commits, leaves something uncommitted, then throws both away.
@@ -336,7 +336,7 @@ async fn going_back_to_a_message() {
     let (p, a) = seeded(&hub).await;
     let laptop = node(&hub, "laptop").await;
     let first = chat(&hub, p, "Start").await;
-    let folder = hub.dir.path().join("laptop/code/app-turnout/main");
+    let folder = hub.dir.path().join("laptop/code/app");
     let bare = hub.state.repos.bare_path(p);
     let said = hub.get(&format!("/blocks/{first}/events")).await[0]["id"].clone();
     let b = commit(&folder, "a.txt", "b\n", "B").await;

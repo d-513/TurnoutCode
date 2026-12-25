@@ -38,14 +38,14 @@ pub fn private_names() -> Vec<String> {
 }
 
 /// The user's display and desktop session. Never in a chat's processes: an app an agent starts
-/// must not open on the user's screen or reach their session bus. A chat with a screen gets its
-/// own (`runner/desktop/`).
+/// must not open on the user's screen. A chat with a screen gets its own (`runner/desktop/`).
+/// `DBUS_SESSION_BUS_ADDRESS` is intentionally kept so agents (`agy`, `copilot`) and host CLIs
+/// (`gh`, `docker`) can reach the user's system keyring (`org.freedesktop.secrets`).
 const DISPLAY: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "WAYLAND_SOCKET",
     "XAUTHORITY",
-    "DBUS_SESSION_BUS_ADDRESS",
     "AT_SPI_BUS_ADDRESS",
     "SWAYSOCK",
     "I3SOCK",

@@ -183,7 +183,7 @@ export function EventStream({
         aria-busy={running}
         aria-label="Conversation"
       >
-        <div ref={content} className="chat-col pt-8 pb-10 text-[15px] leading-6">
+        <div ref={content} className="chat-col pt-8 pb-10 text-[15px] leading-[1.65]">
           {items.length === 0 && !tail && !running ? (
             <div className="flex flex-col items-center gap-1 pt-[12vh] text-center">
               <p className="text-fg">No messages yet</p>
@@ -200,7 +200,7 @@ export function EventStream({
       {jumpShown ? (
         // The conversation fades out under it, so the button never sits on top of words.
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-linear-to-t from-bg from-55% to-transparent pt-12 pb-3">
-          <Button size="sm" onClick={toEnd} className="pointer-events-auto bg-overlay! shadow-pop outline-none! hover:text-fg">
+          <Button size="sm" onClick={toEnd} className="pointer-events-auto rounded-full! bg-overlay! px-3.5! shadow-pop outline-none! hover:text-fg">
             Jump to latest
           </Button>
         </div>
@@ -406,7 +406,7 @@ function UserMessage({
 }) {
   const files = it.payload.attachments;
   return (
-    <div className="msg-sent relative rounded-2xl bg-raised px-3.5 py-2.5">
+    <div className="msg-sent relative rounded-2xl border border-line-soft bg-raised px-4 py-3">
       <Mark className="-left-8">
         <Stop className={waits ? OPEN : "bg-fg"} />
       </Mark>

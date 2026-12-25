@@ -101,7 +101,7 @@ async fn start_hub() -> Hub {
         database_url: Some("sqlite::memory:".into()),
         admin_user: "admin".into(),
         admin_password: "pw".into(),
-        api_token: None,
+        api_token: Some("preview-test-token".into()),
         secret_key: "00".repeat(32),
         github_token: None,
         origin_poll_secs: 45,
@@ -109,6 +109,7 @@ async fn start_hub() -> Hub {
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],
         hub_iroh_port: 0,
+        hub_iroh_advertise_addrs: vec![],
         hub_guest_url: None,
         guest_daemon_dir: None,
     };
@@ -560,6 +561,7 @@ async fn git_stateless_rpc_over_iroh() {
         capabilities: NodeCapabilities::default(),
         sandbox_backend: None,
         provider_instance: None,
+        project_id: None,
         status: NodeStatus::Online,
         last_seen_at: 0,
     };
@@ -700,11 +702,51 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+    // Unauthenticated preview requests are blocked with 401 (HTML sign-in page for browsers).
+    let unauth = turnout_hub::tls::http()
+        .build()
+        .unwrap()
+        .get(format!("http://{addr}/index.html"))
+        .header("Host", "feat-x.my-proj.turnout.local")
+        .header("Accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+    assert!(unauth.text().await.unwrap().contains("Sign in required"));
+
+    // `?token=` on a GET bootstraps an HttpOnly cookie and strips the token from the URL.
+    let no_redir = turnout_hub::tls::http()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let boot = no_redir
+        .get(format!(
+            "http://{addr}/index.html?q=1&token=preview-test-token"
+        ))
+        .header("Host", "feat-x.my-proj.turnout.local")
+        .header("X-Forwarded-Proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(boot.status(), 302);
+    assert_eq!(boot.headers()["location"], "/index.html?q=1");
+    let set_cookie = boot.headers()["set-cookie"].to_str().unwrap();
+    assert!(set_cookie.contains("turnout_session=preview-test-token"));
+    assert!(set_cookie.contains("; Secure"));
+
+    // Authenticated request proxies through, preserves X-Forwarded-Proto: https, and strips
+    // Turnout's session cookie so the previewed app cannot read it.
     let resp = turnout_hub::tls::http()
         .build()
         .unwrap()
         .get(format!("http://{addr}/index.html?q=1"))
         .header("Host", "feat-x.my-proj.turnout.local")
+        .header("X-Forwarded-Proto", "https")
+        .header(
+            "Cookie",
+            "turnout_session=preview-test-token; app_pref=dark",
+        )
         .send()
         .await
         .unwrap();
@@ -726,6 +768,12 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         "{req}"
     );
     assert!(req.contains("X-Forwarded-Host: feat-x.my-proj.turnout.local"));
+    assert!(req.contains("X-Forwarded-Proto: https"), "{req}");
+    assert!(req.contains("cookie: app_pref=dark"), "{req}");
+    assert!(
+        !req.contains("turnout_session"),
+        "must strip Hub session cookie: {req}"
+    );
 
     // Live reload: a WebSocket upgrade is spliced through, under the zero-config domain too.
     let conn = d.conn.clone();
@@ -749,7 +797,7 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
     AsyncWriteExt::write_all(
         &mut sock,
-        b"GET /hmr HTTP/1.1\r\nHost: feat-x.my-proj.localhost:7878\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        b"GET /hmr HTTP/1.1\r\nHost: feat-x.my-proj.localhost:7878\r\nCookie: turnout_session=preview-test-token\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nSec-WebSocket-Version: 13\r\n\r\n",
     )
     .await
     .unwrap();
@@ -784,6 +832,7 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         .unwrap()
         .get(format!("http://{addr}/"))
         .header("Host", "feat-x.my-proj.localhost")
+        .header("Cookie", "turnout_session=preview-test-token")
         .header("Accept", "text/html")
         .send()
         .await
@@ -797,6 +846,7 @@ async fn preview_reverse_proxy_over_tcp_stream() {
         .unwrap()
         .get(format!("http://{addr}/"))
         .header("Host", "nope.my-proj.turnout.local")
+        .header("Cookie", "turnout_session=preview-test-token")
         .send()
         .await
         .unwrap();
@@ -937,6 +987,7 @@ async fn ports_gate_tunnels_and_previews() {
             .unwrap()
             .get(format!("http://{addr}/"))
             .header("Host", host)
+            .header("Cookie", "turnout_session=preview-test-token")
             .send()
             .await
             .unwrap()

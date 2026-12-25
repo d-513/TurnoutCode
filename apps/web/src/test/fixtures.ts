@@ -29,6 +29,9 @@ export const block = (o: Partial<Block> = {}): Block => ({
   harness: "claude_code",
   permission_mode: "auto",
   target_node_id: null,
+  model: null,
+  use_browser: true,
+  use_desktop: true,
   files_changed: 2,
   lines_added: 10,
   lines_deleted: 3,
@@ -84,6 +87,7 @@ export const node = (o: Partial<Node> = {}): Node => ({
   },
   sandbox_backend: null,
   provider_instance: null,
+  project_id: null,
   status: "online",
   last_seen_at: Date.now(),
   ...o,
@@ -172,8 +176,8 @@ export async function openRunSettings() {
   return screen.getByRole("dialog", { name: "Agent and how it works" });
 }
 
-/** A choice in that panel (agent, effort, access); the panel stays open. */
-export async function chooseRun(group: "Agent" | "Effort" | "Access", option: string | RegExp) {
+/** A choice in that panel (agent, access); the panel stays open. */
+export async function chooseRun(group: "Agent" | "Access", option: string | RegExp) {
   const panel = screen.queryByRole("dialog", { name: "Agent and how it works" }) ?? (await openRunSettings());
   await userEvent.click(within(within(panel).getByRole("radiogroup", { name: group })).getByRole("radio", { name: option }));
 }

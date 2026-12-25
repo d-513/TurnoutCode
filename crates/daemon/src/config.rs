@@ -36,6 +36,7 @@ pub const EXTRA: &[&str] = &[
     "lsp_path",
     "desktop",
     "desktop_tools",
+    "hub_ca_cert",
     "harness_cmd_",
     "lsp_cmd_",
 ];
@@ -116,7 +117,7 @@ pub struct DaemonConfig {
     pub run_chats: bool,
 
     /// Run built-in sandboxes here (Firecracker, Podman/Docker). Always off inside sandboxes. A
-    /// computer is a route to Incus/Proxmox for the Hub either way.
+    /// computer is a route to Incus or Docker/Podman for the Hub either way.
     #[arg(long, env = "TURNOUT_HOST_SANDBOXES", value_parser = parse_switch, action = clap::ArgAction::Set,
           default_value = "on", num_args = 0..=1, default_missing_value = "on")]
     pub host_sandboxes: bool,

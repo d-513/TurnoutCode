@@ -56,6 +56,7 @@ async fn rig() -> Rig {
         preview_domain: "turnout.local".into(),
         cors_origins: vec![],
         hub_iroh_port: 0,
+        hub_iroh_advertise_addrs: vec![],
         hub_guest_url: None,
         guest_daemon_dir: None,
     };

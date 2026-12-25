@@ -46,6 +46,20 @@ pub async fn destroy(
     Ok(Json(sched.destroy(parse_id(&id, "node")?).await?))
 }
 
+pub async fn start(
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Node>> {
+    Ok(Json(sched.start_sandbox(parse_id(&id, "node")?).await?))
+}
+
+pub async fn stop(
+    Extension(sched): Extension<Arc<Scheduler>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Node>> {
+    Ok(Json(sched.stop_sandbox(parse_id(&id, "node")?).await?))
+}
+
 /// Mark a node `draining`: running blocks finish, the scheduler places nothing new on it
 /// (only `online` nodes are placement candidates). Reconnecting after going offline
 /// returns it to `online`.

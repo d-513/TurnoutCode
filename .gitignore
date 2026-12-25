@@ -2,10 +2,11 @@
 # Turnout Code — Rust workspace + Vite/React (pnpm) + Tauri v2 + SQLite
 # ---------------------------------------------------------------------------
 
-# --- Secrets / local env (commit .env.example only) ---
+# --- Secrets / local env (commit .env.example and hub.env.example only) ---
 .env
 .env.*
 !.env.example
+hub.env
 *.pem
 *.key
 !**/testdata/**/*.key

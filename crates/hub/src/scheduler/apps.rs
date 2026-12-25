@@ -566,6 +566,7 @@ mod tests {
             },
             sandbox_backend: None,
             provider_instance: None,
+            project_id: None,
             status,
             last_seen_at: 0,
         }

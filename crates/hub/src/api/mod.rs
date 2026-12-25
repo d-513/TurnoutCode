@@ -174,6 +174,8 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_JOIN_TOKENS, post(nodes::join_token))
         .route(routes::NODE_LINKS, get(nodes::links))
         .route(routes::NODE_DESTROY, post(nodes::destroy))
+        .route(routes::NODE_START, post(nodes::start))
+        .route(routes::NODE_STOP, post(nodes::stop))
         .route(routes::NODE_DRAIN, post(nodes::drain))
         .route(
             sb_routes::SANDBOX_BACKENDS,
@@ -294,11 +296,23 @@ fn cors(state: &AppState) -> CorsLayer {
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let mut addrs: Vec<String> = state
+        .config
+        .hub_iroh_advertise_addrs
+        .iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    for a in state.nodes.hub_addrs() {
+        if !addrs.contains(&a) {
+            addrs.push(a);
+        }
+    }
     Json(HealthResponse {
         ok: true,
         version: env!("CARGO_PKG_VERSION").into(),
         endpoint_id: Some(state.nodes.hub_endpoint_id()),
-        addrs: state.nodes.hub_addrs(),
+        addrs,
     })
 }
 

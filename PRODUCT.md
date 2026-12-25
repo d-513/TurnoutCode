@@ -38,7 +38,7 @@ The branch timeline and running on one's own infrastructure support this; they a
 - Work belongs to a project (a Git repository) and a branch. Every branch has its own folder on the node that works on it.
 - Chats run for minutes to hours while the user does something else. Several run at once.
 - Used next to an editor, a terminal, GitHub and the agents' own command line tools, whose settings and logins Turnout can read or carry over.
-- Nodes are the user's computers and servers, plus sandboxes (Incus containers and VMs, Proxmox, Firecracker). They come and go, so offline is an ordinary state.
+- Nodes are the user's computers and servers, plus sandboxes (Incus VMs and containers, Firecracker microVMs, Docker/Podman containers). They come and go, so offline is an ordinary state.
 - Teamwork happens through GitHub pull requests, not inside Turnout.
 
 ## Capabilities and Constraints
@@ -66,7 +66,7 @@ Nothing else is fixed. The present colours, typeface, components, wording and ra
 - The working product, run locally with `make dev` or `make app`.
 - The logo and app icons in `brand/`.
 - No testimonials, outside users, benchmarks, pricing, press or product screenshots exist. Do not invent any.
-- Not yet tested, so not to be claimed as proven: Firecracker, Proxmox, real GitHub remotes, and recent UI on macOS (`AGENTS.md` §9).
+- Not yet tested, so not to be claimed as proven: Firecracker, real GitHub remotes, and recent UI on macOS (`AGENTS.md` §9).
 
 ## Product Principles
 

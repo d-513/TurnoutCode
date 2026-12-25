@@ -175,9 +175,9 @@ describe("BranchGraph", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^Node: / }));
     const options = within(screen.getByRole("listbox", { name: "Node" })).getAllByRole("option");
     expect(options.slice(1).map((o) => o.textContent)).toEqual([
-      "pcDirectly on pc, no isolation",
-      "oldDirectly on old, no isolation, offline",
-      "boxSandbox, apart from your files",
+      "pcStandalone computer, no isolation",
+      "oldoffline",
+      "boxShared sandbox",
     ]);
   });
 

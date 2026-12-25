@@ -1,5 +1,6 @@
-# Turnout Hub with podman-compose / docker compose. Secrets: hub.env with TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN
-# and TURNOUT_SECRET_KEY (`openssl rand -hex 32`); read at run time, never baked in. Other options: docs/CONFIG.md.
+# Turnout Hub with podman-compose / docker compose.
+# Copy hub.env.example to hub.env and fill in real secrets (`openssl rand -hex 32` for TURNOUT_SECRET_KEY).
+# Other options: docs/CONFIG.md.
 services:
   hub:
     build:
@@ -8,12 +9,18 @@ services:
     image: localhost/turnout-hub:latest
     env_file: hub.env
     environment:
-      TURNOUT_PREVIEW_DOMAIN: turnout.local
-      # Nodes and sandboxes reach the Hub at this address; set it to the host's LAN name or IP.
-      # TURNOUT_HUB_GUEST_URL: http://10.0.0.1:7878
+      # For public HTTPS behind Caddy/Nginx/Traefik: set TURNOUT_PREVIEW_DOMAIN to the Hub's own
+      # domain (e.g. turnout.example.com) with wildcard DNS + TLS so the HttpOnly session cookie
+      # authenticates previews automatically. Leave as `localhost` for local-only use.
+      TURNOUT_PREVIEW_DOMAIN: localhost
+      # Required for Incus / remote sandboxes: address guests reach this Hub at to fetch turnoutd.
+      # TURNOUT_HUB_GUEST_URL: https://turnout.example.com
+      # Required in bridge networking for direct LAN iroh (otherwise LAN nodes use public n0 relay;
+      # alternatively set `network_mode: host`):
+      # TURNOUT_HUB_IROH_ADVERTISE_ADDRS: 192.168.1.10:7879
     ports:
-      - "7878:7878/tcp"   # HTTP API + web UI (put TLS in front for anything but a LAN)
-      - "7879:7879/udp"   # iroh/QUIC: nodes dial the Hub here
+      - "127.0.0.1:7878:7878/tcp"   # HTTP API + web UI behind a TLS reverse proxy (or 0.0.0.0:7878 on a private LAN)
+      - "7879:7879/udp"             # iroh/QUIC: nodes dial the Hub here
     volumes:
       - turnout-data:/var/lib/turnout
       # - ./hub.toml:/etc/turnout/hub.toml:ro   # options as a file (the variables above win)

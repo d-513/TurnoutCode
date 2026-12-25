@@ -317,8 +317,12 @@ impl HostImpl {
                 harness,
                 // Never above Auto, whatever the node would give.
                 permission_mode: Some(PermissionMode::Auto),
+                model: None,
                 effort: None,
+                use_browser: None,
+                use_desktop: None,
                 target_node_id: None,
+                sandbox_backend_id: None,
                 prompt: Some(format!("{}\n\n{prompt}", origin(&self.name, &title))),
                 attachments: Vec::new(),
                 step: None,

@@ -92,6 +92,10 @@ type Draft = {
   helper_harness: HarnessKind | "";
   helper_model: string;
   helper_effort: Effort | "";
+  hub_guest_url: string;
+  sandbox_git_name: string;
+  sandbox_git_email: string;
+  sandbox_idle_stop_mins: number | null;
 };
 
 const HELPER_AGENTS: { value: HarnessKind | ""; label: string }[] = [
@@ -108,6 +112,10 @@ const draftOf = (h: HubSettings): Draft => ({
   helper_harness: h.helper_agent.harness ?? "",
   helper_model: h.helper_agent.model ?? "",
   helper_effort: h.helper_agent.effort ?? "",
+  hub_guest_url: h.hub_guest_url ?? "",
+  sandbox_git_name: h.sandbox_git_name ?? "",
+  sandbox_git_email: h.sandbox_git_email ?? "",
+  sandbox_idle_stop_mins: h.sandbox_idle_stop_mins ?? 0,
 });
 
 /** The agent, model and effort draft as the Hub stores them: a model only goes with an agent, effort with any. */
@@ -157,6 +165,10 @@ function HubGlobalSettings() {
     helper_harness: "",
     helper_model: "",
     helper_effort: "",
+    hub_guest_url: "",
+    sandbox_git_name: "",
+    sandbox_git_email: "",
+    sandbox_idle_stop_mins: 0,
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -196,6 +208,16 @@ function HubGlobalSettings() {
   const limitsBad = !limits;
   const helper = helperAgentOf(draft);
   const helperChanged = helper.harness !== hub.helper_agent.harness || helper.model !== hub.helper_agent.model || helper.effort !== hub.helper_agent.effort;
+  const guestUrl = draft.hub_guest_url.trim();
+  const guestUrlBad = guestUrl !== "" && !/^https?:\/\/[^/\s]+/i.test(guestUrl);
+  const guestUrlChanged = guestUrl !== (hub.hub_guest_url ?? "");
+  const gitName = draft.sandbox_git_name.trim();
+  const gitNameChanged = gitName !== (hub.sandbox_git_name ?? "");
+  const gitEmail = draft.sandbox_git_email.trim();
+  const gitEmailChanged = gitEmail !== (hub.sandbox_git_email ?? "");
+  const idleStop = draft.sandbox_idle_stop_mins;
+  const idleStopBad = idleStop === null || !Number.isInteger(idleStop) || idleStop < 0 || idleStop > 10_080;
+  const idleStopChanged = !idleStopBad && idleStop !== (hub.sandbox_idle_stop_mins ?? 0);
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
@@ -203,8 +225,19 @@ function HubGlobalSettings() {
     sync_mode: draft.sync_mode !== hub.sync_mode ? draft.sync_mode : null,
     agent_limits: limits && LIMITS.some((l) => limits[l.key] !== hub.agent_limits[l.key]) ? limits : null,
     helper_agent: helperChanged ? helper : null,
+    ...(guestUrlChanged && !guestUrlBad ? { hub_guest_url: guestUrl || null } : {}),
+    ...(gitNameChanged ? { sandbox_git_name: gitName || null } : {}),
+    ...(gitEmailChanged ? { sandbox_git_email: gitEmail || null } : {}),
+    ...(idleStopChanged ? { sandbox_idle_stop_mins: idleStop } : {}),
   };
-  const dirty = poll !== hub.origin_poll_secs || LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) || Object.values(changed).some((v) => v !== null);
+  const dirty =
+    poll !== hub.origin_poll_secs ||
+    guestUrlChanged ||
+    gitNameChanged ||
+    gitEmailChanged ||
+    idleStop !== (hub.sandbox_idle_stop_mins ?? 0) ||
+    LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) ||
+    Object.values(changed).some((v) => v !== null);
   dirtyRef.current = dirty;
 
   const save = async () => {
@@ -242,7 +275,7 @@ function HubGlobalSettings() {
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (dirty && !offline && !pollBad && !limitsBad && !saving) void save();
+          if (dirty && !offline && !pollBad && !limitsBad && !guestUrlBad && !idleStopBad && !saving) void save();
         }}
       >
         <Group
@@ -339,6 +372,69 @@ function HubGlobalSettings() {
           </Setting>
         </Group>
 
+        <Group id="hub.sandboxes" title="Sandboxes" description="How sandboxes reach this Hub, commit Git changes, and stop when idle. Individual backends can override the Hub URL.">
+          <Setting id="hub.guest_url">
+            <FieldRow
+              wide
+              label="Hub URL for sandboxes"
+              hint="HTTP(S) address as VMs and containers see it (e.g. http://10.169.184.1:7878 for local Incus, or your LAN/Tailscale URL). Leave blank to use TURNOUT_HUB_GUEST_URL or the Hub listen address."
+              error={guestUrlBad ? "Must start with http:// or https://" : null}
+            >
+              <TextField
+                mono
+                placeholder="http://10.169.184.1:7878"
+                value={draft.hub_guest_url}
+                onValue={(hub_guest_url) => setDraft((d) => ({ ...d, hub_guest_url }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_git_name">
+            <FieldRow
+              label="Sandbox Git name"
+              hint="Author name configured for commits made inside newly created sandboxes. Leave blank to use the Hub host's Git config."
+            >
+              <TextField
+                placeholder="Turnout"
+                maxLength={200}
+                value={draft.sandbox_git_name}
+                onValue={(sandbox_git_name) => setDraft((d) => ({ ...d, sandbox_git_name }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_git_email">
+            <FieldRow
+              label="Sandbox Git email"
+              hint="Author email configured for commits made inside newly created sandboxes."
+            >
+              <TextField
+                mono
+                placeholder="you@example.com"
+                maxLength={200}
+                value={draft.sandbox_git_email}
+                onValue={(sandbox_git_email) => setDraft((d) => ({ ...d, sandbox_git_email }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_idle_stop">
+            <FieldRow
+              label="Stop idle sandboxes"
+              hint="Automatically stop online VMs and containers after this many minutes with no active chats, terminals, or apps. Set to 0 to never auto-stop."
+              error={idleStopBad ? "A whole number from 0 to 10080 minutes (7 days)" : null}
+            >
+              <NumberInput
+                label="stop idle sandboxes"
+                className="sm:max-w-44"
+                unit="minutes"
+                min={0}
+                max={10_080}
+                step={15}
+                value={draft.sandbox_idle_stop_mins}
+                onValue={(sandbox_idle_stop_mins) => setDraft((d) => ({ ...d, sandbox_idle_stop_mins }))}
+              />
+            </FieldRow>
+          </Setting>
+        </Group>
+
         <Group id="hub.origin" title="Previews, branches and origin">
           <Setting id="hub.preview_domain">
             <FieldRow
@@ -382,7 +478,7 @@ function HubGlobalSettings() {
                 Discard
               </Button>
             ) : null}
-            <Button variant="primary" type="submit" busy={saving} disabled={!dirty || offline || pollBad || limitsBad} title={offline ? NEEDS_HUB : undefined}>
+            <Button variant="primary" type="submit" busy={saving} disabled={!dirty || offline || pollBad || limitsBad || guestUrlBad || idleStopBad} title={offline ? NEEDS_HUB : undefined}>
               Save Hub settings
             </Button>
           </FormActions>

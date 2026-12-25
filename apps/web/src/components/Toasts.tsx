@@ -21,7 +21,7 @@ function Toast({ n }: { n: Notice }) {
   return (
     <div
       role={n.level === "error" ? "alert" : "status"}
-      className="flex animate-slide-up items-start gap-2.5 rounded-lg bg-overlay py-2.5 pr-2 pl-3 text-sm shadow-pop"
+      className="flex animate-slide-up items-start gap-2.5 rounded-xl bg-overlay py-3 pr-2.5 pl-3.5 text-sm shadow-pop"
     >
       <Icon size={15} className={cx("mt-0.5 shrink-0", color)} />
       <p className="min-w-0 flex-1 leading-5 break-words text-fg">{n.message}</p>

@@ -4,10 +4,10 @@
 //! * Without `url` and `socket` on a `direct` route the socket is found like the `incus` CLI
 //!   does: `/run/incus` or `/var/lib/incus`, and the `incus-user` socket (project
 //!   `user-<uid>`) when only that one is writable.
-//! * `template` (or the `image` setting, default [`DEFAULT_IMAGE`]):
-//!   `copy:<instance>[/<snapshot>]` (CoW copy, the fast path for pre-baked templates),
-//!   `images:<alias>` (images.linuxcontainers.org), a local alias or a fingerprint. A `vm:`
-//!   prefix, or `vm: true`, makes a virtual machine.
+//! * Opinionated default: Fedora bootc VMs (`turnout-sandbox`, built with `make sandbox-vm-image`)
+//!   when the server has the `qemu` driver and `default_vm` is true; containers use
+//!   `turnout-sandbox-container` (`make sandbox-container-image`), or any `images:<alias>`,
+//!   `copy:<instance>[/<snapshot>]`, local alias or 64-hex fingerprint.
 //! * Guest setup: once the instance answers, the env file, the unit and the bootstrap script
 //!   (`turnout_protocol::sandboxes::bootstrap_script`) are pushed into it and the script runs.
 
@@ -26,13 +26,17 @@ use std::{
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        BackendRoute, ForwardTarget, GUEST_ENV_FILE, GUEST_SCRIPT, GUEST_UNIT, GuestStart,
-        IncusSettings, SandboxBackendKind, SandboxCapabilities, bootstrap_script, instance_name,
-        parse_target, secrets, systemd_unit,
+        BackendRoute, DEFAULT_INCUS_CONTAINER_IMAGE, DEFAULT_INCUS_VM_IMAGE, ForwardTarget,
+        GUEST_ENV_FILE, GUEST_SCRIPT, GUEST_UNIT, GuestStart, IncusSettings, SandboxBackendKind,
+        SandboxCapabilities, bootstrap_script, instance_name, parse_target, secrets, systemd_unit,
     },
 };
 
-pub const DEFAULT_IMAGE: &str = "images:debian/13";
+pub const DEFAULT_VM_IMAGE: &str = DEFAULT_INCUS_VM_IMAGE;
+pub const DEFAULT_CONTAINER_IMAGE: &str = DEFAULT_INCUS_CONTAINER_IMAGE;
+pub const DEFAULT_VM_CPUS: u32 = 4;
+pub const DEFAULT_VM_MEMORY: &str = "4GiB";
+pub const DEFAULT_VM_DISK: &str = "30GiB";
 const IMAGES_SERVER: &str = "https://images.linuxcontainers.org";
 const OP_TIMEOUT_SECS: u64 = 600;
 
@@ -367,7 +371,25 @@ impl SandboxBackend for Incus {
         let c = self.conn().await?;
         let body = create_body(spec, &self.settings);
         let name = body["name"].as_str().unwrap_or_default().to_owned();
-        c.call("POST", "/1.0/instances", Some(&body)).await?;
+        if let Err(e) = c.call("POST", "/1.0/instances", Some(&body)).await {
+            let msg = format!("{e:#}");
+            if msg.to_ascii_lowercase().contains("not found")
+                && body["source"]["alias"]
+                    .as_str()
+                    .is_some_and(|a| a == DEFAULT_VM_IMAGE || a == DEFAULT_CONTAINER_IMAGE)
+            {
+                let cmd = if body["type"] == "virtual-machine" {
+                    "make sandbox-vm-image"
+                } else {
+                    "make sandbox-container-image"
+                };
+                bail!(
+                    "{msg}. Import the Fedora bootc image with `{cmd}` or set a different image \
+                     in this backend's settings."
+                );
+            }
+            return Err(e);
+        }
         tracing::info!(instance = %name, child = %spec.child, "incus instance created");
         if let Err(e) = c.setup_guest(&name, spec).await {
             tracing::warn!(instance = %name, error = format!("{e:#}"), "guest setup failed");
@@ -378,6 +400,14 @@ impl SandboxBackend for Incus {
         }
         tracing::info!(instance = %name, child = %spec.child, "incus guest ready");
         Ok(name)
+    }
+
+    async fn start(&self, instance: &str) -> anyhow::Result<()> {
+        self.conn().await?.set_state(instance, "start", false).await
+    }
+
+    async fn stop(&self, instance: &str) -> anyhow::Result<()> {
+        self.conn().await?.set_state(instance, "stop", false).await
     }
 
     async fn destroy(&self, instance: &str) -> anyhow::Result<()> {
@@ -478,21 +508,23 @@ fn exec_body(argv: &[&str]) -> Value {
 /// `POST /1.0/instances` body.
 pub(crate) fn create_body(spec: &CreateSpec, s: &IncusSettings) -> Value {
     let name = instance_name(&spec.name, spec.child);
+    let want_vm = spec.vm.unwrap_or(s.default_vm);
     let image = |v: &Option<String>| v.clone().filter(|i| !i.trim().is_empty());
-    let default = if spec.vm {
-        image(&s.vm_image).or_else(|| image(&s.image))
+    let default = if want_vm {
+        image(&s.vm_image)
+            .or_else(|| image(&s.image))
+            .unwrap_or_else(|| DEFAULT_VM_IMAGE.to_owned())
     } else {
-        image(&s.image)
+        image(&s.image).unwrap_or_else(|| DEFAULT_CONTAINER_IMAGE.to_owned())
     };
     let tmpl = spec
         .template
         .clone()
         .filter(|t| !t.trim().is_empty())
-        .or(default)
-        .unwrap_or_else(|| DEFAULT_IMAGE.to_owned());
+        .unwrap_or(default);
     let (vm, tmpl) = match tmpl.strip_prefix("vm:") {
         Some(rest) => (true, rest.to_owned()),
-        None => (spec.vm, tmpl),
+        None => (want_vm, tmpl),
     };
     let source = if let Some(src) = tmpl.strip_prefix("copy:") {
         json!({ "type": "copy", "source": src, "instance_only": true })
@@ -509,16 +541,32 @@ pub(crate) fn create_body(spec: &CreateSpec, s: &IncusSettings) -> Value {
     // The join token only travels in the guest's env file, never in instance config.
     let mut config = json!({ "user.turnout.node_id": spec.child.to_string() });
     if vm {
-        // Incus defaults to 1 CPU / 1 GiB, too little to build anything.
-        config["limits.cpu"] = json!("4");
-        config["limits.memory"] = json!("4GiB");
+        let cpus = s.cpus.unwrap_or(DEFAULT_VM_CPUS).max(1);
+        let memory = s
+            .memory
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(DEFAULT_VM_MEMORY);
+        config["limits.cpu"] = json!(cpus.to_string());
+        config["limits.memory"] = json!(memory);
+        // Fedora bootc qcow2 images built with bootc-image-builder may not carry Incus's
+        // OVMF Secure Boot keys; disable Secure Boot on VMs so they always boot cleanly.
+        config["security.secureboot"] = json!("false");
+    } else {
+        if let Some(cpus) = s.cpus.filter(|&c| c > 0) {
+            config["limits.cpu"] = json!(cpus.to_string());
+        }
+        if let Some(mem) = s.memory.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            config["limits.memory"] = json!(mem);
+        }
     }
     let profile = s
         .profile
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "default".into());
-    json!({
+    let mut body = json!({
         "name": name,
         "type": if vm { "virtual-machine" } else { "container" },
         "start": true,
@@ -526,7 +574,23 @@ pub(crate) fn create_body(spec: &CreateSpec, s: &IncusSettings) -> Value {
         "profiles": [profile],
         "config": config,
         "description": format!("turnout sandbox {}", spec.child),
-    })
+    });
+    if vm {
+        let disk = s
+            .disk_size
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(DEFAULT_VM_DISK);
+        body["devices"] = json!({
+            "root": {
+                "path": "/",
+                "type": "disk",
+                "size": disk,
+            }
+        });
+    }
+    body
 }
 
 pub(crate) fn urlencode(s: &str) -> String {
@@ -546,7 +610,7 @@ mod tests {
     use super::*;
     use turnout_protocol::{ids::NodeId, sandboxes::GuestBootstrap};
 
-    fn spec(template: Option<&str>, vm: bool) -> CreateSpec {
+    fn spec(template: Option<&str>, vm: Option<bool>) -> CreateSpec {
         CreateSpec {
             child: NodeId::new(),
             name: "Feat Auth / VM".into(),
@@ -560,42 +624,65 @@ mod tests {
                 git_name: "Turnout".into(),
                 git_email: "t@x".into(),
             },
+            cpus: None,
+            mem_mib: None,
+            network: None,
         }
     }
 
     #[test]
-    fn create_body_image_and_copy() {
+    fn create_body_defaults_to_fedora_bootc_vm_and_supports_containers() {
         let s = IncusSettings::default();
-        let b = create_body(&spec(None, false), &s);
-        assert_eq!(b["type"], "container");
+        // Default: Fedora bootc VM with CPU, RAM, and 30GiB root disk.
+        let b = create_body(&spec(None, None), &s);
+        assert_eq!(b["type"], "virtual-machine");
         assert_eq!(b["start"], true);
-        assert_eq!(b["source"]["alias"], "debian/13");
-        assert_eq!(b["source"]["protocol"], "simplestreams");
-        assert_eq!(b["profiles"], json!(["default"]));
+        assert_eq!(
+            b["source"],
+            json!({"type": "image", "alias": DEFAULT_VM_IMAGE})
+        );
+        assert_eq!(b["config"]["limits.cpu"], "4");
+        assert_eq!(b["config"]["limits.memory"], "4GiB");
+        assert_eq!(b["config"]["security.secureboot"], "false");
+        assert_eq!(b["devices"]["root"]["size"], "30GiB");
         assert!(
             !b.to_string().contains("tok_ABC123-xyz"),
             "no token in config"
         );
 
-        let b = create_body(&spec(Some("vm:copy:tmpl/base"), false), &s);
+        // Explicit container uses shared container alias.
+        let b = create_body(&spec(None, Some(false)), &s);
+        assert_eq!(b["type"], "container");
+        assert_eq!(
+            b["source"],
+            json!({"type": "image", "alias": DEFAULT_CONTAINER_IMAGE})
+        );
+        assert!(b["config"].get("security.secureboot").is_none());
+        assert!(b.get("devices").is_none());
+
+        // Copy + vm prefix + simplestreams + fingerprint.
+        let b = create_body(&spec(Some("vm:copy:tmpl/base"), Some(false)), &s);
         assert_eq!(b["type"], "virtual-machine");
-        assert_eq!(b["config"]["limits.memory"], "4GiB");
         assert_eq!(
             b["source"],
             json!({"type":"copy","source":"tmpl/base","instance_only":true})
         );
         let vm = IncusSettings {
-            vm_image: Some("images:ubuntu/24.04".into()),
+            vm_image: Some("images:fedora/42/cloud".into()),
+            cpus: Some(6),
+            memory: Some("8GiB".into()),
+            disk_size: Some("50GiB".into()),
             ..s.clone()
         };
-        let b = create_body(&spec(None, true), &vm);
-        assert_eq!(b["type"], "virtual-machine");
-        assert_eq!(b["source"]["alias"], "ubuntu/24.04");
+        let b = create_body(&spec(None, Some(true)), &vm);
+        assert_eq!(b["source"]["alias"], "fedora/42/cloud");
+        assert_eq!(b["source"]["protocol"], "simplestreams");
+        assert_eq!(b["config"]["limits.cpu"], "6");
+        assert_eq!(b["config"]["limits.memory"], "8GiB");
+        assert_eq!(b["devices"]["root"]["size"], "50GiB");
 
-        let b = create_body(&spec(Some("debian-local"), false), &s);
-        assert_eq!(b["source"], json!({"type":"image","alias":"debian-local"}));
         let fp = "a".repeat(64);
-        let b = create_body(&spec(Some(&fp), false), &s);
+        let b = create_body(&spec(Some(&fp), Some(false)), &s);
         assert_eq!(b["source"]["fingerprint"], fp);
     }
 

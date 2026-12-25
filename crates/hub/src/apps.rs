@@ -200,6 +200,15 @@ impl Apps {
             .find(|r| r.branch == branch && r.command == command && !r.state.over())
     }
 
+    /// Whether any live (non-over) app command runs on `node`.
+    pub fn has_live_on_node(&self, node: NodeId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .any(|e| e.node == node && !e.run.state.over())
+    }
+
     /// The node is gone: its runs with it.
     pub fn forget_node(&self, node: NodeId) -> Vec<AppRun> {
         let mut all = self.0.lock().unwrap();

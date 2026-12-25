@@ -163,24 +163,43 @@ impl Scheduler {
                     .as_ref()
                     .is_some_and(|r| r.harnesses.is_empty() || r.harnesses.contains(&b.harness))
         };
-        let node = match to.node_id {
-            Some(n) => {
+        let node = match (
+            to.node_id,
+            to.sandbox_backend_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Some(n), _) => {
                 let n = db::nodes::get(db, n)
                     .await?
                     .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
-                if n.capabilities.runner.is_none() {
-                    return conflict(format!("{} doesn't run chats", n.name));
+                if n.status == NodeStatus::Provisioning
+                    && n.isolation_tier == IsolationTier::Sandboxed
+                {
+                    Some(n)
+                } else {
+                    if n.capabilities.runner.is_none() {
+                        return conflict(format!("{} doesn't run chats", n.name));
+                    }
+                    if n.status != NodeStatus::Online {
+                        return conflict(format!("{} is {}", n.name, n.status));
+                    }
+                    if !usable(&n) {
+                        return conflict(format!("{} is not installed on {}", b.harness, n.name));
+                    }
+                    Some(n)
                 }
-                if n.status != NodeStatus::Online {
-                    return conflict(format!("{} is {}", n.name, n.status));
-                }
-                if !usable(&n) {
+            }
+            (None, Some(bid)) => {
+                let n = self.ensure_project_sandbox(project.id, bid).await?;
+                if n.status == NodeStatus::Online && !usable(&n) {
                     return conflict(format!("{} is not installed on {}", b.harness, n.name));
                 }
                 Some(n)
             }
-            None if !switches => from_node.clone(),
-            None => {
+            (None, None) if !switches => from_node.clone(),
+            (None, None) => {
                 let holder = match db::leases::get(db, project.id, &branch).await? {
                     Some(l) => l.holder_node_id,
                     None => None,
@@ -552,6 +571,7 @@ impl Scheduler {
             new_from,
             with_changes: false,
             node_id: Some(node),
+            sandbox_backend_id: None,
         };
         let plan = self.plan_move(&b, to).await?;
         may_leave(&b, &plan.branch)?;
@@ -701,6 +721,7 @@ impl Scheduler {
             new_from,
             with_changes: false,
             node_id: Some(node),
+            sandbox_backend_id: None,
         };
         let plan = self.plan_move(&b, to).await?;
         if let Some(from) = &plan.new_from {

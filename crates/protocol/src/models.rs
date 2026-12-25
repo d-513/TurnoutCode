@@ -54,23 +54,26 @@ pub struct HelperAgent {
     pub effort: Option<Effort>,
 }
 
+/// Trimmed model name; empty becomes `None`. `Err` says what is wrong.
+pub fn clean_model(raw: Option<String>) -> Result<Option<String>, String> {
+    let model = raw.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+    match &model {
+        Some(m) if m.chars().count() > MODEL_MAX || m.chars().any(char::is_control) => {
+            Err("that model name is not valid".to_owned())
+        }
+        _ => Ok(model),
+    }
+}
+
 impl HelperAgent {
     /// Trimmed, and without a model when no agent is chosen. `Err` says what is wrong.
     pub fn cleaned(self) -> Result<Self, String> {
-        let model = self
-            .model
-            .map(|m| m.trim().to_owned())
-            .filter(|m| !m.is_empty() && self.harness.is_some());
-        match &model {
-            Some(m) if m.chars().count() > MODEL_MAX || m.chars().any(char::is_control) => {
-                Err("that model name is not valid".to_owned())
-            }
-            _ => Ok(Self {
-                harness: self.harness,
-                model,
-                effort: self.effort,
-            }),
-        }
+        let model = clean_model(self.model.filter(|_| self.harness.is_some()))?;
+        Ok(Self {
+            harness: self.harness,
+            model,
+            effort: self.effort,
+        })
     }
 }
 

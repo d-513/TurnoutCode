@@ -684,6 +684,9 @@ pub enum HubRequest {
         template: Option<String>,
         vm: bool,
         guest: GuestBootstrap,
+        cpus: Option<u32>,
+        mem_mib: Option<u32>,
+        network: Option<String>,
     },
     /// Executor role: act on one of its sandboxes. `Status` answers `InstanceStatus`.
     ExecutorOp {
@@ -780,7 +783,10 @@ pub enum HubRequest {
         block_id: BlockId,
         harness: HarnessKind,
         permission_mode: PermissionMode,
+        model: Option<String>,
         effort: Option<Effort>,
+        use_browser: bool,
+        use_desktop: bool,
     },
     /// The chat leaves this node or branch, or goes back to an earlier message: end its agent
     /// without reporting an outcome and sync the branch. Answered when both are done.

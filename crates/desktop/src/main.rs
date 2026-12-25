@@ -99,6 +99,34 @@ async fn inspect_local_dir(path: String) -> Result<turnout_daemon::ipc::LocalDir
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Per-project remembered main folders on this computer (`{ [project_id]: path }`).
+#[tauri::command]
+async fn get_project_folders(
+    cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
+) -> Result<serde_json::Value, String> {
+    daemon::get_project_folders(&cfg.0, state.socket().as_deref()).await
+}
+
+/// Remember (or clear when `path` is `None`/empty) a project's main folder on this computer.
+#[tauri::command]
+async fn set_project_folder(
+    cfg: tauri::State<'_, DesktopConfig>,
+    state: tauri::State<'_, DaemonState>,
+    project_id: turnout_protocol::ids::ProjectId,
+    path: Option<String>,
+    seed_hub: Option<bool>,
+) -> Result<Option<String>, String> {
+    daemon::set_project_folder(
+        &cfg.0,
+        state.socket().as_deref(),
+        project_id,
+        path,
+        seed_hub.unwrap_or(false),
+    )
+    .await
+}
+
 /// Native folder picker; `None` when the user cancels.
 #[tauri::command]
 async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
@@ -250,6 +278,8 @@ fn main() {
             get_app_settings,
             update_app_settings,
             inspect_local_dir,
+            get_project_folders,
+            set_project_folder,
             pick_folder,
             dashboards::dashboard_frame_url,
             titlebar::window_buttons

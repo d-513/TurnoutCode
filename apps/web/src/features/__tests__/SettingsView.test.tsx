@@ -302,6 +302,48 @@ describe("SettingsView — Hub", () => {
     });
   });
 
+  it("saves sandbox Hub URL, Git author, and idle auto-stop settings", async () => {
+    let now: HubSettings = {
+      ...hub,
+      hub_guest_url: null,
+      sandbox_git_name: null,
+      sandbox_git_email: null,
+      sandbox_idle_stop_mins: 0,
+    };
+    const fetch = mockFetch({
+      "GET /settings": () => now,
+      "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
+      "PATCH /settings": (b) => {
+        const p = b as Partial<HubSettings>;
+        now = {
+          ...now,
+          hub_guest_url: p.hub_guest_url !== undefined ? p.hub_guest_url : now.hub_guest_url,
+          sandbox_git_name: p.sandbox_git_name !== undefined ? p.sandbox_git_name : now.sandbox_git_name,
+          sandbox_git_email: p.sandbox_git_email !== undefined ? p.sandbox_git_email : now.sandbox_git_email,
+          sandbox_idle_stop_mins: p.sandbox_idle_stop_mins ?? now.sandbox_idle_stop_mins,
+        };
+        return now;
+      },
+    });
+    render(<SettingsView tab="hub" />);
+    const url = await screen.findByLabelText("Hub URL for sandboxes");
+    await userEvent.type(url, "https://turnout.example.com");
+    await userEvent.type(screen.getByLabelText("Sandbox Git name"), "Ada");
+    await userEvent.type(screen.getByLabelText("Sandbox Git email"), "ada@example.com");
+    const idle = screen.getByLabelText("Stop idle sandboxes");
+    await userEvent.clear(idle);
+    await userEvent.type(idle, "45");
+    await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
+    expect(callBody(fetch, "PATCH /settings")).toMatchObject({
+      hub_guest_url: "https://turnout.example.com",
+      sandbox_git_name: "Ada",
+      sandbox_git_email: "ada@example.com",
+      sandbox_idle_stop_mins: 45,
+    });
+  });
+
   it("chooses the agent and model for small jobs; a model needs an agent and is suggested from what the agent offered", async () => {
     let now = hub;
     const fetch = mockFetch({

@@ -152,7 +152,7 @@ export function Popover({
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       // Never wider than the screen; its list scrolls without taking the page along at its ends.
-      className={cx("fixed z-[90] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-lg bg-overlay p-1 shadow-pop", pos && "animate-fade-in", className)}
+      className={cx("fixed z-[90] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl bg-overlay p-1.5 shadow-pop", pos && "animate-fade-in", className)}
       // Unplaced: transparent, not hidden. Hidden elements refuse the focus their children ask for.
       style={pos ? { left: pos.left, top: pos.top, maxHeight: pos.maxHeight } : { left: 0, top: 0, opacity: 0 }}
     >
@@ -298,7 +298,7 @@ export function Picker<T extends string>({
         className={cx(
           "inline-flex items-center text-left disabled:cursor-not-allowed disabled:opacity-50",
           variant === "pill"
-            ? "h-7 pointer-coarse:h-11 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-md px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
+            ? "h-7 pointer-coarse:h-11 max-w-48 min-w-0 shrink-0 gap-1.5 rounded-lg px-2 text-xs text-muted hover:bg-fg/[0.06] hover:text-fg"
             : "field-box field-select",
           variant === "pill" && open && "bg-fg/[0.06] text-fg",
           mono && "font-mono text-2xs",
@@ -352,7 +352,7 @@ export function Picker<T extends string>({
                   onMouseMove={() => setCursor(i)}
                   onClick={() => choose(i)}
                   className={cx(
-                    "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5",
+                    "flex cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1.5 text-sm pointer-coarse:py-2.5",
                     i === cursor && "bg-fg/[0.06]",
                     o.disabled ? "cursor-not-allowed text-faint" : "text-fg",
                   )}
@@ -373,7 +373,7 @@ export function Picker<T extends string>({
                   data-active={cursor === shown.length}
                   onMouseMove={() => setCursor(shown.length)}
                   onClick={() => choose(shown.length)}
-                  className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:py-2.5 text-fg", cursor === shown.length && "bg-fg/[0.06]")}
+                  className={cx("flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm pointer-coarse:py-2.5 text-fg", cursor === shown.length && "bg-fg/[0.06]")}
                 >
                   <IconPlus size={13} className="shrink-0 text-faint" />
                   <span className="min-w-0 truncate">{create!.label(newName)}</span>

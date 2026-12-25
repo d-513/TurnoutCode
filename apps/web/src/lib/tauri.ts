@@ -30,7 +30,7 @@ export type LocalSettings = {
   browser_path: string | null;
   /** The browser agents get, as found now; `null` = none (no browser tools on this computer). */
   browser: string | null;
-  /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Proxmox through. */
+  /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Docker/Podman through. */
   run_chats: boolean;
   host_sandboxes: boolean;
   /** Linux: chats that start from now on get a network of their own (own loopback, ports forwarded). */
@@ -97,6 +97,20 @@ export function updateLocalSettings(patch: LocalSettingsPatch): Promise<LocalSet
 
 export function inspectLocalDir(path: string): Promise<LocalDirInfo> {
   return invoke<LocalDirInfo>("inspect_local_dir", { path });
+}
+
+/** Remembered main folder on this computer per project (`{ [projectId]: path }`). */
+export function getProjectFolders(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("get_project_folders");
+}
+
+/** Remember a project's main folder on this computer (`null` or `""` resets to the default projects folder). */
+export function setProjectFolder(
+  projectId: string,
+  path: string | null,
+  seedHub = false,
+): Promise<string | null> {
+  return invoke<string | null>("set_project_folder", { projectId, path, seedHub });
 }
 
 /** Which node the desktop app uses (`crates/desktop/src/daemon.rs::DaemonStatusView`). */

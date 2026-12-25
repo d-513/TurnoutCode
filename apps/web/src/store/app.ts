@@ -100,6 +100,9 @@ export function handleServerEvent(ev: ServerEvent) {
   if ((ev.type === "origin_updated" || ev.type === "branches_changed") && appStore.get().graphs[ev.project_id]) {
     reloadGraph(ev.project_id);
   }
+  if (ev.type === "sandbox_backends_changed" && appStore.get().sandboxBackends !== null) {
+    void loadSandboxBackends().catch(() => {});
+  }
 }
 
 /** Branch events come in bursts (a fetch can move hundreds): one request at a time, then one more. */
@@ -495,6 +498,12 @@ export async function loadNodes() {
   const nodes = await api.listNodes();
   set((s) => ({ ...s, nodes }));
   return nodes;
+}
+
+export async function loadSandboxBackends() {
+  const sandboxBackends = await api.listSandboxBackends();
+  set((s) => ({ ...s, sandboxBackends }));
+  return sandboxBackends;
 }
 
 /** Test helper: reset to a fresh state (keeps the current token). */

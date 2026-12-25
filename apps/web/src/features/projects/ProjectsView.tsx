@@ -10,9 +10,10 @@ import { isQuarantineBranch } from "../../lib/format";
 import { unarchived } from "../../lib/graph";
 import { PageHeader } from "../../components/Layout";
 import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
-import { Field, TextField } from "../../components/form";
+import { Field, PathInput, TextField } from "../../components/form";
 import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
 import { IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
+import { getProjectFolders, isTauri, pickFolder, setProjectFolder } from "../../lib/tauri";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
 import { BranchName } from "../../components/BranchName";
@@ -21,18 +22,37 @@ const MAX_BRANCHES = 5;
 
 export function ProjectsView() {
   const projects = useApp((s) => s.projects);
+  const desktop = isTauri();
+  const [folders, setFolders] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
+  const loadFolders = () => {
+    if (!desktop) return;
+    getProjectFolders()
+      .then(setFolders)
+      .catch(() => {});
+  };
+
   const refresh = () => {
     setRefreshing(true);
     setError(null);
+    loadFolders();
     loadProjects()
       .catch((e) => setError(errorMessage(e)))
       .finally(() => setRefreshing(false));
   };
   useEffect(refresh, []);
+
+  const onFolderChange = (projectId: string, path: string | null) => {
+    setFolders((prev) => {
+      const next = { ...prev };
+      if (path) next[projectId] = path;
+      else delete next[projectId];
+      return next;
+    });
+  };
 
   const offline = useHubLink().state === "offline";
   const newProject = (
@@ -70,7 +90,14 @@ export function ProjectsView() {
           />
         ) : (
           <div className="divide-y divide-line-strong">
-            {projects?.map((p) => <ProjectCard key={p.id} project={p} />)}
+            {projects?.map((p) => (
+              <ProjectCard
+                key={p.id}
+                project={p}
+                folder={desktop ? (folders[p.id] ?? null) : null}
+                onFolderChange={desktop ? (path) => onFolderChange(p.id, path) : undefined}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -79,11 +106,19 @@ export function ProjectsView() {
   );
 }
 
-function ProjectCard({ project }: { project: Project }) {
+function ProjectCard({
+  project,
+  folder,
+  onFolderChange,
+}: {
+  project: Project;
+  folder: string | null;
+  onFolderChange?: (path: string | null) => void;
+}) {
   const graph = useApp((s) => s.graphs[project.id]);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [dialog, setDialog] = useState<"rename" | "origin" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "origin" | "folder" | "delete" | null>(null);
   useEffect(() => {
     loadGraph(project.id).catch((e) => setError(errorMessage(e)));
   }, [project.id]);
@@ -121,7 +156,10 @@ function ProjectCard({ project }: { project: Project }) {
               {project.name}
             </a>
           </h2>
-          <p className="truncate font-mono text-2xs text-faint">{repo ?? "Only on the Hub, no origin"}</p>
+          <p className="truncate font-mono text-2xs text-faint">
+            {repo ?? "Only on the Hub, no origin"}
+            {folder ? <> · {folder}</> : null}
+          </p>
         </div>
         {project.origin_url ? (
           <Button size="sm" variant="ghost" aria-label="Sync with origin" title="Get the latest branches from origin" busy={syncing} onClick={sync}>
@@ -134,6 +172,9 @@ function ProjectCard({ project }: { project: Project }) {
             { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
             { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
             { label: project.origin_url ? "Change origin…" : "Set origin…", icon: <IconTool size={14} />, onSelect: () => setDialog("origin") },
+            ...(onFolderChange
+              ? [{ label: "Folder on this computer…", icon: <IconTool size={14} />, onSelect: () => setDialog("folder") }]
+              : []),
             "separator",
             { label: "Delete…", icon: <IconTrash size={14} />, danger: true, onSelect: () => setDialog("delete") },
           ]}
@@ -190,6 +231,9 @@ function ProjectCard({ project }: { project: Project }) {
       )}
       {dialog === "rename" ? <RenameModal project={project} onClose={() => setDialog(null)} /> : null}
       {dialog === "origin" ? <OriginModal project={project} onClose={() => setDialog(null)} /> : null}
+      {dialog === "folder" && onFolderChange ? (
+        <FolderModal project={project} folder={folder} onChange={onFolderChange} onClose={() => setDialog(null)} />
+      ) : null}
       {dialog === "delete" ? <DeleteModal project={project} chats={sessions.length} onClose={() => setDialog(null)} /> : null}
     </section>
   );
@@ -287,6 +331,99 @@ function OriginModal({ project, onClose }: { project: Project; onClose: () => vo
           className="mb-0"
         >
           <TextField mono value={url} onValue={setUrl} placeholder="git@github.com:acme/api.git" autoComplete="off" spellCheck={false} />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+function FolderModal({
+  project,
+  folder,
+  onChange,
+  onClose,
+}: {
+  project: Project;
+  folder: string | null;
+  onChange: (path: string | null) => void;
+  onClose: () => void;
+}) {
+  const [path, setPath] = useState(folder ?? "");
+  const [busy, setBusy] = useState<"save" | "reset" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const trimmed = path.trim();
+
+  const browse = async () => {
+    try {
+      const picked = await pickFolder(`Choose folder for ${project.name}`);
+      if (picked) setPath(picked);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const apply = async (to: string | null) => {
+    setBusy(to === null ? "reset" : "save");
+    setError(null);
+    try {
+      const saved = await setProjectFolder(project.id, to);
+      onChange(saved);
+      notify(
+        "info",
+        saved
+          ? `${project.name} will use ${saved} on this computer`
+          : `${project.name} will use the default projects folder on this computer`,
+      );
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal
+      title="Folder on this computer"
+      onClose={onClose}
+      footer={
+        <>
+          {folder ? (
+            <Button variant="ghost" className="mr-auto" busy={busy === "reset"} disabled={busy !== null} onClick={() => void apply(null)}>
+              Use default
+            </Button>
+          ) : null}
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="project-folder" busy={busy === "save"} disabled={!trimmed || trimmed === folder || busy !== null}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="project-folder"
+        className="pt-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (trimmed && trimmed !== folder) void apply(trimmed);
+        }}
+      >
+        <Field
+          label="Project folder"
+          hint={`An existing clone or where to clone ${project.name} on this computer. ${project.default_branch} runs here; other branches use worktrees next to it. Other computers keep using their own default folder.`}
+          error={error}
+          className="mb-0"
+        >
+          {(id) => (
+            <PathInput
+              id={id}
+              value={path}
+              placeholder="Default projects folder"
+              onValue={setPath}
+              onBrowse={() => void browse()}
+            />
+          )}
         </Field>
       </form>
     </Modal>

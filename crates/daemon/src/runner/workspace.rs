@@ -242,7 +242,35 @@ impl WorkspaceManager {
     }
 
     pub async fn anchor_path(&self, project: &Project) -> anyhow::Result<PathBuf> {
+        if let Some(custom) = self.cache.project_folder(project.id).await? {
+            return Ok(PathBuf::from(custom));
+        }
         Ok(self.code_root().join(self.dir_name(project).await?))
+    }
+
+    /// Parent directory for a project's non-default branch worktrees (and `.artifacts`).
+    pub async fn worktrees_dir(&self, project: &Project) -> anyhow::Result<PathBuf> {
+        let roots = self.roots();
+        if let Some(custom) = self.cache.project_folder(project.id).await? {
+            let anchor = PathBuf::from(custom);
+            let name = anchor
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| repo_dir_name(project));
+            return Ok(match &roots.worktree_root {
+                Some(wt) => wt.join(name),
+                None => anchor
+                    .parent()
+                    .unwrap_or(&anchor)
+                    .join(format!("{name}-turnout")),
+            });
+        }
+        let name = self.dir_name(project).await?;
+        Ok(match &roots.worktree_root {
+            Some(wt) => wt.join(name),
+            None => roots.code_root.join(format!("{name}-turnout")),
+        })
     }
 
     /// What this project's folders are called here. Usually like the repository, unless that name
@@ -273,15 +301,15 @@ impl WorkspaceManager {
     }
 
     /// Where the workspace for `(project, branch)` lives.
+    ///
+    /// On hosts (`Worktree`), the project's default branch (`main`/`master`) always runs in the
+    /// main folder (`anchor_path`), and other branches get sibling worktrees. In sandboxes
+    /// (`Clone`), every branch gets its own clone.
     pub async fn workspace_path(&self, project: &Project, branch: &str) -> anyhow::Result<PathBuf> {
-        let roots = self.roots();
-        let name = self.dir_name(project).await?;
-        // The same in a sandbox, which has one clone per branch: branches run side by side there too.
-        Ok(match &roots.worktree_root {
-            Some(wt) => wt.join(name),
-            None => roots.code_root.join(format!("{name}-turnout")),
+        if self.kind() == WorkspaceKind::Worktree && branch == project.default_branch {
+            return self.anchor_path(project).await;
         }
-        .join(branch_slug(branch)))
+        Ok(self.worktrees_dir(project).await?.join(branch_slug(branch)))
     }
 
     pub async fn get(
@@ -303,8 +331,8 @@ impl WorkspaceManager {
         }))
     }
 
-    /// The project's artifacts folder: next to its branch folders, never inside one. Where the first
-    /// branch folder (`near`) was made, and there it stays.
+    /// The project's artifacts folder: next to its branch worktrees, never inside a checkout
+    /// and never directly in `code_root`.
     pub async fn artifacts_dir(
         &self,
         project_id: ProjectId,
@@ -314,7 +342,27 @@ impl WorkspaceManager {
         if let Some(dir) = self.cache.meta_get(&key).await? {
             return Ok(PathBuf::from(dir));
         }
-        let dir = near.parent().unwrap_or(near).join(ARTIFACTS_DIR);
+        let parent = if near.join(".git").is_dir() {
+            let name = near.file_name().unwrap_or_default().to_string_lossy();
+            near.parent()
+                .unwrap_or(near)
+                .join(format!("{name}-turnout"))
+        } else {
+            near.parent().unwrap_or(near).to_path_buf()
+        };
+        let dir = parent.join(ARTIFACTS_DIR);
+        self.cache
+            .meta_set(&key, &dir.display().to_string())
+            .await?;
+        Ok(dir)
+    }
+
+    async fn artifacts_dir_for(&self, project: &Project) -> anyhow::Result<PathBuf> {
+        let key = format!("{ARTIFACTS}{}", project.id);
+        if let Some(dir) = self.cache.meta_get(&key).await? {
+            return Ok(PathBuf::from(dir));
+        }
+        let dir = self.worktrees_dir(project).await?.join(ARTIFACTS_DIR);
         self.cache
             .meta_set(&key, &dir.display().to_string())
             .await?;
@@ -363,19 +411,38 @@ impl WorkspaceManager {
         };
 
         let created = !self.heal_checkout(&path, project.id).await?;
-        if created {
-            match self.kind() {
-                WorkspaceKind::Worktree => {
-                    self.create_worktree(project, branch, base_branch, &path, remote_url)
-                        .await?
-                }
-                WorkspaceKind::Clone => {
-                    self.create_clone(project, branch, base_branch, &path, remote_url)
-                        .await?
+        match self.kind() {
+            WorkspaceKind::Worktree if branch == project.default_branch => {
+                if created {
+                    self.create_default_checkout(project, branch, base_branch, &path, remote_url)
+                        .await?;
+                } else {
+                    if let Some(url) = remote_url {
+                        ensure_remote(&path, url).await?;
+                        if let Err(e) = git(&path, &["fetch", "--prune", TURNOUT_REMOTE]).await {
+                            tracing::warn!(error = %e, "git fetch turnout failed; using local refs");
+                        }
+                    }
+                    self.ensure_default_branch(&path, branch, base_branch, &project.default_branch)
+                        .await?;
                 }
             }
-        } else if let Some(url) = remote_url {
-            ensure_remote(&path, url).await?;
+            WorkspaceKind::Worktree => {
+                if created {
+                    self.create_worktree(project, branch, base_branch, &path, remote_url)
+                        .await?;
+                } else if let Some(url) = remote_url {
+                    ensure_remote(&path, url).await?;
+                }
+            }
+            WorkspaceKind::Clone => {
+                if created {
+                    self.create_clone(project, branch, base_branch, &path, remote_url)
+                        .await?;
+                } else if let Some(url) = remote_url {
+                    ensure_remote(&path, url).await?;
+                }
+            }
         }
         ensure_origin(&path, project.origin_url.as_deref()).await?;
         if self.tier == IsolationTier::Sandboxed
@@ -390,7 +457,7 @@ impl WorkspaceManager {
             path: path.clone(),
             kind: self.kind(),
             created,
-            artifacts: self.artifacts_dir(project.id, &path).await?,
+            artifacts: self.artifacts_dir_for(project).await?,
         };
         self.cache
             .upsert_workspace(&LocalWorkspace {
@@ -406,6 +473,46 @@ impl WorkspaceManager {
             self.fetches.start(path, branch.to_owned()).await;
         }
         Ok(info)
+    }
+
+    async fn create_default_checkout(
+        &self,
+        project: &Project,
+        branch: &str,
+        base_branch: Option<&str>,
+        path: &Path,
+        remote_url: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let url = remote_url
+            .or(project.origin_url.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("no remote to clone {} from", project.name))?;
+        clone(url, path).await?;
+        // Pushing a new branch creates it on origin and makes it the upstream.
+        git(path, &["config", "push.autoSetupRemote", "true"]).await?;
+        checkout_branch(path, branch, base_branch, &project.default_branch).await
+    }
+
+    async fn ensure_default_branch(
+        &self,
+        path: &Path,
+        branch: &str,
+        base_branch: Option<&str>,
+        default_branch: &str,
+    ) -> anyhow::Result<()> {
+        if git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .ok()
+            .as_deref()
+            == Some(branch)
+        {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            is_clean(path).await.unwrap_or(false) && unfinished(path).await.is_none(),
+            "{} is not on {branch} and has uncommitted changes. Commit or switch to {branch} first.",
+            path.display()
+        );
+        checkout_branch(path, branch, base_branch, default_branch).await
     }
 
     async fn create_worktree(
@@ -436,10 +543,27 @@ impl WorkspaceManager {
         }
         // Stale worktree registration (dir deleted by hand)?
         let _ = git(&anchor, &["worktree", "prune"]).await;
-        // The anchor never holds a branch, otherwise `worktree add <path> <branch>` fails
-        // with "'<branch>' is already used by worktree" (e.g. the default branch right
-        // after the initial clone).
-        release_anchor_branch(&anchor).await?;
+        // The main folder keeps the default branch checked out; only move it if it currently
+        // holds the non-default branch we're trying to create a worktree for.
+        if git(&anchor, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .ok()
+            .as_deref()
+            == Some(branch)
+        {
+            anyhow::ensure!(
+                is_clean(&anchor).await.unwrap_or(false) && unfinished(&anchor).await.is_none(),
+                "{branch} is checked out in {} with uncommitted changes. Commit or switch branches there first.",
+                anchor.display()
+            );
+            if branch != project.default_branch
+                && branch_exists(&anchor, &project.default_branch).await
+            {
+                git(&anchor, &["checkout", "--quiet", &project.default_branch]).await?;
+            } else {
+                release_anchor_branch(&anchor).await?;
+            }
+        }
         let path_s = path.to_string_lossy().into_owned();
         if branch_exists(&anchor, branch).await {
             fast_forward_local(&anchor, branch).await;
@@ -536,6 +660,39 @@ impl WorkspaceManager {
         self.cache.delete_workspace(project_id, branch).await?;
         Ok(trash)
     }
+}
+
+/// Validate a per-project folder path on this node (expands `~`, requires absolute).
+///
+/// The folder may not exist yet (it will be cloned lazily when first needed). If it does exist
+/// and is inside a Git repository, it must be the repository root and not already belong to a
+/// different Turnout project.
+pub async fn validate_project_folder(project_id: ProjectId, path: &str) -> anyhow::Result<PathBuf> {
+    let p = crate::config::normalize_user_path(path)?;
+    match tokio::fs::metadata(&p).await {
+        Ok(m) => {
+            anyhow::ensure!(m.is_dir(), "{} is not a directory", p.display());
+            if git(&p, &["rev-parse", "--is-inside-work-tree"])
+                .await
+                .is_ok_and(|s| s.trim() == "true")
+            {
+                anyhow::ensure!(
+                    is_checkout_root(&p).await,
+                    "{} is inside a Git repository; pick the repository root instead",
+                    p.display()
+                );
+                if let Ok(url) = git(&p, &["remote", "get-url", TURNOUT_REMOTE]).await
+                    && let Some(other) = remote_project_id(&url)
+                    && other != project_id.to_string()
+                {
+                    anyhow::bail!("{} is already used by another Turnout project", p.display());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(p)
 }
 
 fn abs_from_cwd(p: &Path) -> PathBuf {
@@ -1240,7 +1397,7 @@ pub(crate) mod tests {
             ws.path,
             code_root.join("demo-turnout").join(branch_slug("feat/x"))
         );
-        // Anchor is detached (holds no branch), worktree is on the new branch.
+        // Anchor stays on main (the default branch), worktree is on the new branch.
         assert_eq!(
             git(
                 &code_root.join("demo"),
@@ -1248,7 +1405,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap(),
-            "HEAD"
+            "main"
         );
         assert_eq!(
             git(&ws.path, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -1401,12 +1558,16 @@ pub(crate) mod tests {
         mgr.remove(p.id, "feat/x").await.unwrap();
         assert!(!ws.path.exists());
 
-        // Back to the default sibling layout.
+        // Back to the default sibling layout: default branch is the main folder, others are worktrees.
         mgr.set_roots(code_root.clone(), None);
         assert_eq!(mgr.roots().worktree_root, None);
         assert_eq!(
             mgr.workspace_path(&p, "main").await.unwrap(),
-            code_root.join("demo-turnout").join(branch_slug("main"))
+            code_root.join("demo")
+        );
+        assert_eq!(
+            mgr.workspace_path(&p, "feat/z").await.unwrap(),
+            code_root.join("demo-turnout").join(branch_slug("feat/z"))
         );
     }
 
@@ -1563,7 +1724,7 @@ pub(crate) mod tests {
         paths.dedup();
         assert_eq!(paths.len(), 4);
         assert!(paths.iter().all(|p| p.join("README.md").exists()));
-        assert_eq!(paths[2], root.join("twin-turnout/main"));
+        assert_eq!(paths[2], root.join("twin"));
         let mine = root.join("mine");
         assert_eq!(
             git(&mine, &["symbolic-ref", "--short", "HEAD"])
@@ -1604,19 +1765,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn default_branch_gets_its_own_worktree() {
-        // Regression: the anchor clone used to keep `main` checked out, so
-        // `git worktree add <path> main` failed with "'main' is already used by worktree".
+    async fn default_branch_uses_main_folder_and_other_branches_use_worktrees() {
         let tmp = tempfile::tempdir().unwrap();
         let origin = tmp.path().join("origin");
         init_repo(&origin).await;
+        let code_root = tmp.path().join("code");
         let mgr = WorkspaceManager::new(
-            tmp.path().join("code"),
+            code_root.clone(),
             IsolationTier::Host,
             LocalCache::in_memory().await.unwrap(),
         );
         let p = project("demo", &origin);
         let main = mgr.ensure(&p, "main", None, None).await.unwrap();
+        assert_eq!(main.path, code_root.join("demo"));
+        assert_eq!(
+            main.artifacts,
+            code_root.join("demo-turnout").join(ARTIFACTS_DIR)
+        );
         assert_eq!(
             git(&main.path, &["branch", "--show-current"])
                 .await
@@ -1625,10 +1790,73 @@ pub(crate) mod tests {
         );
         let feat = mgr.ensure(&p, "feat/a", Some("main"), None).await.unwrap();
         assert_eq!(
+            feat.path,
+            code_root.join("demo-turnout").join(branch_slug("feat/a"))
+        );
+        assert_eq!(
             git(&feat.path, &["branch", "--show-current"])
                 .await
                 .unwrap(),
             "feat/a"
+        );
+        // Main folder stays untouched on main.
+        assert_eq!(
+            git(&main.path, &["branch", "--show-current"])
+                .await
+                .unwrap(),
+            "main"
+        );
+    }
+
+    #[tokio::test]
+    async fn remembered_project_folder_adopts_existing_clone_and_falls_back_when_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let origin = tmp.path().join("origin");
+        init_repo(&origin).await;
+        let existing = tmp.path().join("elsewhere").join("my-repo");
+        init_repo(&existing).await;
+        tokio::fs::write(existing.join("local-work.txt"), "hi")
+            .await
+            .unwrap();
+
+        let code_root = tmp.path().join("code");
+        let cache = LocalCache::in_memory().await.unwrap();
+        let mgr = WorkspaceManager::new(code_root.clone(), IsolationTier::Host, cache.clone());
+        let p = project("demo", &origin);
+
+        // Without an override, defaults to `<code_root>/<repo>`.
+        assert_eq!(mgr.anchor_path(&p).await.unwrap(), code_root.join("demo"));
+
+        // Remember the existing clone elsewhere on disk.
+        let validated = validate_project_folder(p.id, &existing.display().to_string())
+            .await
+            .unwrap();
+        cache
+            .set_project_folder(p.id, &validated.display().to_string())
+            .await
+            .unwrap();
+
+        // Default branch runs directly in the remembered folder without clobbering uncommitted files.
+        let main = mgr.ensure(&p, "main", None, None).await.unwrap();
+        assert_eq!(main.path, existing);
+        assert!(!main.created);
+        assert!(existing.join("local-work.txt").exists());
+        assert!(!code_root.exists());
+
+        // Other branches get sibling worktrees next to the remembered folder.
+        let feat = mgr.ensure(&p, "feat/b", Some("main"), None).await.unwrap();
+        assert_eq!(
+            feat.path,
+            tmp.path()
+                .join("elsewhere")
+                .join("my-repo-turnout")
+                .join(branch_slug("feat/b"))
+        );
+        assert_eq!(
+            git(&feat.path, &["branch", "--show-current"])
+                .await
+                .unwrap(),
+            "feat/b"
         );
     }
 

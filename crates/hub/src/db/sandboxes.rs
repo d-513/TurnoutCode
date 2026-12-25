@@ -1,4 +1,5 @@
-//! `sandbox_backends`: Incus and Proxmox servers the Hub drives (`crate::sandboxes`).
+//! `sandbox_backends`: Incus and connected Docker/Podman servers the Hub drives
+//! (`crate::sandboxes`), plus `built_in_backend_settings` overrides for built-in executors.
 
 use super::{json_col, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
@@ -85,4 +86,53 @@ pub async fn delete(e: impl SqliteExecutor<'_>, id: &str) -> Result<bool, sqlx::
         .await?
         .rows_affected()
         > 0)
+}
+
+pub async fn get_built_in_settings(
+    e: impl SqliteExecutor<'_>,
+    backend_id: &str,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT settings_json FROM built_in_backend_settings WHERE backend_id = ?",
+    )
+    .bind(backend_id)
+    .fetch_optional(e)
+    .await?;
+    raw.as_deref()
+        .map(|s| json_col("settings_json", s))
+        .transpose()
+}
+
+pub async fn list_built_in_settings(
+    e: impl SqliteExecutor<'_>,
+) -> Result<std::collections::HashMap<String, serde_json::Value>, sqlx::Error> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT backend_id, settings_json FROM built_in_backend_settings")
+            .fetch_all(e)
+            .await?;
+    let mut out = std::collections::HashMap::with_capacity(rows.len());
+    for (id, raw) in rows {
+        out.insert(id, json_col("settings_json", &raw)?);
+    }
+    Ok(out)
+}
+
+pub async fn upsert_built_in_settings(
+    e: impl SqliteExecutor<'_>,
+    backend_id: &str,
+    settings: &serde_json::Value,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO built_in_backend_settings (backend_id, settings_json, updated_at) \
+         VALUES (?, ?, ?) \
+         ON CONFLICT(backend_id) DO UPDATE SET settings_json = excluded.settings_json, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(backend_id)
+    .bind(to_json(settings)?)
+    .bind(now)
+    .execute(e)
+    .await?;
+    Ok(())
 }

@@ -6,8 +6,9 @@ use crate::{
     error::{ApiErr, ApiResult},
     scheduler::{Scheduler, ops::validate_branch},
     settings::{
-        self, AGENT_LIMITS, DEFAULT_BRANCH, HELPER_AGENT, MIN_POLL_SECS, ORIGIN_POLL_SECS,
-        PREVIEW_DOMAIN, SYNC_MODE,
+        self, AGENT_LIMITS, DEFAULT_BRANCH, HELPER_AGENT, HUB_GUEST_URL, MIN_POLL_SECS,
+        ORIGIN_POLL_SECS, PREVIEW_DOMAIN, SANDBOX_GIT_EMAIL, SANDBOX_GIT_NAME,
+        SANDBOX_IDLE_STOP_MINS, SYNC_MODE,
     },
     state::AppState,
 };
@@ -22,6 +23,8 @@ use turnout_protocol::{
 
 /// Upper bound of the poll period (1 day).
 const MAX_POLL_SECS: u64 = 86_400;
+/// Upper bound of idle sandbox auto-stop (7 days).
+const MAX_IDLE_STOP_MINS: u32 = 10_080;
 
 pub async fn get(State(state): State<AppState>) -> ApiResult<Json<HubSettings>> {
     Ok(Json(settings::effective(&state).await?))
@@ -34,6 +37,7 @@ pub async fn update(
 ) -> ApiResult<Json<HubSettings>> {
     let req = body(req)?;
     let mut writes: Vec<(&str, String)> = Vec::new();
+    let mut deletes: Vec<&str> = Vec::new();
     if let Some(d) = req.preview_domain {
         let d = d.trim().trim_matches('.').to_ascii_lowercase();
         validate_domain(&d)?;
@@ -71,11 +75,53 @@ pub async fn update(
     if let Some(m) = new_mode {
         writes.push((SYNC_MODE, m.as_str().to_owned()));
     }
-    if !writes.is_empty() {
+    if let Some(guest_url) = req.hub_guest_url {
+        match guest_url.map(|u| u.trim().trim_end_matches('/').to_owned()) {
+            Some(u) if !u.is_empty() => {
+                validate_guest_url(&u)?;
+                writes.push((HUB_GUEST_URL, u));
+            }
+            _ => deletes.push(HUB_GUEST_URL),
+        }
+    }
+    if let Some(name) = req.sandbox_git_name {
+        match name.map(|s| s.trim().to_owned()) {
+            Some(s) if !s.is_empty() => {
+                validate_git_field("sandbox_git_name", &s)?;
+                writes.push((SANDBOX_GIT_NAME, s));
+            }
+            _ => deletes.push(SANDBOX_GIT_NAME),
+        }
+    }
+    if let Some(email) = req.sandbox_git_email {
+        match email.map(|s| s.trim().to_owned()) {
+            Some(s) if !s.is_empty() => {
+                validate_git_field("sandbox_git_email", &s)?;
+                writes.push((SANDBOX_GIT_EMAIL, s));
+            }
+            _ => deletes.push(SANDBOX_GIT_EMAIL),
+        }
+    }
+    if let Some(mins) = req.sandbox_idle_stop_mins {
+        if mins > MAX_IDLE_STOP_MINS {
+            return Err(ApiErr::BadRequest(format!(
+                "sandbox_idle_stop_mins must be between 0 and {MAX_IDLE_STOP_MINS}"
+            )));
+        }
+        if mins == 0 {
+            deletes.push(SANDBOX_IDLE_STOP_MINS);
+        } else {
+            writes.push((SANDBOX_IDLE_STOP_MINS, mins.to_string()));
+        }
+    }
+    if !writes.is_empty() || !deletes.is_empty() {
         let now = now_ms();
         let mut tx = db::begin_write(&state.db).await?;
         for (k, v) in &writes {
             db::settings::set(&mut *tx, k, v, now).await?;
+        }
+        for k in &deletes {
+            db::settings::delete(&mut *tx, k).await?;
         }
         tx.commit().await?;
     }
@@ -83,6 +129,34 @@ pub async fn update(
         sched.sync_mode_changed(m).await;
     }
     Ok(Json(settings::effective(&state).await?))
+}
+
+/// HTTP(S) URL sandboxes reach the Hub at.
+fn validate_guest_url(u: &str) -> ApiResult<()> {
+    let parsed = reqwest::Url::parse(u)
+        .map_err(|e| ApiErr::BadRequest(format!("invalid hub_guest_url `{u}`: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ApiErr::BadRequest(format!(
+            "hub_guest_url `{u}` must start with http:// or https://"
+        )));
+    }
+    if u.bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(ApiErr::BadRequest(format!(
+            "hub_guest_url `{u}` contains invalid characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_git_field(field: &str, v: &str) -> ApiResult<()> {
+    if v.len() > 200 || v.bytes().any(|b| b.is_ascii_control()) {
+        return Err(ApiErr::BadRequest(format!(
+            "{field} must be 200 characters or fewer with no control characters"
+        )));
+    }
+    Ok(())
 }
 
 /// Hostname suffix: dot-separated labels of `[a-z0-9-]`, no leading/trailing `-`.

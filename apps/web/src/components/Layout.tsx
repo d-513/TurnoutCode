@@ -257,11 +257,12 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
 
   return (
     // Fixed to what can be seen (above an iPhone's keyboard), clear of a notch on the side. Only `main` and the
-    // lists inside it scroll; the bars never move.
-    <div className="inset-view px-safe flex overflow-hidden bg-bg">
+    // lists inside it scroll; the bars never move. On desktop the sidebar and top bar share the quiet shell
+    // surface and cradle the rounded workspace canvas instead of boxing everything with hairlines.
+    <div className="inset-view px-safe flex overflow-hidden bg-bg desk:bg-surface">
       <aside
         className={cx(
-          "hidden shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 ease-snappy desk:flex",
+          "hidden shrink-0 flex-col bg-surface transition-[width] duration-200 ease-snappy desk:flex",
           collapsed ? "w-[var(--sidebar-w-collapsed)]" : "w-[var(--sidebar-w)]",
         )}
       >
@@ -270,8 +271,8 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* A phone on its side with the keyboard up has room for the page and its message bar only. */}
-        <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none in-data-[cramped]:hidden">
-          <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-4">
+        <header {...dragRegion()} className="pt-safe z-30 shrink-0 border-b border-line bg-bg select-none desk:border-b-0 desk:bg-surface in-data-[cramped]:hidden">
+          <div className="flex h-[var(--header-h)] items-center gap-2 pl-3 md:pl-3">
             {/* Narrow windows have no sidebar, so what sits in its corner sits here. */}
             {left.length ? <WindowControls buttons={left} className="-ml-3 desk:hidden" /> : leftWidth ? <span className="shrink-0 desk:hidden" style={{ width: leftWidth - 12 }} /> : null}
             {/* A phone (and the installed app) has no browser bar: Back is here once there is a step to go back to. */}
@@ -306,26 +307,31 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
             {right.length ? <WindowControls buttons={right} className="-ml-1" /> : <span className="w-1 md:w-2" />}
           </div>
           {phone ? (
-            <div ref={setPhoneRow} className="flex min-h-9 items-center gap-3 border-t border-line px-3 py-0.5 empty:hidden">
+            <div ref={setPhoneRow} className="flex min-h-9 items-center gap-3 border-t border-line-soft px-3 py-0.5 empty:hidden">
               {route.name === "block" && chat ? <span className="min-w-0 shrink truncate text-sm font-medium text-fg">{chat.title || "Untitled chat"}</span> : null}
               {away ? <ReturnLink /> : null}
-            </div>
-          ) : projectId ? (
-            <PlaceRow projectId={projectId} branch={branch} place={place} paneRef={setPaneEl} />
-          ) : away ? (
-            <div className="flex h-9 items-center border-t border-line px-3 empty:hidden">
-              <ReturnLink />
             </div>
           ) : null}
         </header>
 
-        <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-          <HeaderSlot.Provider value={slot}>
-            <PhoneRowSlot.Provider value={phone ? phoneRow : null}>
-              <PaneSlot.Provider value={phone ? phoneRow : paneEl}>{children}</PaneSlot.Provider>
-            </PhoneRowSlot.Provider>
-          </HeaderSlot.Provider>
-        </main>
+        <div className="flex min-h-0 flex-1 flex-col desk:pr-2 desk:pb-2">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg desk:rounded-[16px] desk:shadow-canvas">
+            {!phone && projectId ? (
+              <PlaceRow projectId={projectId} branch={branch} place={place} paneRef={setPaneEl} />
+            ) : !phone && away ? (
+              <div data-chrome className="flex h-10 shrink-0 items-center border-b border-line-soft px-3.5 empty:hidden in-data-[cramped]:hidden">
+                <ReturnLink />
+              </div>
+            ) : null}
+            <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+              <HeaderSlot.Provider value={slot}>
+                <PhoneRowSlot.Provider value={phone ? phoneRow : null}>
+                  <PaneSlot.Provider value={phone ? phoneRow : paneEl}>{children}</PaneSlot.Provider>
+                </PhoneRowSlot.Provider>
+              </HeaderSlot.Provider>
+            </main>
+          </div>
+        </div>
 
         <BottomNav projectId={projectId ?? shown?.id} branch={branch} place={place} waiting={waiting.length} onTree={() => setDrawer(true)} tree={drawer} />
       </div>
@@ -427,7 +433,7 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
           </div>
         )}
 
-        <div className={cx("flex shrink-0 flex-col gap-px border-t border-line", collapsed ? "p-2" : "px-2.5 py-2")}>
+        <div className={cx("flex shrink-0 flex-col gap-0.5 border-t border-line-soft", collapsed ? "p-2" : "px-2.5 py-2.5")}>
           <NavItem
             to="#/nodes"
             active={route.name === "nodes"}
@@ -472,7 +478,7 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
     const i = els.indexOf(document.activeElement as HTMLElement);
     els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
   };
-  const item = "flex h-9 items-center gap-2 rounded-md px-1.5 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11";
+  const item = "flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11";
 
   return (
     <>
@@ -485,9 +491,9 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
         title={collapsed ? project.name : undefined}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "relative mb-1 flex h-9 w-full shrink-0 items-center gap-2 rounded-md hover:bg-fg/[0.05] pointer-coarse:h-11",
-          collapsed ? "justify-center" : "pr-2 pl-1.5",
-          open && "bg-fg/[0.05]",
+          "relative mb-1.5 flex h-9 w-full shrink-0 items-center gap-2 rounded-lg hover:bg-fg/[0.05] pointer-coarse:h-11",
+          collapsed ? "justify-center" : "pr-2 pl-2",
+          open && "bg-fg/[0.06]",
         )}
       >
         <ProjectLogo name={project.name} size={22} />
@@ -608,7 +614,7 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
 
   return (
     <>
-      <div className="flex flex-col gap-px">
+      <div className="flex flex-col gap-0.5">
         <NavItem to={href({ name: "project", projectId })} active={here === "project"} collapsed={collapsed} icon={<PlaceIcon place="timeline" size={16} />} title={page("Timeline")} onClick={onClose}>
           Timeline
         </NavItem>
@@ -622,6 +628,7 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
           to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}
           collapsed={collapsed}
+          soft
           icon={<IconPlus size={16} />}
           title={page("New chat")}
           onClick={onClose}
@@ -632,8 +639,8 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         </NavItem>
       </div>
 
-      <section className="mt-3" aria-label="Branches">
-        {!collapsed ? <h2 className="px-2 pb-1 text-2xs font-medium text-faint">Branches</h2> : null}
+      <section className="mt-4" aria-label="Branches">
+        {!collapsed ? <h2 className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Branches</h2> : null}
         {!graphLoaded && !chats.length ? (
           !collapsed ? (
             <div className="flex flex-col gap-1.5 px-2 pt-1" aria-busy="true">
@@ -734,13 +741,13 @@ function BranchRow({
   const rollup = !open && (n.needs || n.working);
   return (
     <section aria-label={n.branch} className="flex flex-col">
-      <div className={cx("group flex h-8 min-w-0 items-center rounded-md pointer-coarse:h-11", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}>
+      <div className={cx("group flex h-8 min-w-0 items-center rounded-lg pointer-coarse:h-11", active ? "bg-fg/[0.08]" : "hover:bg-fg/[0.045]")}>
         <button
           type="button"
           aria-expanded={open}
           aria-label={`${open ? "Fold" : "Unfold"} ${n.branch}`}
           onClick={() => onFold(!open)}
-          className="flex h-full w-6 shrink-0 items-center justify-center rounded-md text-faint hover:text-fg pointer-coarse:w-9"
+          className="flex h-full w-6 shrink-0 items-center justify-center rounded-lg text-faint hover:text-fg pointer-coarse:w-9"
         >
           <IconChevron size={12} className={cx("transition-transform duration-150", open && "rotate-90")} />
         </button>
@@ -826,7 +833,7 @@ function ChatRow({
           aria-current={active ? "page" : undefined}
           aria-label={`${title}, ${state}`}
           title={`${title}, on ${b.branch}. ${state}, ${age}`}
-          className={cx("flex h-8 items-center justify-center rounded-md", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+          className={cx("flex h-8 items-center justify-center rounded-lg", active ? "bg-fg/[0.08]" : "hover:bg-fg/[0.045]")}
         >
           {mark}
         </a>
@@ -837,7 +844,7 @@ function ChatRow({
   return (
     <li className="flex flex-col" data-depth={depth || undefined}>
       <div
-        className={cx("group flex items-center rounded-md", active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.05]")}
+        className={cx("group flex items-center rounded-lg", active ? "bg-fg/[0.085]" : "hover:bg-fg/[0.045]")}
         // Under the chat that started it, in steps of the width of the mark.
         style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
@@ -849,10 +856,10 @@ function ChatRow({
           aria-current={active ? "page" : undefined}
           // The title has the room; what it is and when go on hover.
           title={`${title}\n${state}, ${age}`}
-          className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-md py-1.5 pl-2 outline-none pointer-coarse:py-2.5", depth ? "pr-2" : "pr-1")}
+          className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pl-2.5 outline-none pointer-coarse:py-2.5", depth ? "pr-2" : "pr-1")}
         >
           <span className="flex shrink-0 items-center">{mark}</span>
-          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[18px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[19px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
             {title}
           </span>
         </a>
@@ -864,7 +871,7 @@ function ChatRow({
               aria-label={settled ? UNSETTLE : SETTLE}
               title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
               onClick={settled ? onRestore : onSettle}
-              className={cx("flex size-6 items-center justify-center rounded-[5px]", active ? "bg-fg/[0.09]" : "bg-fg/[0.05]", settleTone(!!settled))}
+              className={cx("flex size-6 items-center justify-center rounded-md", active ? "bg-fg/[0.08]" : "bg-fg/[0.045]", settleTone(!!settled))}
             >
               <IconSettle size={13} />
             </button>
@@ -893,6 +900,7 @@ function ChatRow({
 function NavItem({
   to,
   active,
+  soft,
   icon,
   children,
   collapsed,
@@ -903,6 +911,8 @@ function NavItem({
 }: {
   to: string;
   active: boolean;
+  /** Subtle framed surface for the primary sidebar action (New chat). */
+  soft?: boolean;
   icon: ReactNode;
   children: string;
   collapsed: boolean;
@@ -920,12 +930,17 @@ function NavItem({
       aria-label={collapsed ? children : undefined}
       title={collapsed ? (title ?? children) : undefined}
       className={cx(
-        "flex h-8 items-center gap-2.5 rounded-md text-sm font-medium pointer-coarse:h-11",
-        collapsed ? "justify-center" : "px-2",
-        active ? "bg-fg/[0.09] text-fg" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
+        "flex h-8.5 items-center gap-2.5 rounded-lg text-sm font-medium pointer-coarse:h-11",
+        collapsed ? "justify-center" : "px-2.5",
+        soft && !collapsed && "mt-1",
+        active
+          ? "bg-fg/[0.085] text-fg"
+          : soft && !collapsed
+            ? "bg-fg/[0.04] text-fg outline -outline-offset-1 outline-line hover:bg-fg/[0.075] hover:outline-line-strong"
+            : "text-muted hover:bg-fg/[0.045] hover:text-fg",
       )}
     >
-      <span aria-hidden className={cx("inline-flex shrink-0", !active && "text-faint")}>
+      <span aria-hidden className={cx("inline-flex shrink-0", !active && !soft && "text-faint", soft && !active && "text-muted")}>
         {icon}
       </span>
       {collapsed ? null : children}
@@ -966,7 +981,7 @@ function HistoryButtons({ back, forward }: { back: boolean; forward: boolean }) 
 }
 
 const sep = <IconChevron size={13} className="shrink-0 text-ghost" />;
-const crumbLink = "flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-muted hover:text-fg";
+const crumbLink = "flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-muted hover:bg-fg/[0.05] hover:text-fg";
 
 /** Where you are, and only that: project › branch ▾ › place › chat (a subagent's parent first). */
 function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; project: Project | undefined; branch?: string; place: ReturnType<typeof placeOfRoute>; chat: Block | undefined }) {
@@ -1064,8 +1079,8 @@ function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; br
     ? BRANCH_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: placeHref(projectId, branch, p.place, mem, refs), active: place === p.place, n: i + 1 }))
     : PROJECT_PLACES.map((p, i) => ({ key: p.place, label: p.label, href: projectPlaceHref(projectId, p.place), active: place === p.place, n: i + 1 }));
   return (
-    <div className="@container/places flex h-10 items-center gap-3 border-t border-line pr-2 pl-2 md:pl-3 pointer-coarse:h-13">
-      <nav aria-label={branch ? `Places of ${branch}` : "Places of the project"} className="flex shrink-0 items-center gap-0.5 rounded-lg bg-fg/[0.05] p-0.5">
+    <div data-chrome className="@container/places flex h-11 shrink-0 items-center gap-3 border-b border-line-soft px-3 select-none pointer-coarse:h-13 in-data-[cramped]:hidden">
+      <nav aria-label={branch ? `Places of ${branch}` : "Places of the project"} className="flex shrink-0 items-center gap-0.5 rounded-xl bg-fg/[0.045] p-[3px]">
         {places.map((t) => (
           <Tooltip key={t.key} content={t.label} shortcut={`${mac ? "⌘" : "Ctrl+"}${t.n}`} side="bottom">
             <a
@@ -1073,8 +1088,8 @@ function PlaceRow({ projectId, branch, place, paneRef }: { projectId: string; br
               aria-current={t.active ? "page" : undefined}
               aria-keyshortcuts={`${mac ? "Meta" : "Control"}+${t.n}`}
               className={cx(
-                "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-sm font-medium whitespace-nowrap select-none @min-[34rem]/places:pr-2.5 pointer-coarse:h-11 pointer-coarse:px-3",
-                t.active ? "bg-overlay text-fg shadow-xs outline -outline-offset-1 outline-line" : "text-muted hover:bg-fg/[0.05] hover:text-fg",
+                "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium whitespace-nowrap select-none @min-[34rem]/places:pr-3 pointer-coarse:h-11 pointer-coarse:px-3",
+                t.active ? "bg-overlay text-fg shadow-[0_1px_2px_oklch(0_0_0/0.08)] outline -outline-offset-1 outline-line-soft" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
               )}
             >
               <PlaceIcon place={t.key} size={15} className={cx("shrink-0", t.active ? "text-fg" : "text-faint")} />
@@ -1127,7 +1142,7 @@ function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) 
           aria-expanded={open}
           aria-label={`${n} chat${n === 1 ? " needs" : "s need"} you`}
           onClick={() => setOpen((o) => !o)}
-          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg tabular-nums hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.05]")}
+          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-fg tabular-nums hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.06]")}
         >
           <span className="size-2 bg-warn" />
           {n}

@@ -244,16 +244,28 @@ fn what_a_command_listens_on_is_shown_and_can_be_stopped() {
         let web = run_of(&v, "web").unwrap();
         let port = web["ports"]["open"][0]["port"].as_u64().unwrap();
         assert_eq!(port, web["ports"]["start"].as_u64().unwrap());
-        // The Hub reaches it for previews through the run, on the branch's name or with the port.
+        // The Hub reaches it for previews through the run, on the branch's name or with the port
+        // (authenticated with a valid Hub token/session).
         for host in [
             "main.app.turnout.local",
             &format!("{port}-main.app.turnout.local"),
         ] {
+            let unauth = turnout_hub::tls::http()
+                .build()
+                .unwrap()
+                .get(format!("{}/", hub.url.trim_end_matches("/api/v1")))
+                .header("Host", host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), 401, "{host} must require auth");
+
             let res = turnout_hub::tls::http()
                 .build()
                 .unwrap()
                 .get(format!("{}/", hub.url.trim_end_matches("/api/v1")))
                 .header("Host", host)
+                .header("Authorization", format!("Bearer {}", real::TOKEN))
                 .send()
                 .await
                 .unwrap();

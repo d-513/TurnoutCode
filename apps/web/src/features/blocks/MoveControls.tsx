@@ -6,8 +6,9 @@ import { blockAction, loadBlock, loadGraph, useApp } from "../../store/app";
 import { Button, Modal } from "../../components/ui";
 import { Checkbox } from "../../components/form";
 import { Picker } from "../../components/Popover";
-import { IconCpu, IconServer } from "../../components/icons";
-import { branchOptions, normalizeBranchName, runnerOptions } from "../graph/ChatComposer";
+import { branchOptions, normalizeBranchName } from "../graph/ChatComposer";
+import { NodeSelector, type NodeTarget } from "../nodes/NodeSelector";
+import { useLocalNodeId } from "../../lib/localNode";
 import { branchNames } from "../graph/NewChatView";
 import { BranchName } from "../../components/BranchName";
 
@@ -112,27 +113,41 @@ export function MoveToBranch({ block: b, node, onClose }: { block: Block; node: 
   );
 }
 
-/** The node the chat works on, in the message bar: move it to another one. */
+/** The node the chat works on, in the message bar: move it to another computer or sandbox. */
 export function NodePicker({ block: b, node }: { block: Block; node: Node | undefined }) {
   const { nodes, busy, request, dialog } = useMove(b, node);
-  const nodeOptions = runnerOptions(nodes).map((o) => {
-    const has = nodes.find((n) => n.id === o.value)?.capabilities.runner?.harnesses;
-    return has?.length && !has.includes(b.harness) ? { ...o, disabled: true, hint: "This chat's agent is not installed there" } : o;
-  });
-  // A node that is gone, or no longer runs chats, is still where the chat was.
-  if (node && !nodeOptions.some((o) => o.value === node.id)) {
-    nodeOptions.unshift({ value: node.id, label: node.name, icon: <IconServer size={13} />, hint: node.status, disabled: true });
-  }
+  const project = useApp((s) => s.projects?.find((p) => p.id === b.project_id));
+  const local = useLocalNodeId(nodes);
+  const current: NodeTarget = node ? { kind: "node", nodeId: node.id } : { kind: "any" };
+  const onSelect = (next: NodeTarget) => {
+    if (next.kind === "provider") {
+      request({ branch: null, new_from: null, with_changes: false, node_id: null, sandbox_backend_id: next.backendId });
+    } else if (next.kind === "node") {
+      request({ branch: null, new_from: null, with_changes: false, node_id: next.nodeId, sandbox_backend_id: null });
+    }
+  };
   return (
     <>
-      <Picker
-        label="Node"
-        icon={node?.isolation_tier === "sandboxed" ? <IconCpu size={12} /> : <IconServer size={12} />}
-        value={node?.id ?? ""}
-        // In the message bar: where it has little room (`@container/run`), the icon alone says it.
+      <NodeSelector
+        project={
+          project ?? {
+            id: b.project_id,
+            name: "Project",
+            bare_repo_path: "",
+            origin_url: null,
+            forge: null,
+            repo: null,
+            default_branch: "main",
+            created_at: 0,
+          }
+        }
+        nodes={nodes}
+        value={current}
+        onChange={onSelect}
+        localNodeId={local}
+        requiredHarness={b.harness}
+        variant="pill"
         display={<span className="@max-[20rem]/run:hidden">{node?.name ?? "Any node"}</span>}
-        options={nodeOptions}
-        onChange={(node_id) => request({ branch: null, new_from: null, with_changes: false, node_id })}
         disabled={busy === "branch"}
         busy={busy === "node"}
       />

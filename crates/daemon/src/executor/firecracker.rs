@@ -174,10 +174,18 @@ pub fn vm_config(cfg: &FirecrackerConfig, l: &InstanceLayout, kernel: &str, root
 /// MMDS (`--metadata`) document: guest fetches `/turnout` with an MMDS v2 session token.
 pub fn mmds_document(spec: &ProvisionSpec) -> anyhow::Result<Value> {
     let env = spec.guest.env_vars().map_err(|e| anyhow!(e))?;
-    let env: serde_json::Map<String, Value> = env
+    let mut env: serde_json::Map<String, Value> = env
         .into_iter()
         .map(|(k, v)| (k, Value::String(v)))
         .collect();
+    env.insert(
+        "TURNOUT_GIT_NAME".into(),
+        Value::String(spec.guest.git_name.clone()),
+    );
+    env.insert(
+        "TURNOUT_GIT_EMAIL".into(),
+        Value::String(spec.guest.git_email.clone()),
+    );
     Ok(json!({
         "turnout": env,
         "latest": { "meta-data": {
@@ -388,10 +396,18 @@ impl FirecrackerProvider {
         } else {
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            let child = cmd
+            let mut child = cmd
                 .spawn()
                 .with_context(|| format!("spawning {}", prog.display()))?;
-            tokio::fs::write(self.pid_file(l), child.id().to_string()).await?;
+            let pid = child.id();
+            tokio::fs::write(self.pid_file(l), pid.to_string()).await?;
+            // Reap the child in the background so it never becomes a zombie when it exits.
+            std::thread::Builder::new()
+                .name(format!("fc-reap-{pid}"))
+                .spawn(move || {
+                    let _ = child.wait();
+                })
+                .ok();
         }
         // Give firecracker a moment to fail fast on a bad config.
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -401,6 +417,18 @@ impl FirecrackerProvider {
                 .unwrap_or_default();
             let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join(" | ");
             bail!("firecracker exited immediately: {tail}");
+        }
+        Ok(())
+    }
+
+    async fn ensure_tap(&self, l: &InstanceLayout) -> anyhow::Result<()> {
+        if Path::new("/sys/class/net").join(&l.tap).exists() {
+            return Ok(());
+        }
+        for args in tap_up_commands(l) {
+            run("ip", &args)
+                .await
+                .context("creating TAP device (needs CAP_NET_ADMIN)")?;
         }
         Ok(())
     }
@@ -441,11 +469,7 @@ impl Executor for FirecrackerProvider {
         }
         let res = async {
             self.prepare_files(&l, spec).await?;
-            for args in tap_up_commands(&l) {
-                run("ip", &args)
-                    .await
-                    .context("creating TAP device (needs CAP_NET_ADMIN)")?;
-            }
+            self.ensure_tap(&l).await?;
             self.launch(&l).await
         }
         .await;
@@ -466,7 +490,9 @@ impl Executor for FirecrackerProvider {
         if self.running_pid(&l).await.is_some() {
             return Ok(());
         }
-        // A firecracker process cannot reboot a VM; relaunch against the persisted rootfs.
+        // A firecracker process cannot reboot a VM; ensure the TAP exists (e.g. after a host
+        // reboot) and relaunch against the persisted rootfs.
+        self.ensure_tap(&l).await?;
         self.launch(&l).await
     }
 
@@ -655,10 +681,15 @@ mod tests {
                 git_name: "Turnout".into(),
                 git_email: "t@x".into(),
             },
+            cpus: None,
+            mem_mib: None,
+            network: None,
         };
         let m = mmds_document(&spec).unwrap();
         assert_eq!(m["turnout"]["TURNOUT_JOIN_TOKEN"], "tok_1");
         assert_eq!(m["turnout"]["TURNOUT_ISOLATION_TIER"], "sandboxed");
+        assert_eq!(m["turnout"]["TURNOUT_GIT_NAME"], "Turnout");
+        assert_eq!(m["turnout"]["TURNOUT_GIT_EMAIL"], "t@x");
         assert_eq!(m["latest"]["meta-data"]["local-hostname"], "my-vm");
     }
 
@@ -723,6 +754,9 @@ mod tests {
                     git_name: "Turnout".into(),
                     git_email: "t@x".into(),
                 },
+                cpus: None,
+                mem_mib: None,
+                network: None,
             };
             let err = p.provision(&spec).await.unwrap_err();
             assert!(err.to_string().contains("KVM") || err.to_string().contains("kvm"));

@@ -12,6 +12,8 @@ fn main() {
         "get_app_settings",
         "update_app_settings",
         "inspect_local_dir",
+        "get_project_folders",
+        "set_project_folder",
         "pick_folder",
         "dashboard_frame_url",
         "window_buttons",

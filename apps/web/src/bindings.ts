@@ -338,14 +338,14 @@ export type ArtifactViewUrl = {
 
 /**  Where sandboxes of a backend come from. */
 export type BackendFamily = 
-/**  Turnout runs them itself on one of your computers (Firecracker, OCI containers). */
+/**  Turnout runs them itself on one of your computers (Docker/Podman, Firecracker). */
 "built_in" | 
-/**  A system the Hub drives through its API (Incus, Proxmox). */
+/**  A system the Hub drives through its API (Incus, remote/socket Docker or Podman). */
 "connected";
 
 /**  How the Hub reaches a connected backend. */
 export type BackendRoute = 
-/**  The Hub connects itself (the URL in the settings, or Incus' local socket). */
+/**  The Hub connects itself (the URL in the settings, or local Unix socket). */
 { kind: "direct" } | 
 /**
  *  Through a computer: it forwards bytes to `target` and nothing else. `target` is
@@ -382,7 +382,13 @@ export type Block = {
 	permission_mode: PermissionMode,
 	target_node_id?: NodeId | null,
 	/**  `None` = the agent's default. */
+	model?: string | null,
+	/**  `None` = the agent's default. */
 	effort?: Effort | null,
+	/**  Allow this chat's agent to use Turnout's built-in browser (`browser_*`). */
+	use_browser?: boolean,
+	/**  Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway). */
+	use_desktop?: boolean,
 	files_changed: number,
 	lines_added: number,
 	lines_deleted: number,
@@ -982,9 +988,21 @@ export type CreateBlockRequest = {
 	/**  Default derived from the target node's isolation tier. */
 	permission_mode?: PermissionMode | null,
 	/**  `None` = the agent's default. */
+	model?: string | null,
+	/**  `None` = the agent's default. */
 	effort?: Effort | null,
-	/**  `None` = let the scheduler pick. */
+	/**  Allow Turnout's built-in browser (`browser_*`); `None` = enabled (`true`). */
+	use_browser?: boolean | null,
+	/**  Allow Turnout's virtual screen (`desktop_*`, sway); `None` = enabled (`true`). */
+	use_desktop?: boolean | null,
+	/**  `None` = let the scheduler pick (or resolve `sandbox_backend_id`). */
 	target_node_id?: NodeId | null,
+	/**
+	 *  Optional sandbox provider to run this chat on: resolves to the project's sandbox on that
+	 *  provider, auto-provisioning one (defaulting to a Fedora bootc VM on Incus or container on
+	 *  Docker/Podman) if none exists yet. Ignored when `target_node_id` is set.
+	 */
+	sandbox_backend_id?: string | null,
 	/**  Initial user prompt (becomes `session_events` seq 1). */
 	prompt?: string | null,
 	/**  Paths in the project's artifacts that go with `prompt`. */
@@ -1021,7 +1039,7 @@ export type CreateProjectRequest = {
 
 export type CreateSandboxBackendRequest = {
 	name: string,
-	/**  `incus` or `proxmox` (built-in backends come from nodes). */
+	/**  `incus` or `oci` (built-in backends come from nodes). */
 	kind: SandboxBackendKind,
 	route: BackendRoute,
 	settings: unknown,
@@ -1324,6 +1342,14 @@ export type FileStatus = "added" | "modified" | "deleted" | "renamed" |
 /**  Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents. */
 "env";
 
+/**  Hub-stored overrides for Built-in Firecracker microVM backends. */
+export type FirecrackerSettings = {
+	/**  Optional override rootfs path on the host node. */
+	rootfs?: string | null,
+	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
+	hub_url?: string | null,
+};
+
 /**
  *  "Keep up to date with `base`": when the branch is idle and `base` moved, the Hub brings it in
  *  (rebase or merge, like "Bring in").
@@ -1505,6 +1531,23 @@ export type HubSettings = {
 	sync_mode: SyncMode,
 	/**  Which agent, model and effort do the Hub's git work ([`crate::models::HelperAgent`]). */
 	helper_agent: HelperAgent,
+	/**
+	 *  Default HTTP(S) URL sandboxes connect to when joining the Hub (overrides
+	 *  `TURNOUT_HUB_GUEST_URL`; a backend's own `hub_url` still wins).
+	 */
+	hub_guest_url?: string | null,
+	/**
+	 *  Git `user.name` configured in newly provisioned sandboxes (falls back to the Hub's git
+	 *  config, then `"Turnout"`).
+	 */
+	sandbox_git_name?: string | null,
+	/**
+	 *  Git `user.email` configured in newly provisioned sandboxes (falls back to the Hub's git
+	 *  config, then `"turnout@localhost"`).
+	 */
+	sandbox_git_email?: string | null,
+	/**  Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop). */
+	sandbox_idle_stop_mins?: number,
 };
 
 export type ImportAgentConfigRequest = {
@@ -1526,29 +1569,37 @@ export type Incoming = {
 
 /**
  *  Incus settings. Without `url` the Hub talks to the Unix socket: `socket` (default
- *  `/var/lib/incus/unix.socket`, also `/var/lib/incus/unix.socket` of a `via_node` target).
+ *  `/var/lib/incus/unix.socket` or `unix.socket.user`, also for `via_node`).
  */
 export type IncusSettings = {
 	/**  `https://host:8443` (needs the client certificate secrets). */
 	url?: string | null,
 	/**  Local socket for `direct` without `url`. */
 	socket?: string | null,
-	/**  Incus project (default `default`). */
+	/**  Incus project (default `default`, or `user-<uid>` on `unix.socket.user`). */
 	project?: string | null,
 	/**
-	 *  Image (default `images:debian/13`). Also: `copy:<instance>[/<snapshot>]`, a local alias
-	 *  or a fingerprint; a request's `template` replaces it.
+	 *  Container image (default [`DEFAULT_INCUS_CONTAINER_IMAGE`]). Also supports
+	 *  `copy:<instance>[/<snapshot>]`, `images:<alias>`, a local alias, or a 64-hex fingerprint.
 	 */
 	image?: string | null,
-	/**  Image for VMs (default: `image`). */
+	/**  VM image (default [`DEFAULT_INCUS_VM_IMAGE`], Fedora bootc VM). */
 	vm_image?: string | null,
+	/**  Opinionated default: provision Fedora bootc VMs unless overridden per request. */
+	default_vm?: boolean,
+	/**  vCPU limit for VMs (default `4`). */
+	cpus?: number | null,
+	/**  Memory limit for VMs (default `"4GiB"`). */
+	memory?: string | null,
+	/**  Root disk size for VMs (default `"30GiB"`). */
+	disk_size?: string | null,
 	/**  Profile applied to new instances (default `default`). */
 	profile?: string | null,
 	/**  PEM certificate of the server to trust instead of the system roots (self-signed Incus). */
 	server_cert?: string | null,
 	/**  Accept any server certificate. Only for tests on a private network. */
 	insecure_tls?: boolean,
-	/**  The Hub's address as guests reach it (default: the Hub's `TURNOUT_HUB_GUEST_URL`). */
+	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
 	hub_url?: string | null,
 };
 
@@ -1785,6 +1836,8 @@ export type MoveChat = {
 	with_changes: boolean,
 	/**  `None` = where `branch` already is, else the chat's node. */
 	node_id?: NodeId | null,
+	/**  Move to a sandbox provider: resolves to (or provisions) the project's sandbox there. */
+	sandbox_backend_id?: string | null,
 };
 
 export type Node = {
@@ -1797,8 +1850,10 @@ export type Node = {
 	capabilities: NodeCapabilities,
 	/**  Sandboxes: the backend that made it (`SandboxBackend.id`). */
 	sandbox_backend?: string | null,
-	/**  Sandboxes: the backend's name for the instance (Incus name, Proxmox VMID, …). */
+	/**  Sandboxes: the backend's name for the instance (Incus name, container name, …). */
 	provider_instance?: string | null,
+	/**  Sandboxes: the project this sandbox belongs to (`None` for computers or unscoped sandboxes). */
+	project_id?: ProjectId | null,
 	status: NodeStatus,
 	last_seen_at: number,
 };
@@ -1832,6 +1887,31 @@ export type NodeLink = {
 export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | "draining";
 
 export type NoticeLevel = "info" | "warn" | "error";
+
+/**
+ *  Docker / Podman settings — used for both Connected Docker/Podman API backends and Hub-stored
+ *  overrides on Built-in OCI backends.
+ */
+export type OciSettings = {
+	/**  Connected only: Docker/Podman HTTP(S) API URL (`http://host:2375` or `https://host:2376`). */
+	url?: string | null,
+	/**  Connected only: local Unix socket path (default: Podman user socket, else `/var/run/docker.sock`). */
+	socket?: string | null,
+	/**  OCI image for new containers (default [`DEFAULT_SANDBOX_OCI_IMAGE`], shared Fedora bootc base). */
+	image?: string | null,
+	/**  CPU limit per container (default `2`). */
+	cpus?: number | null,
+	/**  Memory limit per container in MiB (default `4096`). */
+	mem_mib?: number | null,
+	/**  Docker/Podman network to attach containers to (`host` and `none` are refused). */
+	network?: string | null,
+	/**  PEM server certificate for TLS-enabled Docker/Podman endpoints. */
+	server_cert?: string | null,
+	/**  Accept any server certificate. Only for tests on a private network. */
+	insecure_tls?: boolean,
+	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
+	hub_url?: string | null,
+};
 
 export type OpenEditRequest = {
 	branch: string,
@@ -2000,36 +2080,26 @@ export type PromptRequest = {
 
 /**  `POST /sandbox-backends/{backend_id}/provision`. */
 export type ProvisionSandboxRequest = {
-	name: string,
 	/**
-	 *  Backend-specific image / template (Incus image, Proxmox template VMID, Firecracker rootfs
-	 *  path, OCI image reference).
-	 *  `None`: the backend's default.
+	 *  Sandbox name. Optional when `project_id` is given: defaults to `<project-slug>` (or
+	 *  `<project-slug>-2`, … for additional sandboxes of the same project).
+	 */
+	name?: string | null,
+	/**
+	 *  Project this sandbox belongs to (opinionated default: one sandbox per project, with
+	 *  optional additional ones nested under the same provider).
+	 */
+	project_id?: ProjectId | null,
+	/**
+	 *  Backend-specific image / template (Incus image, OCI image reference, Firecracker rootfs
+	 *  path). `None`: the backend's default.
 	 */
 	template?: string | null,
-	/**  A virtual machine instead of a container (where the backend can do both). */
-	vm?: boolean,
-};
-
-/**
- *  Proxmox VE settings. The token secret is the `token_secret` secret. The template needs
- *  cloud-init and the QEMU guest agent: the Hub sets the guest up through the agent (the API
- *  can't upload cloud-init snippets).
- */
-export type ProxmoxSettings = {
-	/**  `https://pve.example:8006`. */
-	url: string,
-	/**  `user@realm!tokenname`. */
-	token_id: string,
-	/**  Proxmox node the VMs are made on (`pve`). */
-	node: string,
-	/**  VMID of the cloud-init template to clone. */
-	template: string,
-	/**  Full clone instead of a linked clone. */
-	full_clone?: boolean,
-	insecure_tls?: boolean,
-	/**  The Hub's address as guests reach it (default: the Hub's `TURNOUT_HUB_GUEST_URL`). */
-	hub_url?: string | null,
+	/**
+	 *  `Some(true)` = virtual machine, `Some(false)` = container, `None` = backend default
+	 *  (Fedora bootc VM on Incus when supported, container on Docker/Podman, VM on Firecracker).
+	 */
+	vm?: boolean | null,
 };
 
 /**
@@ -2279,7 +2349,7 @@ export type SandboxBackend = {
 	/**  Why it isn't `ok`, in words a user can act on. */
 	reason?: string | null,
 	capabilities: SandboxCapabilities,
-	/**  Non-secret settings ([`IncusSettings`], [`ProxmoxSettings`]; `{}` for built-in ones). */
+	/**  Non-secret settings ([`IncusSettings`], [`OciSettings`], [`FirecrackerSettings`]). */
 	settings: unknown,
 	/**  Names of the secrets that are set, never values. */
 	secrets_set: string[],
@@ -2288,9 +2358,12 @@ export type SandboxBackend = {
 	created_at: number,
 };
 
-export type SandboxBackendKind = "incus" | "proxmox" | "firecracker" | 
-/**  OCI containers through Podman (preferred, rootless) or Docker on a computer. */
-"oci";
+export type SandboxBackendKind = "incus" | 
+/**
+ *  OCI containers through Podman (preferred, rootless) or Docker, built-in on a computer or
+ *  connected through the Docker/Podman HTTP API.
+ */
+"oci" | "firecracker";
 
 export type SandboxCapabilities = {
 	containers: boolean,
@@ -2874,7 +2947,11 @@ export type UpdateBlockRequest = {
 	permission_mode?: PermissionMode | null,
 	target_node_id?: NodeId | null,
 	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
+	model?: string | null,
+	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
 	effort?: Effort | null,
+	use_browser?: boolean | null,
+	use_desktop?: boolean | null,
 };
 
 export type UpdateDashboardRequest = {
@@ -2901,6 +2978,14 @@ export type UpdateHubSettingsRequest = {
 	sync_mode?: SyncMode | null,
 	/**  Whole: `harness: null` makes it automatic again. */
 	helper_agent?: HelperAgent | null,
+	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override (fall back to env/listen addr). */
+	hub_guest_url?: string | null,
+	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override. */
+	sandbox_git_name?: string | null,
+	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override. */
+	sandbox_git_email?: string | null,
+	/**  `0` = never auto-stop idle sandboxes. */
+	sandbox_idle_stop_mins?: number | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */

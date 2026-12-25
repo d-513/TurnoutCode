@@ -1,5 +1,6 @@
-// Add, change or delete an Incus / Proxmox backend. The Hub drives it, directly or through a
-// computer that only forwards bytes. Secrets are write-only: a set one shows as "Set".
+// Add or configure a sandbox backend:
+//  * Connected: Incus (Fedora bootc VMs & containers) or Docker / Podman Engine API
+//  * Built-in: override Hub URL, image, CPU/RAM/network for a computer's local Docker/Podman or Firecracker
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type { BackendTestResult, Node, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -9,14 +10,19 @@ import { Checkbox, Field, RadioCards, SecretInput, Select, TextArea, TextField }
 import { routeNodes } from "./nodeTree";
 import {
   BACKEND_LABEL,
+  DEFAULT_INCUS_CONTAINER_IMAGE,
+  DEFAULT_INCUS_VM_IMAGE,
+  DEFAULT_OCI_IMAGE,
+  DOCKER_SOCKET,
   INCUS_SOCKET,
   SECRET,
   createBody,
   draftErrors,
   draftOf,
   emptyDraft,
-  forwardsIncusSocket,
+  forwardsHostSocket,
   incusOverHttps,
+  ociOverHttps,
   secretNames,
   updateBody,
   type ApiKind,
@@ -24,17 +30,26 @@ import {
 } from "./backendForm";
 
 const SECRET_INFO: Record<string, { label: string; hint: string; pem: boolean }> = {
-  [SECRET.incusCert]: {
+  [SECRET.clientCert]: {
     label: "Client certificate",
-    hint: "PEM. Trust it on the Incus server with incus config trust add-certificate.",
+    hint: "PEM. For Incus, trust it with `incus config trust add-certificate`.",
     pem: true,
   },
-  [SECRET.incusKey]: { label: "Client key", hint: "PEM private key of that certificate.", pem: true },
-  [SECRET.proxmoxToken]: { label: "Token secret", hint: "Shown once when the API token is made in Proxmox.", pem: false },
+  [SECRET.clientKey]: { label: "Client key", hint: "PEM private key of that certificate.", pem: true },
 };
 
-/** `backend` = change it; without one a new backend is added. */
-export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: SandboxBackend; nodes: Node[]; onClose: () => void; onSaved: (b: SandboxBackend | null) => void }) {
+/** `backend` = configure it (connected or built-in); without one a new connected backend is added. */
+export function BackendDialog({
+  backend,
+  nodes,
+  onClose,
+  onSaved,
+}: {
+  backend?: SandboxBackend;
+  nodes: Node[];
+  onClose: () => void;
+  onSaved: (b: SandboxBackend | null) => void;
+}) {
   const [saved, setSaved] = useState<SandboxBackend | undefined>(backend);
   const [draft, setDraft] = useState<BackendDraft>(() => (backend ? draftOf(backend) : emptyDraft()));
   const [shown, setShown] = useState(false);
@@ -44,6 +59,7 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [more, setMore] = useState(false);
 
+  const builtIn = draft.family === "built_in";
   const set = saved?.secrets_set ?? [];
   const errors = draftErrors(draft, set);
   const ok = Object.keys(errors).length === 0;
@@ -52,10 +68,13 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
     setDraft(f);
     setTest(null);
   };
-  const incus = <K extends keyof BackendDraft["incus"]>(k: K) => (v: BackendDraft["incus"][K]) => update((d) => ({ ...d, incus: { ...d.incus, [k]: v } }));
-  const pve = <K extends keyof BackendDraft["proxmox"]>(k: K) => (v: BackendDraft["proxmox"][K]) => update((d) => ({ ...d, proxmox: { ...d.proxmox, [k]: v } }));
+  const incus = <K extends keyof BackendDraft["incus"]>(k: K) => (v: BackendDraft["incus"][K]) =>
+    update((d) => ({ ...d, incus: { ...d.incus, [k]: v } }));
+  const oci = <K extends keyof BackendDraft["oci"]>(k: K) => (v: BackendDraft["oci"][K]) =>
+    update((d) => ({ ...d, oci: { ...d.oci, [k]: v } }));
+  const fc = <K extends keyof BackendDraft["firecracker"]>(k: K) => (v: BackendDraft["firecracker"][K]) =>
+    update((d) => ({ ...d, firecracker: { ...d.firecracker, [k]: v } }));
 
-  // Online computers, never sandboxes; the one in use stays listed even while it is away.
   const routes = useMemo(() => {
     const list = routeNodes(nodes);
     const current = nodes.find((n) => n.id === draft.routeNode);
@@ -63,13 +82,14 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
   }, [nodes, draft.routeNode]);
   const via = nodes.find((n) => n.id === draft.routeNode);
 
-  /** Saves; returns the backend as the Hub has it now. */
   async function save(): Promise<SandboxBackend | null> {
     setShown(true);
     if (!ok) return null;
     setError(null);
     try {
-      const b = saved ? await api.updateSandboxBackend(saved.id, updateBody(draft, saved)) : await api.createSandboxBackend(createBody(draft));
+      const b = saved
+        ? await api.updateSandboxBackend(saved.id, updateBody(draft, saved))
+        : await api.createSandboxBackend(createBody(draft));
       setSaved(b);
       setDraft((d) => ({ ...d, secrets: {}, remove: [] }));
       onSaved(b);
@@ -106,13 +126,13 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
   }
 
   async function remove() {
-    if (!saved) return;
+    if (!saved || builtIn) return;
     setBusy("delete");
     setError(null);
     try {
       await api.deleteSandboxBackend(saved.id);
       onSaved(null);
-      notify("info", `${saved.name} deleted`);
+      notify("info", `${saved.name} disconnected`);
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -121,17 +141,29 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
     }
   }
 
-  const deleteBlocked = saved && saved.sandbox_count > 0 ? `It still has ${saved.sandbox_count === 1 ? "a sandbox" : `${saved.sandbox_count} sandboxes`}. Destroy them first.` : null;
+  const deleteBlocked =
+    saved && !builtIn && saved.sandbox_count > 0
+      ? `It still has ${saved.sandbox_count === 1 ? "a sandbox" : `${saved.sandbox_count} sandboxes`}. Destroy them first.`
+      : null;
   const label = BACKEND_LABEL[draft.kind];
+  const hubUrl = draft.kind === "incus" ? draft.incus.hub_url : draft.kind === "oci" ? draft.oci.hub_url : draft.firecracker.hub_url;
+  const setHubUrl = (v: string) =>
+    draft.kind === "incus" ? incus("hub_url")(v) : draft.kind === "oci" ? oci("hub_url")(v) : fc("hub_url")(v);
 
   return (
     <Modal
-      title={saved ? `Change ${saved.name}` : "Connect Incus or Proxmox"}
-      description={saved ? undefined : "A server the Hub makes sandboxes on through its API, directly or through one of your computers."}
+      title={saved ? `Configure ${saved.name}` : "Connect sandbox provider"}
+      description={
+        builtIn
+          ? "Override the Hub URL, base image, or resource limits for sandboxes created on this computer."
+          : saved
+            ? undefined
+            : "Connect Incus (Fedora bootc VMs & containers) or a Docker / Podman daemon API, directly or through a computer."
+      }
       onClose={onClose}
       size="lg"
       footer={
-        confirmDelete && saved ? (
+        confirmDelete && saved && !builtIn ? (
           <>
             <span className="mr-auto text-sm text-fg">Disconnect {saved.name}? Nothing on the server is deleted.</span>
             <Button variant="ghost" onClick={() => setConfirmDelete(false)}>
@@ -143,7 +175,7 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
           </>
         ) : (
           <>
-            {saved ? (
+            {saved && !builtIn ? (
               <Button variant="ghost" className="mr-auto" disabled={!!deleteBlocked || !!busy} title={deleteBlocked ?? undefined} onClick={() => setConfirmDelete(true)}>
                 Disconnect
               </Button>
@@ -151,9 +183,11 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
             <Button variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button busy={busy === "test"} disabled={!!busy} onClick={() => void runTest()}>
-              {saved ? "Test connection" : "Connect and test"}
-            </Button>
+            {!builtIn ? (
+              <Button busy={busy === "test"} disabled={!!busy} onClick={() => void runTest()}>
+                {saved ? "Test connection" : "Connect and test"}
+              </Button>
+            ) : null}
             <Button variant="primary" type="submit" form="sandbox-backend" busy={busy === "save"} disabled={!!busy}>
               {saved ? "Save" : "Connect"}
             </Button>
@@ -163,98 +197,131 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
     >
       <form id="sandbox-backend" noValidate onSubmit={submit} className="pt-1">
         <ErrorLine error={error} />
-        {deleteBlocked ? <p className="mb-4 text-xs text-muted">Can't be deleted now: {deleteBlocked}</p> : null}
+        {deleteBlocked ? <p className="mb-4 text-xs text-muted">Can't disconnect now: {deleteBlocked}</p> : null}
 
-        {saved ? null : (
-          <Field label="Kind" group>
+        {!saved && !builtIn ? (
+          <Field label="Provider" group>
             <RadioCards<ApiKind>
-              label="Kind"
+              label="Provider"
               columns={2}
-              value={draft.kind}
-              onChange={(kind) => update((d) => ({ ...emptyDraft(kind), name: d.name, route: d.route, routeNode: d.routeNode }))}
+              value={draft.kind === "oci" ? "oci" : "incus"}
+              onChange={(kind) => update((d) => ({ ...emptyDraft(kind, "connected"), name: d.name, route: d.route, routeNode: d.routeNode }))}
               options={[
-                { value: "incus", title: "Incus", description: "Containers and VMs. The easiest to set up." },
-                { value: "proxmox", title: "Proxmox VE", description: "VMs cloned from a cloud-init template." },
+                { value: "incus", title: "Incus", description: "Fedora bootc VMs (default) and containers." },
+                { value: "oci", title: "Docker / Podman", description: "Containers using the shared Fedora bootc base image." },
               ]}
             />
           </Field>
-        )}
+        ) : null}
 
-        <Field label="Name" error={err("name")} hint="Shown on the Nodes page and where sandboxes are made.">
-          <TextField autoFocus={!saved} placeholder={draft.kind === "incus" ? "lab-incus" : "pve"} autoComplete="off" value={draft.name} onValue={(name) => update((d) => ({ ...d, name }))} />
-        </Field>
-
-        <Field label="How the Hub reaches it" group>
-          <RadioCards<BackendDraft["route"]>
-            label="How the Hub reaches it"
-            value={draft.route}
-            onChange={(route) => update((d) => ({ ...d, route }))}
-            options={[
-              { value: "direct", title: "Directly", description: `The Hub connects to ${label} itself.` },
-              {
-                value: "via_node",
-                title: "Through a computer",
-                description: "A connected computer forwards the Hub's connection to one address and nothing else. For servers only it can reach.",
-              },
-            ]}
-          />
-        </Field>
-
-        {draft.route === "via_node" ? (
+        {!builtIn ? (
           <>
-            <Field label="Computer" error={err("routeNode")} hint={routes.length ? "Only computers that are online; never a sandbox." : undefined}>
-              {routes.length ? (
-                <Select
-                  label="Computer"
-                  value={draft.routeNode}
-                  placeholder="Choose a computer…"
-                  options={routes.map((n) => ({ value: n.id, label: n.name, hint: n.status === "online" ? undefined : `${n.status}: forwards again once it is back`, disabled: n.status !== "online" }))}
-                  onChange={(routeNode) => update((d) => ({ ...d, routeNode }))}
-                />
-              ) : (
-                <p className="text-sm text-warn">No computer is online. Start Turnout on the one that can reach {label}.</p>
-              )}
+            <Field label="Name" error={err("name")} hint="Shown on the Nodes page and in every project's sandbox selector.">
+              <TextField
+                autoFocus={!saved}
+                placeholder={draft.kind === "incus" ? "local-incus" : "docker-host"}
+                autoComplete="off"
+                value={draft.name}
+                onValue={(name) => update((d) => ({ ...d, name }))}
+              />
             </Field>
-            <Field
-              label="Forwards to"
-              error={err("target")}
-              hint={
-                draft.kind === "incus"
-                  ? `As seen from ${via?.name ?? "that computer"}: the Incus socket (${INCUS_SOCKET}), or host:port of its HTTPS API.`
-                  : `As seen from ${via?.name ?? "that computer"}: host:port of the Proxmox API, like 10.0.0.2:8006.`
-              }
-            >
-              <TextField mono placeholder={draft.kind === "incus" ? INCUS_SOCKET : "10.0.0.2:8006"} value={draft.target} onValue={(target) => update((d) => ({ ...d, target }))} />
+
+            <Field label="How the Hub reaches it" group>
+              <RadioCards<BackendDraft["route"]>
+                label="How the Hub reaches it"
+                value={draft.route}
+                onChange={(route) => update((d) => ({ ...d, route }))}
+                options={[
+                  { value: "direct", title: "Directly", description: `The Hub connects to ${label} itself.` },
+                  {
+                    value: "via_node",
+                    title: "Through a computer",
+                    description: "A connected computer forwards the Hub's connection to one address and nothing else.",
+                  },
+                ]}
+              />
             </Field>
-            {forwardsIncusSocket(draft) ? (
-              <p role="note" className="-mt-1 mb-4 rounded-md bg-warn/10 px-2.5 py-2 text-sm text-pretty text-warn">
-                This gives the Hub root on {via?.name ?? "that computer"}: whoever can use the Incus socket controls the whole computer. Choose it only for a
-                computer you would give the Hub root on anyway. The HTTPS API with a certificate can be limited to one Incus project.
-              </p>
-            ) : null}
+
+            {draft.route === "via_node" ? (
+              <>
+                <Field label="Computer" error={err("routeNode")} hint={routes.length ? "Only online computers; never a sandbox." : undefined}>
+                  {routes.length ? (
+                    <Select
+                      label="Computer"
+                      value={draft.routeNode}
+                      placeholder="Choose a computer…"
+                      options={routes.map((n) => ({
+                        value: n.id,
+                        label: n.name,
+                        hint: n.status === "online" ? undefined : `${n.status}: forwards again once it is back`,
+                        disabled: n.status !== "online",
+                      }))}
+                      onChange={(routeNode) => update((d) => ({ ...d, routeNode }))}
+                    />
+                  ) : (
+                    <p className="text-sm text-warn">No computer is online. Start Turnout on the one that can reach {label}.</p>
+                  )}
+                </Field>
+                <Field
+                  label="Forwards to"
+                  error={err("target")}
+                  hint={
+                    draft.kind === "incus"
+                      ? `As seen from ${via?.name ?? "that computer"}: the Incus socket (${INCUS_SOCKET} or unix.socket.user), or host:port of its HTTPS API.`
+                      : `As seen from ${via?.name ?? "that computer"}: Podman/Docker socket (${DOCKER_SOCKET}), or host:port (like 10.0.0.2:2375).`
+                  }
+                >
+                  <TextField
+                    mono
+                    placeholder={draft.kind === "incus" ? INCUS_SOCKET : DOCKER_SOCKET}
+                    value={draft.target}
+                    onValue={(target) => update((d) => ({ ...d, target }))}
+                  />
+                </Field>
+                {forwardsHostSocket(draft) ? (
+                  <p role="note" className="-mt-1 mb-4 rounded-md bg-warn/10 px-2.5 py-2 text-sm text-pretty text-warn">
+                    Forwarding a root daemon socket gives the Hub broad control on {via?.name ?? "that computer"}. Prefer a user-restricted socket (like Incus{" "}
+                    <span className="font-mono text-xs">unix.socket.user</span> or rootless Podman) or a scoped HTTPS API.
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <DirectConnectionFields draft={draft} err={err} onLink={(link) => update((d) => ({ ...d, link }))} onIncus={incus} onOci={oci} />
+            )}
           </>
         ) : null}
 
-        {draft.kind === "incus" ? (
-          <IncusFields draft={draft} err={err} set={incus} onLink={(incusLink) => update((d) => ({ ...d, incusLink }))} />
-        ) : (
-          <>
-            <Field label="API address" error={err("url")} hint={draft.route === "via_node" ? "Its name is still used to check the server's certificate." : undefined}>
-              <TextField mono placeholder="https://pve.example:8006" value={draft.proxmox.url} onValue={pve("url")} />
+        <Field
+          label="Hub URL for sandboxes"
+          optional
+          error={err("hub_url")}
+          hint="Address guests use to download turnoutd and connect to this Hub (e.g. http://10.169.184.1:7878). Empty uses Settings → Hub."
+        >
+          <TextField mono placeholder="http://10.169.184.1:7878" value={hubUrl} onValue={setHubUrl} />
+        </Field>
+
+        {draft.kind === "oci" ? (
+          <div className="grid gap-x-4 sm:grid-cols-3">
+            <Field label="Base image" optional className="sm:col-span-3" hint="Shared Fedora bootc image (`make sandbox-image`), or any OCI image.">
+              <TextField mono placeholder={DEFAULT_OCI_IMAGE} value={draft.oci.image} onValue={oci("image")} />
             </Field>
-            <Field label="API token ID" error={err("token_id")} hint="Datacenter, Permissions, API Tokens. It needs to clone and manage VMs.">
-              <TextField mono placeholder="root@pam!turnout" value={draft.proxmox.token_id} onValue={pve("token_id")} />
+            <Field label="vCPUs" optional error={err("cpus")}>
+              <TextField mono inputMode="numeric" placeholder="2" value={draft.oci.cpus} onValue={oci("cpus")} />
             </Field>
-            <div className="grid gap-x-4 sm:grid-cols-2">
-              <Field label="Proxmox node" error={err("node")}>
-                <TextField mono placeholder="pve" value={draft.proxmox.node} onValue={pve("node")} />
-              </Field>
-              <Field label="Template VM ID" error={err("template")} hint="With cloud-init and the QEMU guest agent.">
-                <TextField mono inputMode="numeric" placeholder="9000" value={draft.proxmox.template} onValue={pve("template")} />
-              </Field>
-            </div>
-          </>
-        )}
+            <Field label="Memory (MiB)" optional error={err("mem_mib")}>
+              <TextField mono inputMode="numeric" placeholder="4096" value={draft.oci.mem_mib} onValue={oci("mem_mib")} />
+            </Field>
+            <Field label="Network" optional error={err("network")}>
+              <TextField mono placeholder="default" value={draft.oci.network} onValue={oci("network")} />
+            </Field>
+          </div>
+        ) : null}
+
+        {draft.kind === "firecracker" ? (
+          <Field label="Root disk image override" optional error={err("rootfs")} hint="Absolute path on this computer. Empty uses TURNOUT_FC_ROOTFS.">
+            <TextField mono placeholder="/var/lib/turnout/rootfs.ext4" value={draft.firecracker.rootfs} onValue={fc("rootfs")} />
+          </Field>
+        ) : null}
 
         {secretNames(draft).map((name) => (
           <SecretField
@@ -268,56 +335,69 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
           />
         ))}
 
-        {draft.kind === "proxmox" || incusOverHttps(draft) ? (
-          <Checkbox
-            className="mb-4"
-            label="Accept any server certificate"
-            description="Only on a private network you trust, for testing."
-            checked={draft.kind === "proxmox" ? draft.proxmox.insecure_tls : draft.incus.insecure_tls}
-            onValue={draft.kind === "proxmox" ? pve("insecure_tls") : incus("insecure_tls")}
-          />
+        {incusOverHttps(draft) || ociOverHttps(draft) ? (
+          <>
+            <Field label="Server certificate" optional hint="PEM, for a server with a self-signed certificate. Not secret.">
+              <TextArea
+                mono
+                rows={2}
+                placeholder="-----BEGIN CERTIFICATE-----"
+                value={draft.kind === "incus" ? draft.incus.server_cert : draft.oci.server_cert}
+                onValue={draft.kind === "incus" ? incus("server_cert") : oci("server_cert")}
+              />
+            </Field>
+            <Checkbox
+              className="mb-4"
+              label="Accept any server certificate"
+              description="Only on a private network you trust, for testing."
+              checked={draft.kind === "incus" ? draft.incus.insecure_tls : draft.oci.insecure_tls}
+              onValue={draft.kind === "incus" ? incus("insecure_tls") : oci("insecure_tls")}
+            />
+          </>
         ) : null}
 
-        <Button size="sm" variant="ghost" className="-ml-2 mb-2" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-          {more ? "Fewer settings" : "More settings"}
-        </Button>
-        {more ? (
-          <div className="border-t border-line pt-3">
-            {draft.kind === "incus" ? (
-              <>
+        {draft.kind === "incus" ? (
+          <>
+            <Button size="sm" variant="ghost" className="-ml-2 mb-2" aria-expanded={more} onClick={() => setMore((m) => !m)}>
+              {more ? "Fewer Incus settings" : "Image, project & VM sizing"}
+            </Button>
+            {more ? (
+              <div className="border-t border-line pt-3">
+                <Checkbox
+                  className="mb-3"
+                  label="Default to Fedora bootc VMs"
+                  description="Opinionated default: one isolated VM per project. Turn off to default to containers."
+                  checked={draft.incus.default_vm}
+                  onValue={incus("default_vm")}
+                />
                 <div className="grid gap-x-4 sm:grid-cols-2">
+                  <Field label="VM image" optional hint="Built with `make sandbox-vm-image`.">
+                    <TextField mono placeholder={DEFAULT_INCUS_VM_IMAGE} value={draft.incus.vm_image} onValue={incus("vm_image")} />
+                  </Field>
+                  <Field label="Container image" optional hint="Built with `make sandbox-container-image`.">
+                    <TextField mono placeholder={DEFAULT_INCUS_CONTAINER_IMAGE} value={draft.incus.image} onValue={incus("image")} />
+                  </Field>
                   <Field label="Incus project" optional>
-                    <TextField mono placeholder="default" value={draft.incus.project} onValue={incus("project")} />
+                    <TextField mono placeholder="default (or user-1000)" value={draft.incus.project} onValue={incus("project")} />
                   </Field>
                   <Field label="Profile" optional>
                     <TextField mono placeholder="default" value={draft.incus.profile} onValue={incus("profile")} />
                   </Field>
-                  <Field label="Container image" optional>
-                    <TextField mono placeholder="images:debian/12" value={draft.incus.image} onValue={incus("image")} />
+                </div>
+                <div className="grid gap-x-4 sm:grid-cols-3">
+                  <Field label="VM vCPUs" optional error={err("cpus")}>
+                    <TextField mono inputMode="numeric" placeholder="4" value={draft.incus.cpus} onValue={incus("cpus")} />
                   </Field>
-                  <Field label="VM image" optional>
-                    <TextField mono placeholder="images:debian/12/cloud" value={draft.incus.vm_image} onValue={incus("vm_image")} />
+                  <Field label="VM memory" optional>
+                    <TextField mono placeholder="4GiB" value={draft.incus.memory} onValue={incus("memory")} />
+                  </Field>
+                  <Field label="VM root disk" optional>
+                    <TextField mono placeholder="30GiB" value={draft.incus.disk_size} onValue={incus("disk_size")} />
                   </Field>
                 </div>
-              </>
-            ) : (
-              <Checkbox
-                className="mb-4"
-                label="Full clones"
-                description="Copies the whole disk. Slower, but the template can be changed or deleted later."
-                checked={draft.proxmox.full_clone}
-                onValue={pve("full_clone")}
-              />
-            )}
-            <Field label="Hub address for sandboxes" optional hint="How sandboxes reach the Hub, if not the Hub's usual address.">
-              <TextField
-                mono
-                placeholder="http://10.0.0.1:7878"
-                value={draft.kind === "incus" ? draft.incus.hub_url : draft.proxmox.hub_url}
-                onValue={draft.kind === "incus" ? incus("hub_url") : pve("hub_url")}
-              />
-            </Field>
-          </div>
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         {test ? (
@@ -331,56 +411,59 @@ export function BackendDialog({ backend, nodes, onClose, onSaved }: { backend?: 
 }
 
 export function abilities(c: { containers: boolean; vms: boolean }): string {
-  if (c.containers && c.vms) return "Can make containers and VMs.";
-  if (c.vms) return "Can make VMs.";
-  if (c.containers) return "Can make containers.";
-  return "Can't make sandboxes yet.";
+  if (c.containers && c.vms) return "VMs & containers";
+  if (c.vms) return "VMs";
+  if (c.containers) return "Containers";
+  return "Unavailable";
 }
 
-function IncusFields({
+function DirectConnectionFields({
   draft,
   err,
-  set,
   onLink,
+  onIncus,
+  onOci,
 }: {
   draft: BackendDraft;
   err: (k: string) => string | undefined;
-  set: <K extends keyof BackendDraft["incus"]>(k: K) => (v: BackendDraft["incus"][K]) => void;
-  onLink: (l: BackendDraft["incusLink"]) => void;
+  onLink: (l: BackendDraft["link"]) => void;
+  onIncus: <K extends keyof BackendDraft["incus"]>(k: K) => (v: BackendDraft["incus"][K]) => void;
+  onOci: <K extends keyof BackendDraft["oci"]>(k: K) => (v: BackendDraft["oci"][K]) => void;
 }) {
-  const https = incusOverHttps(draft);
+  const isIncus = draft.kind === "incus";
   return (
     <>
-      {draft.route === "direct" ? (
-        <>
-          <Field label="Connect with" group>
-            <RadioCards<BackendDraft["incusLink"]>
-              label="Connect with"
-              columns={2}
-              value={draft.incusLink}
-              onChange={onLink}
-              options={[
-                { value: "socket", title: "Local socket", description: "Incus runs on the Hub's own computer." },
-                { value: "https", title: "HTTPS API", description: "With a client certificate." },
-              ]}
-            />
-          </Field>
-          {draft.incusLink === "socket" ? (
-            <Field label="Socket" optional error={err("socket")}>
-              <TextField mono placeholder={INCUS_SOCKET} value={draft.incus.socket} onValue={set("socket")} />
-            </Field>
-          ) : (
-            <Field label="API address" error={err("url")}>
-              <TextField mono placeholder="https://incus.example:8443" value={draft.incus.url} onValue={set("url")} />
-            </Field>
-          )}
-        </>
-      ) : null}
-      {https ? (
-        <Field label="Server certificate" optional hint="PEM, for a server with a self-signed certificate. Not secret.">
-          <TextArea mono rows={2} placeholder="-----BEGIN CERTIFICATE-----" value={draft.incus.server_cert} onValue={set("server_cert")} />
+      <Field label="Connect with" group>
+        <RadioCards<BackendDraft["link"]>
+          label="Connect with"
+          columns={2}
+          value={draft.link}
+          onChange={onLink}
+          options={[
+            { value: "socket", title: "Local socket", description: `${isIncus ? "Incus" : "Podman / Docker"} runs on the Hub's computer.` },
+            { value: "url", title: isIncus ? "HTTPS API" : "HTTP(S) API", description: isIncus ? "With a client certificate." : "Remote Docker / Podman TCP endpoint." },
+          ]}
+        />
+      </Field>
+      {draft.link === "socket" ? (
+        <Field label="Socket" optional error={err("socket")} hint={isIncus ? "Leave empty to auto-detect local Incus (including user-1000)." : "Leave empty to auto-detect rootless Podman or Docker."}>
+          <TextField
+            mono
+            placeholder={isIncus ? INCUS_SOCKET : DOCKER_SOCKET}
+            value={isIncus ? draft.incus.socket : draft.oci.socket}
+            onValue={isIncus ? onIncus("socket") : onOci("socket")}
+          />
         </Field>
-      ) : null}
+      ) : (
+        <Field label="API address" error={err("url")}>
+          <TextField
+            mono
+            placeholder={isIncus ? "https://incus.example:8443" : "http://10.0.0.2:2375"}
+            value={isIncus ? draft.incus.url : draft.oci.url}
+            onValue={isIncus ? onIncus("url") : onOci("url")}
+          />
+        </Field>
+      )}
     </>
   );
 }

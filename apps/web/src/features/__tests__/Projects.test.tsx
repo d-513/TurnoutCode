@@ -118,6 +118,7 @@ describe("CreateProjectModal local folder (desktop)", () => {
   it("picks an existing repo with the native picker, inspects it and imports it", async () => {
     const repo = "/Users/me/code/shop";
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_project_folders") return {};
       if (cmd === "pick_folder") return repo;
       if (cmd === "inspect_local_dir")
         return {
@@ -132,6 +133,7 @@ describe("CreateProjectModal local folder (desktop)", () => {
           default_branch: "trunk",
           origin_url: "git@github.com:acme/shop.git",
         };
+      if (cmd === "set_project_folder") return args?.path ?? null;
       throw new Error(`unexpected ${cmd}`);
     });
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
@@ -157,7 +159,55 @@ describe("CreateProjectModal local folder (desktop)", () => {
     await waitFor(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
     await userEvent.click(submit);
     await waitFor(() => expect(location.hash).toBe("#/projects/p3"));
-    expect(callBody(fetch, "POST /projects")).toEqual({ name: "shop", origin_url: repo, default_branch: "trunk" });
+    expect(callBody(fetch, "POST /projects")).toEqual({
+      name: "shop",
+      origin_url: "git@github.com:acme/shop.git",
+      default_branch: "trunk",
+    });
+    expect(invoke).toHaveBeenCalledWith("set_project_folder", {
+      projectId: "p3",
+      path: repo,
+      seedHub: true,
+    });
+  });
+
+  it("remembers and resets a per-project folder on this computer", async () => {
+    let saved: string | null = null;
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_project_folders") return saved ? { p1: saved } : {};
+      if (cmd === "pick_folder") return "/Users/me/work/api";
+      if (cmd === "set_project_folder") {
+        saved = (args?.path as string | null) ?? null;
+        return saved;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    mockFetch({
+      "GET /projects": () => [project()],
+      "GET /projects/p1/graph": () => graph([]),
+    });
+    render(<ProjectsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Folder on this computer…" }));
+    await userEvent.click(screen.getByRole("button", { name: /Browse/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/\/Users\/me\/work\/api/)).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("set_project_folder", {
+      projectId: "p1",
+      path: "/Users/me/work/api",
+      seedHub: false,
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Folder on this computer…" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use default" }));
+    await waitFor(() => expect(screen.queryByText(/\/Users\/me\/work\/api/)).toBeNull());
+    expect(invoke).toHaveBeenCalledWith("set_project_folder", {
+      projectId: "p1",
+      path: null,
+      seedHub: false,
+    });
   });
 });
 

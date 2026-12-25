@@ -523,6 +523,37 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("text/html"));
+        // Previews require a valid Hub session (cookie, Bearer, or ?token=).
+        let tok = crate::auth::extract_token(req.headers(), req.uri().query());
+        let authed = match tok.as_deref() {
+            Some(t) => matches!(crate::auth::verify_token(&state, t).await, Ok(true)),
+            None => false,
+        };
+        if !authed {
+            return if page {
+                preview_signin_page()
+            } else {
+                ApiErr::Unauthorized.into_response()
+            };
+        }
+        // If authenticated via ?token= on a browser GET without a cookie yet, exchange it for
+        // an HttpOnly cookie on this preview host and strip the token from the URL bar.
+        if req.method() == Method::GET
+            && crate::auth::cookie_token(req.headers()).is_none()
+            && let Some(qtok) = crate::auth::query_token(req.uri().query())
+            && matches!(crate::auth::verify_token(&state, &qtok).await, Ok(true))
+        {
+            let loc = strip_query_token(req.uri());
+            let cookie = crate::auth::session_cookie_header(&qtok, req.headers(), None);
+            let mut resp = StatusCode::FOUND.into_response();
+            if let Ok(v) = HeaderValue::from_str(&loc) {
+                resp.headers_mut().insert(header::LOCATION, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, v);
+            }
+            return resp;
+        }
         return match proxy_preview(
             &state,
             &branch,
@@ -538,6 +569,42 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         };
     }
     serve_static(&state, req.uri().path()).await
+}
+
+fn strip_query_token(uri: &axum::http::Uri) -> String {
+    let path = uri.path();
+    let Some(q) = uri.query() else {
+        return path.to_owned();
+    };
+    let rest: Vec<&str> = q
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("token="))
+        .collect();
+    if rest.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", rest.join("&"))
+    }
+}
+
+fn preview_signin_page() -> Response {
+    let html = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+         <title>Sign in required</title>\
+         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#fafbfa;\
+         color:#444946;font:14px/22px system-ui,sans-serif}\
+         main{max-width:360px;padding:24px}h1{margin:0 0 6px;color:#151816;font-size:16px;\
+         font-weight:600}p{margin:0;text-wrap:pretty}@media(prefers-color-scheme:dark){\
+         body{background:#121513;color:#b4b9b5}h1{color:#edf0ed}}</style>\
+         <main><h1>Sign in required</h1><p>Sign in to your Turnout Hub to view this preview.</p></main>";
+    (
+        StatusCode::UNAUTHORIZED,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 /// What a person sees in the preview while nothing is being served. Keeps looking.
@@ -892,17 +959,37 @@ fn build_request_head(
     websocket: bool,
 ) -> String {
     let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let proto = crate::auth::forwarded_proto(headers);
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (k, v) in headers.iter() {
-        if HOP_BY_HOP.contains(&k.as_str()) || k == header::HOST || k == header::CONTENT_LENGTH {
+        let name = k.as_str();
+        if HOP_BY_HOP.contains(&name)
+            || k == header::HOST
+            || k == header::CONTENT_LENGTH
+            || name == "x-forwarded-host"
+            || name == "x-forwarded-proto"
+        {
             continue;
         }
-        if let Ok(v) = v.to_str() {
-            head.push_str(&format!("{}: {v}\r\n", k.as_str()));
+        let Ok(v) = v.to_str() else { continue };
+        if k == header::COOKIE {
+            // Strip Turnout's own session cookie so previewed dev apps cannot read it.
+            let filtered: Vec<&str> = v
+                .split(';')
+                .map(str::trim)
+                .filter(|c| {
+                    !c.is_empty() && !c.starts_with(&format!("{}=", crate::auth::SESSION_COOKIE))
+                })
+                .collect();
+            if !filtered.is_empty() {
+                head.push_str(&format!("cookie: {}\r\n", filtered.join("; ")));
+            }
+            continue;
         }
+        head.push_str(&format!("{name}: {v}\r\n"));
     }
     head.push_str(&format!(
-        "X-Forwarded-Host: {orig_host}\r\nX-Forwarded-Proto: http\r\n"
+        "X-Forwarded-Host: {orig_host}\r\nX-Forwarded-Proto: {proto}\r\n"
     ));
     head.push_str(if websocket {
         "Connection: Upgrade\r\nUpgrade: websocket\r\n"

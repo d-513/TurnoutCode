@@ -155,6 +155,15 @@ impl Terminals {
         v
     }
 
+    /// Whether any live (non-exited) terminal runs on `node`.
+    pub fn has_live_on_node(&self, node: NodeId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .any(|e| e.node_id == node && e.state != TerminalState::Exited)
+    }
+
     /// The node is gone: its terminals with it.
     pub fn forget_node(&self, node: NodeId) -> Vec<Terminal> {
         let mut all = self.0.lock().unwrap();

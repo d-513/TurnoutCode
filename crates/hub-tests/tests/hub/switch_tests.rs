@@ -46,7 +46,7 @@ while IFS= read -r line; do
       case "$(tool 4 open_branch '{"branch":"main"}')" in
       *"on main already"*) text "open: on it" ;; *) text "open: opened" ;;
       esac ;;
-    *SWITCH*) git switch -q main; text "switched" ;;
+    *SWITCH*) git switch -q -c other; text "switched" ;;
     *) text "done" ;;
     esac
     say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
@@ -131,9 +131,9 @@ fn a_shared_folder_goes_back_to_its_branch_when_one_chat_switched_it() {
         let feat = Path::new(feat.trim()).to_owned();
 
         let a = chat(&hub, &p, "feat", None, "SWITCH").await;
-        until("A is on main", async || {
+        until("A is on other", async || {
             let blk = hub.get(&format!("/blocks/{a}")).await;
-            blk["block"]["branch"] == "main"
+            blk["block"]["branch"] == "other"
         })
         .await;
         assert_eq!(git(&feat, &["branch", "--show-current"]).await, "feat");
@@ -149,7 +149,7 @@ fn a_shared_folder_goes_back_to_its_branch_when_one_chat_switched_it() {
         assert!(
             theirs
                 .iter()
-                .any(|n| n == "The folder of feat was on main for a while"),
+                .any(|n| n == "The folder of feat was on other for a while"),
             "{theirs:?}"
         );
 

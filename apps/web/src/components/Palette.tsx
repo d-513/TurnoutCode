@@ -94,7 +94,7 @@ export function PaletteButton({ route }: { route: Route }) {
           aria-expanded={open}
           aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
           onClick={() => setOpen((o) => !o)}
-          className="hidden h-7 w-44 items-center gap-2 rounded-md px-2 text-sm text-faint outline outline-line-strong -outline-offset-1 hover:bg-fg/[0.04] hover:text-fg desk:flex"
+          className="hidden h-7 w-48 items-center gap-2 rounded-lg bg-fg/[0.045] px-2.5 text-sm text-faint hover:bg-fg/[0.08] hover:text-fg desk:flex"
         >
           <IconSearch size={13} />
           <span className="flex-1 text-left">Search</span>
@@ -157,7 +157,7 @@ function PalettePanel({ route, anchor, onClose }: { route: Route; anchor: RefObj
       data-active={i === cursor}
       onMouseMove={() => setCursor(i)}
       onClick={() => choose(i)}
-      className={cx("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm pointer-coarse:min-h-11", i === cursor && "bg-fg/[0.06]")}
+      className={cx("flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm pointer-coarse:min-h-11", i === cursor && "bg-fg/[0.06]")}
     >
       <span className="flex w-3 shrink-0 justify-center">{item.status ? <StatusMark status={item.status} label={false} className={item.settled ? "opacity-50" : undefined} /> : item.place ? <PlaceIcon place={item.place} size={13} className="text-faint" /> : null}</span>
       <span className="flex min-w-0 flex-1 items-baseline gap-2">

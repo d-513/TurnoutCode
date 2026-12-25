@@ -32,13 +32,13 @@ use std::time::Duration;
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        GUEST_ENV_FILE, GuestBootstrap, GuestStart, SandboxBackendKind, SandboxCapabilities,
-        bootstrap_script, instance_name, sanitize_label,
+        DEFAULT_SANDBOX_OCI_IMAGE, GUEST_ENV_FILE, GUEST_PATH, GuestBootstrap, GuestStart,
+        SandboxBackendKind, SandboxCapabilities, bootstrap_script, instance_name, sanitize_label,
     },
 };
 
-/// Debian 13, fully qualified (Podman refuses ambiguous short names without a TTY).
-pub const DEFAULT_IMAGE: &str = "docker.io/library/debian:trixie";
+/// Shared Fedora bootc base image (`make sandbox-image`).
+pub const DEFAULT_IMAGE: &str = DEFAULT_SANDBOX_OCI_IMAGE;
 /// On every container Turnout makes.
 pub const LABEL_SANDBOX: &str = "dev.turnout.sandbox";
 /// The sandbox's node id.
@@ -164,6 +164,7 @@ pub fn container_script(guest: &GuestBootstrap) -> anyhow::Result<String> {
     let setup = bootstrap_script(guest, GuestStart::Caller);
     Ok(format!(
         r#"set -e
+export PATH="{GUEST_PATH}:$PATH"
 mkdir -p /etc/turnout /run/turnout /var/lib/turnout
 chmod 700 /run/turnout /etc/turnout
 cat > {GUEST_ENV_FILE} <<'TURNOUT_ENV_END'
@@ -178,17 +179,17 @@ if [ ! -e {DONE_MARKER} ]; then
   touch {DONE_MARKER}
 fi
 set -a; . {GUEST_ENV_FILE}; set +a
-export HOME=/root IS_SANDBOX=1
+export HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 exec /usr/local/bin/turnoutd --host-sandboxes off
 "#
     ))
 }
 
-/// The Hub URL as the container must use it: a Hub on this very computer is reached through the
-/// runtime's name for the host (with Podman's default network a container can't reach the
-/// computer's own address: it has that address itself).
+/// The Hub URL as the container must use it: a Hub on this very computer (loopback or a local
+/// interface IP) is reached through the runtime's host alias (`host.containers.internal` for
+/// Podman, `host.docker.internal` for Docker).
 pub fn guest_hub_url(url: &str, flavor: Flavor, hub_is_here: bool) -> String {
-    if !hub_is_here || flavor != Flavor::Podman {
+    if !hub_is_here {
         return url.to_owned();
     }
     let Ok(mut u) = reqwest::Url::parse(url) else {
@@ -200,7 +201,7 @@ pub fn guest_hub_url(url: &str, flavor: Flavor, hub_is_here: bool) -> String {
     u.as_str().trim_end_matches('/').to_owned()
 }
 
-/// Is the URL's host one of this computer's own (non-loopback) addresses?
+/// Is the URL's host loopback or one of this computer's own addresses?
 async fn hub_is_here(url: &str) -> bool {
     let Ok(u) = reqwest::Url::parse(url) else {
         return false;
@@ -212,14 +213,19 @@ async fn hub_is_here(url: &str) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
     let port = u.port_or_known_default().unwrap_or(80);
     let Ok(addrs) = tokio::net::lookup_host((host.as_str(), port)).await else {
         return false;
     };
-    // Binding works only to an address this computer has.
-    addrs
-        .into_iter()
-        .any(|a| !a.ip().is_loopback() && std::net::UdpSocket::bind((a.ip(), 0)).is_ok())
+    // Loopback or any address this computer owns (binding only works on local addresses).
+    addrs.into_iter().any(|a| {
+        a.ip().is_loopback()
+            || a.ip().is_unspecified()
+            || std::net::UdpSocket::bind((a.ip(), 0)).is_ok()
+    })
 }
 
 /// `run` arguments for a new sandbox container.
@@ -230,7 +236,21 @@ pub fn run_args(
     instance: &str,
     script: &str,
 ) -> Vec<String> {
-    let image = spec.template.clone().unwrap_or_else(|| cfg.image.clone());
+    let image = spec
+        .template
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| cfg.image.clone());
+    let cpus = spec.cpus.filter(|&c| c > 0).unwrap_or(cfg.cpus);
+    let mem_mib = spec.mem_mib.filter(|&m| m > 0).unwrap_or(cfg.mem_mib);
+    let network = spec
+        .network
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "host" && *s != "none" && !s.contains(':'))
+        .or(cfg.network.as_deref());
     let hostname = {
         let h = sanitize_label(&spec.name);
         if h.is_empty() { "sandbox".into() } else { h }
@@ -247,9 +267,9 @@ pub fn run_args(
         "--label",
         &format!("{LABEL_NODE}={}", spec.child_node_id),
         "--cpus",
-        &cfg.cpus.to_string(),
+        &cpus.to_string(),
         "--memory",
-        &format!("{}m", cfg.mem_mib),
+        &format!("{mem_mib}m"),
         "--pids-limit",
         &PIDS_LIMIT.to_string(),
         "--security-opt",
@@ -267,8 +287,8 @@ pub fn run_args(
     .iter()
     .map(|s| s.to_string())
     .collect();
-    if let Some(n) = &cfg.network {
-        a.extend(["--network".into(), n.clone()]);
+    if let Some(n) = network {
+        a.extend(["--network".into(), n.to_owned()]);
     }
     if flavor == Flavor::Docker {
         // Podman adds its host name itself; Docker only on request.
@@ -614,6 +634,9 @@ mod tests {
                 git_name: "Ada".into(),
                 git_email: "ada@x".into(),
             },
+            cpus: None,
+            mem_mib: None,
+            network: None,
         }
     }
 
@@ -738,7 +761,14 @@ mod tests {
             "http://host.containers.internal:7878"
         );
         assert_eq!(guest_hub_url(u, Flavor::Podman, false), u);
-        assert_eq!(guest_hub_url(u, Flavor::Docker, true), u);
+        assert_eq!(
+            guest_hub_url(u, Flavor::Docker, true),
+            "http://host.docker.internal:7878"
+        );
+        assert_eq!(
+            guest_hub_url("http://127.0.0.1:7878", Flavor::Docker, true),
+            "http://host.docker.internal:7878"
+        );
         assert_eq!(
             guest_hub_url("https://hub.lan/base", Flavor::Podman, true),
             "https://host.containers.internal/base"

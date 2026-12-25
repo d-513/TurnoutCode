@@ -116,10 +116,8 @@ So:
 
 ### Sandboxes
 Sandboxes come from two families. **Built-in**: Turnout runs them itself on one of your computers: Firecracker microVMs
-(`executor/firecracker.rs`) and OCI containers with Podman or Docker (`executor/oci.rs`). **Connected**: Incus and Proxmox, which the
-Hub drives through their APIs. All of them run the same guest bootstrap (`turnout_protocol::sandboxes::bootstrap_script`), so the table
-below holds for each; the base image differs: Incus `images:debian/13`, containers `docker.io/library/debian:trixie`
-(`TURNOUT_OCI_IMAGE`), Firecracker your own rootfs, Proxmox your template.
+(`executor/firecracker.rs`) and OCI containers with Podman or Docker (`executor/oci.rs`). **Connected**: Incus and Docker/Podman Engine API, which the
+Hub drives through their APIs. All of them share the Fedora bootc base (`sandboxes/Containerfile`) and guest bootstrap (`turnout_protocol::sandboxes::bootstrap_script`): Incus defaults to Fedora bootc VMs (`turnout-sandbox`), Docker/Podman to `localhost/turnout-sandbox:latest`, and Firecracker to your rootfs.
 
 Containers share the computer's kernel. They get their own network, no host folders, no `--privileged`, `no-new-privileges` and CPU,
 memory and process limits, but a kernel bug is a way out that a microVM closes. Rootless Podman keeps such an escape inside an

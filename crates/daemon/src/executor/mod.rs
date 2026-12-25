@@ -1,7 +1,7 @@
-//! `executor` role: the **built-in** sandbox backends this computer runs itself (Firecracker
-//! microVMs, OCI containers with Podman or Docker). The connected ones (Incus, Proxmox) are driven
-//! by the Hub (`hub/src/sandboxes/`); a node only forwards bytes to them when it is a route
-//! (`StreamHeader::Forward`, [`forward`]).
+//! `executor` role: the **built-in** sandbox backends this computer runs itself (OCI containers
+//! with Podman or Docker, Firecracker microVMs). Connected backends (Incus, remote Docker/Podman)
+//! are driven by the Hub (`hub/src/sandboxes/`); a node only forwards bytes to them when it is a
+//! route (`StreamHeader::Forward`, [`forward`]).
 
 pub mod firecracker;
 pub mod forward;
@@ -24,6 +24,9 @@ pub struct ProvisionSpec {
     pub template: Option<String>,
     pub vm: bool,
     pub guest: GuestBootstrap,
+    pub cpus: Option<u32>,
+    pub mem_mib: Option<u32>,
+    pub network: Option<String>,
 }
 
 #[async_trait::async_trait]

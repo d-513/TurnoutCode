@@ -487,6 +487,99 @@ pub(super) fn effort_option(options: &serde_json::Value) -> Option<EffortOption>
     })
 }
 
+/// The model selector reported in `session/new`, either a `configOptions` entry of category
+/// `model` or the legacy `models` block.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ModelOption {
+    /// Config option id; `None` means use the legacy `session/set_model` (`modelId`) method.
+    pub(super) config_id: Option<String>,
+    pub(super) current: String,
+    /// `(id/value, display name)` pairs in the agent's order.
+    pub(super) values: Vec<(String, String)>,
+}
+
+impl ModelOption {
+    /// Resolve a requested model id or display name to the agent's own spelling, or pass `wanted`
+    /// verbatim so agents that accept unlisted ids can still honour it.
+    pub(super) fn resolve(&self, wanted: &str) -> String {
+        let w = wanted.trim();
+        self.values
+            .iter()
+            .find(|(id, _)| id == w)
+            .or_else(|| {
+                self.values
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(w))
+            })
+            .or_else(|| {
+                self.values
+                    .iter()
+                    .find(|(_, name)| name.eq_ignore_ascii_case(w))
+            })
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| w.to_owned())
+    }
+}
+
+pub(super) fn model_option(session: &serde_json::Value) -> Option<ModelOption> {
+    if let Some(o) = session["configOptions"].as_array().and_then(|o| {
+        o.iter()
+            .find(|o| o["category"] == "model" && o["options"].is_array())
+    }) {
+        let values = o["options"]
+            .as_array()?
+            .iter()
+            .flat_map(|v| match v["options"].as_array() {
+                Some(group) => group.iter().collect(),
+                None => vec![v],
+            })
+            .filter_map(|v| {
+                let id = v["value"].as_str()?.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = v["name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(id);
+                Some((id.to_owned(), name.to_owned()))
+            })
+            .collect();
+        return Some(ModelOption {
+            config_id: Some(o["id"].as_str()?.to_owned()),
+            current: o["currentValue"].as_str().unwrap_or_default().to_owned(),
+            values,
+        });
+    }
+    let models = session["models"].as_object()?;
+    let available = models.get("availableModels")?.as_array()?;
+    let values = available
+        .iter()
+        .filter_map(|m| {
+            let id = m["modelId"].as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let name = m["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(id);
+            Some((id.to_owned(), name.to_owned()))
+        })
+        .collect();
+    Some(ModelOption {
+        config_id: None,
+        current: models
+            .get("currentModelId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        values,
+    })
+}
+
 /// The agent's value for `want`: that step, else the nearest one below, else above.
 pub(super) fn nearest_effort(values: &[String], want: Effort) -> Option<&String> {
     let at = Effort::ALL.iter().position(|e| *e == want)?;
@@ -607,11 +700,13 @@ fn match_choice(req: &RequestPermissionRequest, choice: &str) -> Option<String> 
 // ---------------------------------------------------------------------------
 
 /// How the agent works; can change during a session, from one turn to the next.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
     pub permission_mode: PermissionMode,
     /// The step of this turn ([`StepKind`]).
     pub step: Option<StepKind>,
+    /// `None` = the agent's default model.
+    pub model: Option<String>,
     pub effort: Option<Effort>,
 }
 
@@ -901,7 +996,7 @@ impl AcpManager {
     /// Applies from the next turn on. Nothing to do without a session: a new one starts with it.
     pub fn configure(&self, block_id: BlockId, config: AgentConfig) {
         if let Some(h) = self.sessions.lock().unwrap().get_mut(&block_id) {
-            h.start.config = config;
+            h.start.config = config.clone();
             let _ = h.cmd.send(AcpCmd::Configure(config));
         }
     }
@@ -1777,6 +1872,7 @@ async fn run_session(
             emitter
                 .models(harness, turnout_protocol::models::parse_session(&session))
                 .await;
+            let mut model_opt = model_option(&session);
             let mut effort = effort_option(&session["configOptions"]);
             let has_allow_all = harness == HarnessKind::Copilot
                 && session["configOptions"]
@@ -1791,13 +1887,17 @@ async fn run_session(
                 .map_err(internal)?;
             let mut modes = session.modes;
             // What "default" means for this agent, for going back to it.
+            let default_model = model_opt
+                .as_ref()
+                .map(|o| o.current.clone())
+                .filter(|s| !s.is_empty());
             let default_effort = effort.as_ref().map(|o| {
                 let named = o.values.iter().find(|v| *v == "default");
                 named.unwrap_or(&o.current).clone()
             });
             // Applied before the next prompt.
-            let mut config = Some(start.config);
-            let mut current = start.config;
+            let mut config = Some(start.config.clone());
+            let mut current = start.config.clone();
             let mut told = super::reconcile::Told::default();
             // What the session missed, which a command turn can't carry: for the next turn.
             let mut owed: Option<String> = None;
@@ -1831,8 +1931,8 @@ async fn run_session(
                     }
                 };
                 busy.store(true, Ordering::SeqCst);
-                if let Some(c) = config {
-                    current = c;
+                if let Some(c) = config.as_ref() {
+                    current = c.clone();
                 }
                 // Back where it started? Then there is nothing to do.
                 let moved = place.lock().unwrap().take();
@@ -1927,6 +2027,73 @@ async fn run_session(
                         if let Err(e) = cx.send_request(req).block_task().await {
                             tracing::warn!(error = %e, "set allow_all failed");
                         }
+                    }
+                    // Apply model before effort: changing the model may change the effort options.
+                    match (&mut model_opt, c.model.as_deref()) {
+                        (None, Some(_)) => {
+                            emitter
+                                .note(
+                                    "model",
+                                    "This agent has no model selector here, so it uses its default",
+                                    true,
+                                    String::new(),
+                                )
+                                .await;
+                        }
+                        (Some(o), wanted) => {
+                            let target = match wanted {
+                                Some(w) => Some(o.resolve(w)),
+                                None => default_model.clone(),
+                            };
+                            if let Some(w) = target
+                                && o.current != w
+                            {
+                                let res: Result<serde_json::Value, _> = match &o.config_id {
+                                    Some(cid) => {
+                                        let req = UntypedMessage::new(
+                                            "session/set_config_option",
+                                            serde_json::json!({
+                                                "sessionId": sid,
+                                                "configId": cid,
+                                                "value": w,
+                                            }),
+                                        )?;
+                                        cx.send_request(req).block_task().await
+                                    }
+                                    None => {
+                                        let req = UntypedMessage::new(
+                                            "session/set_model",
+                                            serde_json::json!({
+                                                "sessionId": sid,
+                                                "modelId": w,
+                                            }),
+                                        )?;
+                                        cx.send_request(req).block_task().await
+                                    }
+                                };
+                                match res {
+                                    Ok(r) => {
+                                        o.current = w;
+                                        if r["configOptions"].is_array()
+                                            && let Some(e) = effort_option(&r["configOptions"])
+                                        {
+                                            effort = Some(e);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        emitter
+                                            .note(
+                                                "model",
+                                                "The agent refused the model",
+                                                false,
+                                                e.to_string(),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                        }
+                        (None, None) => {}
                     }
                     let want = match (&effort, c.effort) {
                         (Some(o), Some(e)) => nearest_effort(&o.values, e).cloned(),
@@ -2168,6 +2335,35 @@ mod tests {
     }
 
     #[test]
+    fn model_options() {
+        let modern = json!({"configOptions": [
+            {"id": "model", "category": "model", "currentValue": "claude-sonnet-4-6", "options": [
+                {"value": "claude-sonnet-4-6", "name": "Sonnet 4.6"},
+                {"group": "more", "options": [{"value": "claude-opus-4-6", "name": "Opus 4.6"}]}
+            ]}
+        ]});
+        let m = model_option(&modern).unwrap();
+        assert_eq!(m.config_id.as_deref(), Some("model"));
+        assert_eq!(m.current, "claude-sonnet-4-6");
+        assert_eq!(m.resolve("opus 4.6"), "claude-opus-4-6");
+        assert_eq!(m.resolve("CLAUDE-SONNET-4-6"), "claude-sonnet-4-6");
+        assert_eq!(m.resolve("custom-model-id"), "custom-model-id");
+
+        let legacy = json!({"models": {
+            "currentModelId": "gpt-5",
+            "availableModels": [
+                {"modelId": "gpt-5", "name": "GPT-5"},
+                {"modelId": "gpt-5-mini", "name": "GPT-5 Mini"}
+            ]
+        }});
+        let m = model_option(&legacy).unwrap();
+        assert_eq!(m.config_id, None);
+        assert_eq!(m.current, "gpt-5");
+        assert_eq!(m.resolve("gpt-5 mini"), "gpt-5-mini");
+        assert_eq!(model_option(&json!({})), None);
+    }
+
+    #[test]
     fn permission_profiles() {
         assert_eq!(
             preferred_modes(HarnessKind::ClaudeCode, PermissionMode::Bypass, false)[0],
@@ -2284,5 +2480,32 @@ mod tests {
         assert_eq!(harness_command(HarnessKind::Codex), "my-agent --acp");
         assert_eq!(harness_command(HarnessKind::Antigravity), "agy acp");
         assert!(crate::capabilities::detect_harnesses().contains(&HarnessKind::Codex));
+    }
+
+    #[test]
+    fn build_agent_keeps_dbus_for_keyring_logins() {
+        let start = AcpStart {
+            block_id: BlockId::new(),
+            harness: HarnessKind::Antigravity,
+            config: AgentConfig {
+                permission_mode: PermissionMode::Auto,
+                step: None,
+                model: None,
+                effort: None,
+            },
+            cwd: PathBuf::from("/tmp"),
+            env: vec![],
+            profile: None,
+            input: Input::default(),
+            command: None,
+            tools: None,
+            artifacts: None,
+            skill: None,
+        };
+        let cfg = build_agent(&start).unwrap().into_config();
+        let script = &cfg.arguments()[1];
+        assert!(script.contains("unset DISPLAY;"), "{script}");
+        assert!(script.contains("unset WAYLAND_DISPLAY;"), "{script}");
+        assert!(!script.contains("DBUS_SESSION_BUS_ADDRESS"), "{script}");
     }
 }

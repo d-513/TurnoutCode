@@ -373,14 +373,20 @@ async fn snap(d: &Desktop, only: Option<i64>, all: bool) -> anyhow::Result<(Vec<
 async fn windows(d: &Desktop) -> anyhow::Result<String> {
     let wins = d.refresh().await?;
     let trees = trees(d).await;
+    let bus = d.paths().bus_address();
     let mut out = String::new();
+    let mut extra = vec![format!(
+        "DBUS_SESSION_BUS_ADDRESS={bus} for Qt/Chromium trees or an isolated bus"
+    )];
     if let Some(x) = &d.display {
-        out.push_str(&format!(
-            "Screen {}x{}. Wayland apps open here by themselves; X11 apps need DISPLAY={x}.\n",
-            d.state().width,
-            d.state().height
-        ));
+        extra.insert(0, format!("X11 apps need DISPLAY={x}"));
     }
+    out.push_str(&format!(
+        "Screen {}x{}. Wayland apps open here by themselves; {}.\n",
+        d.state().width,
+        d.state().height,
+        extra.join("; ")
+    ));
     if wins.is_empty() {
         out.push_str(
             "No windows. Start your app from your terminal: it opens on this screen, not the user's.",
@@ -394,8 +400,9 @@ async fn windows(d: &Desktop) -> anyhow::Result<String> {
             (None, _) => "no tree (no accessibility registry on this node)".to_owned(),
             (Some(t), _) => match atspi::match_window(t, w.pid, &w.title) {
                 Some(t) if !t.root.children.is_empty() => "tree readable".into(),
-                _ => "no tree (Electron/Chromium: start it with --force-renderer-accessibility)"
-                    .into(),
+                _ => format!(
+                    "no tree (start with DBUS_SESSION_BUS_ADDRESS={bus}; Electron/Chromium also need --force-renderer-accessibility)"
+                ),
             },
         };
         out.push_str(&format!(

@@ -124,7 +124,8 @@ impl Scheduler {
             },
             capabilities: hello.capabilities,
             sandbox_backend: existing.as_ref().and_then(|n| n.sandbox_backend.clone()),
-            provider_instance: existing.and_then(|n| n.provider_instance),
+            provider_instance: existing.as_ref().and_then(|n| n.provider_instance.clone()),
+            project_id: existing.and_then(|n| n.project_id),
             status: NodeStatus::Online,
             last_seen_at: now,
         };
@@ -1054,8 +1055,12 @@ impl Scheduler {
                 parent_branch: Some(q.clone()),
                 harness,
                 permission_mode: None,
+                model: None,
                 effort: None,
+                use_browser: None,
+                use_desktop: None,
                 target_node_id: None,
+                sandbox_backend_id: None,
                 prompt: Some(format!(
                     "Offline work from node `{}` (base epoch {base_epoch}, seq {base_seq}, head \
                      {head_commit}) was quarantined into `{q}` because `{branch}` was force-unlocked. \

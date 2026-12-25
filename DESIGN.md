@@ -2,24 +2,26 @@
 name: Turnout Code
 description: Ink on paper, and the reverse. Colour is information.
 colors:
-  bg: "oklch(0.988 0.002 155)"
-  bg-dark: "oklch(0.19 0.004 155)"
-  surface: "oklch(0.962 0.004 155)"
-  surface-dark: "oklch(0.162 0.004 155)"
-  raised: "oklch(0.948 0.005 155)"
-  raised-dark: "oklch(0.235 0.005 155)"
-  overlay: "oklch(1 0 0)"
-  overlay-dark: "oklch(0.255 0.005 155)"
-  fg: "oklch(0.205 0.006 155)"
-  fg-dark: "oklch(0.95 0.004 155)"
-  muted: "oklch(0.4 0.008 155)"
-  muted-dark: "oklch(0.78 0.006 155)"
-  faint: "oklch(0.49 0.008 155)"
-  faint-dark: "oklch(0.69 0.007 155)"
-  ghost: "oklch(0.66 0.008 155)"
-  ghost-dark: "oklch(0.47 0.007 155)"
+  bg: "oklch(0.992 0.003 85)"
+  bg-dark: "oklch(0.172 0.004 70)"
+  surface: "oklch(0.955 0.005 80)"
+  surface-dark: "oklch(0.208 0.005 70)"
+  raised: "oklch(0.946 0.006 80)"
+  raised-dark: "oklch(0.232 0.006 70)"
+  composer: "oklch(1 0 0)"
+  composer-dark: "oklch(0.228 0.006 70)"
+  overlay: "oklch(0.998 0.002 85)"
+  overlay-dark: "oklch(0.258 0.006 70)"
+  fg: "oklch(0.215 0.008 70)"
+  fg-dark: "oklch(0.935 0.005 80)"
+  muted: "oklch(0.43 0.008 75)"
+  muted-dark: "oklch(0.755 0.006 75)"
+  faint: "oklch(0.53 0.007 75)"
+  faint-dark: "oklch(0.64 0.007 75)"
+  ghost: "oklch(0.68 0.006 75)"
+  ghost-dark: "oklch(0.45 0.007 75)"
   field: "oklch(1 0 0)"
-  field-dark: "oklch(0.155 0.004 155)"
+  field-dark: "oklch(0.192 0.005 70)"
   ok: "oklch(0.49 0.115 155)"
   ok-dark: "oklch(0.78 0.11 155)"
   warn: "oklch(0.5 0.12 58)"
@@ -80,11 +82,11 @@ typography:
     lineHeight: "1.125rem"
     letterSpacing: "-0.03em"
 rounded:
-  sm: "3px"
-  md: "5px"
-  lg: "6px"
-  xl: "8px"
-  2xl: "12px"
+  sm: "5px"
+  md: "8px"
+  lg: "10px"
+  xl: "14px"
+  2xl: "18px"
 spacing:
   xs: "4px"
   sm: "8px"
@@ -145,16 +147,17 @@ It is used all day next to an editor and, for a minute at a time, on a phone. So
 
 ## Colors
 
-Near-neutral greys with a trace of green (hue 155), and colour only where it says something. Names ending in `-dark` are the same token in dark mode; in code there is one name (`--color-bg`) and a media query.
+Warm near-neutral stone and charcoal greys (hue 70–85), and colour only where it says something. Names ending in `-dark` are the same token in dark mode; in code there is one name (`--color-bg`) and a media query.
 
 ### Primary
 - **Ink** (`fg`): text, main buttons, selection, focus, checked controls.
 
 ### Neutral
-- **Paper** (`bg`): the page.
-- **Margin** (`surface`): the sidebar, the phone navigation, code and tool output.
+- **Canvas** (`bg`): the inset workspace canvas on desktop (warm ivory paper in light mode, deep velvet charcoal in dark mode) and the page on phones.
+- **Shell / Surface** (`surface`): the outer frame (sidebar, top bar), phone navigation, code blocks and tool output.
 - **Raised** (`raised`): what the user wrote in a chat.
-- **Overlay** (`overlay`): menus, dialogs, chats on the timeline.
+- **Composer** (`composer`): the elevated message bar card.
+- **Overlay** (`overlay`): menus, dialogs, chats on the timeline, the lifted active segment in switches.
 - **Muted, Faint** (`muted`, `faint`): secondary and tertiary text; both readable on every surface.
 - **Ghost** (`ghost`): lines and glyphs, never text.
 
@@ -191,7 +194,7 @@ Near-neutral greys with a trace of green (hue 155), and colour only where it say
 
 ## Layout
 
-A 240px sidebar (56px collapsed), one 44px top bar, and the page. The timeline, code and terminal run edge to edge (the terminal is the one place that does not use Atkinson: JetBrains Mono plus a symbols font, a native terminal's look, `lib/terminal.ts`); lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
+A 248px sidebar (56px collapsed) and a 46px top bar share the quiet outer shell (`surface`), cradling the rounded (`16px`) inset workspace canvas (`bg`) on desktop so tonal separation replaces hard intersecting hairlines; on phones the canvas runs edge to edge. The timeline, code and terminal fill the canvas (the terminal is the one place that does not use Atkinson: JetBrains Mono plus a symbols font, a native terminal's look, `lib/terminal.ts`); lists and settings are columns of 56 to 72rem. Rows are 40px, sections are 48px apart, and text aligns to the same left edge as the heading above it.
 
 Below 768px, and on a phone on its side, the sidebar becomes a drawer and a bottom bar takes over; it shows how many chats need you. A row that does not fit drops its actions to a second line before it shortens the name. The branch a page is about is always in the same place: in the top bar right after the project ("api › feat/x › Code"), in the phone shell in a row under the bar. It is a switcher where the page can change it (Code, Terminal, a chat, a new chat) and plain text where it can't; pages that show no single branch (Timeline, Artifacts) leave the place empty. A chat's facts (status, ports, uncommitted work, Commit, pull request, "6 files +411 −0") sit in the top bar before Settle and ⋯, and on a phone in the row under it after the branch, status first, because the rest scrolls. Where the chat runs, its node, is in the message bar, beside how the agent works.
 
@@ -203,17 +206,17 @@ Below 768px, and on a phone on its side, the sidebar becomes a drawer and a bott
 
 ## Elevation & Depth
 
-Flat. Depth comes from the neutral steps and from lines.
+Calm and layered. Depth comes from warm neutral tonal steps, the inset canvas frame, and gentle ambient shadows on elevated controls.
 
 **Shadow Vocabulary**
-- **Pop** (`--shadow-pop`): menus, tooltips, the message bar on the timeline.
+- **Canvas** (`--shadow-canvas`): subtle rim and lift around the inset workspace canvas on desktop.
+- **Composer** (`--shadow-composer`, `--shadow-composer-focus`): the elevated floating message bar.
+- **Pop** (`--shadow-pop`): menus, tooltips, toasts, the message bar on the timeline.
 - **Modal** (`--shadow-modal`): dialogs.
-
-**The Floating Rule.** Only what floats above the page casts a shadow: menus, dialogs and labels on the timeline. Everything on the page is flat.
 
 ## Shapes
 
-Edges are softened, never round: 5px on controls, 6px on chats on the timeline, 8px on code and tool output in a chat, 12px on what you wrote in a chat and on dialogs. Marks are square, like the stops on a line. Lines are 1px, rails 2px. Only switches and scrollbars are round. Lines are never dashed or dotted; amber on a line means "not committed yet".
+Edges are soft and cushioned without becoming pill-heavy: 8px on standard controls and inputs, 10px on sidebar rows, segments and cards, 14px on code blocks, popovers and panels, 16px on the inset desktop canvas, 18px on user messages and dialogs, and 20px on the floating message bar (with a pill send button). Marks remain crisp; lines are subtle 1px hairlines, rails 2px.
 
 **The Pixel Rule.** A line covers whole screen pixels, at every scale (1, 1.25, 1.5, 2, and the desktop app's zoom). A CSS pixel is often 1.25 or 1.5 screen pixels; a line that falls between them turns into a grey smear two pixels wide.
 - Hairlines are a `border`, or an `outline` when they must not take room (inset: `outline -outline-offset-1`). Never `ring-*`, an inset `box-shadow` or a box 1px high: browsers snap borders and outlines to screen pixels, nothing else. Box shadows are for shadows and the focus ring.
@@ -260,7 +263,7 @@ White (light) or near-black (dark) field with a 1px line that turns to ink on fo
 An icon and a word per page in the sidebar; the current page has a grey fill and its icon turns from grey to ink. A branch is a row with its glyph and mono name and a fold; its chats hang under it with their status marks. The place row is The Place Switch (see Icons); tabs inside a page are words with a 2px ink line below the current one. Settings keeps its tabs and a search field in a strip that stays under the top bar while the page scrolls (on a phone the search sits under the tabs); results are a list of settings under their section's name, and the one jumped to is tinted until the next jump.
 
 ### Message bar
-The same in a new chat (`ChatComposer`) and in an open one (`Composer`): the text, then one row. Attach and Step on the left; on the right one quiet button that names the agent and only what differs from the usual ("Claude Code, High, Full access"), then the mic and Send. The button opens one panel (`RunSettings`) with everything that can change how the agent works: agent, effort, access and, for a new chat, node. Choices apply at once and the panel stays open. Effort always has a quiet picker of its own just before that button ("High ⌄", "Default ⌄"), at every width and on phones, and the button then does not repeat it; it is never nested in the agent button or only in the panel. An agent without effort steps has no such picker. Choices there are a grey track with the chosen one lifted onto a field-coloured segment with an ink outline: ink, not colour. A new chat has its own branch field, first in its row (an existing branch, or a new name with "from main" beside it); the breadcrumb only says where you are and is never a form field. A chosen step is a line above the text too, in words with pickers for what it works from ("Build login 3/7 done", "Review against login since main"), never a form and never text pasted into the box: what the user types stays their own. With an empty bar the same place may offer the last step's next move as one quiet button. Rarely used settings are never "More options": they have a place that is always there. The text area grows to a maximum and only then scrolls; a scrollbar on text that fits is a bug. On a phone the row has no room for both the agent's name and its facts, so the name gives way to the logo.
+The same in a new chat (`ChatComposer`) and in an open one (`Composer`): the text, then one row. Attach and Step on the left; on the right one quiet button that names the agent and only what differs from the usual ("Claude Code, Sonnet 4.6, Full access"), then the mic and Send. The button opens one panel (`RunSettings`) with agent, model (reported by the agent or custom), access, discrete toggles for the built-in browser and virtual screen (sway), and, for a new chat, node. Choices apply at once and the panel stays open. Effort always lives directly beside that button ("High ⌄", "Default ⌄"), at every width and on phones, and is never duplicated inside the panel or repeated on the agent button. An agent without effort steps has no such picker. Choices there are a grey track with the chosen one lifted onto an overlay segment with a soft ink outline: ink, not colour. A new chat has its own branch field, first in its row (an existing branch, or a new name with "from main" beside it); the breadcrumb only says where you are and is never a form field. A chosen step is a line above the text too, in words with pickers for what it works from ("Build login 3/7 done", "Review against login since main"), never a form and never text pasted into the box: what the user types stays their own. With an empty bar the same place may offer the last step's next move as one quiet button. Rarely used settings are never "More options": they have a place that is always there. The text area grows to a maximum and only then scrolls; a scrollbar on text that fits is a bug. On a phone the row has no room for both the agent's name and its facts, so the name gives way to the logo.
 
 ### Status mark
 A 12px slot before every chat's title, in `components/status.tsx`: the busy mark (a small bar shunting back and forth), the amber square or the red cross (`EndMark`, whole screen pixels), and for every other state a small grey dot (6px, `faint`, round: the one round mark, so it is never the needs-you square even without colour). Most chats are answered and wait quietly for the user; the dot is the calmest thing on screen, and in a list of fifteen the ones that need you are found at once. An empty slot was tried and felt like something missing. Where there is room a word says which quiet state it is: "Stopped" in the chat header, the family list and on timeline sheets; an answered chat says nothing (in lists its time is on hover). A settled chat is the same mark, a step lighter. Settling is the Settle Mark (see Icons).
@@ -275,7 +278,7 @@ Branches are lines through time that leave their parent and come back on a merge
 **The Still Rule.** Nothing on the timeline moves or grows because the pointer is over it. Hovering only adds ink, fills places that were kept free, and says more in the bar below. Things move when you scroll, zoom or click, or when there is news.
 
 ### Nodes
-Two lists: **Computers** (every computer running turnoutd, once, whatever it does) and **Connected** (Incus and Proxmox the Hub drives through their APIs). Sandboxes stand under where they come from: **built-in** ones (Firecracker microVMs, containers: what Turnout runs itself on a computer) under that computer and its type, connected ones under their server. A row is an icon for its kind, the name, then its state as a word on the right ("Online", "Offline for 3 h", "Starting" with the shunting bar; amber only for draining, another build or a sandbox that never connected) and a ⋯ menu; under it one quiet line of facts (OS, screen, "Direct, 2 ms", build), the agents as ink logos, and the chats working there. Drain, remove and destroy are in the menu and say what they will do before they do it. Adding is a button at each list's head; an empty list says what it is for and offers the same. The UI says "built-in" and "connected", never "executor" or "backend".
+Two lists: **Computers** (every computer running turnoutd, once, whatever it does) and **Connected** (Incus and Docker/Podman servers the Hub drives through their APIs). Sandboxes stand under where they come from: **built-in** ones (Firecracker microVMs, containers: what Turnout runs itself on a computer) under that computer and its type, connected ones under their server. A row is an icon for its kind, the name, then its state as a word on the right ("Online", "Offline for 3 h", "Starting" with the shunting bar; amber only for draining, another build or a sandbox that never connected) and a ⋯ menu; under it one quiet line of facts (OS, screen, "Direct, 2 ms", build), the agents as ink logos, and the chats working there. Drain, remove and destroy are in the menu and say what they will do before they do it. Adding is a button at each list's head; an empty list says what it is for and offers the same. The UI says "built-in" and "connected", never "executor" or "backend".
 
 ### Chat
 One vertical track: a filled square for what you wrote, the agent's logo for its answer, ticks for tool calls.

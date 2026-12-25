@@ -184,7 +184,7 @@ fn terminals_open_on_the_node_with_the_branch_and_move_with_it() {
         })
         .await;
         assert_eq!(v["node_id"], laptop_id, "the branch is on its node now");
-        let folder = hub.dir.path().join("laptop/code/app-turnout/main");
+        let folder = hub.dir.path().join("laptop/code/app");
         assert!(folder.join(".turnout.toml").exists());
 
         // The shell: in the folder, after its setup, with a port block of its own.

@@ -72,17 +72,17 @@ const VARIANT: Record<ButtonVariant, string> = {
 const XS_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5";
 const TALL_TARGET = "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-0.5";
 const SIZE: Record<ButtonSize, string> = {
-  xs: `h-6 px-2 text-2xs gap-1 rounded-sm ${XS_TARGET}`,
+  xs: `h-6 px-2 text-2xs gap-1 rounded-md ${XS_TARGET}`,
   // Touch: 40px to see, 44px to hit (the top bar is 44px high).
-  sm: `h-7 px-2.5 text-xs gap-1.5 rounded-md pointer-coarse:h-10 pointer-coarse:px-3.5 ${TALL_TARGET}`,
-  md: `h-8 px-3 text-sm gap-1.5 rounded-md pointer-coarse:h-10 ${TALL_TARGET}`,
-  lg: "h-10 px-4 text-base gap-2 rounded-lg",
+  sm: `h-7 px-2.5 text-xs gap-1.5 rounded-lg pointer-coarse:h-10 pointer-coarse:px-3.5 ${TALL_TARGET}`,
+  md: `h-8 px-3 text-sm gap-1.5 rounded-lg pointer-coarse:h-10 ${TALL_TARGET}`,
+  lg: "h-10 px-4 text-base gap-2 rounded-xl",
 };
 const ICON_SIZE: Record<ButtonSize, string> = {
-  xs: `size-6 rounded-sm ${XS_TARGET}`,
-  sm: "size-7 rounded-md pointer-coarse:size-11",
-  md: "size-8 rounded-md pointer-coarse:size-11",
-  lg: "size-10 rounded-lg",
+  xs: `size-6 rounded-md ${XS_TARGET}`,
+  sm: "size-7 rounded-lg pointer-coarse:size-11",
+  md: "size-8 rounded-lg pointer-coarse:size-11",
+  lg: "size-10 rounded-xl",
 };
 const buttonBase =
   "relative inline-flex shrink-0 items-center justify-center whitespace-nowrap select-none disabled:pointer-events-none disabled:opacity-45";
@@ -220,7 +220,7 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   return (
     <kbd
       className={cx(
-        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-sm bg-fg/[0.08] px-1 font-sans text-2xs font-medium text-muted",
+        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-fg/[0.06] px-1.5 font-sans text-2xs font-medium text-muted",
         className,
       )}
     >
@@ -321,11 +321,11 @@ export function Modal({
         tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
         className={cx(
-          "pb-safe flex max-h-[92%] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:max-h-full sm:animate-pop-in sm:rounded-xl",
+          "pb-safe flex max-h-[92%] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:max-h-full sm:animate-pop-in sm:rounded-2xl",
           MODAL_W[size ?? (wide ? "lg" : "md")],
         )}
       >
-        <header className="flex items-start justify-between gap-4 px-5 pt-4 pb-3">
+        <header className="flex items-start justify-between gap-4 px-6 pt-5 pb-3.5">
           <div className="min-w-0">
             <h2 id={id} className="text-base font-semibold text-fg">
               {title}
@@ -336,9 +336,9 @@ export function Modal({
             <IconX size={14} />
           </IconButton>
         </header>
-        <div className="@container min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">{children}</div>
+        <div className="@container min-h-0 overflow-y-auto overscroll-contain px-6 pb-5">{children}</div>
         {footer ? (
-          <footer className="form-actions rounded-b-xl border-t border-line px-5 py-3">
+          <footer className="form-actions rounded-b-2xl border-t border-line-soft px-6 py-3.5">
             {footer}
           </footer>
         ) : null}
@@ -486,7 +486,7 @@ export function Menu({
                     it.onSelect();
                   }}
                   className={cx(
-                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11",
+                    "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm outline-none focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11",
                     it.danger ? "text-err hover:bg-err/10 focus-visible:bg-err/10" : "text-fg hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]",
                   )}
                 >
@@ -538,7 +538,7 @@ export function Segmented<T extends string>({
       role="tablist"
       aria-label={label}
       // Too many for a phone: it scrolls sideways on its own, the page doesn't.
-      className={cx("scrollbar-none inline-flex max-w-full items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-fg/[0.06] p-0.5", className)}
+      className={cx("scrollbar-none inline-flex max-w-full items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-xl bg-fg/[0.05] p-[3px]", className)}
     >
       {options.map((o) => {
         const on = o.value === value;
@@ -552,9 +552,9 @@ export function Segmented<T extends string>({
             disabled={o.disabled}
             onClick={() => onChange(o.value)}
             className={cx(
-              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap",
+              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap",
               size === "sm" ? "h-6 px-2.5 text-xs pointer-coarse:h-11" : "h-7 px-3 text-sm pointer-coarse:h-11 max-sm:px-2.5",
-              on ? "bg-bg text-fg" : o.disabled ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
+              on ? "bg-overlay text-fg shadow-[0_1px_2px_oklch(0_0_0/0.08)]" : o.disabled ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg",
             )}
           >
             {o.icon}
@@ -621,7 +621,7 @@ export function ErrorLine({ error, className }: { error: string | null; classNam
     <p
       role="alert"
       className={cx(
-        "mb-3 flex items-start gap-2 rounded-md bg-err/10 px-2.5 py-2 text-sm text-err",
+        "mb-3 flex items-start gap-2 rounded-lg bg-err/10 px-3 py-2 text-sm text-err",
         className,
       )}
     >

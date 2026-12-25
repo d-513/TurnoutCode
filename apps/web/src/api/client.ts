@@ -422,6 +422,8 @@ export const api = {
   nodeLinks: () => request<NodeLink[]>("GET", "/nodes/links"),
   createJoinToken: (req: CreateJoinTokenRequest) => request<JoinTokenResponse>("POST", "/nodes/join-tokens", req),
   destroyNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/destroy`),
+  startNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/start`),
+  stopNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/stop`),
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),
 
   listSandboxBackends: () => request<SandboxBackend[]>("GET", "/sandbox-backends"),

@@ -724,6 +724,7 @@ mod tests {
             },
             sandbox_backend: None,
             provider_instance: None,
+            project_id: None,
             status: NodeStatus::Online,
             last_seen_at: 1,
         }
@@ -753,7 +754,10 @@ mod tests {
             harness: HarnessKind::ClaudeCode,
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
+            model: None,
             effort: None,
+            use_browser: true,
+            use_desktop: true,
             files_changed: 3,
             lines_added: 10,
             lines_deleted: 2,

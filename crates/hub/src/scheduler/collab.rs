@@ -314,8 +314,12 @@ impl Scheduler {
                     .or(last.as_ref().map(|b| b.harness))
                     .unwrap_or(HarnessKind::ClaudeCode),
                 permission_mode: last.as_ref().map(|b| b.permission_mode),
+                model: None,
                 effort: None,
+                use_browser: None,
+                use_desktop: None,
                 target_node_id: None,
+                sandbox_backend_id: None,
                 prompt: Some(prompt),
                 attachments: vec![],
                 step: None,

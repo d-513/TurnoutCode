@@ -313,8 +313,11 @@ pub struct Node {
     pub capabilities: NodeCapabilities,
     /// Sandboxes: the backend that made it (`SandboxBackend.id`).
     pub sandbox_backend: Option<String>,
-    /// Sandboxes: the backend's name for the instance (Incus name, Proxmox VMID, …).
+    /// Sandboxes: the backend's name for the instance (Incus name, container name, …).
     pub provider_instance: Option<String>,
+    /// Sandboxes: the project this sandbox belongs to (`None` for computers or unscoped sandboxes).
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
     pub status: NodeStatus,
     #[specta(type = specta_typescript::Number)]
     pub last_seen_at: i64,
@@ -353,6 +356,10 @@ pub struct CasSnapshotMeta {
     pub created_at: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Block {
     pub id: BlockId,
@@ -365,7 +372,16 @@ pub struct Block {
     pub permission_mode: PermissionMode,
     pub target_node_id: Option<NodeId>,
     /// `None` = the agent's default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `None` = the agent's default.
     pub effort: Option<Effort>,
+    /// Allow this chat's agent to use Turnout's built-in browser (`browser_*`).
+    #[serde(default = "default_true")]
+    pub use_browser: bool,
+    /// Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway).
+    #[serde(default = "default_true")]
+    pub use_desktop: bool,
     #[specta(type = specta_typescript::Number)]
     pub files_changed: i64,
     #[specta(type = specta_typescript::Number)]

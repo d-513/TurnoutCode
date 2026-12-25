@@ -3,7 +3,7 @@
 //! One binary, two composable roles over one outbound iroh connection:
 //! * **runner** (`runner::*`): workspaces, Git/CAS sync, ACP harnesses, PTYs, tunnels.
 //! * **executor** (`executor::*`): sandboxes this computer runs itself (Firecracker), and
-//!   forwarding to Incus / Proxmox APIs the Hub drives through this computer (`forward`).
+//!   forwarding to Incus / Docker / Podman APIs the Hub drives through this computer (`forward`).
 //!
 //! Also a library: the Tauri desktop app decides with [`attach`] whether to use a running
 //! `turnoutd` or run one in-process (Desktop Smart Attach).

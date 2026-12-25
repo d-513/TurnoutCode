@@ -28,7 +28,7 @@ export const TERMINAL_FONT_FAMILY = [
 
 /** The page's own paper and ink (the `bg` and `fg` tokens as hex: canvases cannot read CSS colour functions). */
 export function terminalGround(dark: boolean): { bg: string; fg: string } {
-  return dark ? { bg: "#121513", fg: "#e6eae6" } : { bg: "#fafbfa", fg: "#1c201d" };
+  return dark ? { bg: "#11100e", fg: "#ebe9e6" } : { bg: "#fdfcfa", fg: "#1c1916" };
 }
 
 /**
@@ -49,25 +49,25 @@ export function terminalTheme(dark: boolean): ITheme {
     scrollbarSliderActiveBackground: `${fg}52`,
     ...(dark
       ? {
-          black: "#2c312e",
+          black: "#2e2c29",
           red: "#e5666f",
           green: "#8fc66b",
           yellow: "#e2bd6e",
           blue: "#5fa8ee",
           magenta: "#c274e0",
           cyan: "#4fb8c6",
-          white: "#c5cac6",
-          brightBlack: "#7e8580",
+          white: "#c8c5c0",
+          brightBlack: "#827f7a",
           brightRed: "#f27f87",
           brightGreen: "#a6d982",
           brightYellow: "#f0cf8a",
           brightBlue: "#7bbcf5",
           brightMagenta: "#d391ec",
           brightCyan: "#6fcdd9",
-          brightWhite: "#f6f8f6",
+          brightWhite: "#f6f4f1",
         }
       : {
-          black: "#1c201d",
+          black: "#1c1916",
           red: "#c4262e",
           green: "#1a7f37",
           yellow: "#8a5d00",
@@ -75,15 +75,15 @@ export function terminalTheme(dark: boolean): ITheme {
           magenta: "#8250df",
           cyan: "#16757d",
           // Programs print "white" expecting it to show.
-          white: "#5c625e",
-          brightBlack: "#5f6661",
+          white: "#5d5a56",
+          brightBlack: "#625e59",
           brightRed: "#d1303a",
           brightGreen: "#1d8038",
           brightYellow: "#9a6700",
           brightBlue: "#1769d4",
           brightMagenta: "#8852e0",
           brightCyan: "#18787f",
-          brightWhite: "#2c312e",
+          brightWhite: "#2e2c29",
         }),
   };
 }

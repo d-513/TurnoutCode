@@ -501,6 +501,65 @@ pub async fn local_view(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Remembered per-project main folders on this node (`project_id -> path`).
+pub async fn get_project_folders(
+    cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
+) -> Result<serde_json::Value, String> {
+    if let Some(v) = via_daemon(socket, &IpcRequest::GetProjectFolders).await? {
+        return Ok(v);
+    }
+    let path = cfg.local_cache_path();
+    if !path.exists() {
+        return Ok(serde_json::json!({}));
+    }
+    let cache = turnout_daemon::local_cache::LocalCache::open(&path)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let map = cache
+        .project_folders()
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    serde_json::to_value(map).map_err(|e| e.to_string())
+}
+
+/// Remember (or clear when `path` is `None`/empty) a project's main folder on this node.
+pub async fn set_project_folder(
+    cfg: &DaemonConfig,
+    socket: Option<&std::path::Path>,
+    project_id: turnout_protocol::ids::ProjectId,
+    path: Option<String>,
+    seed_hub: bool,
+) -> Result<Option<String>, String> {
+    let req = IpcRequest::SetProjectFolder {
+        project_id,
+        path: path.clone(),
+        seed_hub,
+    };
+    if let Some(v) = via_daemon(socket, &req).await? {
+        return serde_json::from_value(v).map_err(|e| e.to_string());
+    }
+    let cache = turnout_daemon::local_cache::LocalCache::open(&cfg.local_cache_path())
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let Some(raw) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        cache
+            .delete_project_folder(project_id)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        return Ok(None);
+    };
+    let validated = turnout_daemon::runner::workspace::validate_project_folder(project_id, raw)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let display = validated.display().to_string();
+    cache
+        .set_project_folder(project_id, &display)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(Some(display))
+}
+
 /// Native folder picker. `Ok(None)` = user cancelled.
 pub async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]

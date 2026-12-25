@@ -168,7 +168,7 @@ async fn lsp(log: &Path) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let folder = hub.dir.path().join("laptop/code/app-turnout/main");
+    let folder = hub.dir.path().join("laptop/code/app");
     assert!(folder.join("lib.rs").exists());
 
     let mut a = Ws::connect(&hub.url, &path("rust", "main")).await.unwrap();

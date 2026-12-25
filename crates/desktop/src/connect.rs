@@ -32,6 +32,8 @@ const UI_PERMISSIONS: &[&str] = &[
     "allow-get-app-settings",
     "allow-update-app-settings",
     "allow-inspect-local-dir",
+    "allow-get-project-folders",
+    "allow-set-project-folder",
     "allow-pick-folder",
     "allow-dashboard-frame-url",
     "allow-window-buttons",

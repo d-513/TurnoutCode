@@ -34,3 +34,11 @@ pub async fn set(
     .await?;
     Ok(())
 }
+
+pub async fn delete(e: impl SqliteExecutor<'_>, key: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM hub_settings WHERE key = ?")
+        .bind(key)
+        .execute(e)
+        .await?;
+    Ok(())
+}

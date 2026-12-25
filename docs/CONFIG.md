@@ -32,7 +32,8 @@ container reads `/etc/turnout/hub.toml`. A config file named by `hub_config` / `
 | `hub_http_addr` | `127.0.0.1:7878` | | HTTP/WS listen address (API, web UI, previews) |
 | `hub_data_dir` | see paths | | data folder |
 | `hub_iroh_port` | `0` (random) | | UDP port nodes dial (v4 + v6) |
-| `hub_guest_url` | `http://<hub_http_addr>` unless loopback | | address sandboxes reach the Hub at |
+| `hub_iroh_advertise_addrs` | none | | extra `IP:port` UDP addresses advertised in `/health` (for NATted containers) |
+| `hub_guest_url` | `http://<hub_http_addr>` unless loopback | yes | address sandboxes reach the Hub at |
 | `database_url` | `sqlite:<hub_data_dir>/hub.db` | | SQLite URL |
 | `admin_user` | `admin` | | login name |
 | `admin_password` | required | | login password |
@@ -40,12 +41,13 @@ container reads `/etc/turnout/hub.toml`. A config file named by `hub_config` / `
 | `secret_key` | required | | 32-byte hex key sealing every stored secret |
 | `github_token` | none | | github.com account (Settings → Hub → Git hosts can add more) |
 | `origin_poll_secs` | `45` | yes | how often origins, PRs and CI are checked (≥ 10) |
-| `preview_domain` | `turnout.local` | yes | previews at `<port>-<branch>.<project>.<domain>` |
-| `cors_origins` | `http://localhost:5173` | | browser origins allowed (list; env comma-separated); desktop's always allowed |
+| `preview_domain` | `localhost` | yes | previews at `<port>-<branch>.<project>.<domain>` (require Hub auth) |
+| `cors_origins` | none | | browser origins allowed (list; env comma-separated); desktop's always allowed |
 | `web_dist` | none | | built web UI served at `/` |
 | `guest_daemon_dir` | `turnoutd` next to the Hub | | `turnoutd` per arch for sandboxes: `<dir>/<arch>/turnoutd` or `<dir>/turnoutd-<arch>` |
 
-App only (`hub_settings`): `default_branch`, `sync_mode`, `agent_limits`, `helper_agent`.
+App only (`hub_settings`): `default_branch`, `sync_mode`, `agent_limits`, `helper_agent`, `sandbox_git_name`, `sandbox_git_email`, `sandbox_idle_stop_mins`.
+Process env only: `TURNOUT_NO_DOTENV=1` (skip loading `.env`; set by services/container), `TURNOUT_ALLOW_INSECURE_KEY=1` (allow the all-zero `secret_key` placeholder in dev).
 
 ## Node (`turnoutd`, and the desktop app's own node)
 
@@ -78,6 +80,7 @@ Flags belong to `turnoutd run`. Options marked *no flag* are read where they are
 | `lsp_path` | none (Nix packages set it) | | folders of shipped language servers, after `PATH`; no flag |
 | `desktop` | `on` | | `off` = no screens for agents (Linux); no flag |
 | `desktop_tools` | none (Nix packages set it) | | folder with sway, wayvnc, dbus-daemon, Xwayland, at-spi2-registryd, before `PATH`; no flag |
+| `hub_ca_cert` | none | | extra PEM CA bundle trusted when dialing `hub_url` over HTTPS; no flag |
 | `lsp_idle_secs` | `600` | | stop a language server this long after its last viewer; no flag |
 | `fc_kernel`, `fc_rootfs` | none | | Firecracker guest kernel and rootfs (both required); no flag |
 | `fc_bin`, `fc_jailer` | `firecracker`, `jailer` on `PATH` | | Firecracker programs; no flag |

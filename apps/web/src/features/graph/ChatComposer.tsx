@@ -21,8 +21,9 @@ import { commandList, ownCommand, runCommand } from "../../lib/commands";
 import { useAgentCommands } from "../commands/useAgentCommands";
 import { useCommandMenu } from "../commands/CommandMenu";
 import { Uncommitted, uncommittedText } from "../../components/status";
-import { IconBranch, IconSandbox, IconMonitor, IconServer, IconX } from "../../components/icons";
+import { IconBranch, IconSandbox, IconMonitor, IconX } from "../../components/icons";
 import { chatPlaces } from "../nodes/nodeTree";
+import { NodeSelector, decodeTarget, describeTarget, encodeTarget, type NodeTarget } from "../nodes/NodeSelector";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
 import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
@@ -75,10 +76,14 @@ export function chatRequest(o: {
   forkFrom?: string | null;
   harness: HarnessKind;
   machine?: string | null;
+  sandboxBackendId?: string | null;
   /** The step the first message starts, with what it works from (`lib/steps.ts::stepRequest`). */
   step?: { step: StepKind; step_input: StepInput } | null;
   permission?: PermissionMode | null;
+  model?: string | null;
   effort?: Effort | null;
+  useBrowser?: boolean;
+  useDesktop?: boolean;
   /** Make it a task. */
   task?: TaskSpec | null;
 }): CreateBlockRequest {
@@ -88,8 +93,12 @@ export function chatRequest(o: {
     parent_branch: o.forkFrom ?? null,
     harness: o.harness,
     permission_mode: o.permission ?? null,
+    model: o.model?.trim() || null,
     effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
+    use_browser: o.useBrowser ?? true,
+    use_desktop: o.useDesktop ?? true,
     target_node_id: o.machine || null,
+    sandbox_backend_id: o.sandboxBackendId || null,
     prompt: o.prompt.trim() || null,
     attachments: o.attachments ?? [],
     step: o.task ? "build" : (o.step?.step ?? null),
@@ -106,18 +115,20 @@ function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefin
   return s.step_input.plan ? `${name} ${fileName(s.step_input.plan)}` : name;
 }
 
-// Agent, access and node stay as last chosen: most people use the same ones all day.
-// `node`: an id, `ANY_NODE`, or "" = never chosen, which means this computer.
-const ANY_NODE = "any";
-type Remembered = { harness: HarnessKind; permission: PermissionMode | ""; effort: Effort | ""; node: string };
+// Agent, model, access, tools and node stay as last chosen: most people use the same ones all day.
+// `node`: encoded NodeTarget (`any`, `node:<id>`, `backend:<id>`), or "" = never chosen (this computer).
+type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string; use_browser: boolean; use_desktop: boolean };
 const REMEMBER_KEY = "turnout.composer.v1";
 
 function remembered(): Remembered {
-  const fallback: Remembered = { harness: "claude_code", permission: "", effort: "", node: "" };
+  const fallback: Remembered = { harness: "claude_code", model: "", permission: "", effort: "", node: "", use_browser: true, use_desktop: true };
   try {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
     if (!NEW_ACCESS.some((a) => a.value === v.permission)) v.permission = "";
+    if (typeof v.model !== "string") v.model = "";
+    if (typeof v.use_browser !== "boolean") v.use_browser = true;
+    if (typeof v.use_desktop !== "boolean") v.use_desktop = true;
     return v;
   } catch {
     return fallback;
@@ -186,7 +197,7 @@ export function ChatComposer({
   const ready = !offline && !uploading && (!!prompt.trim() || attachments.length > 0 || stepSends(step, false));
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
-  const [{ harness, permission, effort, node }, setSettings] = useState(remembered);
+  const [{ harness, model, permission, effort, node, use_browser, use_desktop }, setSettings] = useState(remembered);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -207,9 +218,27 @@ export function ChatComposer({
   const plan = newestPlan(plans ?? [], isNew ? base : branch);
 
   const runners = nodes.filter((n) => n.capabilities.runner);
+  const storeBackends = useApp((s) => s.sandboxBackends) ?? [];
   const local = useLocalNodeId(nodes);
-  const nodeId = node === ANY_NODE ? "" : runners.some((n) => n.id === node) ? node : (local ?? "");
-  const has = (h: HarnessKind) => runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
+  const target: NodeTarget = useMemo(() => {
+    const decoded = decodeTarget(node);
+    if (decoded?.kind === "any") return decoded;
+    if (decoded?.kind === "provider") {
+      return storeBackends.some((b) => b.id === decoded.backendId) ? decoded : local ? { kind: "node", nodeId: local } : { kind: "any" };
+    }
+    if (decoded?.kind === "node") {
+      const n = nodes.find((x) => x.id === decoded.nodeId);
+      if (n && (n.capabilities.runner || n.status === "provisioning")) return decoded;
+    }
+    return local ? { kind: "node", nodeId: local } : { kind: "any" };
+  }, [node, nodes, storeBackends, local]);
+  const nodeId = target.kind === "node" ? target.nodeId : "";
+  const sandboxBackendId = target.kind === "provider" ? target.backendId : null;
+  const targetSummary = describeTarget(target, nodes, storeBackends, project.id);
+  const has = (h: HarnessKind) =>
+    sandboxBackendId
+      ? true
+      : runners.some((n) => isUp(n) && (!nodeId || n.id === nodeId) && n.capabilities.runner!.harnesses.includes(h));
   const remember = (patch: Partial<Remembered>) =>
     setSettings((s) => {
       const next = { ...s, ...patch };
@@ -273,7 +302,22 @@ export function ChatComposer({
     // A task works on a branch of its own: a new one, named after it, unless one was named.
     const [on, from] = task && !isNew ? [taskBranch(goal), branch] : [branch, isNew ? base : null];
     const spec = task ? { goal, review: task.review, limit: task.limit } : null;
-    const req = chatRequest({ prompt: said, attachments, branch: on, forkFrom: from, harness, machine: nodeId, step: step ? stepRequest(step, plan) : null, permission: permission || null, effort: effort || null, task: spec });
+    const req = chatRequest({
+      prompt: said,
+      attachments,
+      branch: on,
+      forkFrom: from,
+      harness,
+      machine: nodeId || null,
+      sandboxBackendId,
+      step: step ? stepRequest(step, plan) : null,
+      permission: permission || null,
+      model: model || null,
+      effort: effort || null,
+      useBrowser: use_browser,
+      useDesktop: use_desktop,
+      task: spec,
+    });
     try {
       const b = await createBlock(project.id, req);
       dropDraft(key);
@@ -321,11 +365,11 @@ export function ChatComposer({
         }}
         {...files.drop}
         className={cx(
-          "relative flex flex-col rounded-xl bg-field outline -outline-offset-1 outline-field-line focus-within:outline-faint",
+          "relative flex flex-col rounded-[20px] bg-composer shadow-composer focus-within:shadow-composer-focus",
           className,
         )}
       >
-        <div className={cx("flex min-w-0 items-center gap-0.5", page ? "px-2 pt-2" : "px-1.5 pt-1.5")}>
+        <div className={cx("flex min-w-0 items-center gap-0.5", page ? "px-3 pt-2.5" : "px-2 pt-2")}>
           {/* The new chat's own branch: an existing one to go on with, or a new name. */}
           <Picker
             label="Branch"
@@ -377,9 +421,9 @@ export function ChatComposer({
           placeholder={
             task ? "What the task is for" : step?.kind === "plan" ? "What the plan is for" : step ? "Anything to add (optional)" : "Ask for a change, a fix or an explanation, or type /plan"
           }
-          className={page ? "px-4 pt-2.5 pb-1 text-base" : "px-3.5 pt-1.5 text-sm"}
+          className={page ? "px-4 pt-2.5 pb-1.5 text-base" : "px-3.5 pt-2 pb-1 text-sm"}
         />
-        <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3 pt-1 pb-1.5" : "px-2 pb-1"} />
+        <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3.5 pt-1 pb-1.5" : "px-2.5 pb-1"} />
         {task ? (
           <TaskOptions
             projectId={project.id}
@@ -391,11 +435,11 @@ export function ChatComposer({
           />
         ) : null}
         {error ? (
-          <p role="alert" className="px-3.5 pb-1 text-xs text-err">
+          <p role="alert" className="px-4 pb-1 text-xs text-err">
             {error}
           </p>
         ) : null}
-        <div className={cx("flex shrink-0 items-center gap-1", page ? "px-2 pb-2" : "px-1.5 pb-1.5")}>
+        <div className={cx("flex shrink-0 items-center gap-1", page ? "px-2.5 pt-0.5 pb-2.5" : "px-2 pt-0.5 pb-2")}>
           {files.menu}
           <StepPicker
             draftKey={key}
@@ -406,18 +450,39 @@ export function ChatComposer({
           />
           <RunSettings
             harness={harness}
-            onHarness={(v) => remember({ harness: v })}
+            onHarness={(v) => remember({ harness: v, ...(v !== harness ? { model: "" } : {}) })}
             agentNote={(h) => (has(h) ? undefined : nodeId ? "Not installed on the chosen node." : "Not installed on any online node.")}
+            model={model || null}
+            onModel={(v) => remember({ model: v ?? "" })}
+            nodeId={nodeId || null}
             effort={EFFORTS[harness].includes(effort as Effort) ? (effort as Effort) : null}
             onEffort={(v) => remember({ effort: v ?? "" })}
             access={permission}
             accessOptions={NEW_ACCESS}
             onAccess={(v) => remember({ permission: v as PermissionMode | "" })}
+            tools={{
+              browser: use_browser,
+              onBrowser: (v) => remember({ use_browser: v }),
+              desktop: use_desktop,
+              onDesktop: (v) => remember({ use_desktop: v }),
+            }}
             node={{
-              value: nodeId,
-              options: [{ value: "", label: "Any node", icon: <IconServer size={13} />, hint: "Stays where the branch already is, otherwise picks a free one" }, ...runnerOptions(nodes)],
-              onChange: (v) => remember({ node: v || ANY_NODE }),
-              named: nodeId === (local ?? "") ? null : nodeId ? (runners.find((n) => n.id === nodeId)?.name ?? null) : "Any node",
+              control: (
+                <NodeSelector
+                  project={project}
+                  nodes={nodes}
+                  value={target}
+                  onChange={(next) => remember({ node: encodeTarget(next) })}
+                  localNodeId={local}
+                  allowAny
+                />
+              ),
+              named:
+                target.kind === "node" && target.nodeId === local
+                  ? null
+                  : target.kind === "any"
+                    ? "Any node"
+                    : targetSummary.label,
             }}
           />
           <MicButton field={ref} value={prompt} onValue={setPrompt} />
@@ -428,6 +493,7 @@ export function ChatComposer({
             shortcut="↵"
             busy={busy}
             disabled={!ready}
+            className={cx("rounded-full! px-3.5!", !ready && "bg-fg/[0.05]")}
             aria-label={task ? "Start task" : "Start chat"}
             title={
               offline

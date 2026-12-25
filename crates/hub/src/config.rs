@@ -64,21 +64,21 @@ pub struct HubConfig {
     pub web_dist: Option<PathBuf>,
 
     /// Web preview host suffix: `<branch>.<project>.<preview_domain>` (Settings can override it).
-    #[arg(long, env = "TURNOUT_PREVIEW_DOMAIN", default_value = "turnout.local")]
+    #[arg(long, env = "TURNOUT_PREVIEW_DOMAIN", default_value = "localhost")]
     pub preview_domain: String,
 
-    /// Comma-separated CORS origins (Vite dev server); the desktop app's are always allowed.
-    #[arg(
-        long,
-        env = "TURNOUT_CORS_ORIGINS",
-        value_delimiter = ',',
-        default_value = "http://localhost:5173"
-    )]
+    /// Comma-separated extra CORS origins; the desktop app's origins are always allowed.
+    #[arg(long, env = "TURNOUT_CORS_ORIGINS", value_delimiter = ',')]
     pub cors_origins: Vec<String>,
 
     /// Fixed iroh UDP bind port (0 = random).
     #[arg(long, env = "TURNOUT_HUB_IROH_PORT", default_value_t = 0)]
     pub hub_iroh_port: u16,
+
+    /// Extra `IP:port` UDP addresses advertised in `GET /api/v1/health` ahead of bound sockets
+    /// (useful when the Hub runs inside a NATted container so LAN nodes dial the host directly).
+    #[arg(long, env = "TURNOUT_HUB_IROH_ADVERTISE_ADDRS", value_delimiter = ',')]
+    pub hub_iroh_advertise_addrs: Vec<String>,
 
     /// The Hub's HTTP address as sandboxes reach it (they fetch `turnoutd` from it). A sandbox
     /// backend's own `hub_url` setting wins. Unset: `http://<hub_http_addr>` unless that is a

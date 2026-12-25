@@ -194,14 +194,28 @@ impl Scheduler {
     pub async fn update(&self, id: BlockId, req: UpdateBlockRequest) -> ApiResult<Block> {
         let before = self.block(id).await?;
         let b = self.edit(id, &req).await?;
-        if (b.effort, b.permission_mode) != (before.effort, before.permission_mode)
-            && let Some(h) = db::leases::get_hold(&self.state.db, id).await?
+        if (
+            &b.model,
+            b.effort,
+            b.permission_mode,
+            b.use_browser,
+            b.use_desktop,
+        ) != (
+            &before.model,
+            before.effort,
+            before.permission_mode,
+            before.use_browser,
+            before.use_desktop,
+        ) && let Some(h) = db::leases::get_hold(&self.state.db, id).await?
         {
             let req = HubRequest::ConfigureBlock {
                 block_id: id,
                 harness: b.harness,
                 permission_mode: b.permission_mode,
+                model: b.model.clone(),
                 effort: b.effort,
+                use_browser: b.use_browser,
+                use_desktop: b.use_desktop,
             };
             self.best_effort(h.node_id, req).await;
         }
@@ -245,12 +259,26 @@ impl Scheduler {
                 )));
             }
             b.harness = h;
+            // Models belong to an agent; clear the previous agent's model unless a new one came along.
+            if req.model.is_none() {
+                b.model = None;
+            }
         }
         if let Some(m) = req.permission_mode {
             b.permission_mode = m;
         }
+        if let Some(m) = &req.model {
+            b.model =
+                turnout_protocol::models::clean_model(m.clone()).map_err(ApiErr::BadRequest)?;
+        }
         if let Some(e) = req.effort {
             b.effort = e;
+        }
+        if let Some(v) = req.use_browser {
+            b.use_browser = v;
+        }
+        if let Some(v) = req.use_desktop {
+            b.use_desktop = v;
         }
         b.updated_at = now_ms();
         db::blocks::save(db, &b).await?;

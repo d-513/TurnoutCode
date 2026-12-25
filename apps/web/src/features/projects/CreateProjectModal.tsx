@@ -5,7 +5,7 @@ import { Button, cx, ErrorLine, Modal, Segmented, Spinner } from "../../componen
 import { Field, PathInput, TextField } from "../../components/form";
 import { IconAlert, IconCheckCircle } from "../../components/icons";
 import { navigate } from "../../lib/router";
-import { inspectLocalDir, isTauri, pickFolder, type LocalDirInfo } from "../../lib/tauri";
+import { inspectLocalDir, isTauri, pickFolder, setProjectFolder, type LocalDirInfo } from "../../lib/tauri";
 import { BranchName } from "../../components/BranchName";
 
 /** Derive a project name from a git URL: `git@github.com:acme/api.git` → `api`. */
@@ -106,11 +106,19 @@ export function CreateProjectModal({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
+      const originUrl = local
+        ? desktop
+          ? info?.origin_url?.trim() || null
+          : path
+        : origin.trim() || null;
       const p = await createProject({
         name: effectiveName.trim(),
-        origin_url: local ? path : origin.trim() || null,
+        origin_url: originUrl,
         default_branch: effectiveBranch.trim() || null,
       });
+      if (local && desktop) {
+        await setProjectFolder(p.id, path, true);
+      }
       onClose();
       navigate({ name: "project", projectId: p.id });
     } catch (err) {

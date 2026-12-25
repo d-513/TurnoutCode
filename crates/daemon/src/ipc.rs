@@ -40,6 +40,17 @@ pub enum IpcRequest {
     InspectLocalDir {
         path: String,
     },
+    /// Map of `project_id -> path` for projects with a remembered folder on this node.
+    GetProjectFolders,
+    /// Remember (or clear when `path` is `None`/empty) a project's main folder on this node.
+    /// When `seed_hub` is true, also push local branches to the Hub over `turnout` (local import).
+    SetProjectFolder {
+        project_id: turnout_protocol::ids::ProjectId,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        seed_hub: bool,
+    },
     /// Read what this computer has (the desktop app while the Hub can't be reached).
     Local {
         query: crate::local_view::LocalQuery,
@@ -171,6 +182,21 @@ pub trait IpcHandler: Send + Sync + 'static {
         _query: crate::local_view::LocalQuery,
     ) -> anyhow::Result<serde_json::Value> {
         anyhow::bail!("this daemon has nothing to show yet")
+    }
+    /// IPC `get_project_folders`.
+    async fn project_folders(
+        &self,
+    ) -> anyhow::Result<std::collections::BTreeMap<turnout_protocol::ids::ProjectId, String>> {
+        anyhow::bail!("project folders are not available on this daemon")
+    }
+    /// IPC `set_project_folder`.
+    async fn set_project_folder(
+        &self,
+        _project_id: turnout_protocol::ids::ProjectId,
+        _path: Option<String>,
+        _seed_hub: bool,
+    ) -> anyhow::Result<Option<String>> {
+        anyhow::bail!("project folders are not available on this daemon")
     }
 }
 
@@ -345,6 +371,18 @@ async fn serve_conn(
             },
             Ok(IpcRequest::InspectLocalDir { path }) => match inspect_local_dir(&path).await {
                 Ok(info) => ok(serde_json::to_value(info)?),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Ok(IpcRequest::GetProjectFolders) => match handler.project_folders().await {
+                Ok(map) => ok(serde_json::to_value(map)?),
+                Err(e) => err(format!("{e:#}")),
+            },
+            Ok(IpcRequest::SetProjectFolder {
+                project_id,
+                path,
+                seed_hub,
+            }) => match handler.set_project_folder(project_id, path, seed_hub).await {
+                Ok(p) => ok(serde_json::to_value(p)?),
                 Err(e) => err(format!("{e:#}")),
             },
             Ok(IpcRequest::Local { query }) => match handler.local(query).await {

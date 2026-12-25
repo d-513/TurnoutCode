@@ -507,6 +507,7 @@ mod tests {
                 config: AgentConfig {
                     permission_mode: PermissionMode::Auto,
                     step: None,
+                    model: None,
                     effort: None,
                 },
                 cwd: self.dir.path().into(),

@@ -15,6 +15,7 @@ import type {
   Project,
   ProjectId,
   RunId,
+  SandboxBackend,
   ServerEvent,
   SessionEvent,
   SyncMode,
@@ -49,6 +50,7 @@ export interface AppState {
   /** What agents are writing right now, for chats that are open (see `lib/live.ts`). */
   live: Record<BlockId, LiveItem[]>;
   nodes: Node[] | null;
+  sandboxBackends: SandboxBackend[] | null;
   /** What of each branch's folder the Hub doesn't have yet, as the node holding it said (see `lib/sync.ts`). */
   sync: Record<ProjectId, Record<string, BranchSyncView>>;
   /** The Hub's setting: nodes sync by themselves (`automatic`) or when the user presses Sync. */
@@ -91,6 +93,7 @@ export const initialState = (token: string | null = null): AppState => ({
   events: {},
   live: {},
   nodes: null,
+  sandboxBackends: null,
   sync: {},
   syncMode: "automatic",
   prs: {},

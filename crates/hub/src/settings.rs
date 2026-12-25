@@ -18,6 +18,14 @@ pub const SYNC_MODE: &str = "sync_mode";
 
 /// JSON of [`HelperAgent`]; missing = automatic.
 pub const HELPER_AGENT: &str = "helper_agent";
+/// HTTP(S) URL sandboxes use to reach the Hub; missing = `HubConfig::hub_guest_url`.
+pub const HUB_GUEST_URL: &str = "hub_guest_url";
+/// Git author name for commits inside sandboxes.
+pub const SANDBOX_GIT_NAME: &str = "sandbox_git_name";
+/// Git author email for commits inside sandboxes.
+pub const SANDBOX_GIT_EMAIL: &str = "sandbox_git_email";
+/// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
+pub const SANDBOX_IDLE_STOP_MINS: &str = "sandbox_idle_stop_mins";
 
 /// Built-in default branch when neither the request, the origin nor the settings say.
 pub const FALLBACK_DEFAULT_BRANCH: &str = "main";
@@ -55,6 +63,23 @@ pub async fn effective(state: &AppState) -> Result<HubSettings, sqlx::Error> {
             .get(HELPER_AGENT)
             .and_then(|v| serde_json::from_str(v).ok())
             .unwrap_or_default(),
+        hub_guest_url: o
+            .get(HUB_GUEST_URL)
+            .cloned()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| cfg.hub_guest_url.clone()),
+        sandbox_git_name: o
+            .get(SANDBOX_GIT_NAME)
+            .cloned()
+            .filter(|v| !v.trim().is_empty()),
+        sandbox_git_email: o
+            .get(SANDBOX_GIT_EMAIL)
+            .cloned()
+            .filter(|v| !v.trim().is_empty()),
+        sandbox_idle_stop_mins: o
+            .get(SANDBOX_IDLE_STOP_MINS)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
     })
 }
 
@@ -115,4 +140,38 @@ pub async fn helper_agent(state: &AppState) -> HelperAgent {
         .flatten()
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default()
+}
+
+/// Effective HTTP(S) URL sandboxes reach the Hub at (DB override > config/env).
+pub async fn hub_guest_url(state: &AppState) -> Option<String> {
+    db::settings::get(&state.db, HUB_GUEST_URL)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| state.config.hub_guest_url.clone())
+}
+
+/// Configured Git author identity for sandboxes (falls back to Hub git config if unset).
+pub async fn sandbox_git_identity(state: &AppState) -> (Option<String>, Option<String>) {
+    let get = |k| async move {
+        db::settings::get(&state.db, k)
+            .await
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    (get(SANDBOX_GIT_NAME).await, get(SANDBOX_GIT_EMAIL).await)
+}
+
+/// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
+pub async fn sandbox_idle_stop_mins(state: &AppState) -> u32 {
+    db::settings::get(&state.db, SANDBOX_IDLE_STOP_MINS)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
 }

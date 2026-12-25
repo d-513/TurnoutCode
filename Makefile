@@ -31,6 +31,7 @@ TEST_PKGS := $(if $(shell command -v cargo-nextest),,nixpkgs\#cargo-nextest) \
   $(if $(filter Linux,$(shell uname -s)),$(if $(shell command -v sway),,$(SCREEN_PKGS)))
 TEST_PKGS := $(strip $(if $(shell command -v nix),$(TEST_PKGS),$(filter %cargo-nextest,$(TEST_PKGS))))
 NEXTEST := $(if $(TEST_PKGS),nix shell $(TEST_PKGS) -c $(CARGO),$(CARGO)) nextest run
+WATCHEXEC := $(if $(shell command -v watchexec),watchexec,$(if $(shell command -v nix),nix shell nixpkgs\#watchexec -c watchexec,watchexec))
 
 # sqlx compile-time macros need an absolute path (rustc's cwd differs per crate).
 DATABASE_URL := sqlite:$(ROOT)/.dev/hub/hub.db
@@ -176,6 +177,43 @@ dev-desktop: doctor-desktop web-dist ## Run the desktop app on the Vite dev serv
 	$(CARGO) build --workspace  # with turnoutd, which is installed into new sandboxes
 	TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} ./target/debug/turnout-desktop
 
+.PHONY: watch _watch-run
+watch: doctor-desktop db web-dist ## Run Vite (HMR) + Hub + desktop app, rebuilding and restarting Rust on change
+	@command -v watchexec >/dev/null 2>&1 || command -v nix >/dev/null 2>&1 || \
+	  { echo "MISSING watchexec (prefer: nix shell nixpkgs#watchexec)"; exit 1; }
+	@set -euo pipefail; \
+	  vite=; \
+	  cleanup() { [ -n "$$vite" ] && kill -TERM $$vite 2>/dev/null || true; wait $$vite 2>/dev/null || true; }; \
+	  trap cleanup INT TERM EXIT; \
+	  (cd $(WEB_DIR) && exec $(PNPM) exec vite) & vite=$$!; \
+	  $(WATCHEXEC) -r --stop-signal SIGTERM --stop-timeout 5s -d 200ms \
+	    -w crates -w migrations -w Cargo.toml -w Cargo.lock \
+	    -e rs,toml,sql,json -i target -i .dev \
+	    -- $(MAKE) --no-print-directory _watch-run
+
+_watch-run:
+	@set -euo pipefail; \
+	  $(SQLX) migrate run --source migrations/hub >/dev/null; \
+	  $(CARGO) build --workspace; \
+	  hub=; desk=; \
+	  stop() { kill -TERM $$desk $$hub 2>/dev/null || true; wait $$desk $$hub 2>/dev/null || true; exit 0; }; \
+	  trap stop INT TERM HUP; \
+	  ./target/debug/turnout-hub & hub=$$!; \
+	  addr="$${TURNOUT_HUB_HTTP_ADDR:-127.0.0.1:7878}"; addr="$${addr/0.0.0.0:/127.0.0.1:}"; \
+	  if command -v curl >/dev/null 2>&1; then \
+	    for _ in $$(seq 1 100); do \
+	      kill -0 $$hub 2>/dev/null || exit 1; \
+	      curl -sf "http://$$addr/api/v1/health" >/dev/null 2>&1 && break; \
+	      sleep 0.05; \
+	    done; \
+	    for _ in $$(seq 1 100); do \
+	      curl -sf "$${TURNOUT_DESKTOP_URL:-http://localhost:5173}" >/dev/null 2>&1 && break; \
+	      sleep 0.05; \
+	    done; \
+	  fi; \
+	  TURNOUT_DESKTOP_URL=$${TURNOUT_DESKTOP_URL:-http://localhost:5173} ./target/debug/turnout-desktop & desk=$$!; \
+	  wait $$hub $$desk
+
 .PHONY: cli
 cli: ## Run the turnout CLI: make cli ARGS="status"
 	$(CARGO) run -q --bin turnout -- $(ARGS)
@@ -235,6 +273,16 @@ CONTAINER ?= $(shell command -v podman || command -v docker)
 container: ## Build the Hub image (Containerfile) as localhost/turnout-hub:latest
 	$(CONTAINER) build --format docker -f Containerfile -t localhost/turnout-hub:latest \
 	  --build-arg REVISION=$$(git rev-parse --short HEAD) .
+
+.PHONY: sandbox-image sandbox-vm-image sandbox-container-image
+sandbox-image: ## Build shared Fedora bootc sandbox OCI image (localhost/turnout-sandbox:latest)
+	bash sandboxes/build.sh oci
+
+sandbox-vm-image: ## Build and import Fedora bootc Incus VM image (turnout-sandbox)
+	bash sandboxes/build.sh incus-vm
+
+sandbox-container-image: ## Build and import Fedora bootc Incus container image (turnout-sandbox-container)
+	bash sandboxes/build.sh incus-container
 
 .PHONY: clean
 clean: ## Remove build artifacts (target/, apps/web/dist)

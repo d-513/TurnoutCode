@@ -70,6 +70,8 @@ ENV TURNOUT_HUB_CONFIG=/etc/turnout/hub.toml \
     TURNOUT_HUB_DATA_DIR=/var/lib/turnout \
     TURNOUT_HUB_IROH_PORT=7879 \
     TURNOUT_WEB_DIST=/usr/share/turnout/web \
+    TURNOUT_NO_DOTENV=1 \
+    RUST_LOG=info \
     HOME=/var/lib/turnout
 USER turnout
 WORKDIR /var/lib/turnout

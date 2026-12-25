@@ -1,5 +1,5 @@
 //! A computer as a route to a sandbox backend's API (`StreamHeader::Forward`): the Hub drives
-//! Incus or Proxmox through it, and the node only pipes bytes to the targets the Hub configured
+//! Incus or Docker/Podman through it, and the node only pipes bytes to the targets the Hub configured
 //! for it (`Welcome.forward_targets`, `HubRequest::ForwardTargets`). Anything else is refused,
 //! and sandboxes refuse every target.
 

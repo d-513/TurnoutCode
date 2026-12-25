@@ -15,8 +15,10 @@ use std::{
 };
 use turnout_protocol::sandboxes::{GUEST_ARCHES, GUEST_DIR};
 
-/// Commits made in sandboxes carry the Hub user's Git identity, else "Turnout".
-pub async fn git_identity() -> (String, String) {
+/// Commits made in sandboxes carry Hub Settings' configured Git author, else the Hub user's
+/// global Git identity, else "Turnout" / "turnout@localhost".
+pub async fn git_identity(state: &crate::state::AppState) -> (String, String) {
+    let (cfg_name, cfg_email) = crate::settings::sandbox_git_identity(state).await;
     let get = |key: &'static str| async move {
         let out = tokio::process::Command::new("git")
             .args(["config", "--global", key])
@@ -26,12 +28,17 @@ pub async fn git_identity() -> (String, String) {
         let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         (!v.is_empty()).then_some(v)
     };
-    (
-        get("user.name").await.unwrap_or_else(|| "Turnout".into()),
-        get("user.email")
+    let name = match cfg_name {
+        Some(n) => n,
+        None => get("user.name").await.unwrap_or_else(|| "Turnout".into()),
+    };
+    let email = match cfg_email {
+        Some(e) => e,
+        None => get("user.email")
             .await
             .unwrap_or_else(|| "turnout@localhost".into()),
-    )
+    };
+    (name, email)
 }
 
 /// The `turnoutd` binary for `arch`, and whether it needs its libraries bundled.

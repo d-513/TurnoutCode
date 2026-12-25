@@ -269,7 +269,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<sandboxes::BackendTestResult>()
         .register_mut::<sandboxes::ProvisionSandboxRequest>()
         .register_mut::<sandboxes::IncusSettings>()
-        .register_mut::<sandboxes::ProxmoxSettings>()
+        .register_mut::<sandboxes::OciSettings>()
+        .register_mut::<sandboxes::FirecrackerSettings>()
         .register_mut::<sandboxes::BuiltInCapability>();
     // voice
     t.register_mut::<voice::VoiceProvider>()

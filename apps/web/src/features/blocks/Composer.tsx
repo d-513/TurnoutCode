@@ -164,14 +164,14 @@ export function Composer({
 
   return (
     <>
-      <form onSubmit={submit} data-message-bar className="chat shrink-0 pt-1 pb-3 md:pb-4">
+      <form onSubmit={submit} data-message-bar className="chat shrink-0 pt-1.5 pb-3.5 md:pb-5">
         {waiting ? <Waiting detail={detail} /> : null}
         <div
           {...attach.drop}
           data-bar
           className={cx(
-            "chat-col relative rounded-lg border border-line-strong bg-field",
-            "has-[textarea:focus]:border-faint",
+            "chat-col relative rounded-[20px] bg-composer shadow-composer",
+            "has-[textarea:focus]:shadow-composer-focus",
           )}
         >
           {quotes.length ? (
@@ -228,16 +228,16 @@ export function Composer({
             }}
             onPaste={attach.onPaste}
             placeholder={placeholder}
-            className="min-h-11 px-3.5 pt-3 pb-1.5 text-[15px]"
+            className="min-h-12 px-4 pt-3.5 pb-1.5 text-[15px]"
           />
-          <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3 pt-1 pb-1.5" />
-          <div className="flex items-center gap-1 px-2 pb-2">
+          <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3.5 pt-1 pb-1.5" />
+          <div className="flex items-center gap-1 px-2.5 pt-0.5 pb-2.5">
             {attach.menu}
             <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
             {/* Where it runs and how it works, together on the right; narrow, the node keeps only its icon. */}
             <div className="@container/run flex min-w-0 flex-1 items-center justify-end">
               <NodePicker block={b} node={node} />
-              <HowItWorks block={b} />
+              <HowItWorks block={b} nodeId={node?.id ?? null} />
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />
@@ -249,12 +249,13 @@ export function Composer({
                   onClick={() => void stop()}
                   title={waiting ? "Stop waiting" : "Stop the agent, or press Escape twice"}
                   shortcut={armed ? undefined : canSend ? undefined : "Esc"}
+                  className="rounded-full! px-3!"
                 >
                   {armed ? "Esc again to stop" : "Stop"}
                 </Button>
               ) : null}
               {start ? (
-                <Button type="submit" variant="primary" size="sm" busy={busy === "run"} disabled={offline} title={offline ? OFFLINE_SEND : undefined}>
+                <Button type="submit" variant="primary" size="sm" busy={busy === "run"} disabled={offline} title={offline ? OFFLINE_SEND : undefined} className="rounded-full! px-3.5!">
                   {start}
                 </Button>
               ) : canSend || !canStop ? (
@@ -265,6 +266,7 @@ export function Composer({
                   shortcut="↵"
                   busy={busy === "send"}
                   disabled={!canSend}
+                  className={cx("rounded-full! px-3.5!", !canSend && "bg-fg/[0.05]")}
                   title={
                     offline
                       ? OFFLINE_SEND
@@ -291,10 +293,10 @@ export function Composer({
 
 const OFFLINE_SEND = "The Hub can't be reached, so nothing can be sent. What you write stays here until it is back.";
 
-/** Agent, effort and access. They can change at any time and count from the next message on. */
-function HowItWorks({ block: b }: { block: Block }) {
-  const [busy, setBusy] = useState<"harness" | "effort" | "access" | null>(null);
-  const change = async (what: "harness" | "effort" | "access", req: UpdateBlockRequest, label: string) => {
+/** Agent, model, effort, access and built-in tools. They can change at any time and count from the next message on. */
+function HowItWorks({ block: b, nodeId }: { block: Block; nodeId: string | null }) {
+  const [busy, setBusy] = useState<"harness" | "model" | "effort" | "access" | "browser" | "desktop" | null>(null);
+  const change = async (what: "harness" | "model" | "effort" | "access" | "browser" | "desktop", req: UpdateBlockRequest, label: string) => {
     setBusy(what);
     await updateBlock(b.id, req, label).catch(() => {});
     setBusy(null);
@@ -303,12 +305,21 @@ function HowItWorks({ block: b }: { block: Block }) {
     <RunSettings
       harness={b.harness}
       onHarness={(harness) => void change("harness", { harness }, "Switch agent")}
+      model={b.model ?? null}
+      onModel={(model) => void change("model", { model }, "Switch model")}
+      nodeId={nodeId}
       effort={b.effort ?? null}
       onEffort={(effort) => void change("effort", { effort }, "Change effort")}
       access={b.permission_mode}
       accessOptions={ACCESS}
       usualAccess="auto"
       onAccess={(v) => void change("access", { permission_mode: v as PermissionMode }, "Change access")}
+      tools={{
+        browser: b.use_browser ?? true,
+        onBrowser: (use_browser) => void change("browser", { use_browser }, use_browser ? "Enable browser" : "Disable browser"),
+        desktop: b.use_desktop ?? true,
+        onDesktop: (use_desktop) => void change("desktop", { use_desktop }, use_desktop ? "Enable screen" : "Disable screen"),
+      }}
       busy={busy}
     />
   );

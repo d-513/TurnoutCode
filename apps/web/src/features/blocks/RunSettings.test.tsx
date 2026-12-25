@@ -9,22 +9,32 @@ const ACCESS_NEW = [{ value: "", label: "Default", hint: "Decided by the Hub." }
 describe("runSummary", () => {
   it("names the agent, then only what differs from the usual", () => {
     expect(runSummary({ harness: "claude_code", accessOptions: ACCESS_NEW, access: "" })).toEqual({ agent: "Claude Code", facts: "" });
-    expect(runSummary({ harness: "codex", effort: "xhigh", access: "bypass", accessOptions: ACCESS_NEW, node: "box" })).toEqual({ agent: "Codex", facts: "Extra high, Full access, box" });
+    expect(runSummary({ harness: "codex", model: "GPT-5.4", effort: "xhigh", access: "bypass", accessOptions: ACCESS_NEW, node: "box" })).toEqual({
+      agent: "Codex",
+      facts: "GPT-5.4, Extra high, Full access, box",
+    });
     expect(runSummary({ harness: "codex", access: "auto", usualAccess: "auto", accessOptions: ACCESS })).toEqual({ agent: "Codex", facts: "" });
   });
 });
 
 function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
-  const on = { onHarness: vi.fn(), onEffort: vi.fn(), onAccess: vi.fn(), onNode: vi.fn() };
+  const on = { onHarness: vi.fn(), onModel: vi.fn(), onEffort: vi.fn(), onAccess: vi.fn(), onBrowser: vi.fn(), onDesktop: vi.fn(), onNode: vi.fn() };
   render(
     <RunSettings
       harness="claude_code"
       onHarness={on.onHarness}
+      model={null}
+      onModel={on.onModel}
+      models={[
+        { id: "claude-sonnet-4-6", name: "Sonnet 4.6", description: "Balanced" },
+        { id: "claude-opus-4-6", name: "Opus 4.6", description: "Most capable" },
+      ]}
       effort={null}
       onEffort={on.onEffort}
       access=""
       accessOptions={ACCESS_NEW}
       onAccess={on.onAccess}
+      tools={{ browser: true, onBrowser: on.onBrowser, desktop: true, onDesktop: on.onDesktop }}
       node={{ value: "a", options: [{ value: "a", label: "alpha" }, { value: "b", label: "beta" }], onChange: on.onNode }}
       {...patch}
     />,
@@ -33,7 +43,7 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
 }
 
 describe("RunSettings", () => {
-  it("always has effort a press away beside the agent, at any width", async () => {
+  it("keeps effort directly in the bar beside the agent, and never duplicates it inside the panel", async () => {
     const on = setup({ effort: "high" });
     expect(screen.getByRole("button", { name: "Effort: High" }).parentElement!.className).not.toContain("hidden");
     await pick("Effort", /^Default effort/);
@@ -43,6 +53,10 @@ describe("RunSettings", () => {
     // The agent's button doesn't say the effort again.
     const agent = screen.getByRole("button", { name: /^Agent and how it works/ });
     expect(agent.textContent).not.toContain("High");
+    // And Effort is not duplicated inside the panel.
+    await userEvent.click(agent);
+    const panel = screen.getByRole("dialog", { name: "Agent and how it works" });
+    expect(within(panel).queryByRole("radiogroup", { name: "Effort" })).toBeNull();
   });
 
   it("has no effort picker for an agent without effort steps", () => {
@@ -50,17 +64,31 @@ describe("RunSettings", () => {
     expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
   });
 
-  it("opens one panel with everything, and keeps it open while choices are made", async () => {
+  it("switches agent, model, access and browser/screen toggles while keeping the panel open", async () => {
     const on = setup();
     await userEvent.click(screen.getByRole("button", { name: "Agent and how it works: Claude Code" }));
     const panel = screen.getByRole("dialog", { name: "Agent and how it works" });
-    await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Effort" })).getByRole("radio", { name: "High" }));
-    expect(on.onEffort).toHaveBeenCalledWith("high");
+    await userEvent.click(within(panel).getByRole("button", { name: "Model: Default" }));
+    await userEvent.click(screen.getByRole("option", { name: /Opus 4\.6/ }));
+    expect(on.onModel).toHaveBeenCalledWith("claude-opus-4-6");
     await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Access" })).getByRole("radio", { name: "Ask first" }));
     expect(on.onAccess).toHaveBeenCalledWith("ask");
+    await userEvent.click(within(panel).getByRole("switch", { name: "Built-in browser" }));
+    expect(on.onBrowser).toHaveBeenCalledWith(false);
+    await userEvent.click(within(panel).getByRole("switch", { name: "Virtual screen" }));
+    expect(on.onDesktop).toHaveBeenCalledWith(false);
     await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Agent" })).getByRole("radio", { name: "Codex" }));
     expect(on.onHarness).toHaveBeenCalledWith("codex");
     expect(screen.getByRole("dialog", { name: "Agent and how it works" })).toBeTruthy();
+  });
+
+  it("lets the user type a custom model id when not listed", async () => {
+    const on = setup({ models: [] });
+    await userEvent.click(screen.getByRole("button", { name: /^Agent and how it works/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Model: Default" }));
+    await userEvent.keyboard("gpt-5.4");
+    await userEvent.click(screen.getByRole("option", { name: /Use gpt-5\.4/ }));
+    expect(on.onModel).toHaveBeenCalledWith("gpt-5.4");
   });
 
   it("a list opened from the panel is part of it: choosing there does not close it, Escape closes the list first", async () => {

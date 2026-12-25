@@ -156,7 +156,7 @@ fn work_done_while_the_link_was_down_reaches_the_hub() {
             hub.get(&url).await["block"]["status"] == "failed"
         })
         .await;
-        let folder = hub.dir.path().join("laptop/code/app-turnout/main");
+        let folder = hub.dir.path().join("laptop/code/app");
         assert_eq!(git(&folder, &["rev-parse", "HEAD"]).await, a);
 
         laptop.drop_link(&hub).await;

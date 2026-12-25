@@ -369,8 +369,9 @@ impl Browser {
         for k in crate::child_env::chat_private_names() {
             cmd.env_remove(k);
         }
-        // Its own home: nothing of the user's (certificates, keyrings) is used.
-        cmd.env("HOME", &profile)
+        // Its own home and no session bus: nothing of the user's (certificates, keyrings) is used.
+        cmd.env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("HOME", &profile)
             .env("XDG_CONFIG_HOME", profile.join(".config"))
             .env("XDG_CACHE_HOME", profile.join(".cache"));
         cmd.args(flags(&profile, proxy.addr(), no_sandbox))
