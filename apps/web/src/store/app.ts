@@ -24,7 +24,7 @@ import type {
   SyncMode,
   UpdateBlockRequest,
 } from "../bindings";
-import { api, errorMessage, getToken, onTokenChange, setToken } from "../api/client";
+import { api, errorMessage, getToken, onAuthInvalidated, onTokenChange, setToken } from "../api/client";
 import { connectEvents } from "../api/ws";
 import { hubLink, hubOffline, markOnline, onHubBack, onThisComputer } from "../api/hub";
 import { getDaemonStatus } from "../lib/tauri";
@@ -41,7 +41,8 @@ export function useApp<S>(selector: (s: AppState) => S): S {
 const set = appStore.set;
 
 // Keep `token` in sync with localStorage (login, logout, forced logout on 401).
-onTokenChange((token) => set((s) => (token ? { ...s, token } : initialState(null))));
+onTokenChange((token) => set((s) => (token ? { ...s, token } : { ...initialState(null), sessionChecked: true })));
+onAuthInvalidated(() => set(() => ({ ...initialState(null), sessionChecked: true })));
 
 export function notify(level: NoticeLevel, message: string) {
   set((s) => pushNotice(s, level, message));
@@ -154,7 +155,11 @@ hubLink.subscribe(() => {
 
 // What was shown from this device's copy is replaced by the Hub's as soon as it answers again.
 onHubBack(() => {
-  if (appStore.get().token) reloadAll();
+  const s = appStore.get();
+  if (s.token || s.currentUser) {
+    if (!s.currentUser) void loadMe().catch(() => {});
+    reloadAll();
+  }
 });
 
 /** Connect the realtime stream; refetches loaded views after a reconnect. */
@@ -171,27 +176,48 @@ export function startRealtime(): () => void {
 
 // --- auth -------------------------------------------------------------------------------
 
+/** Probe the active session (bearer token or HttpOnly OIDC cookie) and populate `currentUser`. */
+export async function loadMe() {
+  try {
+    const user = await api.authMe();
+    set((s) => ({ ...s, currentUser: user, sessionChecked: true }));
+    return user;
+  } catch {
+    set((s) => ({ ...s, sessionChecked: true }));
+    return null;
+  }
+}
+
 export async function login(username: string, password: string) {
   const res = await api.login({ username, password });
   setToken(res.token);
+  set((s) => ({ ...s, currentUser: res.user ?? s.currentUser, sessionChecked: true }));
 }
 
-/** Dev bearer token (`TURNOUT_API_TOKEN`): validate it against an authenticated route first. */
+/** Personal API token or `TURNOUT_API_TOKEN`: validate it against an authenticated route first. */
 export async function loginWithToken(token: string) {
   const prev = getToken();
   localStorage.setItem("turnout.token", token);
+  let user = null;
   try {
-    await api.listProjects();
+    try {
+      user = await api.authMe();
+    } catch {
+      await api.listProjects();
+    }
   } catch (e) {
     if (prev) localStorage.setItem("turnout.token", prev);
     else localStorage.removeItem("turnout.token");
     throw e;
   }
   setToken(token);
+  set((s) => ({ ...s, currentUser: user, sessionChecked: true }));
 }
 
 export function logout() {
+  void api.logout().catch(() => {});
   setToken(null);
+  set(() => ({ ...initialState(null), sessionChecked: true }));
 }
 
 // --- projects / graph -------------------------------------------------------------------

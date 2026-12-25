@@ -59,7 +59,12 @@ impl Scheduler {
         if !self.state.repos.ensure_local(p, &branch).await? {
             return Err(ApiErr::NotFound(format!("branch {branch}")));
         }
-        let nodes = db::nodes::list(db).await?;
+        let owner = self
+            .state
+            .project_owner(p)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {p}")))?;
+        let nodes = db::nodes::list_for_user(db, owner).await?;
         let claimed = self
             .claim_branch(
                 &project,
@@ -111,10 +116,15 @@ impl Scheduler {
             Err(e) => return Err(rpc_error(e, "the node could not close it")),
         }
         if let Some(t) = self.state.terminals.drop_terminal(id) {
-            self.state.emit(ServerEvent::TerminalRemoved {
-                project_id: t.project_id,
-                terminal_id: id,
-            });
+            self.state
+                .emit_for_project(
+                    t.project_id,
+                    ServerEvent::TerminalRemoved {
+                        project_id: t.project_id,
+                        terminal_id: id,
+                    },
+                )
+                .await;
         }
         Ok(())
     }
@@ -154,10 +164,15 @@ impl Scheduler {
             DaemonEvent::Terminal(t) => self.terminal_put(node, t).await,
             DaemonEvent::TerminalGone { terminal_id } => {
                 if let Some(t) = self.state.terminals.remove(node, terminal_id) {
-                    self.state.emit(ServerEvent::TerminalRemoved {
-                        project_id: t.project_id,
-                        terminal_id,
-                    });
+                    self.state
+                        .emit_for_project(
+                            t.project_id,
+                            ServerEvent::TerminalRemoved {
+                                project_id: t.project_id,
+                                terminal_id,
+                            },
+                        )
+                        .await;
                 }
                 Ok(())
             }
@@ -175,7 +190,10 @@ impl Scheduler {
             }
         }
         if let Some(terminal) = self.state.terminals.upsert(node, t) {
-            self.state.emit(ServerEvent::TerminalChanged { terminal });
+            let pid = terminal.project_id;
+            self.state
+                .emit_for_project(pid, ServerEvent::TerminalChanged { terminal })
+                .await;
         }
         Ok(())
     }
@@ -183,10 +201,13 @@ impl Scheduler {
     /// A node went away: its terminals are no longer known.
     pub(super) fn terminals_forget_node(&self, node: NodeId) {
         for t in self.state.terminals.forget_node(node) {
-            self.state.emit(ServerEvent::TerminalRemoved {
-                project_id: t.project_id,
-                terminal_id: t.id,
-            });
+            self.state.emit_project_sync(
+                t.project_id,
+                ServerEvent::TerminalRemoved {
+                    project_id: t.project_id,
+                    terminal_id: t.id,
+                },
+            );
         }
     }
 }

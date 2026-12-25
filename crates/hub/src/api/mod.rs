@@ -25,11 +25,13 @@ mod sandboxes;
 mod settings;
 mod tasks;
 mod terminals;
+mod users;
 mod voice;
 
 use crate::{
     auth,
     error::{ApiErr, ApiResult},
+    oidc,
     scheduler::Scheduler,
     state::AppState,
     ws,
@@ -58,6 +60,21 @@ pub fn router(state: AppState) -> Router {
 
 pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
     let protected = Router::new()
+        .route(routes::AUTH_LOGOUT, post(auth::logout))
+        .route(routes::AUTH_ME, get(auth::me))
+        .route(routes::AUTH_PASSWORD, put(auth::change_password))
+        .route(
+            routes::AUTH_TOKENS,
+            get(auth::list_tokens).post(auth::create_token),
+        )
+        .route(routes::AUTH_TOKEN, delete(auth::delete_token))
+        .route(routes::USERS, get(users::list).post(users::create))
+        .route(
+            routes::USER,
+            get(users::get_one)
+                .patch(users::update)
+                .delete(users::delete),
+        )
         .route(routes::PROJECTS, get(projects::list).post(projects::create))
         .route(
             routes::PROJECT,
@@ -247,7 +264,10 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
 
     let api = Router::new()
         .route(routes::HEALTH, get(health))
+        .route(routes::AUTH_METHODS, get(auth::methods))
         .route(routes::LOGIN, post(auth::login))
+        .route(routes::AUTH_OIDC_START, get(oidc::start))
+        .route(routes::AUTH_OIDC_CALLBACK, get(oidc::callback))
         // The token is the permission; what it serves runs sandboxed.
         .route(routes::ARTIFACT_VIEW, get(artifacts::view))
         // Same for a dashboard's page: the shell, and the files of its `web/` (`dashboards/view.rs`).

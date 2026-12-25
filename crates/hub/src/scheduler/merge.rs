@@ -744,18 +744,24 @@ impl Scheduler {
             )
             .await;
         }
-        self.moved(job, commit);
+        self.moved(job, commit).await;
         Ok(merged)
     }
 
-    fn moved(&self, job: &Job, commit: &str) {
-        self.state.emit(ServerEvent::OriginUpdated {
-            project_id: job.p.id,
-            branch: job.branch.clone(),
-            head: commit.to_owned(),
-        });
+    async fn moved(&self, job: &Job, commit: &str) {
+        self.state
+            .emit_for_project(
+                job.p.id,
+                ServerEvent::OriginUpdated {
+                    project_id: job.p.id,
+                    branch: job.branch.clone(),
+                    head: commit.to_owned(),
+                },
+            )
+            .await;
         branches::changed(&self.state, job.p.id);
-        self.notice(NoticeLevel::Info, job.done());
+        self.notice_project(job.p.id, NoticeLevel::Info, job.done())
+            .await;
     }
 
     /// Keep the merge for the graph. A merge ends nothing: the branch and its chats go on.
@@ -1001,7 +1007,7 @@ impl Scheduler {
             raw: serde_json::json!({ "turnout": "merge", "output": format!("{done}.") }),
         };
         self.append_event(r.block_id, note).await?;
-        self.moved(job, &tip);
+        self.moved(job, &tip).await;
         self.emit_block(r.block_id).await;
         Ok(())
     }
@@ -1028,10 +1034,12 @@ impl Scheduler {
             if let Err(e) = res {
                 let why = said(e);
                 let rest = r.queue.join(", ");
-                me.notice(
+                me.notice_project(
+                    r.project_id,
                     NoticeLevel::Warn,
                     format!("Bringing {rest} into {} stopped: {why}", r.branch),
-                );
+                )
+                .await;
             }
         });
     }
@@ -1143,10 +1151,12 @@ impl Scheduler {
         db::blocks::set_status(db, id, BlockStatus::NeedsApproval, now_ms()).await?;
         self.emit_block(id).await;
         if !ready {
-            self.notice(
+            self.notice_project(
+                b.project_id,
                 NoticeLevel::Warn,
                 format!("\"{}\" needs you: {why}", b.title),
-            );
+            )
+            .await;
         }
         // The user wrote something while this was going on.
         let wrote = db::events::recent(db, id, 20)
@@ -1450,16 +1460,19 @@ impl Scheduler {
         {
             let rebased = self.rebase_branch(&p, &f.branch, &base_tip, &base_tip);
             if let Replayed::Done(_) = rebased.await? {
-                self.notice(
+                self.notice_project(
+                    p.id,
                     NoticeLevel::Info,
                     format!("Put {} on top of {}", f.branch, f.base),
-                );
+                )
+                .await;
                 return Ok(());
             }
         }
         let job = Job::merge(p, &f.base, &f.branch, None);
         if let Merged::Conflicts(paths) = self.perform(&job, None).await? {
-            self.notice(
+            self.notice_project(
+                job.p.id,
                 NoticeLevel::Warn,
                 format!(
                     "{} can't keep up with {} by itself: both changed {}.",
@@ -1467,7 +1480,8 @@ impl Scheduler {
                     f.base,
                     paths.join(", ")
                 ),
-            );
+            )
+            .await;
             f.tried = Some(base_tip);
             f.conflicts = paths;
             db::merges::save_follow(db, &f).await?;

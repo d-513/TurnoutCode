@@ -45,49 +45,29 @@ pub struct Hub {
 pub async fn hub() -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = endpoint(vec![ALPN.to_vec()]).await;
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: dir.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: "pw".into(),
-        api_token: Some(TOKEN.into()),
-        secret_key: "ab".repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec![],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: None,
-        guest_daemon_dir: None,
-    };
-    let state = AppState {
-        config: Arc::new(config),
-        db: db::test_pool().await,
-        events: tokio::sync::broadcast::channel(1024).0,
-        nodes: NodeRegistry::new(endpoint.id().to_string()),
-        repos: RepoStore::new(dir.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+    let mut config = HubConfig::for_test(dir.path().to_path_buf());
+    config.api_token = Some(TOKEN.into());
+    let db = db::test_pool().await;
+    turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap();
+    let state = AppState::new(
+        Arc::new(config),
+        db,
+        tokio::sync::broadcast::channel(1024).0,
+        NodeRegistry::new(endpoint.id().to_string()),
+        RepoStore::new(dir.path().join("repos")),
+        turnout_cas::BlobStore::open(dir.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
         // This program is no helper: backends run in it.
-        dashboards: Dashboards::with(
+        Dashboards::with(
             dir.path().join("dashboards"),
             Arc::new(dashboards::engine::Engine::InProcess),
             Arc::new(dashboards::net::SystemNet),
             Default::default(),
         ),
-    };
+    );
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(
         state.clone(),

@@ -150,6 +150,16 @@ pub const API_PREFIX: &str = "/api/v1";
 pub mod routes {
     pub const HEALTH: &str = "/health";
     pub const LOGIN: &str = "/auth/login";
+    pub const AUTH_LOGOUT: &str = "/auth/logout";
+    pub const AUTH_METHODS: &str = "/auth/methods";
+    pub const AUTH_ME: &str = "/auth/me";
+    pub const AUTH_PASSWORD: &str = "/auth/password";
+    pub const AUTH_TOKENS: &str = "/auth/tokens";
+    pub const AUTH_TOKEN: &str = "/auth/tokens/{token_id}";
+    pub const AUTH_OIDC_START: &str = "/auth/oidc/start";
+    pub const AUTH_OIDC_CALLBACK: &str = "/auth/oidc/callback";
+    pub const USERS: &str = "/users";
+    pub const USER: &str = "/users/{user_id}";
     pub const PROJECTS: &str = "/projects";
     pub const PROJECT: &str = "/projects/{project_id}";
     pub const PROJECT_GRAPH: &str = "/projects/{project_id}/graph";
@@ -310,6 +320,7 @@ pub mod routes {
 /// Machine-readable error codes in [`ApiError::code`].
 pub mod error_codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
+    pub const FORBIDDEN: &str = "forbidden";
     pub const NOT_FOUND: &str = "not_found";
     pub const BAD_REQUEST: &str = "bad_request";
     pub const CONFLICT: &str = "conflict";
@@ -352,6 +363,7 @@ pub struct LoginResponse {
     pub token: String,
     #[specta(type = specta_typescript::Number)]
     pub expires_at: i64,
+    pub user: crate::users::User,
 }
 
 /// Cursor pagination. `next_cursor` is opaque; `None` = end.

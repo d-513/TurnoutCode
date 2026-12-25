@@ -229,7 +229,8 @@ impl Scheduler {
             .await?
             {
                 self.state
-                    .emit(ServerEvent::SessionEventAppended { event: b });
+                    .emit_for_block(id, ServerEvent::SessionEventAppended { event: b })
+                    .await;
             }
         }
         Ok(ev)

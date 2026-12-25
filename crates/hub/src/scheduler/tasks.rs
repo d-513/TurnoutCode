@@ -378,10 +378,12 @@ impl Scheduler {
             Err(e) => {
                 tracing::debug!(%branch, error = %e, "no commit for the round");
                 if !e.to_string().contains("nothing to commit") {
-                    self.notice(
+                    self.notice_project(
+                        p,
                         NoticeLevel::Error,
                         format!("Round {} on {branch} was not committed: {e}", t.round),
-                    );
+                    )
+                    .await;
                 }
                 None
             }
@@ -410,7 +412,8 @@ impl Scheduler {
             .await?
             .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("duplicate session event id")))?;
         self.state
-            .emit(ServerEvent::SessionEventAppended { event: ev });
+            .emit_for_block(b, ServerEvent::SessionEventAppended { event: ev })
+            .await;
         self.go_on(b).await
     }
 
@@ -539,15 +542,19 @@ impl Scheduler {
             .runner
             .map(|r| r.harnesses)
             .unwrap_or_default();
-        let logins: std::collections::HashSet<HarnessKind> = db::credentials::list(db)
-            .await?
-            .iter()
-            .flat_map(|c| {
-                turnout_protocol::credentials::agents_of(&c.tool)
-                    .iter()
-                    .copied()
-            })
-            .collect();
+        let logins: std::collections::HashSet<HarnessKind> = match self.state.node_owner(n.id).await
+        {
+            Some(owner) => db::credentials::list_for_user(db, owner)
+                .await?
+                .iter()
+                .flat_map(|c| {
+                    turnout_protocol::credentials::agents_of(&c.tool)
+                        .iter()
+                        .copied()
+                })
+                .collect(),
+            None => Default::default(),
+        };
         let computer = n.isolation_tier == IsolationTier::Host;
         Ok(REVIEWERS
             .into_iter()

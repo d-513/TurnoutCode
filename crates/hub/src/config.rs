@@ -37,15 +37,81 @@ pub struct HubConfig {
     #[arg(long, env = "TURNOUT_DATABASE_URL")]
     pub database_url: Option<String>,
 
-    /// Single-user admin login (blueprint §10: V1 is single-user).
+    /// Bootstrap admin account username (created on startup when `admin_password` or `api_token`
+    /// is set).
     #[arg(long, env = "TURNOUT_ADMIN_USER", default_value = "admin")]
     pub admin_user: String,
-    #[arg(long, env = "TURNOUT_ADMIN_PASSWORD", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "TURNOUT_ADMIN_PASSWORD",
+        default_value = "",
+        hide_env_values = true
+    )]
     pub admin_password: String,
 
-    /// Static bearer token accepted by the API (CLI / scripts / dev).
+    /// Static bearer token accepted by the API (authenticates as the bootstrap admin).
     #[arg(long, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
     pub api_token: Option<String>,
+
+    /// Optional OIDC issuer URL (enables OIDC sign-in when set).
+    #[arg(long, env = "TURNOUT_OIDC_ISSUER")]
+    pub oidc_issuer: Option<String>,
+    /// OIDC client ID (required when `oidc_issuer` is set).
+    #[arg(long, env = "TURNOUT_OIDC_CLIENT_ID")]
+    pub oidc_client_id: Option<String>,
+    /// OIDC client secret (optional for public PKCE clients).
+    #[arg(long, env = "TURNOUT_OIDC_CLIENT_SECRET", hide_env_values = true)]
+    pub oidc_client_secret: Option<String>,
+    /// OIDC callback URL (optional; derived from request `X-Forwarded-Proto` + `Host` if unset).
+    #[arg(long, env = "TURNOUT_OIDC_REDIRECT_URL")]
+    pub oidc_redirect_url: Option<String>,
+    /// OIDC scopes requested during sign-in.
+    #[arg(
+        long,
+        env = "TURNOUT_OIDC_SCOPES",
+        default_value = "openid profile email"
+    )]
+    pub oidc_scopes: String,
+    /// Display label for the OIDC button on the sign-in screen.
+    #[arg(long, env = "TURNOUT_OIDC_PROVIDER_NAME", default_value = "SSO")]
+    pub oidc_provider_name: String,
+    /// Automatically create a Turnout account on first OIDC sign-in.
+    #[arg(
+        long,
+        env = "TURNOUT_OIDC_AUTO_PROVISION",
+        value_parser = layered::parse_switch,
+        default_value = "on",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        action = clap::ArgAction::Set
+    )]
+    pub oidc_auto_provision: bool,
+    /// Comma-separated verified emails promoted to `admin` on OIDC sign-in.
+    #[arg(long, env = "TURNOUT_OIDC_ADMIN_EMAILS", value_delimiter = ',')]
+    pub oidc_admin_emails: Vec<String>,
+    /// Comma-separated OIDC groups promoted to `admin` on OIDC sign-in.
+    #[arg(long, env = "TURNOUT_OIDC_ADMIN_GROUPS", value_delimiter = ',')]
+    pub oidc_admin_groups: Vec<String>,
+    /// Comma-separated verified emails allowed to sign in via OIDC.
+    #[arg(long, env = "TURNOUT_OIDC_ALLOWED_EMAILS", value_delimiter = ',')]
+    pub oidc_allowed_emails: Vec<String>,
+    /// Comma-separated verified email domains allowed to sign in via OIDC.
+    #[arg(long, env = "TURNOUT_OIDC_ALLOWED_DOMAINS", value_delimiter = ',')]
+    pub oidc_allowed_domains: Vec<String>,
+    /// Comma-separated OIDC groups allowed to sign in via OIDC.
+    #[arg(long, env = "TURNOUT_OIDC_ALLOWED_GROUPS", value_delimiter = ',')]
+    pub oidc_allowed_groups: Vec<String>,
+    /// Disable username/password sign-in (requires OIDC to be configured).
+    #[arg(
+        long,
+        env = "TURNOUT_DISABLE_PASSWORD_LOGIN",
+        value_parser = layered::parse_switch,
+        default_value = "off",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        action = clap::ArgAction::Set
+    )]
+    pub disable_password_login: bool,
 
     /// 32-byte hex key sealing every stored secret.
     #[arg(long, env = "TURNOUT_SECRET_KEY", hide_env_values = true)]
@@ -123,6 +189,96 @@ impl HubConfig {
         self.database_url
             .clone()
             .unwrap_or_else(|| format!("sqlite:{}", self.hub_data_dir.join("hub.db").display()))
+    }
+
+    pub fn oidc_issuer(&self) -> Option<&str> {
+        self.oidc_issuer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn oidc_client_id(&self) -> Option<&str> {
+        self.oidc_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn oidc_enabled(&self) -> bool {
+        self.oidc_issuer().is_some()
+    }
+
+    /// Validate auth configuration invariants before starting the Hub.
+    pub fn validate_auth(&self) -> anyhow::Result<()> {
+        if let Some(issuer) = self.oidc_issuer() {
+            let parsed = reqwest::Url::parse(issuer)
+                .map_err(|e| anyhow::anyhow!("TURNOUT_OIDC_ISSUER is not a valid URL: {e}"))?;
+            anyhow::ensure!(
+                matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(),
+                "TURNOUT_OIDC_ISSUER must be an http:// or https:// URL"
+            );
+            anyhow::ensure!(
+                self.oidc_client_id().is_some(),
+                "TURNOUT_OIDC_CLIENT_ID is required when TURNOUT_OIDC_ISSUER is set"
+            );
+            if let Some(redir) = self
+                .oidc_redirect_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let u = reqwest::Url::parse(redir).map_err(|e| {
+                    anyhow::anyhow!("TURNOUT_OIDC_REDIRECT_URL is not a valid URL: {e}")
+                })?;
+                anyhow::ensure!(
+                    matches!(u.scheme(), "http" | "https") && u.host_str().is_some(),
+                    "TURNOUT_OIDC_REDIRECT_URL must be an http:// or https:// URL"
+                );
+            }
+        }
+        if self.disable_password_login && !self.oidc_enabled() {
+            anyhow::bail!(
+                "TURNOUT_DISABLE_PASSWORD_LOGIN is enabled, but TURNOUT_OIDC_ISSUER is not configured"
+            );
+        }
+        Ok(())
+    }
+
+    /// Sensible defaults for tests (override fields as needed).
+    pub fn for_test(hub_data_dir: PathBuf) -> Self {
+        Self {
+            hub_config: None,
+            hub_http_addr: "127.0.0.1:0".into(),
+            hub_data_dir,
+            database_url: Some("sqlite::memory:".into()),
+            admin_user: "admin".into(),
+            admin_password: "pw".into(),
+            api_token: None,
+            oidc_issuer: None,
+            oidc_client_id: None,
+            oidc_client_secret: None,
+            oidc_redirect_url: None,
+            oidc_scopes: "openid profile email".into(),
+            oidc_provider_name: "SSO".into(),
+            oidc_auto_provision: true,
+            oidc_admin_emails: vec![],
+            oidc_admin_groups: vec![],
+            oidc_allowed_emails: vec![],
+            oidc_allowed_domains: vec![],
+            oidc_allowed_groups: vec![],
+            disable_password_login: false,
+            secret_key: "ab".repeat(32),
+            github_token: None,
+            origin_poll_secs: 45,
+            web_dist: None,
+            preview_domain: "turnout.local".into(),
+            cors_origins: vec![],
+            hub_iroh_port: 0,
+            hub_iroh_advertise_addrs: vec![],
+            hub_guest_url: None,
+            guest_daemon_dir: None,
+        }
     }
 }
 

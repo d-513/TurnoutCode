@@ -77,6 +77,7 @@ impl DaemonHandler for MockHandler {
 
 struct Hub {
     state: AppState,
+    admin_id: turnout_protocol::ids::UserId,
     handler: Arc<MockHandler>,
     endpoint: iroh::Endpoint,
     _tmp: tempfile::TempDir,
@@ -94,43 +95,25 @@ async fn local_endpoint(alpns: Vec<Vec<u8>>) -> iroh::Endpoint {
 async fn start_hub() -> Hub {
     let tmp = tempfile::tempdir().unwrap();
     let endpoint = local_endpoint(vec![ALPN.to_vec()]).await;
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: tmp.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: "pw".into(),
-        api_token: Some("preview-test-token".into()),
-        secret_key: "00".repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec![],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: None,
-        guest_daemon_dir: None,
-    };
-    let state = AppState {
-        config: Arc::new(config),
-        db: turnout_hub::db::test_pool().await,
-        events: tokio::sync::broadcast::channel(64).0,
-        nodes: NodeRegistry::new(endpoint.id().to_string()),
-        repos: RepoStore::new(tmp.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(tmp.path().join("vault"))
+    let mut config = HubConfig::for_test(tmp.path().to_path_buf());
+    config.api_token = Some("preview-test-token".into());
+    config.secret_key = "00".repeat(32);
+    let db = turnout_hub::db::test_pool().await;
+    let admin_id = turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = AppState::new(
+        Arc::new(config),
+        db,
+        tokio::sync::broadcast::channel(64).0,
+        NodeRegistry::new(endpoint.id().to_string()),
+        RepoStore::new(tmp.path().join("repos")),
+        turnout_cas::BlobStore::open(tmp.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: turnout_hub::dashboards::Dashboards::new(tmp.path().join("dashboards")),
-    };
+        turnout_hub::dashboards::Dashboards::new(tmp.path().join("dashboards")),
+    );
     let handler = Arc::new(MockHandler {
         node_id: NodeId::new(),
         ..Default::default()
@@ -142,6 +125,7 @@ async fn start_hub() -> Hub {
     ));
     Hub {
         state,
+        admin_id,
         handler,
         endpoint,
         _tmp: tmp,
@@ -547,6 +531,13 @@ async fn git_stateless_rpc_over_iroh() {
     let sha = sh(&work, &["rev-parse", "HEAD"]).await;
     let bare = hub.state.repos.bare_path(pid);
     sh(&work, &["push", "-q", bare.to_str().unwrap(), "main"]).await;
+    sqlx::query("INSERT INTO projects (id, owner_user_id, name, bare_repo_path, default_branch, created_at) VALUES (?, ?, 'git-test', ?, 'main', 0)")
+        .bind(pid.to_string())
+        .bind(hub.admin_id.to_string())
+        .bind(bare.display().to_string())
+        .execute(&hub.state.db)
+        .await
+        .unwrap();
 
     let (d, reply) = dial(&hub, None).await;
     let HubToDaemon::Welcome(welcome) = reply else {
@@ -565,7 +556,9 @@ async fn git_stateless_rpc_over_iroh() {
         status: NodeStatus::Online,
         last_seen_at: 0,
     };
-    db::nodes::upsert(&hub.state.db, &node).await.unwrap();
+    db::nodes::upsert(&hub.state.db, Some(hub.admin_id), &node)
+        .await
+        .unwrap();
 
     // Advertise refs.
     let (mut s, mut r) = d.conn.open_bi().await.unwrap();
@@ -632,7 +625,9 @@ async fn git_stateless_rpc_over_iroh() {
 
     // A sandbox without a chat in the project can't read it.
     node.isolation_tier = IsolationTier::Sandboxed;
-    db::nodes::upsert(&hub.state.db, &node).await.unwrap();
+    db::nodes::upsert(&hub.state.db, Some(hub.admin_id), &node)
+        .await
+        .unwrap();
     let (mut s, mut r) = d.conn.open_bi().await.unwrap();
     write_frame(
         &mut s,
@@ -658,10 +653,10 @@ async fn preview_reverse_proxy_over_tcp_stream() {
     // DB rows: project "My Proj", node, workspace on branch feat/x chat.
     let pid = ProjectId::new();
     let db = &hub.state.db;
-    sqlx::query("INSERT INTO projects (id, name, bare_repo_path, default_branch, created_at) VALUES (?, 'My Proj', '/x', 'main', 0)")
-        .bind(pid.to_string()).execute(db).await.unwrap();
-    sqlx::query("INSERT INTO nodes (id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, 'n', 'host', '{}', 'online', 0)")
-        .bind(node_id.to_string()).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO projects (id, owner_user_id, name, bare_repo_path, default_branch, created_at) VALUES (?, ?, 'My Proj', '/x', 'main', 0)")
+        .bind(pid.to_string()).bind(hub.admin_id.to_string()).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO nodes (id, owner_user_id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, ?, 'n', 'host', '{}', 'online', 0)")
+        .bind(node_id.to_string()).bind(hub.admin_id.to_string()).execute(db).await.unwrap();
     let chat = turnout_protocol::ids::BlockId::new();
     sqlx::query("INSERT INTO blocks (id, project_id, branch, title, status, harness, permission_mode, target_node_id, created_at, updated_at) VALUES (?, ?, 'feat/x', 't', 'running', 'claude_code', 'auto', ?, 0, 0)")
         .bind(chat.to_string()).bind(pid.to_string()).bind(node_id.to_string()).execute(db).await.unwrap();
@@ -908,10 +903,10 @@ async fn ports_gate_tunnels_and_previews() {
     let (d, _) = dial(&hub, None).await;
     let pid = ProjectId::new();
     let db = &hub.state.db;
-    sqlx::query("INSERT INTO projects (id, name, bare_repo_path, default_branch, created_at) VALUES (?, 'My Proj', '/x', 'main', 0)")
-        .bind(pid.to_string()).execute(db).await.unwrap();
-    sqlx::query("INSERT INTO nodes (id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, 'n', 'host', '{}', 'online', 0)")
-        .bind(node_id.to_string()).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO projects (id, owner_user_id, name, bare_repo_path, default_branch, created_at) VALUES (?, ?, 'My Proj', '/x', 'main', 0)")
+        .bind(pid.to_string()).bind(hub.admin_id.to_string()).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO nodes (id, owner_user_id, name, isolation_tier, capabilities_json, status, last_seen_at) VALUES (?, ?, 'n', 'host', '{}', 'online', 0)")
+        .bind(node_id.to_string()).bind(hub.admin_id.to_string()).execute(db).await.unwrap();
     let chat = turnout_protocol::ids::BlockId::new();
     sqlx::query("INSERT INTO blocks (id, project_id, branch, title, status, harness, permission_mode, target_node_id, created_at, updated_at) VALUES (?, ?, 'feat/x', 't', 'running', 'claude_code', 'auto', ?, 0, 0)")
         .bind(chat.to_string()).bind(pid.to_string()).bind(node_id.to_string()).execute(db).await.unwrap();
@@ -935,8 +930,11 @@ async fn ports_gate_tunnels_and_previews() {
         }),
     );
 
+    let authed_proxy = turnout_hub::proxy::api_routes().route_layer(
+        axum::middleware::from_fn_with_state(hub.state.clone(), turnout_hub::auth::require_auth),
+    );
     let app = axum::Router::new()
-        .merge(turnout_hub::proxy::api_routes())
+        .merge(authed_proxy)
         .merge(turnout_hub::proxy::preview_routes())
         .with_state(hub.state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -969,7 +967,7 @@ async fn ports_gate_tunnels_and_previews() {
         let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
         AsyncWriteExt::write_all(
             &mut sock,
-            format!("GET /blocks/{chat}/tcp/{port} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
+            format!("GET /blocks/{chat}/tcp/{port} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer preview-test-token\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes(),
         )
         .await
         .unwrap();

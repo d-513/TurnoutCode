@@ -546,7 +546,7 @@ impl RepoStore {
                             .await?
                     }
                 };
-                (c, self.hub_ssh_options())
+                (c, self.hub_ssh_options(project_id))
             }
         };
         let explicit = configured.is_some();

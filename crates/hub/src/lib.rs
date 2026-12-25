@@ -49,6 +49,7 @@ pub mod git;
 pub mod history;
 pub mod live;
 pub mod observe;
+pub mod oidc;
 pub mod ports;
 pub mod proxy;
 pub mod sandboxes;
@@ -83,38 +84,41 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
             "TURNOUT_SECRET_KEY is the all-zero placeholder (allowed by TURNOUT_ALLOW_INSECURE_KEY)"
         );
     }
-    if cfg.admin_password.is_empty() {
-        tracing::warn!("TURNOUT_ADMIN_PASSWORD is empty; password login is disabled");
+    cfg.validate_auth()?;
+    if cfg.admin_password.is_empty() && !cfg.oidc_enabled() {
+        tracing::warn!(
+            "TURNOUT_ADMIN_PASSWORD is empty and OIDC is not configured; interactive sign-in is unavailable"
+        );
     }
     let cfg = Arc::new(cfg);
     tokio::fs::create_dir_all(&cfg.hub_data_dir).await?;
 
     let db = db::connect(&cfg.database_url()).await?;
     db::migrate(&db).await?;
+    let bootstrap_admin = auth::ensure_bootstrap_admin(&db, &cfg).await?;
 
     let vault = turnout_cas::BlobStore::open(cfg.hub_data_dir.join("vault")).await?;
     let repos = git::RepoStore::new(cfg.hub_data_dir.join("repos"));
+    if let Some(admin_id) = bootstrap_admin
+        && let Err(e) = repos.migrate_legacy_ssh_key(admin_id).await
+    {
+        tracing::warn!(error = %e, "migrating legacy git SSH key failed");
+    }
     let (events, _) = tokio::sync::broadcast::channel(8192);
 
     let endpoint = transport::bind_endpoint(&cfg).await?;
     let nodes = transport::NodeRegistry::new(endpoint.id().to_string());
 
-    let state = state::AppState {
-        config: cfg.clone(),
+    let state = state::AppState::new(
+        cfg.clone(),
         db,
         events,
         nodes,
         repos,
         vault,
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: dashboards::Dashboards::new(cfg.hub_data_dir.join("dashboards")),
-    };
+        dashboards::Dashboards::new(cfg.hub_data_dir.join("dashboards")),
+    );
+    forge::hosts::apply_all_credentials(&state).await;
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {
         tracing::warn!(error = %e, "agents' logins were not moved into the credentials");

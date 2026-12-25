@@ -1,7 +1,7 @@
 # NixOS module: the Turnout Code Hub as a system service. `nixosModules.hub`.
 # The options below and `settings` become the Hub's hub.toml (TURNOUT_HUB_CONFIG, docs/CONFIG.md); variables
 # (`environmentFile`, `extraEnvironment`) win over it. Secrets (TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN,
-# TURNOUT_SECRET_KEY, TURNOUT_GITHUB_TOKEN) go in `environmentFile`, a file outside the Nix store (systemd reads it as
+# TURNOUT_SECRET_KEY, TURNOUT_OIDC_CLIENT_SECRET, TURNOUT_GITHUB_TOKEN) go in `environmentFile`, a file outside the Nix store (systemd reads it as
 # root before dropping to the service user).
 self:
 {
@@ -29,6 +29,22 @@ let
       hub_iroh_advertise_addrs = cfg.irohAdvertiseAddrs;
     }
     // lib.optionalAttrs (cfg.guestUrl != null) { hub_guest_url = cfg.guestUrl; }
+    // lib.optionalAttrs (cfg.oidc.issuer != null) (
+      {
+        oidc_issuer = cfg.oidc.issuer;
+        oidc_scopes = cfg.oidc.scopes;
+        oidc_provider_name = cfg.oidc.providerName;
+        oidc_auto_provision = cfg.oidc.autoProvision;
+      }
+      // lib.optionalAttrs (cfg.oidc.clientId != null) { oidc_client_id = cfg.oidc.clientId; }
+      // lib.optionalAttrs (cfg.oidc.redirectUrl != null) { oidc_redirect_url = cfg.oidc.redirectUrl; }
+      // lib.optionalAttrs (cfg.oidc.adminEmails != [ ]) { oidc_admin_emails = cfg.oidc.adminEmails; }
+      // lib.optionalAttrs (cfg.oidc.adminGroups != [ ]) { oidc_admin_groups = cfg.oidc.adminGroups; }
+      // lib.optionalAttrs (cfg.oidc.allowedEmails != [ ]) { oidc_allowed_emails = cfg.oidc.allowedEmails; }
+      // lib.optionalAttrs (cfg.oidc.allowedDomains != [ ]) { oidc_allowed_domains = cfg.oidc.allowedDomains; }
+      // lib.optionalAttrs (cfg.oidc.allowedGroups != [ ]) { oidc_allowed_groups = cfg.oidc.allowedGroups; }
+    )
+    // lib.optionalAttrs cfg.disablePasswordLogin { disable_password_login = true; }
     // cfg.settings
   );
 in
@@ -170,7 +186,79 @@ in
     adminUser = mkOption {
       type = types.str;
       default = "admin";
-      description = "Login name. The password is TURNOUT_ADMIN_PASSWORD in `environmentFile`.";
+      description = "Bootstrap admin username. The password is TURNOUT_ADMIN_PASSWORD in `environmentFile`.";
+    };
+
+    disablePasswordLogin = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Disable username/password login (requires `oidc.issuer` and `oidc.clientId`).
+      '';
+    };
+
+    oidc = {
+      issuer = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://idp.example.com";
+        description = ''
+          OIDC issuer URL. When set (along with `oidc.clientId`), enables OIDC SSO login. Put
+          `TURNOUT_OIDC_CLIENT_SECRET` in `environmentFile` (never in the Nix store).
+        '';
+      };
+      clientId = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "turnout";
+        description = "OIDC client ID.";
+      };
+      redirectUrl = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://turnout.example.com/api/v1/auth/oidc/callback";
+        description = "Optional explicit OIDC callback URL (auto-derived from request headers when null).";
+      };
+      scopes = mkOption {
+        type = types.str;
+        default = "openid profile email";
+        description = "Space-separated OIDC scopes requested during login.";
+      };
+      providerName = mkOption {
+        type = types.str;
+        default = "SSO";
+        description = "Display name for the OIDC sign-in button.";
+      };
+      autoProvision = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Automatically create Turnout users on first OIDC login.";
+      };
+      adminEmails = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Verified OIDC emails promoted to Hub administrators.";
+      };
+      adminGroups = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "OIDC `groups` claim values promoted to Hub administrators.";
+      };
+      allowedEmails = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Optional allowlist of verified emails permitted to sign in via OIDC.";
+      };
+      allowedDomains = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Optional allowlist of verified email domains permitted to sign in via OIDC.";
+      };
+      allowedGroups = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Optional allowlist of OIDC groups permitted to sign in.";
+      };
     };
 
     guestUrl = mkOption {

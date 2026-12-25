@@ -5,7 +5,7 @@ use super::parse_col;
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
     credentials::CredentialUse,
-    ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId},
+    ids::{BlockId, CredentialId, GrantId, NodeId, ProjectId, UserId},
     model::{CredentialPolicy, GrantState},
 };
 
@@ -13,6 +13,7 @@ use turnout_protocol::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct CredentialRow {
     pub id: CredentialId,
+    pub owner_user_id: UserId,
     pub name: String,
     pub tool: String,
     pub policy: CredentialPolicy,
@@ -27,8 +28,8 @@ pub struct CredentialRow {
     pub updated_at: i64,
 }
 
-const COLS: &str = "id, name, tool, policy, on_computers, in_sandboxes, all_projects, check_cmd, \
-                    env_names, file_paths, read_from, read_at, updated_at";
+const COLS: &str = "id, owner_user_id, name, tool, policy, on_computers, in_sandboxes, \
+                    all_projects, check_cmd, env_names, file_paths, read_from, read_at, updated_at";
 
 fn json_list(r: &SqliteRow, col: &str) -> Result<Vec<String>, sqlx::Error> {
     let text: String = r.try_get(col)?;
@@ -41,6 +42,7 @@ fn json_list(r: &SqliteRow, col: &str) -> Result<Vec<String>, sqlx::Error> {
 fn from_row(r: &SqliteRow) -> Result<CredentialRow, sqlx::Error> {
     Ok(CredentialRow {
         id: parse_col("id", &r.try_get::<String, _>("id")?)?,
+        owner_user_id: parse_col("owner_user_id", &r.try_get::<String, _>("owner_user_id")?)?,
         name: r.try_get("name")?,
         tool: r.try_get("tool")?,
         policy: parse_col("policy", &r.try_get::<String, _>("policy")?)?,
@@ -56,13 +58,19 @@ fn from_row(r: &SqliteRow) -> Result<CredentialRow, sqlx::Error> {
     })
 }
 
-pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<CredentialRow>, sqlx::Error> {
-    sqlx::query(&format!("SELECT {COLS} FROM credentials ORDER BY name"))
-        .fetch_all(e)
-        .await?
-        .iter()
-        .map(from_row)
-        .collect()
+pub async fn list_for_user(
+    e: impl SqliteExecutor<'_>,
+    owner: UserId,
+) -> Result<Vec<CredentialRow>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM credentials WHERE owner_user_id = ? ORDER BY name"
+    ))
+    .bind(owner.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
 }
 
 pub async fn get(
@@ -78,13 +86,32 @@ pub async fn get(
         .transpose()
 }
 
+pub async fn get_owned(
+    e: impl SqliteExecutor<'_>,
+    id: CredentialId,
+    owner: UserId,
+) -> Result<Option<CredentialRow>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM credentials WHERE id = ? AND owner_user_id = ?"
+    ))
+    .bind(id.to_string())
+    .bind(owner.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
 pub async fn by_name(
     e: impl SqliteExecutor<'_>,
+    owner: UserId,
     name: &str,
 ) -> Result<Option<CredentialRow>, sqlx::Error> {
     sqlx::query(&format!(
-        "SELECT {COLS} FROM credentials WHERE name = ? COLLATE NOCASE"
+        "SELECT {COLS} FROM credentials WHERE owner_user_id = ? AND name = ? COLLATE NOCASE"
     ))
+    .bind(owner.to_string())
     .bind(name)
     .fetch_optional(e)
     .await?
@@ -110,9 +137,10 @@ pub async fn upsert(
     sealed: &[u8],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO credentials (id, name, tool, policy, on_computers, in_sandboxes, all_projects, \
-         check_cmd, env_names, file_paths, encrypted, read_from, read_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO credentials (id, owner_user_id, name, tool, policy, on_computers, \
+         in_sandboxes, all_projects, check_cmd, env_names, file_paths, encrypted, read_from, \
+         read_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, tool = excluded.tool, \
          policy = excluded.policy, on_computers = excluded.on_computers, \
          in_sandboxes = excluded.in_sandboxes, all_projects = excluded.all_projects, \
@@ -121,6 +149,7 @@ pub async fn upsert(
          read_from = excluded.read_from, read_at = excluded.read_at, updated_at = excluded.updated_at",
     )
     .bind(c.id.to_string())
+    .bind(c.owner_user_id.to_string())
     .bind(&c.name)
     .bind(&c.tool)
     .bind(c.policy.as_str())

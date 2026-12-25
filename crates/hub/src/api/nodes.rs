@@ -1,7 +1,8 @@
-//! `/nodes/**` handlers.
+//! `/nodes/**` handlers (scoped per user).
 
 use super::{body, parse_id};
 use crate::{
+    auth::AuthUser,
     db,
     error::{ApiErr, ApiResult},
     scheduler::Scheduler,
@@ -11,7 +12,7 @@ use axum::{
     Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
 };
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use turnout_protocol::{
     api::{CreateJoinTokenRequest, JoinTokenResponse},
     ids::NodeId,
@@ -20,44 +21,86 @@ use turnout_protocol::{
     now_ms,
 };
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Node>>> {
-    Ok(Json(db::nodes::list(&state.db).await?))
-}
-
-/// How each connected node is reached (direct or through a relay, round trip).
-pub async fn links(State(state): State<AppState>) -> Json<Vec<NodeLink>> {
-    Json(state.nodes.links().await)
-}
-
-pub async fn join_token(
-    Extension(sched): Extension<Arc<Scheduler>>,
-    req: Result<Json<CreateJoinTokenRequest>, JsonRejection>,
-) -> ApiResult<Json<JoinTokenResponse>> {
-    let req = body(req)?;
+pub async fn list(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<Vec<Node>>> {
     Ok(Json(
-        sched.mint_join_token(&req.name, req.parent_node_id).await?,
+        db::nodes::list_for_user(&state.db, auth.user_id).await?,
     ))
 }
 
-pub async fn destroy(
+/// How each connected node owned by the user is reached (direct or through a relay, round trip).
+pub async fn links(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<Vec<NodeLink>>> {
+    let owned: HashSet<NodeId> = db::nodes::list_for_user(&state.db, auth.user_id)
+        .await?
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let all = state.nodes.links().await;
+    Ok(Json(
+        all.into_iter()
+            .filter(|l| owned.contains(&l.node_id))
+            .collect(),
+    ))
+}
+
+pub async fn join_token(
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    req: Result<Json<CreateJoinTokenRequest>, JsonRejection>,
+) -> ApiResult<Json<JoinTokenResponse>> {
+    let req = body(req)?;
+    if let Some(parent) = req.parent_node_id
+        && db::nodes::get_owned(&state.db, parent, auth.user_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiErr::NotFound(format!("node {parent}")));
+    }
+    Ok(Json(
+        sched
+            .mint_join_token_for(auth.user_id, &req.name, req.parent_node_id)
+            .await?,
+    ))
+}
+
+async fn require_owned_node(state: &AppState, auth: &AuthUser, id: &str) -> ApiResult<Node> {
+    let id: NodeId = parse_id(id, "node")?;
+    db::nodes::get_owned(&state.db, id, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))
+}
+
+pub async fn destroy(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Node>> {
-    Ok(Json(sched.destroy(parse_id(&id, "node")?).await?))
+    let node = require_owned_node(&state, &auth, &id).await?;
+    Ok(Json(sched.destroy(node.id).await?))
 }
 
 pub async fn start(
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Node>> {
-    Ok(Json(sched.start_sandbox(parse_id(&id, "node")?).await?))
+    let node = require_owned_node(&state, &auth, &id).await?;
+    Ok(Json(sched.start_sandbox(node.id).await?))
 }
 
 pub async fn stop(
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Node>> {
-    Ok(Json(sched.stop_sandbox(parse_id(&id, "node")?).await?))
+    let node = require_owned_node(&state, &auth, &id).await?;
+    Ok(Json(sched.stop_sandbox(node.id).await?))
 }
 
 /// Mark a node `draining`: running blocks finish, the scheduler places nothing new on it
@@ -66,12 +109,11 @@ pub async fn stop(
 pub async fn drain(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Node>> {
-    let id: NodeId = parse_id(&id, "node")?;
-    let node = db::nodes::get(&state.db, id)
-        .await?
-        .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
+    let node = require_owned_node(&state, &auth, &id).await?;
+    let id = node.id;
     match node.status {
         NodeStatus::Online => {}
         NodeStatus::Draining => return Ok(Json(node)),

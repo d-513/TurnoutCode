@@ -2,6 +2,7 @@
 
 use super::body;
 use crate::{
+    auth::AuthUser,
     db,
     error::{ApiErr, ApiResult},
     scheduler::{Scheduler, ops::validate_branch},
@@ -33,8 +34,10 @@ pub async fn get(State(state): State<AppState>) -> ApiResult<Json<HubSettings>> 
 pub async fn update(
     State(state): State<AppState>,
     Extension(sched): Extension<std::sync::Arc<Scheduler>>,
+    auth: AuthUser,
     req: Result<Json<UpdateHubSettingsRequest>, JsonRejection>,
 ) -> ApiResult<Json<HubSettings>> {
+    auth.require_admin()?;
     let req = body(req)?;
     let mut writes: Vec<(&str, String)> = Vec::new();
     let mut deletes: Vec<&str> = Vec::new();

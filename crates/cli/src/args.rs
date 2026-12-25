@@ -35,6 +35,8 @@ pub struct Cli {
 pub enum Cmd {
     /// Check Hub health.
     Status,
+    /// Show the authenticated user.
+    Whoami,
     /// Manage projects.
     #[command(subcommand, visible_alias = "project")]
     Projects(ProjectsCmd),

@@ -337,7 +337,10 @@ pub async fn forward_targets(state: &AppState, node: NodeId) -> ApiResult<Vec<St
     {
         return Ok(Vec::new());
     }
-    let mut out: Vec<String> = db::sandboxes::list(&state.db)
+    let Some(owner) = db::nodes::owner_of(&state.db, node).await? else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<String> = db::sandboxes::list_for_user(&state.db, owner)
         .await?
         .into_iter()
         .filter_map(|b| match b.route {

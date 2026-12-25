@@ -12,11 +12,14 @@ import { SearchInput } from "../../components/form";
 import { cx, EmptyState } from "../../components/ui";
 import { href, navigate, replaceRoute, useRoute, type Route, type SettingsTab } from "../../lib/router";
 import { isTauri } from "../../lib/tauri";
+import { useApp } from "../../store/app";
+import { AccountSettings } from "./AccountSettings";
 import { AgentSettings } from "./agents/AgentSettings";
 import { CredentialsSettings } from "./CredentialsSettings";
 import { HubSettingsTab } from "./HubSettings";
 import { AppAndNode, LocalNodeSettings } from "./LocalSettings";
 import { searchSettings, SETTINGS, TAB_LABEL, TABS, type SettingEntry } from "./searchIndex";
+import { UsersSettings } from "./UsersSettings";
 import { VoiceSettings } from "../voice/VoiceSettings";
 
 /** Agent settings are an agent's own page; keep the agent already open when jumping to one of its sections. */
@@ -45,7 +48,10 @@ export function SettingsView({ tab = "agents", at }: { tab?: SettingsTab; at?: s
   const [active, setActive] = useState(0);
   const searching = query.trim() !== "";
   const desktop = isTauri();
-  const results = useMemo(() => searchSettings(query, SETTINGS, { desktop }), [query, desktop]);
+  const currentUser = useApp((s) => s.currentUser);
+  const isAdmin = currentUser?.role === "admin";
+  const visibleTabs = useMemo(() => TABS.filter((t) => t !== "users" || isAdmin), [isAdmin]);
+  const results = useMemo(() => searchSettings(query, SETTINGS, { desktop, admin: isAdmin }), [query, desktop, isAdmin]);
   const groups = useMemo(() => groupResults(results), [results]);
   const flat = useMemo(() => groups.flatMap((g) => g.entries), [groups]);
 
@@ -75,7 +81,7 @@ export function SettingsView({ tab = "agents", at }: { tab?: SettingsTab; at?: s
       <div className="sticky top-0 z-20 border-b border-line bg-bg">
         <div className="mx-auto flex max-w-6xl flex-col px-4 md:h-[var(--settings-bar)] md:flex-row md:items-center md:gap-6 md:px-8">
           <nav aria-label="Settings sections" role="tablist" className="scrollbar-none -mx-4 flex shrink-0 overflow-x-auto overscroll-x-contain px-4 md:mx-0 md:px-0">
-            {TABS.map((t) => (
+            {visibleTabs.map((t) => (
               <button
                 key={t}
                 type="button"
@@ -136,6 +142,10 @@ export function SettingsView({ tab = "agents", at }: { tab?: SettingsTab; at?: s
                 {desktop ? <AppAndNode /> : null}
                 <LocalNodeSettings />
               </>
+            ) : tab === "account" ? (
+              <AccountSettings />
+            ) : tab === "users" ? (
+              <UsersSettings />
             ) : (
               <HubSettingsTab />
             )}

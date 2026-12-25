@@ -22,7 +22,10 @@ pub mod sync;
 
 use crate::state::AppState;
 use std::sync::Arc;
-use turnout_protocol::model::{ForgeKind, PrState, Project};
+use turnout_protocol::{
+    ids::UserId,
+    model::{ForgeKind, PrState, Project},
+};
 
 pub use actions::{address_reviews_context, draft_pr, fix_ci_context, push_and_open_pr};
 pub use sync::{ForgeSync, spawn_sync};
@@ -191,9 +194,13 @@ pub struct ProjectForge {
     pub client: Option<Arc<dyn Forge>>,
 }
 
-/// Fill in [`Project::forge`], which depends on the configured Git hosts.
-pub async fn annotate(state: &AppState, projects: &mut [Project]) -> anyhow::Result<()> {
-    let accounts = hosts::accounts(state).await?;
+/// Fill in [`Project::forge`], which depends on `owner`'s configured Git hosts.
+pub async fn annotate(
+    state: &AppState,
+    owner: UserId,
+    projects: &mut [Project],
+) -> anyhow::Result<()> {
+    let accounts = hosts::accounts(state, owner).await?;
     for p in projects {
         let url = p.origin_url.as_deref().unwrap_or_default();
         p.forge = origin::locate(url, &accounts).map(|(l, _)| l.kind);
@@ -201,9 +208,13 @@ pub async fn annotate(state: &AppState, projects: &mut [Project]) -> anyhow::Res
     Ok(())
 }
 
-/// The forge of a project's origin, with a client when there is a token.
-pub async fn for_project(state: &AppState, p: &Project) -> anyhow::Result<Option<ProjectForge>> {
-    let accounts = hosts::accounts(state).await?;
+/// The forge of a project's origin, with a client when `owner` has a token for that host.
+pub async fn for_project(
+    state: &AppState,
+    owner: UserId,
+    p: &Project,
+) -> anyhow::Result<Option<ProjectForge>> {
+    let accounts = hosts::accounts(state, owner).await?;
     Ok(resolve(p.origin_url.as_deref(), &accounts))
 }
 

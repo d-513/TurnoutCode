@@ -49,10 +49,11 @@ impl Scheduler {
     /// there and those given to this chat before.
     async fn agent_profile(
         &self,
+        owner: turnout_protocol::ids::UserId,
         harness: HarnessKind,
     ) -> ApiResult<Option<turnout_protocol::model::HarnessProfileSecret>> {
         let db = &self.state.db;
-        Ok(match db::harness::binding_for(db, harness).await? {
+        Ok(match db::harness::binding_for(db, owner, harness).await? {
             Some(id) => match db::harness::get_blob(db, id).await? {
                 Some(blob) => Some(
                     crypto::decrypt_profile(&store::key(&self.state)?, id, &blob)
@@ -72,12 +73,15 @@ impl Scheduler {
         project: turnout_protocol::ids::ProjectId,
         harness: HarnessKind,
     ) -> ApiResult<ChatSetup> {
+        let Some(owner) = self.state.project_owner(project).await else {
+            return Ok(ChatSetup::default());
+        };
         let sandbox = node.isolation_tier == IsolationTier::Sandboxed;
         let mut out = ChatSetup {
-            profile: self.agent_profile(harness).await?,
+            profile: self.agent_profile(owner, harness).await?,
             ..Default::default()
         };
-        for c in db::credentials::list(&self.state.db).await? {
+        for c in db::credentials::list_for_user(&self.state.db, owner).await? {
             if agents_of(&c.tool).contains(&harness)
                 && allowed(&self.state, &c, project, sandbox).await?.is_ok()
             {
@@ -95,10 +99,13 @@ impl Scheduler {
     ) -> ApiResult<ChatSetup> {
         let db = &self.state.db;
         let (b, sandbox) = self.chat_on(node, block_id).await?;
+        let Some(owner) = self.state.project_owner(b.project_id).await else {
+            return Ok(ChatSetup::default());
+        };
         if harness != b.harness && b.work.as_ref().map(|w| w.harness) != Some(harness) {
             return Err(ApiErr::Conflict(format!("this chat doesn't use {harness}")));
         }
-        let profile = self.agent_profile(harness).await?;
+        let profile = self.agent_profile(owner, harness).await?;
         let grants = db::credentials::grants_of_block(db, block_id).await?;
         let state_of = |c: CredentialId| {
             grants
@@ -110,7 +117,7 @@ impl Scheduler {
             profile,
             ..Default::default()
         };
-        for c in db::credentials::list(db).await? {
+        for c in db::credentials::list_for_user(db, owner).await? {
             if allowed(&self.state, &c, b.project_id, sandbox)
                 .await?
                 .is_err()
@@ -158,9 +165,12 @@ impl Scheduler {
     ) -> ApiResult<Vec<Offer>> {
         let db = &self.state.db;
         let (b, sandbox) = self.chat_on(node, block_id).await?;
+        let Some(owner) = self.state.project_owner(b.project_id).await else {
+            return Ok(Vec::new());
+        };
         let grants = db::credentials::grants_of_block(db, block_id).await?;
         let mut out = Vec::new();
-        for c in db::credentials::list(db).await? {
+        for c in db::credentials::list_for_user(db, owner).await? {
             if !agents_of(&c.tool).is_empty() {
                 continue;
             }
@@ -198,10 +208,15 @@ impl Scheduler {
     ) -> ApiResult<RequestOutcome> {
         let db = &self.state.db;
         let (b, sandbox) = self.chat_on(node, block_id).await?;
+        let owner = self
+            .state
+            .project_owner(b.project_id)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {}", b.project_id)))?;
         let name = name.trim();
-        let c = match db::credentials::by_name(db, name).await? {
+        let c = match db::credentials::by_name(db, owner, name).await? {
             Some(c) => c,
-            None => db::credentials::list(db)
+            None => db::credentials::list_for_user(db, owner)
                 .await?
                 .into_iter()
                 .find(|c| c.name.eq_ignore_ascii_case(name))

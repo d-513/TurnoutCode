@@ -306,6 +306,7 @@ impl Mock {
 
 struct H {
     state: AppState,
+    admin_id: turnout_protocol::ids::UserId,
     sched: Arc<Scheduler>,
     fake: Arc<Fake>,
     net: Arc<FakeNet>,
@@ -332,55 +333,39 @@ async fn harness_real() -> H {
 
 async fn harness_running(limits: Limits, runner: Option<Arc<dyn Runner>>) -> H {
     let dir = tempfile::tempdir().unwrap();
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: dir.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: "hunter2".into(),
-        api_token: Some(TOKEN.into()),
-        secret_key: "ab".repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec![],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: Some("http://10.0.0.1:7878".into()),
-        guest_daemon_dir: None,
-    };
+    let mut config = HubConfig::for_test(dir.path().to_path_buf());
+    config.admin_password = "hunter2".into();
+    config.api_token = Some(TOKEN.into());
+    config.hub_guest_url = Some("http://10.0.0.1:7878".into());
     let fake = Arc::new(Fake::default());
     let net = Arc::new(FakeNet::default());
+    let db = db::test_pool().await;
+    let admin_id = turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap()
+        .unwrap();
     let (events, _) = tokio::sync::broadcast::channel(1024);
-    let state = AppState {
-        config: Arc::new(config),
-        db: db::test_pool().await,
+    let state = AppState::new(
+        Arc::new(config),
+        db,
         events,
-        nodes: NodeRegistry::new("hub-test-endpoint".into()),
-        repos: RepoStore::new(dir.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+        NodeRegistry::new("hub-test-endpoint".into()),
+        RepoStore::new(dir.path().join("repos")),
+        turnout_cas::BlobStore::open(dir.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: Dashboards::with(
+        Dashboards::with(
             dir.path().join("dashboards"),
             runner.unwrap_or_else(|| fake.clone()),
             net.clone(),
             limits,
         ),
-    };
+    );
     let mock = Arc::new(Mock::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));
     H {
         state,
+        admin_id,
         sched,
         fake,
         net,
@@ -424,7 +409,9 @@ impl H {
             default_branch: "main".into(),
             created_at: now_ms(),
         };
-        db::projects::insert(&self.state.db, &p).await.unwrap();
+        db::projects::insert(&self.state.db, self.admin_id, &p)
+            .await
+            .unwrap();
         p.id
     }
 
@@ -783,8 +770,8 @@ async fn changes_under_dashboards_are_announced_from_every_source() {
         .unwrap();
     let mut told = vec![];
     while let Ok(ev) = rx.try_recv() {
-        if let ServerEvent::DashboardChanged { name, data, .. } = ev {
-            told.push((name, data));
+        if let Some(ServerEvent::DashboardChanged { name, data, .. }) = ev.event() {
+            told.push((name.clone(), *data));
         }
     }
     assert_eq!(told.len(), 3, "{told:?}");
@@ -795,8 +782,8 @@ async fn changes_under_dashboards_are_announced_from_every_source() {
     while rx.try_recv().is_ok() {}
     h.call(p, "one", "plain", vec![]).await.unwrap();
     assert!(!matches!(
-        rx.try_recv(),
-        Ok(ServerEvent::DashboardChanged { .. })
+        rx.try_recv().ok().and_then(|e| e.event().cloned()),
+        Some(ServerEvent::DashboardChanged { .. })
     ));
     let node = h.node("laptop").await;
     let chat = h.chat(p, "main", node).await;
@@ -805,9 +792,9 @@ async fn changes_under_dashboards_are_announced_from_every_source() {
         .unwrap();
     let mut data = false;
     while let Ok(ev) = rx.try_recv() {
-        if let ServerEvent::DashboardChanged {
+        if let Some(ServerEvent::DashboardChanged {
             data: true, name, ..
-        } = ev
+        }) = ev.event()
         {
             assert_eq!(name, "one");
             data = true;
@@ -2471,7 +2458,10 @@ async fn a_real_backend_keeps_a_post_once_per_id_and_the_page_reads_it() {
     assert!(h.one(p, "d").await.data_bytes > 0);
     let mut wrote = 0;
     while let Ok(ev) = rx.try_recv() {
-        if matches!(ev, ServerEvent::DashboardChanged { data: true, .. }) {
+        if matches!(
+            ev.event(),
+            Some(ServerEvent::DashboardChanged { data: true, .. })
+        ) {
             wrote += 1;
         }
     }
@@ -3104,10 +3094,10 @@ async fn one_event_reaches_all_fifty_dashboards_of_a_project() {
     while !left.is_empty() {
         let next = tokio::time::timeout(Duration::from_secs(60), changed.recv()).await;
         let next = next.unwrap_or_else(|_| panic!("{left:?} heard nothing"));
-        if let ServerEvent::DashboardChanged { name, data, .. } = next.unwrap()
-            && data
+        if let Some(ServerEvent::DashboardChanged { name, data, .. }) = next.unwrap().event()
+            && *data
         {
-            left.remove(&name);
+            left.remove(name);
         }
     }
     assert!(h.list(p).await.iter().all(|d| d.last_error.is_none()));

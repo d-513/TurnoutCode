@@ -1,6 +1,7 @@
-//! `voice_settings`: the one cloud transcription provider (see `crate::voice`).
+//! `voice_settings`: per-user cloud transcription provider (see `crate::voice`).
 
 use sqlx::SqliteExecutor;
+use turnout_protocol::ids::UserId;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct VoiceRow {
@@ -10,19 +11,31 @@ pub struct VoiceRow {
     pub sealed_key: Option<Vec<u8>>,
 }
 
-pub async fn get(e: impl SqliteExecutor<'_>) -> Result<Option<VoiceRow>, sqlx::Error> {
-    sqlx::query_as("SELECT provider, model, language, sealed_key FROM voice_settings WHERE id = 1")
-        .fetch_optional(e)
-        .await
+pub async fn get(
+    e: impl SqliteExecutor<'_>,
+    user_id: UserId,
+) -> Result<Option<VoiceRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT provider, model, language, sealed_key FROM voice_settings WHERE user_id = ?",
+    )
+    .bind(user_id.to_string())
+    .fetch_optional(e)
+    .await
 }
 
-pub async fn set(e: impl SqliteExecutor<'_>, row: &VoiceRow, now: i64) -> Result<(), sqlx::Error> {
+pub async fn set(
+    e: impl SqliteExecutor<'_>,
+    user_id: UserId,
+    row: &VoiceRow,
+    now: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO voice_settings (id, provider, model, language, sealed_key, updated_at) \
-         VALUES (1, ?, ?, ?, ?, ?) \
-         ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, model = excluded.model, \
+        "INSERT INTO voice_settings (user_id, provider, model, language, sealed_key, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(user_id) DO UPDATE SET provider = excluded.provider, model = excluded.model, \
          language = excluded.language, sealed_key = excluded.sealed_key, updated_at = excluded.updated_at",
     )
+    .bind(user_id.to_string())
     .bind(&row.provider)
     .bind(&row.model)
     .bind(&row.language)
@@ -33,7 +46,10 @@ pub async fn set(e: impl SqliteExecutor<'_>, row: &VoiceRow, now: i64) -> Result
     Ok(())
 }
 
-pub async fn clear(e: impl SqliteExecutor<'_>) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM voice_settings").execute(e).await?;
+pub async fn clear(e: impl SqliteExecutor<'_>, user_id: UserId) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM voice_settings WHERE user_id = ?")
+        .bind(user_id.to_string())
+        .execute(e)
+        .await?;
     Ok(())
 }

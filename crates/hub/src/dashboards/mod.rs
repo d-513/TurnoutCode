@@ -424,11 +424,14 @@ impl Scheduler {
     }
 
     fn dashboard_changed(&self, p: ProjectId, name: &str, data: bool) {
-        self.state.emit(ServerEvent::DashboardChanged {
-            project_id: p,
-            name: name.to_owned(),
-            data,
-        });
+        self.state.emit_project_sync(
+            p,
+            ServerEvent::DashboardChanged {
+                project_id: p,
+                name: name.to_owned(),
+                data,
+            },
+        );
     }
 
     // ---- what chats do ---------------------------------------------------------------------

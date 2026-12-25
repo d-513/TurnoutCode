@@ -90,7 +90,9 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 # --- crypto / misc ---
+argon2 = "0.5"
 chacha20poly1305 = "0.10"
+ring = "0.17"
 rand = "0.10"
 hex = "0.4"
 subtle = "2"
@@ -117,6 +119,12 @@ strip = "none"
 
 # Hashing every file of a snapshot: BLAKE3's NEON code is C intrinsics, which crawl at -O0.
 [profile.dev.package.blake3]
+opt-level = 3
+
+# Argon2id password hashing: blake2b memory fill crawls at -O0 (~1s vs ~15ms at -O3).
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
 opt-level = 3
 
 [profile.dev.build-override]

@@ -121,7 +121,12 @@ impl HostImpl {
         chats.retain(|b| !b.reviewer);
         chats.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         chats.truncate(LISTED);
-        let nodes = db::nodes::list(db).await.map_err(|e| e.to_string())?;
+        let nodes = match state.project_owner(self.project).await {
+            Some(u) => db::nodes::list_for_user(db, u)
+                .await
+                .map_err(|e| e.to_string())?,
+            None => db::nodes::list(db).await.map_err(|e| e.to_string())?,
+        };
         let list: Vec<Value> = chats
             .iter()
             .map(|b| {

@@ -1,9 +1,9 @@
-//! `nodes` table (node tree via `parent_node_id`).
+//! `nodes` table (node tree via `parent_node_id`, scoped per user via `owner_user_id`).
 
 use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
-    ids::{NodeId, ProjectId},
+    ids::{NodeId, ProjectId, UserId},
     model::{Node, NodeStatus},
 };
 
@@ -29,13 +29,19 @@ fn from_row(r: &SqliteRow) -> Result<Node, sqlx::Error> {
     })
 }
 
-/// Insert or fully overwrite a node row.
-pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Error> {
+/// Insert or overwrite a node row, preserving `owner_user_id` if `owner` is `None`.
+pub async fn upsert(
+    e: impl SqliteExecutor<'_>,
+    owner: Option<UserId>,
+    n: &Node,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO nodes (id, parent_node_id, name, endpoint_id, isolation_tier, \
+        "INSERT INTO nodes (id, owner_user_id, parent_node_id, name, endpoint_id, isolation_tier, \
          capabilities_json, sandbox_backend, provider_instance, project_id, status, last_seen_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(id) DO UPDATE SET parent_node_id = excluded.parent_node_id, \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+         owner_user_id = COALESCE(excluded.owner_user_id, nodes.owner_user_id), \
+         parent_node_id = excluded.parent_node_id, \
          name = excluded.name, endpoint_id = excluded.endpoint_id, \
          isolation_tier = excluded.isolation_tier, capabilities_json = excluded.capabilities_json, \
          sandbox_backend = excluded.sandbox_backend, \
@@ -43,6 +49,7 @@ pub async fn upsert(e: impl SqliteExecutor<'_>, n: &Node) -> Result<(), sqlx::Er
          status = excluded.status, last_seen_at = excluded.last_seen_at",
     )
     .bind(n.id.to_string())
+    .bind(owner.map(|u| u.to_string()))
     .bind(n.parent_node_id.map(|p| p.to_string()))
     .bind(&n.name)
     .bind(&n.endpoint_id)
@@ -66,6 +73,35 @@ pub async fn get(e: impl SqliteExecutor<'_>, id: NodeId) -> Result<Option<Node>,
         .as_ref()
         .map(from_row)
         .transpose()
+}
+
+pub async fn get_owned(
+    e: impl SqliteExecutor<'_>,
+    id: NodeId,
+    owner: UserId,
+) -> Result<Option<Node>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM nodes WHERE id = ? AND owner_user_id = ?"
+    ))
+    .bind(id.to_string())
+    .bind(owner.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
+pub async fn owner_of(
+    e: impl SqliteExecutor<'_>,
+    id: NodeId,
+) -> Result<Option<UserId>, sqlx::Error> {
+    let raw: Option<Option<String>> =
+        sqlx::query_scalar("SELECT owner_user_id FROM nodes WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(e)
+            .await?;
+    parse_opt("owner_user_id", raw.flatten())
 }
 
 pub async fn get_by_endpoint(
@@ -92,6 +128,22 @@ pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<Node>, sqlx::Error> 
     .collect()
 }
 
+pub async fn list_for_user(
+    e: impl SqliteExecutor<'_>,
+    owner: UserId,
+) -> Result<Vec<Node>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM nodes WHERE owner_user_id = ? \
+         ORDER BY COALESCE(parent_node_id, id), parent_node_id IS NOT NULL, id"
+    ))
+    .bind(owner.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
 pub async fn list_by_status(
     e: impl SqliteExecutor<'_>,
     status: NodeStatus,
@@ -104,6 +156,25 @@ pub async fn list_by_status(
     .await?
     .iter()
     .map(from_row)
+    .collect()
+}
+
+pub async fn list_by_status_with_owner(
+    e: impl SqliteExecutor<'_>,
+    status: NodeStatus,
+) -> Result<Vec<(Node, Option<UserId>)>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS}, owner_user_id FROM nodes WHERE status = ? ORDER BY id"
+    ))
+    .bind(status.as_str())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        let n = from_row(r)?;
+        let owner = parse_opt("owner_user_id", r.try_get("owner_user_id")?)?;
+        Ok((n, owner))
+    })
     .collect()
 }
 

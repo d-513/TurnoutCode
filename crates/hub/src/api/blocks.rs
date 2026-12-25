@@ -1,7 +1,8 @@
-//! `/projects/{id}/blocks` and `/blocks/**` handlers.
+//! `/projects/{id}/blocks` and `/blocks/**` handlers (scoped per user).
 
 use super::{body, parse_id};
 use crate::{
+    auth::AuthUser,
     db,
     error::{ApiErr, ApiResult},
     scheduler::{NewBlock, Scheduler},
@@ -18,7 +19,7 @@ use turnout_protocol::{
         BlockAction, BlockActionRequest, BlockDetail, CreateBlockRequest, Page, PromptRequest,
         RewindPreview, RewindQuery, RewindRequest, UpdateBlockRequest,
     },
-    ids::{BlockId, ProjectId, SessionEventId},
+    ids::{BlockId, ProjectId, SessionEventId, UserId},
     model::{Block, SessionEvent},
 };
 
@@ -37,20 +38,21 @@ pub struct EventsQuery {
     pub limit: Option<i64>,
 }
 
-async fn block(state: &AppState, id: &str) -> ApiResult<Block> {
+async fn block(state: &AppState, owner: UserId, id: &str) -> ApiResult<Block> {
     let id: BlockId = parse_id(id, "block")?;
-    db::blocks::get(&state.db, id)
+    db::blocks::get_owned(&state.db, id, owner)
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("block {id}")))
 }
 
 pub async fn list(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Page<Block>>> {
     let pid: ProjectId = parse_id(&id, "project")?;
-    db::projects::get(&state.db, pid)
+    db::projects::get_owned(&state.db, pid, auth.user_id)
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("project {pid}")))?;
     let cursor: Option<BlockId> = q
@@ -72,13 +74,27 @@ pub async fn list(
 }
 
 pub async fn create(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<CreateBlockRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
     let project_id: ProjectId = parse_id(&id, "project")?;
+    db::projects::get_owned(&state.db, project_id, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("project {project_id}")))?;
+    if let Some(nid) = req.target_node_id
+        && db::nodes::get_owned(&state.db, nid, auth.user_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiErr::NotFound(format!("node {nid}")));
+    }
+    if let Some(ref bid) = req.sandbox_backend_id {
+        sched.ensure_backend_owned(auth.user_id, bid).await?;
+    }
     let b = sched
         .create_block(NewBlock {
             project_id,
@@ -114,9 +130,10 @@ pub async fn create(
 
 pub async fn detail(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<BlockDetail>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     let db = &state.db;
     let dependencies = db::blocks::deps_touching(db, b.id).await?;
     let lease = db::leases::get(db, b.project_id, &b.branch).await?;
@@ -142,22 +159,24 @@ pub async fn detail(
 pub async fn update(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<UpdateBlockRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(sched.update(b.id, req).await?))
 }
 
 pub async fn action(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<BlockActionRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     let out = match req.action {
         BlockAction::Run => sched.run(b.id).await?,
         BlockAction::Cancel => sched.cancel(b.id).await?,
@@ -168,7 +187,19 @@ pub async fn action(
         BlockAction::Answer(a) => sched.answer(b.id, a).await?,
         BlockAction::Snapshot => sched.snapshot(b.id).await?,
         BlockAction::Rebase => sched.rebase(b.id).await?,
-        BlockAction::Move(to) => sched.move_chat(b.id, to).await?,
+        BlockAction::Move(to) => {
+            if let Some(node_id) = to.node_id
+                && db::nodes::get_owned(&state.db, node_id, auth.user_id)
+                    .await?
+                    .is_none()
+            {
+                return Err(ApiErr::NotFound(format!("node {node_id}")));
+            }
+            if let Some(ref backend) = to.sandbox_backend_id {
+                sched.ensure_backend_owned(auth.user_id, backend).await?;
+            }
+            sched.move_chat(b.id, to).await?
+        }
         BlockAction::StopSubagent { session_id } => sched.stop_subagent(b.id, session_id).await?,
     };
     Ok(Json(out))
@@ -177,11 +208,12 @@ pub async fn action(
 pub async fn prompt(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<PromptRequest>, JsonRejection>,
 ) -> ApiResult<Json<SessionEvent>> {
     let req = body(req)?;
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(
         sched
             .prompt_step(
@@ -198,11 +230,12 @@ pub async fn prompt(
 pub async fn rewind(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<RewindRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(sched.rewind(b.id, req).await?))
 }
 
@@ -210,19 +243,21 @@ pub async fn rewind(
 pub async fn rewind_preview(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Query(q): Query<RewindQuery>,
 ) -> ApiResult<Json<RewindPreview>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(sched.rewind_preview(b.id, q.event_id).await?))
 }
 
 pub async fn pin(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path((id, event)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<SessionEventId>>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(
         sched.pin(b.id, parse_id(&event, "event")?, true).await?,
     ))
@@ -232,9 +267,10 @@ pub async fn pin(
 pub async fn steer(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path((id, event)): Path<(String, String)>,
 ) -> ApiResult<Json<turnout_protocol::api::SteerResponse>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(
         sched.steer_now(b.id, parse_id(&event, "event")?).await?,
     ))
@@ -244,9 +280,10 @@ pub async fn steer(
 pub async fn continue_family(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Block>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(sched.continue_family(b.id).await?))
 }
 
@@ -255,9 +292,10 @@ pub async fn continue_family(
 pub async fn stop_port(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path((id, port)): Path<(String, u16)>,
 ) -> ApiResult<Json<Block>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     let node = state
         .ports
         .of(b.id)
@@ -272,10 +310,11 @@ pub async fn stop_port(
 pub async fn take_desktop(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Json(req): Json<turnout_protocol::desktop::DesktopTakeRequest>,
 ) -> ApiResult<Json<turnout_protocol::desktop::DesktopState>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     let node = state
         .desktops
         .node_of(b.id)
@@ -288,9 +327,10 @@ pub async fn take_desktop(
 pub async fn unpin(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path((id, event)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<SessionEventId>>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     Ok(Json(
         sched.pin(b.id, parse_id(&event, "event")?, false).await?,
     ))
@@ -298,10 +338,11 @@ pub async fn unpin(
 
 pub async fn events(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     Query(q): Query<EventsQuery>,
 ) -> ApiResult<Json<Vec<SessionEvent>>> {
-    let b = block(&state, &id).await?;
+    let b = block(&state, auth.user_id, &id).await?;
     let limit = q.limit.unwrap_or(1000).clamp(1, 5000);
     Ok(Json(
         db::events::list(&state.db, b.id, q.after_seq.unwrap_or(0), limit).await?,

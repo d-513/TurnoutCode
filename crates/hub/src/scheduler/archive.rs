@@ -106,13 +106,17 @@ impl Scheduler {
         .await;
         match res {
             Ok(()) => {}
-            Err(e) => self.notice(
-                NoticeLevel::Warn,
-                format!(
-                    "{branch} was merged, but not archived: {}",
-                    super::merge::said(e)
-                ),
-            ),
+            Err(e) => {
+                self.notice_project(
+                    p,
+                    NoticeLevel::Warn,
+                    format!(
+                        "{branch} was merged, but not archived: {}",
+                        super::merge::said(e)
+                    ),
+                )
+                .await
+            }
         }
     }
 

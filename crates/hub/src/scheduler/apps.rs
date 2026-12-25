@@ -193,7 +193,12 @@ impl Scheduler {
                 cmd.name
             )));
         }
-        let nodes = db::nodes::list(db).await?;
+        let owner = self
+            .state
+            .project_owner(p)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {p}")))?;
+        let nodes = db::nodes::list_for_user(db, owner).await?;
         let by_name = cmd.node.as_deref().and_then(|name| {
             let n = nodes.iter().find(|n| n.name.eq_ignore_ascii_case(name));
             n.map(|n| n.id)
@@ -410,10 +415,13 @@ impl Scheduler {
 
     fn forget_app(&self, run: &AppRun) {
         if let Some(r) = self.state.apps.drop_run(run.id) {
-            self.state.emit(ServerEvent::AppRemoved {
-                project_id: r.project_id,
-                run_id: r.id,
-            });
+            self.state.emit_project_sync(
+                r.project_id,
+                ServerEvent::AppRemoved {
+                    project_id: r.project_id,
+                    run_id: r.id,
+                },
+            );
         }
     }
 
@@ -483,21 +491,30 @@ impl Scheduler {
                     .apps
                     .output(node, run_id, offset, &text)
                     .is_some()
+                    && let Some(run) = self.state.apps.get(run_id)
                 {
-                    self.state.emit(ServerEvent::AppOutput {
-                        run_id,
-                        offset,
-                        text,
-                    });
+                    self.state.emit_project_sync(
+                        run.project_id,
+                        ServerEvent::AppOutput {
+                            run_id,
+                            offset,
+                            text,
+                        },
+                    );
                 }
                 Ok(())
             }
             DaemonEvent::AppGone { run_id } => {
                 if let Some(r) = self.state.apps.remove(node, run_id) {
-                    self.state.emit(ServerEvent::AppRemoved {
-                        project_id: r.project_id,
-                        run_id,
-                    });
+                    self.state
+                        .emit_for_project(
+                            r.project_id,
+                            ServerEvent::AppRemoved {
+                                project_id: r.project_id,
+                                run_id,
+                            },
+                        )
+                        .await;
                 }
                 Ok(())
             }
@@ -525,13 +542,21 @@ impl Scheduler {
             self.state.apps.upsert(node, run)
         };
         for r in changed.replaced {
-            self.state.emit(ServerEvent::AppRemoved {
-                project_id: r.project_id,
-                run_id: r.id,
-            });
+            self.state
+                .emit_for_project(
+                    r.project_id,
+                    ServerEvent::AppRemoved {
+                        project_id: r.project_id,
+                        run_id: r.id,
+                    },
+                )
+                .await;
         }
         if let Some(run) = changed.run {
-            self.state.emit(ServerEvent::AppChanged { run });
+            let pid = run.project_id;
+            self.state
+                .emit_for_project(pid, ServerEvent::AppChanged { run })
+                .await;
         }
         Ok(())
     }
@@ -539,10 +564,13 @@ impl Scheduler {
     /// A node went away: what it ran is no longer known.
     pub(super) fn apps_forget_node(&self, node: NodeId) {
         for r in self.state.apps.forget_node(node) {
-            self.state.emit(ServerEvent::AppRemoved {
-                project_id: r.project_id,
-                run_id: r.id,
-            });
+            self.state.emit_project_sync(
+                r.project_id,
+                ServerEvent::AppRemoved {
+                    project_id: r.project_id,
+                    run_id: r.id,
+                },
+            );
         }
     }
 }

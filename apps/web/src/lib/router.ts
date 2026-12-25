@@ -36,8 +36,8 @@ export type CodeLocation = {
   commit?: string;
 };
 
-export type SettingsTab = "agents" | "credentials" | "voice" | "hub" | "local";
-const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "hub", "local"];
+export type SettingsTab = "agents" | "credentials" | "voice" | "local" | "hub" | "account" | "users";
+const SETTINGS_TABS: SettingsTab[] = ["agents", "credentials", "voice", "local", "hub", "account", "users"];
 
 /** The chat, or its screen or browser at full size (reached from the side pane's "full size"). */
 export type BlockTab = "session" | "screen" | "browser";

@@ -1,20 +1,21 @@
-//! The Hub's SSH key for Git: `<data_dir>/ssh/git_key` (+ `.pub`), and `known_hosts` next to it.
-//! While there is a key, the Hub's own fetches and pushes to origin over ssh use only it
-//! (`IdentitiesOnly`), and hosts are trusted on first use into that `known_hosts`. A folder's own
-//! remote keeps the folder's ssh setup. Made and read with the system `ssh-keygen`.
+//! Per-user SSH keys for Git: `<data_dir>/ssh/<user_id>.key` (+ `.pub`), and
+//! `<user_id>.known_hosts` next to it.
+//! While a user has a key, the Hub's fetches and pushes to origin over ssh for that user's
+//! projects use only that user's key (`IdentitiesOnly`). Made and read with system `ssh-keygen`.
 
 use super::RepoStore;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
-use turnout_protocol::api::GitSshKey;
-
-const KEY: &str = "git_key";
+use turnout_protocol::{
+    api::GitSshKey,
+    ids::{ProjectId, UserId},
+};
 
 /// Who a `git` that talks to another computer is for.
 #[derive(Clone, Copy, Debug)]
 pub enum Ssh<'a> {
-    /// The project's origin: the Hub's key if it has one, else the Hub user's ssh setup.
+    /// The project's origin: the owning user's key if they have one, else the Hub user's ssh setup.
     Hub,
     /// The remote of a folder the project was imported from, with that folder's
     /// `core.sshCommand` if it has one.
@@ -22,37 +23,70 @@ pub enum Ssh<'a> {
 }
 
 impl RepoStore {
-    fn key_path(&self) -> PathBuf {
-        self.ssh_dir.join(KEY)
+    fn key_path(&self, owner: UserId) -> PathBuf {
+        self.ssh_dir.join(format!("{owner}.key"))
     }
 
-    /// `-o` options for the Hub's key, if there is one. Options given earlier win in ssh, so a
-    /// command the user configured keeps its own choices.
-    pub(super) fn hub_ssh_options(&self) -> Option<String> {
-        let key = self.key_path();
+    fn known_hosts_path(&self, owner: UserId) -> PathBuf {
+        self.ssh_dir.join(format!("{owner}.known_hosts"))
+    }
+
+    /// Migrate a legacy single-user `<data_dir>/ssh/git_key` to `<admin_id>.key` on startup.
+    pub async fn migrate_legacy_ssh_key(&self, admin: UserId) -> anyhow::Result<()> {
+        let legacy = self.ssh_dir.join("git_key");
+        let dest = self.key_path(admin);
+        if legacy.is_file() && !dest.is_file() {
+            tokio::fs::rename(&legacy, &dest).await?;
+            let legacy_pub = with_pub(&legacy);
+            if legacy_pub.is_file() {
+                let _ = tokio::fs::rename(&legacy_pub, with_pub(&dest)).await;
+            }
+            let legacy_kh = self.ssh_dir.join("known_hosts");
+            let dest_kh = self.known_hosts_path(admin);
+            if legacy_kh.is_file() && !dest_kh.is_file() {
+                let _ = tokio::fs::rename(&legacy_kh, &dest_kh).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// `-o` options for the owning user's key on `project_id`, if they have one.
+    pub(super) fn hub_ssh_options(&self, project_id: ProjectId) -> Option<String> {
+        let owner = self.project_owner(project_id)?;
+        self.user_ssh_options(owner)
+    }
+
+    pub(super) fn user_ssh_options(&self, owner: UserId) -> Option<String> {
+        let key = self.key_path(owner);
         key.is_file().then(|| {
             format!(
                 "-i {} -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile={} \
                  -o StrictHostKeyChecking=accept-new",
                 quote(&key),
-                quote(&self.ssh_dir.join("known_hosts"))
+                quote(&self.known_hosts_path(owner))
             )
         })
     }
 
-    /// The public half of the Hub's key, if there is one.
-    pub async fn ssh_key(&self) -> anyhow::Result<Option<GitSshKey>> {
-        if !self.key_path().is_file() {
+    /// The public half of `owner`'s SSH key, if they have one.
+    pub async fn ssh_key(&self, owner: UserId) -> anyhow::Result<Option<GitSshKey>> {
+        let path = self.key_path(owner);
+        if !path.is_file() {
             return Ok(None);
         }
-        Ok(Some(describe(&self.key_path()).await?))
+        Ok(Some(describe(&path).await?))
     }
 
-    /// Use `private_key`, or make a new ed25519 key. Replaces the one there was only once the
-    /// new one is known to work.
-    pub async fn set_ssh_key(&self, private_key: Option<&str>) -> anyhow::Result<GitSshKey> {
+    /// Use `private_key`, or make a new ed25519 key for `owner`. Replaces the old one only once
+    /// the new one is known to work.
+    pub async fn set_ssh_key(
+        &self,
+        owner: UserId,
+        private_key: Option<&str>,
+    ) -> anyhow::Result<GitSshKey> {
         make_private_dir(&self.ssh_dir).await?;
-        let tmp = self.ssh_dir.join(format!(".{KEY}.new"));
+        let dest = self.key_path(owner);
+        let tmp = self.ssh_dir.join(format!(".{owner}.key.new"));
         let tmp_pub = with_pub(&tmp);
         let _ = tokio::fs::remove_file(&tmp).await;
         let _ = tokio::fs::remove_file(&tmp_pub).await;
@@ -87,8 +121,8 @@ impl RepoStore {
         };
         match made.await {
             Ok(key) => {
-                tokio::fs::rename(&tmp_pub, with_pub(&self.key_path())).await?;
-                tokio::fs::rename(&tmp, self.key_path()).await?;
+                tokio::fs::rename(&tmp_pub, with_pub(&dest)).await?;
+                tokio::fs::rename(&tmp, &dest).await?;
                 Ok(key)
             }
             Err(e) => {
@@ -99,9 +133,10 @@ impl RepoStore {
         }
     }
 
-    /// Forget the key (the known hosts stay). The Hub's `git` goes back to its user's ssh setup.
-    pub async fn delete_ssh_key(&self) -> anyhow::Result<()> {
-        for p in [self.key_path(), with_pub(&self.key_path())] {
+    /// Forget `owner`'s key (the known hosts stay).
+    pub async fn delete_ssh_key(&self, owner: UserId) -> anyhow::Result<()> {
+        let dest = self.key_path(owner);
+        for p in [dest.clone(), with_pub(&dest)] {
             match tokio::fs::remove_file(&p).await {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
@@ -191,36 +226,39 @@ mod tests {
     async fn make_paste_and_forget() {
         let dir = tempfile::tempdir().unwrap();
         let repos = RepoStore::new(dir.path().join("repos"));
-        assert!(repos.ssh_key().await.unwrap().is_none());
-        assert!(repos.hub_ssh_options().is_none());
+        let uid = UserId::new();
+        let other = UserId::new();
+        assert!(repos.ssh_key(uid).await.unwrap().is_none());
+        assert!(repos.user_ssh_options(uid).is_none());
 
-        let made = repos.set_ssh_key(None).await.unwrap();
+        let made = repos.set_ssh_key(uid, None).await.unwrap();
         assert!(made.public_key.starts_with("ssh-ed25519 "), "{made:?}");
         assert!(made.fingerprint.starts_with("SHA256:"), "{made:?}");
-        assert_eq!(repos.ssh_key().await.unwrap(), Some(made.clone()));
-        let opts = repos.hub_ssh_options().unwrap();
+        assert_eq!(repos.ssh_key(uid).await.unwrap(), Some(made.clone()));
+        assert!(repos.ssh_key(other).await.unwrap().is_none());
+        let opts = repos.user_ssh_options(uid).unwrap();
         assert!(opts.contains("IdentitiesOnly=yes"), "{opts}");
 
         // The same private key pasted back gives the same public key.
-        let private = std::fs::read_to_string(dir.path().join("ssh/git_key")).unwrap();
+        let private = std::fs::read_to_string(dir.path().join(format!("ssh/{uid}.key"))).unwrap();
         let pasted = repos
-            .set_ssh_key(Some(&format!("\n{}", private.trim())))
+            .set_ssh_key(uid, Some(&format!("\n{}", private.trim())))
             .await
             .unwrap();
         assert_eq!(pasted.fingerprint, made.fingerprint);
 
         // Nonsense changes nothing.
         let err = repos
-            .set_ssh_key(Some("ssh-ed25519 AAAA"))
+            .set_ssh_key(uid, Some("ssh-ed25519 AAAA"))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not a private key"), "{err}");
         let broken = "-----BEGIN OPENSSH PRIVATE KEY-----\nnope\n-----END OPENSSH PRIVATE KEY-----";
-        assert!(repos.set_ssh_key(Some(broken)).await.is_err());
-        assert_eq!(repos.ssh_key().await.unwrap(), Some(made));
+        assert!(repos.set_ssh_key(uid, Some(broken)).await.is_err());
+        assert_eq!(repos.ssh_key(uid).await.unwrap(), Some(made));
 
-        repos.delete_ssh_key().await.unwrap();
-        assert!(repos.ssh_key().await.unwrap().is_none());
-        assert!(repos.hub_ssh_options().is_none());
+        repos.delete_ssh_key(uid).await.unwrap();
+        assert!(repos.ssh_key(uid).await.unwrap().is_none());
+        assert!(repos.user_ssh_options(uid).is_none());
     }
 }

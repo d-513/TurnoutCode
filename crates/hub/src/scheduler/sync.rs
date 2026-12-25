@@ -48,7 +48,8 @@ impl Scheduler {
         self.sync_states.put(node, s);
         if let Some(view) = self.sync_view(project_id, &branch).await? {
             self.state
-                .emit(ServerEvent::SyncChanged { project_id, view });
+                .emit_for_project(project_id, ServerEvent::SyncChanged { project_id, view })
+                .await;
         }
         Ok(())
     }

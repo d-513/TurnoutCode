@@ -12,7 +12,7 @@ use crate::{
 use std::{collections::BTreeMap, sync::Arc};
 use turnout_protocol::{
     events::{NoticeLevel, ServerEvent},
-    ids::{NodeId, ProjectId},
+    ids::{NodeId, ProjectId, UserId},
     model::{IsolationTier, Node, NodeCapabilities, NodeStatus},
     now_ms,
     rpc::{DaemonResponse, HubRequest, InstanceOp},
@@ -144,18 +144,36 @@ fn view_of_row(
 
 /// Prepared sandbox row + spec ready to invoke `backend.create`.
 struct PreparedSandbox {
+    owner: Option<UserId>,
     backend: Arc<dyn SandboxBackend>,
     child: Node,
     spec: CreateSpec,
 }
 
 impl Scheduler {
-    /// Every backend: the connected ones (probed, at most every 30 s) and the built-in ones of
-    /// every computer (with any Hub-stored setting overrides).
-    pub async fn sandbox_backends(&self) -> ApiResult<Vec<BackendView>> {
+    /// Verify `owner` owns `backend_id` (connected backend or built-in backend on one of their nodes).
+    pub async fn ensure_backend_owned(&self, owner: UserId, id: &str) -> ApiResult<()> {
+        if let Some((node_id, kind)) = parse_built_in_id(id) {
+            let node = db::nodes::get_owned(&self.state.db, node_id, owner)
+                .await?
+                .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))?;
+            if !node.capabilities.built_in.iter().any(|e| e.kind == kind) {
+                return Err(ApiErr::NotFound(format!("sandbox backend {id}")));
+            }
+            return Ok(());
+        }
+        db::sandboxes::get_owned(&self.state.db, id, owner)
+            .await?
+            .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))?;
+        Ok(())
+    }
+
+    /// Every backend owned by `owner`: connected ones (probed, at most every 30 s) and built-in
+    /// ones of `owner`'s computers.
+    pub async fn sandbox_backends_for(&self, owner: UserId) -> ApiResult<Vec<BackendView>> {
         let state = &self.state;
-        let rows = db::sandboxes::list(&state.db).await?;
-        let overrides = db::sandboxes::list_built_in_settings(&state.db).await?;
+        let rows = db::sandboxes::list_for_user(&state.db, owner).await?;
+        let overrides = db::sandboxes::list_built_in_settings_for_user(&state.db, owner).await?;
         let probes = futures::future::join_all(rows.iter().map(|row| async move {
             if let Some(p) = sb::cached_probe(&row.id) {
                 return p;
@@ -171,7 +189,7 @@ impl Scheduler {
             let count = db::nodes::count_for_backend(&state.db, &row.id).await?;
             out.push(view_of_row(row, Some(&probe), count));
         }
-        for node in db::nodes::list(&state.db).await? {
+        for node in db::nodes::list_for_user(&state.db, owner).await? {
             if node.isolation_tier == IsolationTier::Sandboxed {
                 continue;
             }
@@ -217,8 +235,8 @@ impl Scheduler {
         Ok(out)
     }
 
-    pub async fn sandbox_backend(&self, id: &str) -> ApiResult<BackendView> {
-        self.sandbox_backends()
+    pub async fn sandbox_backend_for(&self, owner: UserId, id: &str) -> ApiResult<BackendView> {
+        self.sandbox_backends_for(owner)
             .await?
             .into_iter()
             .find(|b| b.id == id)
@@ -242,8 +260,20 @@ impl Scheduler {
         Ok(())
     }
 
-    pub async fn create_sandbox_backend(
+    async fn check_route_owned(&self, owner: UserId, route: &BackendRoute) -> ApiResult<()> {
+        if let BackendRoute::ViaNode { node_id, .. } = route
+            && db::nodes::get_owned(&self.state.db, *node_id, owner)
+                .await?
+                .is_none()
+        {
+            return Err(ApiErr::NotFound(format!("node {node_id}")));
+        }
+        sb::check_route(&self.state, route).await
+    }
+
+    pub async fn create_sandbox_backend_for(
         &self,
+        owner: UserId,
         req: CreateSandboxBackendRequest,
     ) -> ApiResult<BackendView> {
         let name = req.name.trim();
@@ -257,7 +287,7 @@ impl Scheduler {
             )));
         }
         let settings = sb::normalize_settings(req.kind, req.settings)?;
-        sb::check_route(&self.state, &req.route).await?;
+        self.check_route_owned(owner, &req.route).await?;
         Self::check_secret_names(req.kind, req.secrets.keys().cloned())?;
         let secrets: BTreeMap<String, String> = req
             .secrets
@@ -269,6 +299,7 @@ impl Scheduler {
             sealed_secrets: sb::seal_secrets(&self.state, &id, &secrets)?,
             secret_names: secrets.keys().cloned().collect(),
             id,
+            owner_user_id: Some(owner),
             name: name.to_owned(),
             kind: req.kind,
             route: req.route,
@@ -276,18 +307,20 @@ impl Scheduler {
             created_at: now_ms(),
         };
         db::sandboxes::upsert(&self.state.db, &row).await?;
-        self.backends_changed(&[route_node(&row.route)]).await;
-        self.sandbox_backend(&row.id).await
+        self.backends_changed(Some(owner), &[route_node(&row.route)])
+            .await;
+        self.sandbox_backend_for(owner, &row.id).await
     }
 
-    pub async fn update_sandbox_backend(
+    pub async fn update_sandbox_backend_for(
         &self,
+        owner: UserId,
         id: &str,
         req: UpdateSandboxBackendRequest,
     ) -> ApiResult<BackendView> {
         // Built-in backends store Hub-side setting overrides (`hub_url`, `image`, limits).
         if let Some((node_id, kind)) = parse_built_in_id(id) {
-            let node = db::nodes::get(&self.state.db, node_id)
+            let node = db::nodes::get_owned(&self.state.db, node_id, owner)
                 .await?
                 .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))?;
             if !node.capabilities.built_in.iter().any(|e| e.kind == kind) {
@@ -301,13 +334,19 @@ impl Scheduler {
             }
             if let Some(settings) = req.settings {
                 let normalized = sb::normalize_settings(kind, settings)?;
-                db::sandboxes::upsert_built_in_settings(&self.state.db, id, &normalized, now_ms())
-                    .await?;
+                db::sandboxes::upsert_built_in_settings(
+                    &self.state.db,
+                    Some(owner),
+                    id,
+                    &normalized,
+                    now_ms(),
+                )
+                .await?;
             }
-            self.backends_changed(&[]).await;
-            return self.sandbox_backend(id).await;
+            self.backends_changed(Some(owner), &[]).await;
+            return self.sandbox_backend_for(owner, id).await;
         }
-        let mut row = self.configured(id).await?;
+        let mut row = self.configured_owned(owner, id).await?;
         let old_route = route_node(&row.route);
         if let Some(name) = req.name {
             let name = name.trim();
@@ -317,7 +356,7 @@ impl Scheduler {
             row.name = name.to_owned();
         }
         if let Some(route) = req.route {
-            sb::check_route(&self.state, &route).await?;
+            self.check_route_owned(owner, &route).await?;
             row.route = route;
         }
         if let Some(settings) = req.settings {
@@ -336,14 +375,18 @@ impl Scheduler {
             row.secret_names = secrets.keys().cloned().collect();
         }
         db::sandboxes::upsert(&self.state.db, &row).await?;
-        self.backends_changed(&[old_route, route_node(&row.route)])
+        self.backends_changed(Some(owner), &[old_route, route_node(&row.route)])
             .await;
-        self.sandbox_backend(&row.id).await
+        self.sandbox_backend_for(owner, &row.id).await
     }
 
-    pub async fn delete_sandbox_backend(&self, id: &str) -> ApiResult<BackendView> {
-        let row = self.configured(id).await?;
-        let view = self.sandbox_backend(id).await?;
+    pub async fn delete_sandbox_backend_for(
+        &self,
+        owner: UserId,
+        id: &str,
+    ) -> ApiResult<BackendView> {
+        let row = self.configured_owned(owner, id).await?;
+        let view = self.sandbox_backend_for(owner, id).await?;
         let n = db::nodes::count_for_backend(&self.state.db, id).await?;
         if n > 0 {
             return Err(ApiErr::Conflict(format!(
@@ -354,12 +397,18 @@ impl Scheduler {
             )));
         }
         db::sandboxes::delete(&self.state.db, id).await?;
-        self.backends_changed(&[route_node(&row.route)]).await;
+        self.backends_changed(Some(owner), &[route_node(&row.route)])
+            .await;
         Ok(view)
     }
 
     /// Probe now, ignoring what was remembered.
-    pub async fn test_sandbox_backend(&self, id: &str) -> ApiResult<BackendTestResult> {
+    pub async fn test_sandbox_backend_for(
+        &self,
+        owner: UserId,
+        id: &str,
+    ) -> ApiResult<BackendTestResult> {
+        self.ensure_backend_owned(owner, id).await?;
         sb::forget_probe(id);
         let backend = match self.open_backend(id).await {
             Ok((b, _, _)) => b,
@@ -373,7 +422,8 @@ impl Scheduler {
             Err(e) => return Err(e),
         };
         let r = sb::probe(id, backend.as_ref()).await;
-        self.state.emit(ServerEvent::SandboxBackendsChanged);
+        self.state
+            .emit_to(owner, ServerEvent::SandboxBackendsChanged);
         Ok(match r {
             Ok(capabilities) => BackendTestResult {
                 ok: true,
@@ -386,6 +436,17 @@ impl Scheduler {
                 capabilities: SandboxCapabilities::default(),
             },
         })
+    }
+
+    async fn configured_owned(&self, owner: UserId, id: &str) -> ApiResult<BackendRow> {
+        if parse_built_in_id(id).is_some() {
+            return Err(ApiErr::BadRequest(
+                "built-in backends come from their computer and can't be deleted here".into(),
+            ));
+        }
+        db::sandboxes::get_owned(&self.state.db, id, owner)
+            .await?
+            .ok_or_else(|| ApiErr::NotFound(format!("sandbox backend {id}")))
     }
 
     async fn configured(&self, id: &str) -> ApiResult<BackendRow> {
@@ -450,7 +511,7 @@ impl Scheduler {
     }
 
     /// Tell the route nodes what they forward to now.
-    async fn backends_changed(&self, nodes: &[Option<NodeId>]) {
+    async fn backends_changed(&self, owner: Option<UserId>, nodes: &[Option<NodeId>]) {
         sb::forget_all_probes();
         for id in nodes.iter().flatten() {
             if let Ok(targets) = sb::forward_targets(&self.state, *id).await {
@@ -460,7 +521,8 @@ impl Scheduler {
                     .await;
             }
         }
-        self.state.emit(ServerEvent::SandboxBackendsChanged);
+        self.state
+            .emit_opt(owner, ServerEvent::SandboxBackendsChanged);
     }
 
     /// Choose an opinionated name for a project-scoped sandbox: `<project-slug>`, then
@@ -493,12 +555,14 @@ impl Scheduler {
 
     async fn prepare_sandbox(
         &self,
+        owner: UserId,
         backend_id: &str,
         req: ProvisionSandboxRequest,
     ) -> ApiResult<PreparedSandbox> {
         let db = &self.state.db;
+        self.ensure_backend_owned(owner, backend_id).await?;
         if let Some(pid) = req.project_id
-            && db::projects::get(db, pid).await?.is_none()
+            && !db::projects::is_owned(db, pid, owner).await?
         {
             return Err(ApiErr::NotFound(format!("project {pid}")));
         }
@@ -540,7 +604,7 @@ impl Scheduler {
         let hub_url = self
             .guest_url_for(kind, is_direct_or_local, &settings)
             .await?;
-        let jt = self.mint_join_token(&name, host).await?;
+        let jt = self.mint_join_token_for(owner, &name, host).await?;
         let (git_name, git_email) = sb::guest::git_identity(&self.state).await;
         let guest = GuestBootstrap {
             hub_url,
@@ -595,9 +659,11 @@ impl Scheduler {
             status: NodeStatus::Provisioning,
             last_seen_at: now_ms(),
         };
-        db::nodes::upsert(db, &child).await?;
+        db::nodes::upsert(db, Some(owner), &child).await?;
+        self.state.remember_node_owner(child.id, owner);
         self.emit_node(child.id).await;
-        self.state.emit(ServerEvent::SandboxBackendsChanged);
+        self.state
+            .emit_to(owner, ServerEvent::SandboxBackendsChanged);
         let spec = CreateSpec {
             child: child.id,
             name,
@@ -609,6 +675,7 @@ impl Scheduler {
             network,
         };
         Ok(PreparedSandbox {
+            owner: Some(owner),
             backend,
             child,
             spec,
@@ -625,10 +692,15 @@ impl Scheduler {
             Err(e) => {
                 db::join_tokens::delete_for_node(db, prep.child.id).await?;
                 db::nodes::delete(db, prep.child.id).await?;
-                self.state.emit(ServerEvent::NodeRemoved {
-                    node_id: prep.child.id,
-                });
-                self.state.emit(ServerEvent::SandboxBackendsChanged);
+                self.state.forget_node_owner(prep.child.id);
+                self.state.emit_opt(
+                    prep.owner,
+                    ServerEvent::NodeRemoved {
+                        node_id: prep.child.id,
+                    },
+                );
+                self.state
+                    .emit_opt(prep.owner, ServerEvent::SandboxBackendsChanged);
                 return Err(ApiErr::Conflict(format!(
                     "making the sandbox failed: {e:#}"
                 )));
@@ -640,12 +712,13 @@ impl Scheduler {
     }
 
     /// `POST /sandbox-backends/{id}/provision`: make a sandbox. Takes minutes.
-    pub async fn provision_sandbox(
+    pub async fn provision_sandbox_for(
         &self,
+        owner: UserId,
         backend_id: &str,
         req: ProvisionSandboxRequest,
     ) -> ApiResult<Node> {
-        let prep = self.prepare_sandbox(backend_id, req).await?;
+        let prep = self.prepare_sandbox(owner, backend_id, req).await?;
         self.run_create(prep).await
     }
 
@@ -657,6 +730,12 @@ impl Scheduler {
         project_id: ProjectId,
         backend_id: &str,
     ) -> ApiResult<Node> {
+        let owner = self
+            .state
+            .project_owner(project_id)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {project_id}")))?;
+        self.ensure_backend_owned(owner, backend_id).await?;
         let existing =
             db::nodes::list_for_project_backend(&self.state.db, project_id, backend_id).await?;
         if let Some(online) = existing.iter().find(|n| n.status == NodeStatus::Online) {
@@ -688,10 +767,11 @@ impl Scheduler {
                         db::nodes::set_status(&sched.state.db, nid, NodeStatus::Offline, now_ms())
                             .await;
                     sched.emit_node(nid).await;
-                    sched.state.emit(ServerEvent::Notice {
-                        level: NoticeLevel::Error,
-                        message: format!("Starting sandbox {name} failed: {e:#}"),
-                    });
+                    sched.notice_for(
+                        owner,
+                        NoticeLevel::Error,
+                        format!("Starting sandbox {name} failed: {e:#}"),
+                    );
                 }
             });
             return db::nodes::get(&self.state.db, node.id)
@@ -702,6 +782,7 @@ impl Scheduler {
         // Auto-provision one sandbox for this project on this provider.
         let prep = self
             .prepare_sandbox(
+                owner,
                 backend_id,
                 ProvisionSandboxRequest {
                     name: None,
@@ -717,10 +798,11 @@ impl Scheduler {
             let name = prep.child.name.clone();
             if let Err(e) = sched.run_create(prep).await {
                 tracing::warn!(sandbox = %name, error = %e, "auto-provisioning sandbox failed");
-                sched.state.emit(ServerEvent::Notice {
-                    level: NoticeLevel::Error,
-                    message: format!("Creating sandbox {name} failed: {e}"),
-                });
+                sched.notice_for(
+                    owner,
+                    NoticeLevel::Error,
+                    format!("Creating sandbox {name} failed: {e}"),
+                );
             }
         });
         Ok(child)

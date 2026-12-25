@@ -20,6 +20,8 @@ export type SettingEntry = {
   agent?: HarnessKind;
   /** Only the desktop app shows it. */
   desktop?: boolean;
+  /** Only administrators see it. */
+  admin?: boolean;
 };
 
 export const TAB_LABEL: Record<SettingsTab, string> = {
@@ -28,8 +30,10 @@ export const TAB_LABEL: Record<SettingsTab, string> = {
   voice: "Voice",
   local: "This computer",
   hub: "Hub",
+  account: "Account",
+  users: "Users",
 };
-export const TABS: SettingsTab[] = ["agents", "credentials", "voice", "local", "hub"];
+export const TABS: SettingsTab[] = ["agents", "credentials", "voice", "local", "hub", "account", "users"];
 
 const agentEntries: SettingEntry[] = AGENTS.map((h) => ({
   id: `agents.${h}`,
@@ -90,6 +94,13 @@ export const SETTINGS: SettingEntry[] = [
   { id: "hub.poll", tab: "hub", section: "Previews, branches and origin", label: "Origin poll interval", text: "polling how often origins pull requests CI are checked seconds fetch" },
   { id: "hub.status", tab: "hub", section: "This Hub", label: "Version, data folder and endpoint ID", text: "about hub build iroh node id copy" },
   { id: "hub.sign_out", tab: "hub", section: "Sign out", label: "Sign out", text: "log out logout token session this device" },
+
+  { id: "account.profile", tab: "account", section: "Account", label: "Profile and sign-in methods", text: "account user username email role oidc sso" },
+  { id: "account.password", tab: "account", section: "Account", label: "Change password", text: "password update credentials login security" },
+  { id: "account.tokens", tab: "account", section: "Account", label: "Personal API tokens", text: "api token bearer cli turnoutd join automation revoke key" },
+  { id: "account.sign_out", tab: "account", section: "Account", label: "Sign out on this device", text: "log out logout session sign out" },
+
+  { id: "users.list", tab: "users", section: "Users", label: "Manage users", text: "users accounts admin create delete disable reset password roles", admin: true },
 ];
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -99,11 +110,16 @@ const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boo
  * label beats one in the section, which beats one in the rest; then the shorter label. Desktop-only entries go last in a
  * browser (`desktop: false`). Nothing for an empty query.
  */
-export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS, { desktop = true }: { desktop?: boolean } = {}): SettingEntry[] {
+export function searchSettings(
+  query: string,
+  entries: SettingEntry[] = SETTINGS,
+  { desktop = true, admin = true }: { desktop?: boolean; admin?: boolean } = {},
+): SettingEntry[] {
   const wanted = words(query);
   if (!wanted.length) return [];
   const ranked: { e: SettingEntry; rank: number; at: number }[] = [];
   entries.forEach((e, at) => {
+    if (e.admin && !admin) return;
     const label = words(e.label);
     const section = words(e.section);
     const text = e.text.toLowerCase();

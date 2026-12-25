@@ -11,7 +11,7 @@ use turnout_protocol::{
     cas::CasManifest,
     config::RepoConfig,
     events::NoticeLevel,
-    ids::{BlockId, NodeId, ProjectId},
+    ids::{BlockId, NodeId, ProjectId, UserId},
     model::{
         Block, BlockStatus, BranchLease, IsolationTier, Node, NodeStatus, SessionEvent,
         SessionPayload, StepKind, Work, Workspace, WorkspaceKind,
@@ -37,23 +37,33 @@ pub(crate) enum Action {
     },
 }
 
-/// Per-pass snapshot of online nodes.
+/// Per-pass snapshot of online nodes (each tagged with its owning user).
 struct PassCtx {
-    online: HashMap<NodeId, Node>,
+    online: HashMap<NodeId, (Node, Option<UserId>)>,
 }
 
 impl PassCtx {
     fn runner(&self, id: NodeId) -> Option<&Node> {
         self.online
             .get(&id)
+            .map(|(n, _)| n)
             .filter(|n| n.capabilities.runner.is_some())
+    }
+
+    fn runner_for(&self, id: NodeId, owner: Option<UserId>) -> Option<&Node> {
+        let (n, node_owner) = self.online.get(&id)?;
+        n.capabilities.runner.as_ref()?;
+        if owner.is_some() && *node_owner != owner {
+            return None;
+        }
+        Some(n)
     }
 
     /// Online, but set up to only launch sandboxes: a chat waiting for it would never start.
     fn runs_no_chats(&self, id: NodeId) -> bool {
         self.online
             .get(&id)
-            .is_some_and(|n| n.capabilities.runner.is_none())
+            .is_some_and(|(n, _)| n.capabilities.runner.is_none())
     }
 }
 
@@ -96,10 +106,10 @@ impl Scheduler {
 
         // Layer 2: branch leases, FIFO by block creation.
         let ctx = PassCtx {
-            online: db::nodes::list_by_status(db, NodeStatus::Online)
+            online: db::nodes::list_by_status_with_owner(db, NodeStatus::Online)
                 .await?
                 .into_iter()
-                .map(|n| (n.id, n))
+                .map(|(n, owner)| (n.id, (n, owner)))
                 .collect(),
         };
         let backoff: HashMap<BlockId, i64> = {
@@ -121,6 +131,7 @@ impl Scheduler {
     async fn pick_node(
         &self,
         ctx: &PassCtx,
+        owner: Option<UserId>,
         b: &Block,
         lease: &BranchLease,
         queued_for: Option<NodeId>,
@@ -130,12 +141,12 @@ impl Scheduler {
         if let Some(n) = queued_for
             .or(b.target_node_id)
             .filter(|n| !ctx.runs_no_chats(*n))
-            .filter(|n| ctx.runner(*n).is_none_or(allowed))
+            .filter(|n| ctx.runner_for(*n, owner).is_none_or(allowed))
         {
-            return ctx.runner(n).map(|n| n.id);
+            return ctx.runner_for(n, owner).map(|n| n.id);
         }
         if let Some(h) = lease.holder_node_id
-            && let Some(n) = ctx.runner(h)
+            && let Some(n) = ctx.runner_for(h, owner)
             && supports_harness(n, b)
             && allowed(n)
         {
@@ -144,6 +155,8 @@ impl Scheduler {
         let mut cands: Vec<&Node> = ctx
             .online
             .values()
+            .filter(|(_, node_owner)| owner.is_none() || *node_owner == owner)
+            .map(|(n, _)| n)
             .filter(|n| supports_harness(n, b) && allowed(n))
             .collect();
         cands.sort_by_key(|n| n.id);
@@ -152,6 +165,7 @@ impl Scheduler {
 
     async fn try_grant(&self, ctx: &PassCtx, b: &Block, now: i64) -> ApiResult<Option<Action>> {
         let db = &self.state.db;
+        let owner = self.state.project_owner(b.project_id).await;
         db::leases::ensure(db, b.project_id, &b.branch, now).await?;
         let lease = db::leases::get(db, b.project_id, &b.branch)
             .await?
@@ -160,6 +174,7 @@ impl Scheduler {
         let Some(node) = self
             .pick_node(
                 ctx,
+                owner,
                 b,
                 &lease,
                 entry.as_ref().map(|e| e.target_node_id),
@@ -270,10 +285,12 @@ impl Scheduler {
         };
         self.append_event(b.id, note).await?;
         self.emit_block(b.id).await;
-        self.notice(
+        self.notice_project(
+            b.project_id,
             NoticeLevel::Warn,
             format!("\"{}\" was not started: {why}", b.title),
-        );
+        )
+        .await;
         Ok(())
     }
 
@@ -530,13 +547,15 @@ impl Scheduler {
                                 .lock()
                                 .unwrap()
                                 .insert(bid, now_ms() + DISPATCH_BACKOFF_MS);
-                            self.notice(
+                            self.notice_block(
+                                bid,
                                 NoticeLevel::Warn,
                                 format!(
                                     "could not start block {bid} on node {node_id}: {}",
                                     e.message
                                 ),
-                            );
+                            )
+                            .await;
                         }
                     }
                 }

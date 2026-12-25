@@ -1,7 +1,8 @@
-//! `/sandbox-backends/**` and `/guest/turnoutd` (see `turnout_protocol::sandboxes`).
+//! `/sandbox-backends/**` and `/guest/turnoutd` (scoped per user).
 
 use super::body;
 use crate::{
+    auth::AuthUser,
     crypto, db,
     error::{ApiErr, ApiResult},
     sandboxes::guest,
@@ -26,47 +27,66 @@ use turnout_protocol::{
 
 pub async fn list(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
 ) -> ApiResult<Json<Vec<SandboxBackend>>> {
-    Ok(Json(sched.sandbox_backends().await?))
+    Ok(Json(sched.sandbox_backends_for(auth.user_id).await?))
 }
 
 pub async fn create(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     req: Result<Json<CreateSandboxBackendRequest>, JsonRejection>,
 ) -> ApiResult<Json<SandboxBackend>> {
-    Ok(Json(sched.create_sandbox_backend(body(req)?).await?))
+    Ok(Json(
+        sched
+            .create_sandbox_backend_for(auth.user_id, body(req)?)
+            .await?,
+    ))
 }
 
 pub async fn update(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<UpdateSandboxBackendRequest>, JsonRejection>,
 ) -> ApiResult<Json<SandboxBackend>> {
-    Ok(Json(sched.update_sandbox_backend(&id, body(req)?).await?))
+    Ok(Json(
+        sched
+            .update_sandbox_backend_for(auth.user_id, &id, body(req)?)
+            .await?,
+    ))
 }
 
 pub async fn delete(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<SandboxBackend>> {
-    Ok(Json(sched.delete_sandbox_backend(&id).await?))
+    Ok(Json(
+        sched.delete_sandbox_backend_for(auth.user_id, &id).await?,
+    ))
 }
 
 pub async fn test(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<BackendTestResult>> {
-    Ok(Json(sched.test_sandbox_backend(&id).await?))
+    Ok(Json(
+        sched.test_sandbox_backend_for(auth.user_id, &id).await?,
+    ))
 }
 
 pub async fn provision(
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<ProvisionSandboxRequest>, JsonRejection>,
 ) -> ApiResult<Json<Node>> {
     let req = body(req)?;
+    let owner = auth.user_id;
     // Takes minutes. Detached, so closing the tab doesn't abandon a half-made guest.
-    tokio::spawn(async move { sched.provision_sandbox(&id, req).await })
+    tokio::spawn(async move { sched.provision_sandbox_for(owner, &id, req).await })
         .await
         .map_err(|e| ApiErr::Internal(e.into()))?
         .map(Json)

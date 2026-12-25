@@ -69,12 +69,54 @@ describe("Login", () => {
 
   it("logs out from Settings", async () => {
     setToken("t");
-    mockFetch({ "GET /projects": () => [] });
+    mockFetch({ "GET /projects": () => [], "POST /auth/logout": () => new Response(null, { status: 204 }) });
     render(<App />);
     await screen.findByText("No projects yet");
     location.hash = "#/settings/hub";
     await userEvent.click(await screen.findByRole("button", { name: /Sign out/ }));
     expect(getToken()).toBeNull();
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
+  it("shows OIDC SSO button and hides password login when password auth is disabled", async () => {
+    mockFetch({
+      "GET /auth/methods": () => ({ password: false, oidc: { name: "Corp SSO" } }),
+    });
+    render(<App />);
+    const sso = await screen.findByRole("link", { name: "Sign in with Corp SSO" });
+    expect(sso.getAttribute("href")).toContain("/api/v1/auth/oidc/start");
+    expect(screen.queryByRole("tab", { name: "Password" })).toBeNull();
+    expect(screen.getByLabelText("Bearer token")).toBeTruthy();
+  });
+
+  it("displays OIDC callback errors from ?auth_error=", async () => {
+    history.replaceState(null, "", "/?auth_error=Email%20domain%20not%20allowed");
+    mockFetch({
+      "GET /auth/methods": () => ({ password: true, oidc: { name: "SSO" } }),
+    });
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Email domain not allowed");
+    expect(location.search).toBe("");
+  });
+
+  it("recognizes cookie-only OIDC sessions via GET /auth/me", async () => {
+    mockFetch({
+      "GET /auth/me": () => ({
+        id: "u1",
+        username: "alice",
+        display_name: "Alice",
+        email: "alice@example.com",
+        role: "user",
+        has_password: false,
+        oidc_providers: ["https://idp.example"],
+        disabled: false,
+        created_at: 1,
+        updated_at: 1,
+      }),
+      "GET /projects": () => [],
+    });
+    render(<App />);
+    expect(await screen.findByText("No projects yet")).toBeTruthy();
+    expect(appStore.get().currentUser?.username).toBe("alice");
   });
 });

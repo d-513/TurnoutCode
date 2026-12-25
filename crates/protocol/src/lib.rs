@@ -51,6 +51,7 @@ pub mod sandboxes;
 pub mod sync;
 pub mod tasks;
 pub mod terminals;
+pub mod users;
 pub mod voice;
 
 /// Protocol version advertised in the iroh handshake. Bump on breaking `rpc` changes.
@@ -70,7 +71,9 @@ pub fn now_ms() -> i64 {
 pub fn specta_types() -> specta::Types {
     let mut t = specta::Types::default();
     // ids
-    t.register_mut::<ids::ProjectId>()
+    t.register_mut::<ids::UserId>()
+        .register_mut::<ids::UserTokenId>()
+        .register_mut::<ids::ProjectId>()
         .register_mut::<ids::NodeId>()
         .register_mut::<ids::BlockId>()
         .register_mut::<ids::SessionEventId>()
@@ -272,6 +275,17 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<sandboxes::OciSettings>()
         .register_mut::<sandboxes::FirecrackerSettings>()
         .register_mut::<sandboxes::BuiltInCapability>();
+    // users / auth
+    t.register_mut::<users::UserRole>()
+        .register_mut::<users::User>()
+        .register_mut::<users::OidcMethod>()
+        .register_mut::<users::AuthMethods>()
+        .register_mut::<users::UserToken>()
+        .register_mut::<users::CreateUserTokenRequest>()
+        .register_mut::<users::CreateUserTokenResponse>()
+        .register_mut::<users::ChangePasswordRequest>()
+        .register_mut::<users::CreateUserRequest>()
+        .register_mut::<users::UpdateUserRequest>();
     // voice
     t.register_mut::<voice::VoiceProvider>()
         .register_mut::<voice::VoiceProviderInfo>()

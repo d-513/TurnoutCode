@@ -1,8 +1,9 @@
-//! `/credentials`: Settings → Credentials. Values go in, never out; *Use my login* reads them on
-//! a node of the user's, masked first.
+//! `/credentials`: Settings → Credentials (scoped per user). Values go in, never out;
+//! *Use my login* reads them on a node owned by the user, masked first.
 
 use super::{body, parse_id};
 use crate::{
+    auth::AuthUser,
     credentials as store, db,
     error::{ApiErr, ApiResult},
     scheduler::Scheduler,
@@ -18,7 +19,7 @@ use turnout_protocol::{
         AnswerCredentialRequest, CheckCredentialRequest, Credential, CredentialCheck,
         CredentialPreset, LoginPreview, LoginRead, PRESETS, SaveCredentialRequest, preset,
     },
-    ids::{BlockId, CredentialId, GrantId, NodeId},
+    ids::{BlockId, CredentialId, GrantId, NodeId, UserId},
     model::{Block, IsolationTier, NodeStatus},
     rpc::{DaemonResponse, HubRequest},
 };
@@ -27,8 +28,11 @@ pub async fn presets() -> Json<Vec<CredentialPreset>> {
     Json(PRESETS.iter().map(CredentialPreset::from).collect())
 }
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Credential>>> {
-    Ok(Json(store::list(&state).await?))
+pub async fn list(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<Vec<Credential>>> {
+    Ok(Json(store::list(&state, auth.user_id).await?))
 }
 
 #[derive(serde::Deserialize)]
@@ -40,6 +44,7 @@ pub struct LoginQuery {
 async fn read_login(
     state: &AppState,
     sched: &Scheduler,
+    owner: UserId,
     node: NodeId,
     tool: &str,
     path: Option<String>,
@@ -48,7 +53,7 @@ async fn read_login(
     if preset(tool).is_none() {
         return Err(ApiErr::NotFound(format!("preset {tool:?}")));
     }
-    let n = db::nodes::get(&state.db, node)
+    let n = db::nodes::get_owned(&state.db, node, owner)
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("node {node}")))?;
     let req = HubRequest::ReadLogin {
@@ -66,11 +71,13 @@ async fn read_login(
 pub async fn login(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(tool): Path<String>,
     Query(q): Query<LoginQuery>,
 ) -> ApiResult<Json<LoginPreview>> {
     let node: NodeId = parse_id(&q.node_id, "node")?;
-    let (read, node_name) = read_login(&state, &sched, node, &tool, q.path, true).await?;
+    let (read, node_name) =
+        read_login(&state, &sched, auth.user_id, node, &tool, q.path, true).await?;
     Ok(Json(LoginPreview {
         node_name,
         env: read.env,
@@ -82,13 +89,14 @@ pub async fn login(
 async fn save(
     state: &AppState,
     sched: &Scheduler,
+    owner: UserId,
     id: Option<CredentialId>,
     mut req: SaveCredentialRequest,
 ) -> ApiResult<Credential> {
     let read = match req.from_node.take() {
         Some(node) => {
             let (read, name) =
-                read_login(state, sched, node, &req.tool, req.path.take(), false).await?;
+                read_login(state, sched, owner, node, &req.tool, req.path.take(), false).await?;
             if read.env.is_empty() && read.files.is_empty() {
                 return Err(ApiErr::Conflict(
                     read.note
@@ -99,7 +107,7 @@ async fn save(
         }
         None => None,
     };
-    let row = store::save(state, id, req, read).await?;
+    let row = store::save(state, owner, id, req, read).await?;
     if id.is_some() {
         sched.credential_changed(&row).await?;
     }
@@ -109,24 +117,34 @@ async fn save(
 pub async fn create(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     req: Result<Json<SaveCredentialRequest>, JsonRejection>,
 ) -> ApiResult<Json<Credential>> {
-    Ok(Json(save(&state, &sched, None, body(req)?).await?))
+    Ok(Json(
+        save(&state, &sched, auth.user_id, None, body(req)?).await?,
+    ))
 }
 
 pub async fn update(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<SaveCredentialRequest>, JsonRejection>,
 ) -> ApiResult<Json<Credential>> {
     let id: CredentialId = parse_id(&id, "credential")?;
-    Ok(Json(save(&state, &sched, Some(id), body(req)?).await?))
+    Ok(Json(
+        save(&state, &sched, auth.user_id, Some(id), body(req)?).await?,
+    ))
 }
 
-async fn row(state: &AppState, id: &str) -> ApiResult<db::credentials::CredentialRow> {
+async fn row(
+    state: &AppState,
+    owner: UserId,
+    id: &str,
+) -> ApiResult<db::credentials::CredentialRow> {
     let id: CredentialId = parse_id(id, "credential")?;
-    db::credentials::get(&state.db, id)
+    db::credentials::get_owned(&state.db, id, owner)
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("credential {id}")))
 }
@@ -134,9 +152,10 @@ async fn row(state: &AppState, id: &str) -> ApiResult<db::credentials::Credentia
 pub async fn delete(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Credential>> {
-    let c = row(&state, &id).await?;
+    let c = row(&state, auth.user_id, &id).await?;
     sched.remove_credential_everywhere(c.id).await?;
     let view = store::view(&state, c.clone()).await?;
     db::credentials::delete(&state.db, c.id).await?;
@@ -147,23 +166,24 @@ pub async fn delete(
 pub async fn remove_everywhere(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Credential>> {
-    let c = row(&state, &id).await?;
+    let c = row(&state, auth.user_id, &id).await?;
     sched.remove_credential_everywhere(c.id).await?;
     Ok(Json(store::view(&state, c).await?))
 }
 
-/// `POST /credentials/{id}/check`: on the node given, else on an online computer. Only where
-/// the credential may go.
+/// `POST /credentials/{id}/check`: on the node given, else on an online computer owned by the user.
 pub async fn check(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<CheckCredentialRequest>, JsonRejection>,
 ) -> ApiResult<Json<CredentialCheck>> {
     let req = body(req)?;
-    let c = row(&state, &id).await?;
+    let c = row(&state, auth.user_id, &id).await?;
     let check = c
         .check_cmd
         .clone()
@@ -173,10 +193,10 @@ pub async fn check(
         IsolationTier::Sandboxed => c.in_sandboxes,
     };
     let node = match req.node_id {
-        Some(id) => db::nodes::get(&state.db, id)
+        Some(id) => db::nodes::get_owned(&state.db, id, auth.user_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?,
-        None => db::nodes::list(&state.db)
+        None => db::nodes::list_for_user(&state.db, auth.user_id)
             .await?
             .into_iter()
             .filter(|n| n.status == NodeStatus::Online && n.capabilities.runner.is_some())
@@ -205,12 +225,17 @@ pub async fn check(
 
 /// `POST /blocks/{block_id}/credential-requests/{request_id}`
 pub async fn answer(
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path((block, request)): Path<(String, String)>,
     req: Result<Json<AnswerCredentialRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
     let block: BlockId = parse_id(&block, "chat")?;
+    db::blocks::get_owned(&state.db, block, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("block {block}")))?;
     let request: GrantId = parse_id(&request, "request")?;
     Ok(Json(
         sched.answer_credential(block, request, req.allow).await?,

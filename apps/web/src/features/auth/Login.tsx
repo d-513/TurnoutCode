@@ -1,7 +1,8 @@
-// Login: Hub admin credentials or a dev bearer token (TURNOUT_API_TOKEN). OWNER: W5.
+// Login: username/password, optional OIDC SSO, or a personal / Hub API token. OWNER: W5.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { errorMessage } from "../../api/client";
-import { relocateHub, useHubLink } from "../../api/hub";
+import type { AuthMethods } from "../../bindings";
+import { api, API_PREFIX, errorMessage } from "../../api/client";
+import { hubUrl, relocateHub, useHubLink } from "../../api/hub";
 import { onThisComputer } from "../../components/Offline";
 import { updateLocalSettings } from "../../lib/tauri";
 import { login, loginWithToken } from "../../store/app";
@@ -11,19 +12,55 @@ import { TurnoutLogo } from "../../components/icons";
 
 type Mode = "password" | "token";
 
+function readAuthError(): string | null {
+  try {
+    const q = new URLSearchParams(location.search);
+    const err = q.get("auth_error");
+    if (!err) return null;
+    q.delete("auth_error");
+    const nextSearch = q.toString();
+    const nextUrl = `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash}`;
+    history.replaceState(null, "", nextUrl);
+    return err;
+  } catch {
+    return null;
+  }
+}
+
 export function Login() {
+  const [methods, setMethods] = useState<AuthMethods | null>(null);
   const [mode, setMode] = useState<Mode>("password");
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [token, setTokenValue] = useState("");
   const [capsLock, setCapsLock] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => readAuthError());
   const passwordRef = useRef<HTMLInputElement>(null);
   const link = useHubLink();
   const desktop = onThisComputer();
   const [address, setAddress] = useState<string | null>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
+
+  const passwordAllowed = methods ? methods.password : true;
+
+  // Query Hub auth methods (whether password login is enabled and if OIDC SSO is configured).
+  useEffect(() => {
+    let live = true;
+    api.authMethods().then(
+      (m) => {
+        if (!live) return;
+        setMethods(m);
+        if (!m.password) setMode("token");
+      },
+      () => {
+        /* Hub may be offline or older; keep default password + token tabs. */
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [link.base]);
 
   // Username is prefilled, so land the cursor where the user needs to type.
   useEffect(() => {
@@ -55,6 +92,11 @@ export function Login() {
   const canSubmit = mode === "password" ? !!username.trim() && !!password : !!token.trim();
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState?.("CapsLock") ?? false);
 
+  const oidcHref = (() => {
+    const returnTo = `${location.pathname || "/"}${location.hash || ""}`;
+    return hubUrl(`${API_PREFIX}/auth/oidc/start?return_to=${encodeURIComponent(returnTo)}`);
+  })();
+
   return (
     <div className="flex min-h-dvh flex-col justify-center px-6 py-10 sm:pl-[16vw]">
       <main className="w-full max-w-[22rem]">
@@ -73,23 +115,40 @@ export function Login() {
           ) : null}
         </div>
 
-        <form
-          onSubmit={submit} noValidate>
-          <Segmented<Mode>
-            label="Sign-in method"
-            className="mb-5 flex w-full"
-            value={mode}
-            onChange={(m) => {
-              setMode(m);
-              setError(null);
-            }}
-            options={[
-              { value: "password", label: "Password" },
-              { value: "token", label: "API token" },
-            ]}
-          />
+        <ErrorLine error={error} />
 
-          <ErrorLine error={error} />
+        {methods?.oidc ? (
+          <div className="mb-5">
+            <a
+              href={oidcHref}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-fg px-4 text-sm font-medium text-bg transition-colors hover:bg-fg/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fg/30"
+            >
+              Sign in with {methods.oidc.name}
+            </a>
+            <div className="mt-5 flex items-center gap-3 text-xs text-faint">
+              <span className="h-px flex-1 bg-line" />
+              <span>or</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          </div>
+        ) : null}
+
+        <form onSubmit={submit} noValidate>
+          {passwordAllowed ? (
+            <Segmented<Mode>
+              label="Sign-in method"
+              className="mb-5 flex w-full"
+              value={mode}
+              onChange={(m) => {
+                setMode(m);
+                setError(null);
+              }}
+              options={[
+                { value: "password", label: "Password" },
+                { value: "token", label: "API token" },
+              ]}
+            />
+          ) : null}
 
           {desktop ? (
             <Field label="Hub address">
@@ -97,7 +156,7 @@ export function Login() {
             </Field>
           ) : null}
 
-          {mode === "password" ? (
+          {mode === "password" && passwordAllowed ? (
             <>
               <Field label="Username">
                 <TextField autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onValue={setUsername} />
@@ -119,8 +178,8 @@ export function Login() {
               label="Bearer token"
               hint={
                 <>
-                  The Hub&rsquo;s <code className="font-mono text-fg">TURNOUT_API_TOKEN</code> from{" "}
-                  <code className="font-mono text-fg">.env</code>
+                  A personal API token from Settings &rarr; Account, or{" "}
+                  <code className="font-mono text-fg">TURNOUT_API_TOKEN</code>
                 </>
               }
             >
@@ -128,11 +187,10 @@ export function Login() {
             </Field>
           )}
 
-          <Button type="submit" variant="primary" size="lg" className="mt-2 w-full" busy={busy} disabled={!canSubmit} shortcut="↵">
+          <Button type="submit" variant={methods?.oidc ? "secondary" : "primary"} size="lg" className="mt-2 w-full" busy={busy} disabled={!canSubmit} shortcut="↵">
             Sign in
           </Button>
         </form>
-
       </main>
     </div>
   );

@@ -30,18 +30,26 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 use tokio::process::Command;
-use turnout_protocol::{api::FileChange, ids::ProjectId, rpc::GitService};
+use turnout_protocol::{
+    api::FileChange,
+    ids::{ProjectId, UserId},
+    rpc::GitService,
+};
 
 /// `(commit, other commit)` -> `(behind, ahead)`.
 type Counts = HashMap<(String, String), (i64, i64)>;
 
+type CredentialsMap = HashMap<UserId, Vec<(String, String)>>;
+
 #[derive(Clone)]
 pub struct RepoStore {
     root: PathBuf,
-    /// `<data_dir>/ssh`: the Hub's SSH key for Git ([`ssh`]).
+    /// `<data_dir>/ssh`: per-user SSH keys for Git (`<user_id>.key`, [`ssh`]).
     ssh_dir: PathBuf,
-    /// `(url prefix, header)`: `http.<prefix>.extraHeader` for every Git host with a token.
-    credentials: Arc<RwLock<Vec<(String, String)>>>,
+    /// Per-user `(url prefix, header)`: `http.<prefix>.extraHeader` for each user's Git hosts.
+    credentials: Arc<RwLock<CredentialsMap>>,
+    /// Project -> owner mapping so `git` commands only use the owning user's credentials & SSH key.
+    project_owners: Arc<RwLock<HashMap<ProjectId, UserId>>>,
     /// See [`RepoStore::behind_ahead_all`].
     counts: Arc<Mutex<Counts>>,
     collab: Arc<Mutex<collab::Memo>>,
@@ -103,6 +111,7 @@ impl RepoStore {
             ssh_dir: root.parent().unwrap_or(&root).join("ssh"),
             root,
             credentials: Default::default(),
+            project_owners: Default::default(),
             counts: Default::default(),
             collab: Default::default(),
         }
@@ -112,9 +121,41 @@ impl RepoStore {
         &self.root
     }
 
-    /// Logins for fetch/push over https, as `(url prefix, header)`. Shared by all clones.
-    pub fn set_credentials(&self, credentials: Vec<(String, String)>) {
-        *self.credentials.write().expect("credentials lock") = credentials;
+    /// Logins for fetch/push over https for one user, as `(url prefix, header)`.
+    pub fn set_credentials(&self, owner: UserId, credentials: Vec<(String, String)>) {
+        self.credentials
+            .write()
+            .expect("credentials lock")
+            .insert(owner, credentials);
+    }
+
+    pub fn clear_credentials(&self, owner: UserId) {
+        self.credentials
+            .write()
+            .expect("credentials lock")
+            .remove(&owner);
+    }
+
+    pub fn set_project_owner(&self, project_id: ProjectId, owner: UserId) {
+        self.project_owners
+            .write()
+            .expect("project_owners lock")
+            .insert(project_id, owner);
+    }
+
+    pub fn forget_project_owner(&self, project_id: ProjectId) {
+        self.project_owners
+            .write()
+            .expect("project_owners lock")
+            .remove(&project_id);
+    }
+
+    pub fn project_owner(&self, project_id: ProjectId) -> Option<UserId> {
+        self.project_owners
+            .read()
+            .expect("project_owners lock")
+            .get(&project_id)
+            .copied()
     }
 
     /// `<data_dir>/repos/<project-id>.git`
@@ -141,7 +182,16 @@ impl RepoStore {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        let credentials = self.credentials.read().expect("credentials lock").clone();
+        let owner = self.project_owner(project_id);
+        let credentials = owner
+            .and_then(|u| {
+                self.credentials
+                    .read()
+                    .expect("credentials lock")
+                    .get(&u)
+                    .cloned()
+            })
+            .unwrap_or_default();
         let auth: Vec<(String, &str)> = credentials
             .iter()
             .map(|(url, header)| (format!("http.{url}.extraheader"), header.as_str()))

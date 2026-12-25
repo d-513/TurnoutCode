@@ -25,6 +25,7 @@ import type {
   Artifact,
   ArtifactList,
   ArtifactViewUrl,
+  AuthMethods,
   AgentConfigItem,
   AgentEntryContent,
   AgentEntryKind,
@@ -42,6 +43,7 @@ import type {
   BranchLease,
   BranchUsage,
   CallDashboardRequest,
+  ChangePasswordRequest,
   CodeDiff,
   CodeFile,
   BranchSyncView,
@@ -59,6 +61,9 @@ import type {
   SaveCredentialRequest,
   CreateJoinTokenRequest,
   CreateProjectRequest,
+  CreateUserRequest,
+  CreateUserTokenRequest,
+  CreateUserTokenResponse,
   Dashboard,
   DashboardLogLine,
   DashboardResult,
@@ -113,9 +118,14 @@ import type {
   UpdateDashboardRequest,
   UpdateHubSettingsRequest,
   UpdateProjectRequest,
+  UpdateUserRequest,
   UpsertGitHostRequest,
   SetGitSshKeyRequest,
   UpsertHarnessProfileRequest,
+  User,
+  UserId,
+  UserToken,
+  UserTokenId,
   SaveVoiceSettingsRequest,
   TranscribeResponse,
   VoiceSettings,
@@ -184,6 +194,16 @@ export const isOffline = (e: unknown) => e instanceof HubError && e.body.code ==
 const COMMITS = /\/graph\/commits$/;
 const CALL = /\/dashboards\/[^/]+\/call$/;
 
+type AuthInvalidatedListener = () => void;
+const authInvalidatedListeners = new Set<AuthInvalidatedListener>();
+export function onAuthInvalidated(l: AuthInvalidatedListener): () => void {
+  authInvalidatedListeners.add(l);
+  return () => authInvalidatedListeners.delete(l);
+}
+function notifyAuthInvalidated() {
+  authInvalidatedListeners.forEach((l) => l());
+}
+
 /**
  * Every request goes through here, and this is the one place that decides where its answer comes
  * from: the Hub when it answers, else what this device has (`offline.ts`). Reads are kept for
@@ -204,7 +224,7 @@ async function through(method: string, path: string, init: RequestInit): Promise
   if (hubOffline()) return fallback();
   let res: Response;
   try {
-    res = await fetch(hubUrl(`${API_PREFIX}${path}`), { ...init, method });
+    res = await fetch(hubUrl(`${API_PREFIX}${path}`), { credentials: "include", ...init, method });
   } catch (e) {
     if (!unreachable(e)) throw e;
     markOffline();
@@ -232,8 +252,12 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({ code: "internal", message: res.statusText }))) as ApiError;
-    // A rejected session drops us back to the login screen (except the login call itself).
-    if (res.status === 401 && path !== "/auth/login" && token) setToken(null);
+    // A rejected session drops us back to the login screen (except login / session probe calls).
+    const authProbe = path === "/auth/login" || path === "/auth/me" || path === "/auth/methods";
+    if (res.status === 401 && !authProbe) {
+      if (token) setToken(null);
+      notifyAuthInvalidated();
+    }
     throw new HubError(res.status, err);
   }
   if (res.status === 204) return undefined as T;
@@ -252,7 +276,10 @@ async function send(method: string, path: string, body?: Blob | string): Promise
   const res = await through(method, path, { headers, body });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({ code: "internal", message: res.statusText }))) as ApiError;
-    if (res.status === 401 && token) setToken(null);
+    if (res.status === 401) {
+      if (token) setToken(null);
+      notifyAuthInvalidated();
+    }
     throw new HubError(res.status, err);
   }
   return res;
@@ -283,7 +310,19 @@ const dashboard = (id: ProjectId, name: string) => `/projects/${enc(id)}/dashboa
 
 export const api = {
   health: () => request<HealthResponse>("GET", "/health"),
+  authMethods: () => request<AuthMethods>("GET", "/auth/methods"),
   login: (req: LoginRequest) => request<LoginResponse>("POST", "/auth/login", req),
+  logout: () => request<void>("POST", "/auth/logout"),
+  authMe: () => request<User>("GET", "/auth/me"),
+  changePassword: (req: ChangePasswordRequest) => request<void>("PUT", "/auth/password", req),
+  listAuthTokens: () => request<UserToken[]>("GET", "/auth/tokens"),
+  createAuthToken: (req: CreateUserTokenRequest) => request<CreateUserTokenResponse>("POST", "/auth/tokens", req),
+  deleteAuthToken: (id: UserTokenId) => request<void>("DELETE", `/auth/tokens/${enc(id)}`),
+
+  listUsers: () => request<User[]>("GET", "/users"),
+  createUser: (req: CreateUserRequest) => request<User>("POST", "/users", req),
+  updateUser: (id: UserId, req: UpdateUserRequest) => request<User>("PATCH", `/users/${enc(id)}`, req),
+  deleteUser: (id: UserId) => request<void>("DELETE", `/users/${enc(id)}`),
 
   listProjects: () => request<Project[]>("GET", "/projects"),
   createProject: (req: CreateProjectRequest) => request<Project>("POST", "/projects", req),
@@ -483,7 +522,7 @@ export const api = {
     request<Block>("POST", `/blocks/${enc(blockId)}/credential-requests/${enc(requestId)}`, { allow }),
 };
 
-/** `ws(s)://<hub>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */
+/** `ws(s)://<hub>/api/v1<path>?token=…` for WebSocket endpoints (empty token falls through to cookie auth). */
 export function wsUrl(path: string, loc: Pick<Location, "protocol" | "host"> = location): string {
   const base = hubUrl("");
   const at = base ? new URL(base) : loc;

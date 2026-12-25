@@ -8,10 +8,15 @@
 //! * Tokens: random 256-bit secrets rendered as `<prefix>_<hex>`; only `blake3(token)` hex
 //!   is persisted (`api_sessions`, `join_tokens`).
 
+use argon2::{
+    Algorithm, Argon2, Params, Version,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+};
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
+use std::sync::OnceLock;
 use turnout_protocol::{ids::HarnessProfileId, model::HarnessProfileSecret};
 
 pub const NONCE_LEN: usize = 12;
@@ -30,6 +35,8 @@ pub enum CryptoError {
     Encrypt,
     #[error("invalid plaintext JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("password hashing failed: {0}")]
+    PasswordHash(String),
 }
 
 /// Parsed `TURNOUT_SECRET_KEY`.
@@ -130,6 +137,44 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
     let ha = blake3::hash(a.as_bytes());
     let hb = blake3::hash(b.as_bytes());
     ha.as_bytes().ct_eq(hb.as_bytes()).into()
+}
+
+fn argon2_instance() -> Argon2<'static> {
+    // OWASP Argon2id minimum: 19 MiB memory, 2 iterations, 1 lane.
+    let params = Params::new(19 * 1024, 2, 1, None).expect("valid Argon2id params");
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Hash a password with Argon2id and a random 128-bit salt, returning a PHC string.
+pub fn hash_password(password: &str) -> Result<String, CryptoError> {
+    let mut salt_bytes = [0u8; 16];
+    rand::fill(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes)
+        .map_err(|e| CryptoError::PasswordHash(e.to_string()))?;
+    argon2_instance()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| CryptoError::PasswordHash(e.to_string()))
+}
+
+/// Constant-time Argon2id verification against a stored PHC string.
+pub fn verify_password(password: &str, phc: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Run an Argon2id verification against a fixed dummy hash so failed logins for unknown
+/// usernames take the same wall time as wrong-password logins.
+pub fn dummy_verify_password(password: &str) {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    let hash = DUMMY.get_or_init(|| {
+        hash_password("turnout-dummy-password-timing-equalizer").expect("dummy argon2 hash")
+    });
+    let _ = verify_password(password, hash);
 }
 
 #[cfg(test)]

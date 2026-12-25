@@ -465,16 +465,26 @@ impl Scheduler {
         tx.commit().await?;
 
         self.replay.lock().unwrap().remove(&id);
-        self.state.emit(ServerEvent::SessionRewound {
-            block_id: id,
-            removed: ids,
-        });
+        self.state
+            .emit_for_block(
+                id,
+                ServerEvent::SessionRewound {
+                    block_id: id,
+                    removed: ids,
+                },
+            )
+            .await;
         let left = db::pins::list(db, id).await?;
         if left != pins {
-            self.state.emit(ServerEvent::PinsChanged {
-                block_id: id,
-                pins: left,
-            });
+            self.state
+                .emit_for_block(
+                    id,
+                    ServerEvent::PinsChanged {
+                        block_id: id,
+                        pins: left,
+                    },
+                )
+                .await;
         }
 
         let mut b = self.block(id).await?;
@@ -566,10 +576,15 @@ impl Scheduler {
         let changed = db::pins::set(db, id, event, on).await?;
         let pins = db::pins::list(db, id).await?;
         if changed {
-            self.state.emit(ServerEvent::PinsChanged {
-                block_id: id,
-                pins: pins.clone(),
-            });
+            self.state
+                .emit_for_block(
+                    id,
+                    ServerEvent::PinsChanged {
+                        block_id: id,
+                        pins: pins.clone(),
+                    },
+                )
+                .await;
         }
         Ok(pins)
     }

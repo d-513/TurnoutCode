@@ -49,6 +49,10 @@ macro_rules! id_type {
     };
 }
 
+id_type!(/// `users.id`
+    UserId);
+id_type!(/// `user_tokens.id`
+    UserTokenId);
 id_type!(/// `projects.id`
     ProjectId);
 id_type!(/// `nodes.id`

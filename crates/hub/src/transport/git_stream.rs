@@ -129,6 +129,14 @@ pub async fn serve(
         let _ = recv.stop(404u32.into());
         anyhow::bail!("git stream for unknown project {project_id}");
     }
+    let node_owner = db::nodes::owner_of(&state.db, node_id).await?;
+    let project_owner = db::projects::owner_of(&state.db, project_id).await?;
+    if node_owner.is_none() || node_owner != project_owner {
+        tracing::warn!(%node_id, %project_id, "refused cross-user git stream");
+        let _ = send.reset(403u32.into());
+        let _ = recv.stop(403u32.into());
+        anyhow::bail!("refused cross-user git access from {node_id} to {project_id}");
+    }
     let sandbox = db::nodes::get(&state.db, node_id)
         .await?
         .is_none_or(|n| n.isolation_tier == IsolationTier::Sandboxed);

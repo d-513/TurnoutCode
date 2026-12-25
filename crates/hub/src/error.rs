@@ -11,6 +11,8 @@ use turnout_protocol::api::{ApiError, error_codes};
 pub enum ApiErr {
     #[error("unauthorized")]
     Unauthorized,
+    #[error("forbidden: {0}")]
+    Forbidden(String),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("bad request: {0}")]
@@ -52,6 +54,7 @@ impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
         let (status, code) = match &self {
             ApiErr::Unauthorized => (StatusCode::UNAUTHORIZED, error_codes::UNAUTHORIZED),
+            ApiErr::Forbidden(_) => (StatusCode::FORBIDDEN, error_codes::FORBIDDEN),
             ApiErr::NotFound(_) => (StatusCode::NOT_FOUND, error_codes::NOT_FOUND),
             ApiErr::BadRequest(_) => (StatusCode::BAD_REQUEST, error_codes::BAD_REQUEST),
             ApiErr::Conflict(_) => (StatusCode::CONFLICT, error_codes::CONFLICT),
@@ -70,7 +73,8 @@ impl IntoResponse for ApiErr {
         };
         // `code` already says which kind it is; people read `message`.
         let message = match self {
-            ApiErr::Conflict(m)
+            ApiErr::Forbidden(m)
+            | ApiErr::Conflict(m)
             | ApiErr::Stale(m)
             | ApiErr::BadRequest(m)
             | ApiErr::Elsewhere(m)

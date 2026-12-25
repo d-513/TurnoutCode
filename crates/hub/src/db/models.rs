@@ -3,7 +3,7 @@
 use super::{json_col, parse_col, to_json};
 use sqlx::{Row, SqliteExecutor};
 use turnout_protocol::{
-    ids::NodeId,
+    ids::{NodeId, UserId},
     model::HarnessKind,
     models::{AgentModel, AgentModels},
 };
@@ -61,6 +61,25 @@ pub async fn get(
         .as_ref()
         .map(from_row)
         .transpose()
+}
+
+/// From whichever node of `owner` reported last.
+pub async fn latest_for_user(
+    e: impl SqliteExecutor<'_>,
+    owner: UserId,
+    harness: HarnessKind,
+) -> Result<Option<AgentModels>, sqlx::Error> {
+    sqlx::query(
+        "SELECT m.* FROM agent_models m JOIN nodes n ON n.id = m.node_id \
+         WHERE m.harness = ? AND n.owner_user_id = ? ORDER BY m.updated_at DESC LIMIT 1",
+    )
+    .bind(harness.as_str())
+    .bind(owner.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
 }
 
 /// From whichever node reported last.

@@ -210,13 +210,20 @@ impl Scheduler {
             ) {
                 self.state.live.clear(id);
             }
-            self.state.emit(ServerEvent::BlockUpserted { block });
+            let pid = block.project_id;
+            if let Some(owner) = self.state.project_owner(pid).await {
+                self.state.remember_block_owner(id, owner);
+                self.state
+                    .emit_to(owner, ServerEvent::BlockUpserted { block });
+            }
         }
     }
 
     pub(crate) async fn emit_lease(&self, project_id: ProjectId, branch: &str) {
         if let Ok(Some(lease)) = crate::db::leases::get(&self.state.db, project_id, branch).await {
-            self.state.emit(ServerEvent::LeaseChanged { lease });
+            self.state
+                .emit_for_project(project_id, ServerEvent::LeaseChanged { lease })
+                .await;
             // Whether it can be edited by hand.
             branches::changed(&self.state, project_id);
         }
@@ -224,7 +231,9 @@ impl Scheduler {
 
     pub(crate) async fn emit_node(&self, id: NodeId) {
         if let Ok(Some(node)) = crate::db::nodes::get(&self.state.db, id).await {
-            self.state.emit(ServerEvent::NodeUpserted { node });
+            self.state
+                .emit_for_node(id, ServerEvent::NodeUpserted { node })
+                .await;
         }
         // Same here: not while its node is offline.
         for p in crate::db::leases::projects_on(&self.state.db, id)
@@ -235,11 +244,53 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn notice(&self, level: NoticeLevel, message: impl Into<String>) {
-        self.state.emit(ServerEvent::Notice {
-            level,
-            message: message.into(),
-        });
+    pub(crate) fn notice_for(
+        &self,
+        owner: turnout_protocol::ids::UserId,
+        level: NoticeLevel,
+        message: impl Into<String>,
+    ) {
+        self.state.emit_to(
+            owner,
+            ServerEvent::Notice {
+                level,
+                message: message.into(),
+            },
+        );
+    }
+
+    pub(crate) async fn notice_project(
+        &self,
+        project_id: ProjectId,
+        level: NoticeLevel,
+        message: impl Into<String>,
+    ) {
+        self.state
+            .emit_for_project(
+                project_id,
+                ServerEvent::Notice {
+                    level,
+                    message: message.into(),
+                },
+            )
+            .await;
+    }
+
+    pub(crate) async fn notice_block(
+        &self,
+        block_id: BlockId,
+        level: NoticeLevel,
+        message: impl Into<String>,
+    ) {
+        self.state
+            .emit_for_block(
+                block_id,
+                ServerEvent::Notice {
+                    level,
+                    message: message.into(),
+                },
+            )
+            .await;
     }
 
     /// Ask a node something on behalf of the user; failures become API errors.
@@ -358,6 +409,7 @@ pub(crate) fn api_to_rpc(e: ApiErr) -> RpcError {
         ApiErr::Rejected(_) => rpc_error_codes::REJECTED,
         ApiErr::Busy(_) => rpc_error_codes::BUSY,
         ApiErr::Unauthorized
+        | ApiErr::Forbidden(_)
         | ApiErr::BadRequest(_)
         | ApiErr::Conflict(_)
         | ApiErr::Elsewhere(_)

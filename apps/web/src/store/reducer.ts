@@ -19,6 +19,7 @@ import type {
   ServerEvent,
   SessionEvent,
   SyncMode,
+  User,
 } from "../bindings";
 import type { ConnectionStatus } from "../api/ws";
 import { applyChunk, settle } from "../lib/live";
@@ -33,6 +34,8 @@ export interface Notice {
 
 export interface AppState {
   token: string | null;
+  currentUser: User | null;
+  sessionChecked: boolean;
   connection: ConnectionStatus;
   hubVersion: string | null;
   projects: Project[] | null;
@@ -75,6 +78,8 @@ export interface AppState {
 
 export const initialState = (token: string | null = null): AppState => ({
   token,
+  currentUser: null,
+  sessionChecked: false,
   connection: "closed",
   hubVersion: null,
   backendsRev: 0,

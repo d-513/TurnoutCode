@@ -111,7 +111,9 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
             .lock()
             .unwrap()
             .remove(&project_id);
-        state.emit(ServerEvent::BranchesChanged { project_id });
+        state
+            .emit_for_project(project_id, ServerEvent::BranchesChanged { project_id })
+            .await;
     });
 }
 
@@ -217,11 +219,16 @@ async fn apply(state: &AppState, project: &Project, f: &Fetched) -> anyhow::Resu
     }
     let p = project.id;
     for (branch, head) in &f.updated {
-        state.emit(ServerEvent::OriginUpdated {
-            project_id: p,
-            branch: branch.clone(),
-            head: head.clone(),
-        });
+        state
+            .emit_for_project(
+                p,
+                ServerEvent::OriginUpdated {
+                    project_id: p,
+                    branch: branch.clone(),
+                    head: head.clone(),
+                },
+            )
+            .await;
     }
     let leases = db::leases::list_for_project(&state.db, p).await?;
     let parked = db::leases::parked_branches(&state.db, p).await?;
@@ -305,10 +312,15 @@ pub async fn received(
         for (branch, sha) in &incoming {
             if let Some(why) = adopt(state, &project, node, branch, sha).await? {
                 tracing::info!(%node, %branch, why, "branch from node not taken over");
-                state.emit(ServerEvent::Notice {
-                    level: NoticeLevel::Warn,
-                    message: format!("The commits on {branch} stay on {name}: {why}."),
-                });
+                state
+                    .emit_for_project(
+                        p,
+                        ServerEvent::Notice {
+                            level: NoticeLevel::Warn,
+                            message: format!("The commits on {branch} stay on {name}: {why}."),
+                        },
+                    )
+                    .await;
             }
             // The node keeps the branch; it offers it again when it moves.
             repos.delete_ref(p, &format!("{mine}{branch}")).await?;
@@ -383,12 +395,17 @@ async fn adopt(
             let kept = repos
                 .create_quarantine_branch(p, branch, &name, sha)
                 .await?;
-            state.emit(ServerEvent::Notice {
-                level: NoticeLevel::Warn,
-                message: format!(
-                    "{name} still had commits on the deleted branch {branch}. They are on {kept} now."
-                ),
-            });
+            state
+                .emit_for_project(
+                    p,
+                    ServerEvent::Notice {
+                        level: NoticeLevel::Warn,
+                        message: format!(
+                            "{name} still had commits on the deleted branch {branch}. They are on {kept} now."
+                        ),
+                    },
+                )
+                .await;
             return Ok(None);
         }
     }
@@ -490,11 +507,14 @@ async fn dirty(
     p: ProjectId,
     tips: &crate::git::refs::Tips,
 ) -> ApiResult<HashMap<String, UncommittedInfo>> {
-    let nodes: HashMap<NodeId, _> = db::nodes::list(&state.db)
-        .await?
-        .into_iter()
-        .map(|n| (n.id, n))
-        .collect();
+    let owner = state.project_owner(p).await;
+    let nodes: HashMap<NodeId, _> = match owner {
+        Some(u) => db::nodes::list_for_user(&state.db, u).await?,
+        None => db::nodes::list(&state.db).await?,
+    }
+    .into_iter()
+    .map(|n| (n.id, n))
+    .collect();
     let snapshots = db::leases::latest_snapshots(&state.db, p).await?;
     let found: Vec<_> = futures::stream::iter(snapshots)
         .map(|s| async {

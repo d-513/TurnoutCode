@@ -9,6 +9,7 @@ use crate::{
     state::AppState,
 };
 use turnout_protocol::{
+    ids::UserId,
     now_ms,
     voice::{
         MAX_PROMPT_CHARS, SaveVoiceSettingsRequest, TranscribeResponse, VoiceProvider,
@@ -24,8 +25,8 @@ pub struct VoiceBaseUrl(pub String);
 /// Recordings may be long; providers answer within this.
 const TIMEOUT_SECS: u64 = 120;
 
-fn aad(p: VoiceProvider) -> Vec<u8> {
-    format!("turnout/voice/v1/{}", p.as_str()).into_bytes()
+fn aad(user_id: UserId, p: VoiceProvider) -> Vec<u8> {
+    format!("turnout/voice/v2/{user_id}/{}", p.as_str()).into_bytes()
 }
 
 fn provider_of(row: &VoiceRow) -> ApiResult<VoiceProvider> {
@@ -34,8 +35,8 @@ fn provider_of(row: &VoiceRow) -> ApiResult<VoiceProvider> {
         .map_err(|e: String| ApiErr::Internal(anyhow::anyhow!(e)))
 }
 
-pub async fn settings(state: &AppState) -> ApiResult<VoiceSettings> {
-    let row = db::voice::get(&state.db).await?;
+pub async fn settings(state: &AppState, user_id: UserId) -> ApiResult<VoiceSettings> {
+    let row = db::voice::get(&state.db, user_id).await?;
     let providers = VoiceProvider::ALL
         .into_iter()
         .map(VoiceProviderInfo::from)
@@ -64,10 +65,14 @@ pub async fn settings(state: &AppState) -> ApiResult<VoiceSettings> {
     })
 }
 
-pub async fn save(state: &AppState, req: SaveVoiceSettingsRequest) -> ApiResult<VoiceSettings> {
+pub async fn save(
+    state: &AppState,
+    user_id: UserId,
+    req: SaveVoiceSettingsRequest,
+) -> ApiResult<VoiceSettings> {
     let Some(provider) = req.provider else {
-        db::voice::clear(&state.db).await?;
-        return settings(state).await;
+        db::voice::clear(&state.db, user_id).await?;
+        return settings(state, user_id).await;
     };
     let language = req
         .language
@@ -87,12 +92,12 @@ pub async fn save(state: &AppState, req: SaveVoiceSettingsRequest) -> ApiResult<
         }
         m => m.to_owned(),
     };
-    let old = db::voice::get(&state.db).await?;
+    let old = db::voice::get(&state.db, user_id).await?;
     let sealed_key = match req.key.as_deref().map(str::trim) {
         Some("") => None,
         Some(k) => Some(
             key(state)?
-                .seal(&aad(provider), k.as_bytes())
+                .seal(&aad(user_id, provider), k.as_bytes())
                 .map_err(|e| ApiErr::Internal(anyhow::anyhow!("{e}")))?,
         ),
         // A key belongs to its provider.
@@ -102,6 +107,7 @@ pub async fn save(state: &AppState, req: SaveVoiceSettingsRequest) -> ApiResult<
     };
     db::voice::set(
         &state.db,
+        user_id,
         &VoiceRow {
             provider: provider.as_str().into(),
             model,
@@ -111,7 +117,7 @@ pub async fn save(state: &AppState, req: SaveVoiceSettingsRequest) -> ApiResult<
         now_ms(),
     )
     .await?;
-    settings(state).await
+    settings(state, user_id).await
 }
 
 /// File name and type the providers recognise, from the first bytes.
@@ -212,6 +218,7 @@ fn reason(body: &str) -> String {
 
 pub async fn transcribe(
     state: &AppState,
+    user_id: UserId,
     base: Option<&str>,
     audio: &[u8],
     language: Option<String>,
@@ -220,7 +227,7 @@ pub async fn transcribe(
     if audio.is_empty() {
         return Err(ApiErr::BadRequest("the recording is empty".into()));
     }
-    let row = db::voice::get(&state.db).await?.ok_or_else(|| {
+    let row = db::voice::get(&state.db, user_id).await?.ok_or_else(|| {
         ApiErr::Conflict(
             "No cloud provider for voice is set up on the Hub (Settings → Voice)".into(),
         )
@@ -232,7 +239,7 @@ pub async fn transcribe(
             provider.label()
         ))
     })?;
-    let api_key = key(state)?.open(&aad(provider), sealed).map_err(|e| {
+    let api_key = key(state)?.open(&aad(user_id, provider), sealed).map_err(|e| {
         ApiErr::Conflict(format!(
             "The {} key can't be decrypted ({e}). Was TURNOUT_SECRET_KEY changed? Enter it again.",
             provider.label()

@@ -6,6 +6,7 @@ mod real;
 mod agents_tests;
 mod apps_tests;
 mod artifacts_tests;
+mod auth_multi_user_tests;
 mod browser_tests;
 mod check_tests;
 mod cleanup_tests;

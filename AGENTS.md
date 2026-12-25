@@ -20,7 +20,7 @@ Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md); eve
 
 ## 1. What it is
 
-A single-user, self-hosted control plane for coding agents that keeps **state** (chats, diffs, uncommitted files, branches, PRs) apart
+A self-hosted, multi-user (strict per-user isolation, no cross-user sharing yet) control plane for coding agents that keeps **state** (chats, diffs, uncommitted files, branches, PRs) apart
 from **compute** (this PC, servers, Incus, Firecracker, Podman/Docker). Branch, agent, node and device (desktop or phone) can change
 without losing state.
 
@@ -41,7 +41,7 @@ without losing state.
 * **Scheduler**: DAG (`block_dependencies`) + `(project, branch)` leases with `lease_epoch` fencing, FIFO `lease_queue`.
 * **Agents** (`HarnessKind`): Claude Code, Codex, Antigravity, OpenCode, Kimi Code, GitHub Copilot, Grok Build, Qwen Code.
 
-Out of scope for V1: multi-user/RBAC, extensions, push notifications.
+Out of scope for V1: cross-user collaboration/sharing, extensions, push notifications.
 
 ## 2. Stack
 
@@ -154,7 +154,7 @@ Always through `make` (`make help`).
 
 | Module | Contract |
 |---|---|
-| `ids` | UUIDv7 newtypes `ProjectId, NodeId, BlockId, SessionEventId, HarnessProfileId, OpId` (serde = UUID string) |
+| `ids` | UUIDv7 newtypes `ProjectId, NodeId, BlockId, SessionEventId, HarnessProfileId, OpId, UserId, UserTokenId` (serde = UUID string) |
 | `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`) and the row structs (`Project, Node, Block, SessionEvent + SessionPayload, …`). Every `*_at` is Unix **ms** (`now_ms()`) |
 | `api` | `API_PREFIX=/api/v1`, `routes::*` (axum `{param}` syntax), all DTOs, `ApiError` + `error_codes`. **The route table is the module doc of `api.rs`** |
 | `events` | `ServerEvent`: WS JSON tagged by `type` |
@@ -163,7 +163,7 @@ Always through `make` (`make help`).
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
 | `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
-| others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
+| others | `users`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -171,14 +171,16 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.2 Hub
 
-* **State** (`state.rs`): `AppState { config, db, events, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports }`.
+* **State** (`state.rs`): `AppState { config, db, events: broadcast::Sender<ScopedEvent>, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports, apps, terminals, dashboards, oidc, owners }`.
+  Every WS broadcast goes through `ScopedEvent` (`emit_to`, `emit_for_project`, `emit_for_block`, `emit_for_node`, `emit_global`, `disconnect_user`) so `/ws` delivers only events owned by `auth.user_id` (or global events) and immediately closes sockets on `DisconnectUser`.
   Memory-only registries (`live`, `browsers`, `desktops`, `ports`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
+* **Multi-user & Auth** (`migrations/hub/0049_multi_user.sql`, `auth.rs`, `oidc.rs`, `db/users.rs`, `api/users.rs`):
+  Users (`admin` | `user`) with Argon2id PHC password hashes (`crypto.rs`), revocable personal API tokens (`tu_…`), per-user sessions (`api_sessions.user_id`), and optional OIDC Authorization Code + PKCE (S256) with `ring`-verified JWKS (`RS256/384/512`, `ES256/384`, `EdDSA`), single-use TTL state + HttpOnly `turnout_oidc_state` cookie CSRF binding, `email_verified: true` guard, allowlists, and admin promotion.
+  `auth::require_auth` resolves `AuthUser { user_id, username, role }` (rejecting disabled users immediately) and inserts it into request extensions; every user-owned resource (`projects`, `nodes`, `join_tokens`, `sandbox_backends`, `built_in_backend_settings`, `git_hosts`, per-user SSH keys `<data_dir>/ssh/<user_id>.key`, `harness_profiles`, `harness_profile_bindings`, `credentials`, `voice_settings`) is strictly scoped by `owner_user_id` across HTTP API, WS, previews, proxy routes, scheduler `pick_node`, and daemon RPC/Git streams. Admin-only: `/users*` and `PATCH /settings` (`403`).
 * **Seams**: trait `DaemonHandler` (implemented by `scheduler::Scheduler`, called by `transport`); trait `scheduler::Dispatch` (prod
   `RegistryDispatch`, tests `MockDispatch`), reached from handlers via `Extension<Arc<Scheduler>>`; trait `forge::Forge` (git hosts).
-  Placement only considers `online` nodes; `NodeStatus::Draining` = connected, no new placements.
-* **Router** (`api::router_with`): public `/health`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/guest/turnoutd`, `/artifacts/view/…`; everything else (incl. `/ws`
-  and the PTY/VNC/TCP/browser sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session`
-  cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
+  Placement only considers `online` nodes owned by the project's user; `NodeStatus::Draining` = connected, no new placements.
+* **Router** (`api::router_with`): public `/health`, `/auth/methods`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/auth/oidc/start`, `/auth/oidc/callback`, `/guest/turnoutd`, `/artifacts/view/…`; everything else (incl. `/auth/logout`, `/auth/me`, `/auth/password`, `/auth/tokens`, `/users`, `/ws`, and the PTY/VNC/TCP/browser/LSP sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated per-user previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
 * `config.rs` = `HubConfig` (defaults < `hub.toml` < env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`); `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
   branch, `sync_mode`, `agent_limits`, `helper_agent`, `hub_guest_url`, `sandbox_git_name`, `sandbox_git_email`, `sandbox_idle_stop_mins`).

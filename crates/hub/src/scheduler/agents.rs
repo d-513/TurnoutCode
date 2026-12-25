@@ -274,7 +274,8 @@ impl Scheduler {
                 self.emit_block(c).await;
             }
             if paused && let Some(b) = db::blocks::get(db, root).await? {
-                self.notice(
+                self.notice_project(
+                    b.project_id,
                     turnout_protocol::events::NoticeLevel::Warn,
                     format!(
                         "The chats that agents started from \"{}\" are paused: they have started \
@@ -282,7 +283,8 @@ impl Scheduler {
                          when you want.",
                         b.title
                     ),
-                );
+                )
+                .await;
             }
         }
         Ok(())
@@ -390,9 +392,14 @@ impl Scheduler {
             .iter()
             .map(|h| h.node_id)
             .collect();
+        let owner = self
+            .state
+            .project_owner(project.id)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {}", project.id)))?;
         let mut target = match arg(args, "node") {
             Some(name) => {
-                let n = db::nodes::list(db)
+                let n = db::nodes::list_for_user(db, owner)
                     .await?
                     .into_iter()
                     .find(|n| n.name.eq_ignore_ascii_case(&name))
@@ -726,7 +733,11 @@ impl Scheduler {
         if let Some(mut e) = db::events::get(db, to, ev.id).await? {
             e.payload = payload;
             self.state
-                .emit(turnout_protocol::events::ServerEvent::SessionEventAppended { event: e });
+                .emit_for_block(
+                    to,
+                    turnout_protocol::events::ServerEvent::SessionEventAppended { event: e },
+                )
+                .await;
         }
         Ok(())
     }

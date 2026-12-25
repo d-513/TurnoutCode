@@ -192,7 +192,7 @@ impl ForgeSync {
 
 /// Background loop (spawned by `lib::run`). Origins without a forge are fetched too.
 pub async fn spawn_sync(state: AppState) {
-    hosts::apply_credentials(&state).await;
+    hosts::apply_all_credentials(&state).await;
     let sync = ForgeSync::default();
     // The period is re-read every tick so `PATCH /settings` applies without a restart.
     loop {
@@ -207,15 +207,24 @@ pub async fn spawn_sync(state: AppState) {
 /// Fetch this often even if the host reports no change.
 const FETCH_ANYWAY: Duration = Duration::from_secs(5 * 60);
 
-/// One pass over all projects.
+/// One pass over all projects, using each project's owner's Git host credentials.
 pub async fn poll_once(state: &AppState, sync: &ForgeSync) -> anyhow::Result<()> {
-    let accounts = hosts::accounts(state).await?;
-    for project in db::projects::list(&state.db).await? {
+    let mut accounts_by_user = HashMap::new();
+    for (project, owner) in db::projects::list_with_owner(&state.db).await? {
         if project.origin_url.is_none() {
             continue;
         }
+        let accounts: &[hosts::Account] = match owner {
+            Some(uid) => {
+                if let std::collections::hash_map::Entry::Vacant(e) = accounts_by_user.entry(uid) {
+                    e.insert(hosts::accounts(state, uid).await?);
+                }
+                accounts_by_user.get(&uid).map(Vec::as_slice).unwrap_or(&[])
+            }
+            None => &[],
+        };
         let mut fetch = true;
-        let forge = super::resolve(project.origin_url.as_deref(), &accounts);
+        let forge = super::resolve(project.origin_url.as_deref(), accounts);
         if let Some(f) = forge.as_ref()
             && let Some(client) = &f.client
         {
@@ -225,7 +234,7 @@ pub async fn poll_once(state: &AppState, sync: &ForgeSync) -> anyhow::Result<()>
             {
                 Ok(report) => {
                     for pr in report.updated_prs {
-                        state.emit(ServerEvent::PrUpdated { pr });
+                        state.emit_opt(owner, ServerEvent::PrUpdated { pr });
                     }
                     // The API call is the cheap check, but only sees the first page of branches.
                     fetch = report.branches_changed

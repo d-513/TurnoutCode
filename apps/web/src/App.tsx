@@ -1,6 +1,6 @@
 // Root: auth gate → realtime stream → routed views inside the app shell. OWNER: W5.
 import { useEffect } from "react";
-import { startRealtime, useApp } from "./store/app";
+import { loadMe, startRealtime, useApp } from "./store/app";
 import { ping, useHubLink } from "./api/hub";
 import { onThisComputer } from "./components/Offline";
 import { useRoute } from "./lib/router";
@@ -23,16 +23,20 @@ import { SettingsView } from "./features/settings/SettingsView";
 
 export function App() {
   const token = useApp((s) => s.token);
+  const currentUser = useApp((s) => s.currentUser);
   const hub = useHubLink().state;
   // The desktop app finds out at once whether its Hub answers: without one it still shows
-  // what this computer has, signed in or not.
+  // what this computer has, signed in or not. Also probe `/auth/me` so cookie-only OIDC sessions
+  // and the signed-in user's profile/role are picked up immediately.
   useEffect(() => {
     if (onThisComputer()) void ping();
+    void loadMe();
   }, []);
   const local = onThisComputer() && hub === "offline";
+  const authed = !!token || !!currentUser;
   return (
     <>
-      {token || local ? (
+      {authed || local ? (
         <Authed />
       ) : (
         <>
@@ -47,8 +51,8 @@ export function App() {
 
 function Authed() {
   const route = useRoute();
-  const token = useApp((s) => s.token);
-  useEffect(() => (token ? startRealtime() : undefined), [token]);
+  const authed = useApp((s) => !!s.token || !!s.currentUser);
+  useEffect(() => (authed ? startRealtime() : undefined), [authed]);
 
   return (
     <Layout route={route}>

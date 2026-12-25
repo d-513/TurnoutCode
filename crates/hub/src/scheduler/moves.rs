@@ -772,7 +772,12 @@ impl Scheduler {
     pub(crate) async fn agent_move(&self, node: NodeId, id: BlockId, to: &str) -> ApiResult<()> {
         let db = &self.state.db;
         let b = self.working_on(node, id).await?;
-        let nodes = db::nodes::list(db).await?;
+        let owner = self
+            .state
+            .project_owner(b.project_id)
+            .await
+            .ok_or_else(|| ApiErr::NotFound(format!("project {}", b.project_id)))?;
+        let nodes = db::nodes::list_for_user(db, owner).await?;
         let target = nodes
             .iter()
             .find(|n| n.name.eq_ignore_ascii_case(to.trim()))
@@ -794,7 +799,8 @@ impl Scheduler {
         tokio::spawn(async move {
             tokio::time::sleep(ANSWER_FIRST).await;
             if let Err(e) = me.move_chat(id, to).await {
-                me.notice(
+                me.notice_for(
+                    owner,
                     NoticeLevel::Warn,
                     format!("\"{}\" was not moved: {e}", b.title),
                 );
@@ -810,7 +816,10 @@ impl Scheduler {
         let project = db::projects::get(db, b.project_id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("project {}", b.project_id)))?;
-        let nodes = db::nodes::list(db).await?;
+        let nodes = match self.state.project_owner(b.project_id).await {
+            Some(owner) => db::nodes::list_for_user(db, owner).await?,
+            None => Vec::new(),
+        };
         let name = |id: NodeId| {
             let n = nodes.iter().find(|n| n.id == id);
             n.map_or_else(|| "a removed node".to_owned(), |n| n.name.clone())

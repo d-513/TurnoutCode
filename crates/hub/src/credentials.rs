@@ -15,7 +15,7 @@ use turnout_protocol::{
         self as creds, Credential, Delivered, LoginRead, SaveCredentialRequest, valid_file,
         valid_var,
     },
-    ids::{CredentialId, HarnessProfileId, ProjectId},
+    ids::{CredentialId, HarnessProfileId, ProjectId, UserId},
     model::{CredentialPolicy, HarnessKind, HarnessProfileSecret},
     now_ms,
 };
@@ -109,9 +109,9 @@ pub async fn view(state: &AppState, c: CredentialRow) -> ApiResult<Credential> {
     })
 }
 
-pub async fn list(state: &AppState) -> ApiResult<Vec<Credential>> {
+pub async fn list(state: &AppState, owner: UserId) -> ApiResult<Vec<Credential>> {
     let mut out = Vec::new();
-    for c in db::credentials::list(&state.db).await? {
+    for c in db::credentials::list_for_user(&state.db, owner).await? {
         out.push(view(state, c).await?);
     }
     Ok(out)
@@ -131,10 +131,11 @@ fn check_values(env: &BTreeMap<String, String>, files: &BTreeMap<String, String>
     Ok(())
 }
 
-/// Create (`id` None) or change a credential. `read`: values from *Use my login* and the node's
-/// name; they replace all others.
+/// Create (`id` None) or change a credential owned by `owner`. `read`: values from *Use my login*
+/// and the node's name; they replace all others.
 pub async fn save(
     state: &AppState,
+    owner: UserId,
     id: Option<CredentialId>,
     req: SaveCredentialRequest,
     read: Option<(LoginRead, String)>,
@@ -154,19 +155,26 @@ pub async fn save(
             "allow it for computers, sandboxes or both".into(),
         ));
     }
+    if let Some(projects) = &req.projects {
+        for pid in projects {
+            if !db::projects::is_owned(&state.db, *pid, owner).await? {
+                return Err(ApiErr::NotFound(format!("project {pid}")));
+            }
+        }
+    }
     // Read-modify-write of a sealed blob: one at a time.
     static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = SAVING.lock().await;
 
     let current = match id {
         Some(id) => Some(
-            db::credentials::get(&state.db, id)
+            db::credentials::get_owned(&state.db, id, owner)
                 .await?
                 .ok_or_else(|| ApiErr::NotFound(format!("credential {id}")))?,
         ),
         None => None,
     };
-    if let Some(other) = db::credentials::by_name(&state.db, name).await?
+    if let Some(other) = db::credentials::by_name(&state.db, owner, name).await?
         && Some(other.id) != id
     {
         return Err(ApiErr::Conflict(format!(
@@ -211,6 +219,7 @@ pub async fn save(
     }
     let row = CredentialRow {
         id: id.unwrap_or_default(),
+        owner_user_id: owner,
         name: name.to_owned(),
         tool: req.tool.clone(),
         // Agents' logins are there before the agent can ask for anything.
@@ -249,7 +258,7 @@ pub async fn save(
 /// holds no login there is nothing left to do.
 pub async fn adopt_agent_logins(state: &AppState) -> anyhow::Result<()> {
     let key = SecretKey::from_hex(&state.config.secret_key)?;
-    for meta in db::harness::list_meta(&state.db).await? {
+    for (owner, meta) in db::harness::list_all_with_owner(&state.db).await? {
         let bound = db::harness::bound_to(&state.db, meta.id).await?;
         let Some(blob) = db::harness::get_blob(&state.db, meta.id).await? else {
             continue;
@@ -269,12 +278,16 @@ pub async fn adopt_agent_logins(state: &AppState) -> anyhow::Result<()> {
             let preset = creds::agent_preset(harness);
             let mut name = preset.name.to_owned();
             let mut n = 2;
-            while db::credentials::by_name(&state.db, &name).await?.is_some() {
+            while db::credentials::by_name(&state.db, owner, &name)
+                .await?
+                .is_some()
+            {
                 name = format!("{} {n}", preset.name);
                 n += 1;
             }
             let row = CredentialRow {
                 id: CredentialId::new(),
+                owner_user_id: owner,
                 name,
                 tool: preset.id.to_owned(),
                 policy: CredentialPolicy::Auto,
@@ -292,20 +305,21 @@ pub async fn adopt_agent_logins(state: &AppState) -> anyhow::Result<()> {
             db::credentials::upsert(&state.db, &row, &sealed).await?;
             tracing::info!(credential = %row.name, "moved an agent's login into the credentials");
         }
-        rewrite_profile(state, &key, meta.id, &meta.name, &secret).await?;
+        rewrite_profile(state, owner, &key, meta.id, &meta.name, &secret).await?;
     }
     Ok(())
 }
 
 async fn rewrite_profile(
     state: &AppState,
+    owner: UserId,
     key: &SecretKey,
     id: HarnessProfileId,
     name: &str,
     secret: &HarnessProfileSecret,
 ) -> anyhow::Result<()> {
     let blob = crypto::encrypt_profile(key, id, secret)?;
-    db::harness::upsert(&state.db, id, name, &blob, now_ms()).await?;
+    db::harness::upsert(&state.db, owner, id, name, &blob, now_ms()).await?;
     Ok(())
 }
 

@@ -39,6 +39,7 @@ pub mod sessions;
 pub mod settings;
 pub mod tasks;
 pub mod undo;
+pub mod users;
 pub mod voice;
 pub mod workspaces;
 

@@ -1,11 +1,14 @@
-//! `/api/v1/ws`: subscribe to `AppState::events` and forward `ServerEvent` JSON frames
-//! (first frame `ServerEvent::Hello`). OWNER: W2.
+//! `/api/v1/ws`: subscribe to `AppState::events` and forward user-scoped `ServerEvent` JSON frames
+//! (first frame `ServerEvent::Hello`).
 //!
 //! Auth happens in `auth::require_auth` (browsers pass `?token=` or the session cookie).
-//! Consumers that lag behind the broadcast buffer are disconnected; they connect again and
-//! reload.
+//! Each WebSocket receives ONLY events owned by the authenticated user (or hub-global events).
+//! Consumers that lag behind the broadcast buffer are disconnected; they connect again and reload.
 
-use crate::state::AppState;
+use crate::{
+    auth::AuthUser,
+    state::{AppState, ScopedEvent},
+};
 use axum::{
     extract::{
         State,
@@ -14,10 +17,14 @@ use axum::{
     response::Response,
 };
 use tokio::sync::broadcast::error::RecvError;
-use turnout_protocol::events::ServerEvent;
+use turnout_protocol::{events::ServerEvent, ids::UserId};
 
-pub async fn ws_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| serve_socket(socket, state))
+pub async fn ws_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| serve_socket(socket, state, auth.user_id))
 }
 
 async fn send(socket: &mut WebSocket, ev: &ServerEvent) -> bool {
@@ -30,7 +37,7 @@ async fn send(socket: &mut WebSocket, ev: &ServerEvent) -> bool {
     }
 }
 
-async fn serve_socket(mut socket: WebSocket, state: AppState) {
+async fn serve_socket(mut socket: WebSocket, state: AppState, user_id: UserId) {
     // Subscribe before Hello so nothing emitted in between is lost.
     let mut rx = state.events.subscribe();
     let hello = ServerEvent::Hello {
@@ -42,8 +49,16 @@ async fn serve_socket(mut socket: WebSocket, state: AppState) {
     loop {
         tokio::select! {
             ev = rx.recv() => match ev {
-                Ok(ev) => {
-                    if !send(&mut socket, &ev).await {
+                Ok(ScopedEvent::Event { owner_user_id, event }) => {
+                    if owner_user_id.is_some_and(|owner| owner != user_id) {
+                        continue;
+                    }
+                    if !send(&mut socket, event.as_ref()).await {
+                        break;
+                    }
+                }
+                Ok(ScopedEvent::DisconnectUser(uid)) => {
+                    if uid == user_id {
                         break;
                     }
                 }

@@ -35,11 +35,24 @@ container reads `/etc/turnout/hub.toml`. A config file named by `hub_config` / `
 | `hub_iroh_advertise_addrs` | none | | extra `IP:port` UDP addresses advertised in `/health` (for NATted containers) |
 | `hub_guest_url` | `http://<hub_http_addr>` unless loopback | yes | address sandboxes reach the Hub at |
 | `database_url` | `sqlite:<hub_data_dir>/hub.db` | | SQLite URL |
-| `admin_user` | `admin` | | login name |
-| `admin_password` | required | | login password |
-| `api_token` | none | | static bearer token (CLI, scripts, node auto-enrol) |
+| `admin_user` | `admin` | | bootstrap administrator username |
+| `admin_password` | none | | bootstrap administrator password (hashed with Argon2id in DB) |
+| `api_token` | none | | static bearer token authenticating as the bootstrap admin (CLI, scripts, node auto-enrol) |
 | `secret_key` | required | | 32-byte hex key sealing every stored secret |
-| `github_token` | none | | github.com account (Settings → Hub → Git hosts can add more) |
+| `oidc_issuer` | none | | OIDC issuer URL (enables OIDC Authorization Code + PKCE login when set) |
+| `oidc_client_id` | none | | OIDC client ID (required when `oidc_issuer` is set) |
+| `oidc_client_secret` | none | | OIDC client secret (optional for public PKCE clients) |
+| `oidc_redirect_url` | derived | | explicit OIDC callback URL (defaults to `<proto>://<host>/api/v1/auth/oidc/callback`) |
+| `oidc_scopes` | `openid profile email` | | space-separated OIDC scopes requested |
+| `oidc_provider_name` | `SSO` | | button label shown on the sign-in screen |
+| `oidc_auto_provision` | `on` | | automatically create new Turnout users on first OIDC sign-in (`off` requires pre-existing/linked users) |
+| `oidc_admin_emails` | none | | verified emails promoted to `admin` (list; env comma-separated) |
+| `oidc_admin_groups` | none | | OIDC `groups` claim values promoted to `admin` (list; env comma-separated) |
+| `oidc_allowed_emails` | none | | optional allowlist of verified emails (list; env comma-separated) |
+| `oidc_allowed_domains` | none | | optional allowlist of verified email domains (list; env comma-separated) |
+| `oidc_allowed_groups` | none | | optional allowlist of OIDC groups (list; env comma-separated) |
+| `disable_password_login` | `off` | | disable username/password login (Hub refuses to start if `on` without OIDC configured) |
+| `github_token` | none | | github.com fallback token for admin users (Settings → Hub → Git hosts stores per-user tokens encrypted) |
 | `origin_poll_secs` | `45` | yes | how often origins, PRs and CI are checked (≥ 10) |
 | `preview_domain` | `localhost` | yes | previews at `<port>-<branch>.<project>.<domain>` (require Hub auth) |
 | `cors_origins` | none | | browser origins allowed (list; env comma-separated); desktop's always allowed |

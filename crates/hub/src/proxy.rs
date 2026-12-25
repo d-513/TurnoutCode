@@ -22,6 +22,8 @@
 //! with a workspace for its `(project, branch)` — whichever is online first.
 
 use crate::{
+    auth::AuthUser,
+    db,
     error::{ApiErr, ApiResult},
     git::slugify,
     state::AppState,
@@ -45,7 +47,7 @@ use turnout_protocol::{
     api::routes,
     browser::{BrowserIn, BrowserOut, BrowserState, BrowserViewMsg},
     framing,
-    ids::{BlockId, NodeId, ProjectId, TerminalId},
+    ids::{BlockId, NodeId, ProjectId, TerminalId, UserId},
     lsp::{self, LspServer},
     rpc::{HubRequest, Json, StreamHeader},
 };
@@ -77,14 +79,21 @@ struct BlockRoute {
     node_id: NodeId,
 }
 
-async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRoute> {
+async fn resolve_block(
+    state: &AppState,
+    owner: UserId,
+    block_id: BlockId,
+) -> ApiResult<BlockRoute> {
     let row = sqlx::query(
         "SELECT b.project_id, b.branch, b.target_node_id, l.holder_node_id
-         FROM blocks b LEFT JOIN branch_leases l
+         FROM blocks b
+         JOIN projects p ON p.id = b.project_id
+         LEFT JOIN branch_leases l
            ON l.project_id = b.project_id AND l.branch = b.branch
-         WHERE b.id = ?",
+         WHERE b.id = ? AND p.owner_user_id = ?",
     )
     .bind(block_id.to_string())
+    .bind(owner.to_string())
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiErr::NotFound(format!("block {block_id}")))?;
@@ -101,7 +110,7 @@ async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRo
     .into_iter()
     .flatten()
     .collect();
-    route_branch(state, &project_id, branch, first)
+    route_branch(state, owner, &project_id, branch, first)
         .await
         .map_err(|e| match e {
             ApiErr::NodeOffline(_) => {
@@ -111,10 +120,11 @@ async fn resolve_block(state: &AppState, block_id: BlockId) -> ApiResult<BlockRo
         })
 }
 
-/// The online node for a branch: the nodes in `first`, then the lease holder, then any with a workspace
-/// for it.
+/// The online node owned by `owner` for a branch: the nodes in `first`, then the lease holder,
+/// then any with a workspace for it.
 async fn route_branch(
     state: &AppState,
+    owner: UserId,
     project_id: &str,
     branch: String,
     mut candidates: Vec<String>,
@@ -138,6 +148,9 @@ async fn route_branch(
         let Ok(node_id) = c.parse::<NodeId>() else {
             continue;
         };
+        if db::nodes::owner_of(&state.db, node_id).await? != Some(owner) {
+            continue;
+        }
         if state.nodes.is_online(node_id).await {
             return Ok(BlockRoute {
                 project_id: project_id.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
@@ -163,10 +176,18 @@ pub struct PtyQuery {
 
 async fn pty_ws(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(terminal_id): Path<TerminalId>,
     Query(q): Query<PtyQuery>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    let term = state
+        .terminals
+        .get(terminal_id)
+        .ok_or_else(|| ApiErr::NotFound(format!("terminal {terminal_id}")))?;
+    if !db::projects::is_owned(&state.db, term.project_id, auth.user_id).await? {
+        return Err(ApiErr::NotFound(format!("terminal {terminal_id}")));
+    }
     let node_id = crate::terminals::node_for(&state, terminal_id).await?;
     let header = StreamHeader::Pty {
         terminal_id,
@@ -184,9 +205,16 @@ async fn pty_ws(
 
 async fn vnc_ws(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(block_id): Path<BlockId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    if db::blocks::get_owned(&state.db, block_id, auth.user_id)
+        .await?
+        .is_none()
+    {
+        return Err(ApiErr::NotFound(format!("block {block_id}")));
+    }
     // Only the node that reports the chat's screen (`docs/Computer_Use.md`).
     let node_id = state
         .desktops
@@ -202,10 +230,11 @@ async fn vnc_ws(
 /// text; `BrowserIn` text up. Only the node that holds the chat is dialed.
 async fn browser_ws(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(block_id): Path<BlockId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let route = resolve_block(&state, block_id).await?;
+    let route = resolve_block(&state, auth.user_id, block_id).await?;
     let (send, recv) = open(&state, route.node_id, StreamHeader::Browser { block_id }).await?;
     let first = state.browsers.of(block_id);
     Ok(ws.on_upgrade(move |socket| browser_bridge(socket, send, recv, first)))
@@ -290,10 +319,11 @@ async fn browser_bridge(
 
 async fn tcp_ws(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path((block_id, port)): Path<(BlockId, u16)>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let route = resolve_block(&state, block_id).await?;
+    let route = resolve_block(&state, auth.user_id, block_id).await?;
     // Only what the chat reports open or what lies in its block: not any port of the node.
     let node_id = state
         .ports
@@ -321,19 +351,23 @@ pub struct LspQuery {
 
 async fn lsp_ws(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(project_id): Path<ProjectId>,
     Query(q): Query<LspQuery>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     let server: LspServer = q.server.parse().map_err(ApiErr::BadRequest)?;
-    let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM projects WHERE id = ?")
-        .bind(project_id.to_string())
-        .fetch_optional(&state.db)
-        .await?;
-    if exists.is_none() {
+    if !db::projects::is_owned(&state.db, project_id, auth.user_id).await? {
         return Err(ApiErr::NotFound(format!("project {project_id}")));
     }
-    let route = route_branch(&state, &project_id.to_string(), q.branch, Vec::new()).await?;
+    let route = route_branch(
+        &state,
+        auth.user_id,
+        &project_id.to_string(),
+        q.branch,
+        Vec::new(),
+    )
+    .await?;
     let header = StreamHeader::Lsp {
         project_id,
         branch: route.branch,
@@ -526,22 +560,22 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         // Previews require a valid Hub session (cookie, Bearer, or ?token=).
         let tok = crate::auth::extract_token(req.headers(), req.uri().query());
         let authed = match tok.as_deref() {
-            Some(t) => matches!(crate::auth::verify_token(&state, t).await, Ok(true)),
-            None => false,
+            Some(t) => crate::auth::verify_token(&state, t).await.ok().flatten(),
+            None => None,
         };
-        if !authed {
+        let Some(auth_user) = authed else {
             return if page {
                 preview_signin_page()
             } else {
                 ApiErr::Unauthorized.into_response()
             };
-        }
+        };
         // If authenticated via ?token= on a browser GET without a cookie yet, exchange it for
         // an HttpOnly cookie on this preview host and strip the token from the URL bar.
         if req.method() == Method::GET
             && crate::auth::cookie_token(req.headers()).is_none()
             && let Some(qtok) = crate::auth::query_token(req.uri().query())
-            && matches!(crate::auth::verify_token(&state, &qtok).await, Ok(true))
+            && matches!(crate::auth::verify_token(&state, &qtok).await, Ok(Some(_)))
         {
             let loc = strip_query_token(req.uri());
             let cookie = crate::auth::session_cookie_header(&qtok, req.headers(), None);
@@ -556,6 +590,7 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
         }
         return match proxy_preview(
             &state,
+            auth_user.user_id,
             &branch,
             &project,
             host.as_deref().unwrap_or_default(),
@@ -670,10 +705,12 @@ struct PreviewTarget {
 
 async fn resolve_preview(
     state: &AppState,
+    owner: UserId,
     branch_label: &str,
     project_label: &str,
 ) -> ApiResult<PreviewTarget> {
-    let projects = sqlx::query("SELECT id, name FROM projects")
+    let projects = sqlx::query("SELECT id, name FROM projects WHERE owner_user_id = ?")
+        .bind(owner.to_string())
         .fetch_all(&state.db)
         .await?;
     let project_id = projects
@@ -802,12 +839,13 @@ const HOP_BY_HOP: &[&str] = &[
 
 async fn proxy_preview(
     state: &AppState,
+    owner: UserId,
     branch_label: &str,
     project_label: &str,
     orig_host: &str,
     req: Request,
 ) -> ApiResult<Response> {
-    let target = resolve_preview(state, branch_label, project_label).await?;
+    let target = resolve_preview(state, owner, branch_label, project_label).await?;
     let (mut parts, body) = req.into_parts();
     let websocket = parts
         .headers

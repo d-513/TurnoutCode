@@ -51,6 +51,7 @@ impl Scheduler {
                     "internal error".to_owned()
                 }
                 ApiErr::NotFound(m)
+                | ApiErr::Forbidden(m)
                 | ApiErr::BadRequest(m)
                 | ApiErr::Busy(m)
                 | ApiErr::Conflict(m)
@@ -71,7 +72,8 @@ impl Scheduler {
         }
         let db = &self.state.db;
         let now = now_ms();
-        let (node_id, parent, token_name, existing) = if let Some(tok) = hello.join_token.as_deref()
+        let (node_id, parent, token_owner, token_name, existing) = if let Some(tok) =
+            hello.join_token.as_deref()
         {
             let grant = db::join_tokens::consume(db, &crypto::hash_token(tok), now)
                 .await?
@@ -80,6 +82,7 @@ impl Scheduler {
             (
                 grant.node_id,
                 grant.parent_node_id,
+                grant.owner_user_id,
                 Some(grant.name),
                 existing,
             )
@@ -96,7 +99,8 @@ impl Scheduler {
                     ));
                 }
             }
-            (id, n.parent_node_id, None, Some(n))
+            let owner = db::nodes::owner_of(db, id).await?;
+            (id, n.parent_node_id, owner, None, Some(n))
         } else {
             return Err(ApiErr::BadRequest("join token required".into()));
         };
@@ -131,8 +135,11 @@ impl Scheduler {
         };
         let mut tx = db::begin_write(db).await?;
         db::nodes::clear_endpoint_except(&mut *tx, &endpoint_id, node_id).await?;
-        db::nodes::upsert(&mut *tx, &node).await?;
+        db::nodes::upsert(&mut *tx, token_owner, &node).await?;
         tx.commit().await?;
+        if let Some(u) = token_owner {
+            self.state.remember_node_owner(node_id, u);
+        }
         self.emit_node(node_id).await;
         tracing::info!(%node_id, name = %node.name, "node online");
         // Let the transport register the connection before dispatching work to it.
@@ -148,25 +155,35 @@ impl Scheduler {
 
     pub(crate) async fn handle_disconnect(&self, node_id: NodeId) {
         self.artifacts.forget(node_id);
+        let owner = self.state.node_owner(node_id).await;
         for block_id in self.state.browsers.forget_node(node_id) {
-            self.state.emit(ServerEvent::BrowserChanged {
-                block_id,
-                state: None,
-            });
+            self.state.emit_opt(
+                owner,
+                ServerEvent::BrowserChanged {
+                    block_id,
+                    state: None,
+                },
+            );
         }
         for block_id in self.state.desktops.forget_node(node_id) {
-            self.state.emit(ServerEvent::DesktopChanged {
-                block_id,
-                state: None,
-            });
+            self.state.emit_opt(
+                owner,
+                ServerEvent::DesktopChanged {
+                    block_id,
+                    state: None,
+                },
+            );
         }
         self.apps_forget_node(node_id);
         self.terminals_forget_node(node_id);
         for block_id in self.state.ports.forget_node(node_id) {
-            self.state.emit(ServerEvent::PortsChanged {
-                block_id,
-                ports: None,
-            });
+            self.state.emit_opt(
+                owner,
+                ServerEvent::PortsChanged {
+                    block_id,
+                    ports: None,
+                },
+            );
         }
         let db = &self.state.db;
         match db::nodes::get(db, node_id).await {
@@ -189,15 +206,35 @@ impl Scheduler {
         }
     }
 
-    /// Whether `node_id` may report on block `bid` (fencing after Force Unlock / moves).
+    /// Whether `node_id` and `project_id` belong to the same user.
+    pub(crate) async fn node_owns_project(
+        &self,
+        node_id: NodeId,
+        project_id: ProjectId,
+    ) -> ApiResult<bool> {
+        let Some(node_owner) = self.state.node_owner(node_id).await else {
+            return Ok(false);
+        };
+        let Some(project_owner) = self.state.project_owner(project_id).await else {
+            return Ok(false);
+        };
+        Ok(node_owner == project_owner)
+    }
+
+    /// Whether `node_id` may report on block `bid` (fencing after Force Unlock / moves, AND
+    /// same-user ownership enforcement).
     pub(crate) async fn owns_block(&self, node_id: NodeId, bid: BlockId) -> ApiResult<bool> {
         let db = &self.state.db;
+        let Some(b) = db::blocks::get(db, bid).await? else {
+            return Ok(false);
+        };
+        if !self.node_owns_project(node_id, b.project_id).await? {
+            return Ok(false);
+        }
         if let Some(h) = db::leases::get_hold(db, bid).await? {
             return Ok(h.node_id == node_id);
         }
-        Ok(db::blocks::get(db, bid).await?.is_some_and(|b| {
-            b.target_node_id == Some(node_id) && b.status != BlockStatus::QueuedForLease
-        }))
+        Ok(b.target_node_id == Some(node_id) && b.status != BlockStatus::QueuedForLease)
     }
 
     async fn event_inner(&self, node_id: NodeId, event: DaemonEvent) -> ApiResult<()> {
@@ -249,7 +286,11 @@ impl Scheduler {
                 };
                 self.state.live.settle(&stored);
                 self.state
-                    .emit(ServerEvent::SessionEventAppended { event: stored });
+                    .emit_for_project(
+                        b.project_id,
+                        ServerEvent::SessionEventAppended { event: stored },
+                    )
+                    .await;
                 match &ev.payload {
                     SessionPayload::Diff {
                         files_changed,
@@ -376,7 +417,8 @@ impl Scheduler {
                     && self.still_said(chunk.block_id, turn).await?.is_some()
                     && self.state.live.append(&chunk)
                 {
-                    self.state.emit(ServerEvent::Live { chunk });
+                    let bid = chunk.block_id;
+                    self.state.emit_block_sync(bid, ServerEvent::Live { chunk });
                 }
             }
             DaemonEvent::BranchClosed { block_id, branch } => {
@@ -394,6 +436,9 @@ impl Scheduler {
                 self.schedule().await?;
             }
             DaemonEvent::WorkspaceReady(mut w) => {
+                if !self.node_owns_project(node_id, w.project_id).await? {
+                    return Err(ApiErr::NotFound(format!("project {}", w.project_id)));
+                }
                 w.node_id = node_id; // a node only reports its own workspaces
                 w.updated_at = now;
                 db::workspaces::upsert(db, &w).await?;
@@ -403,7 +448,8 @@ impl Scheduler {
                     && self.state.browsers.set(block_id, node_id, state.clone())
                 {
                     self.state
-                        .emit(ServerEvent::BrowserChanged { block_id, state });
+                        .emit_for_block(block_id, ServerEvent::BrowserChanged { block_id, state })
+                        .await;
                 }
             }
             DaemonEvent::Desktop { block_id, state } => {
@@ -411,7 +457,8 @@ impl Scheduler {
                     && self.state.desktops.set(block_id, node_id, state.clone())
                 {
                     self.state
-                        .emit(ServerEvent::DesktopChanged { block_id, state });
+                        .emit_for_block(block_id, ServerEvent::DesktopChanged { block_id, state })
+                        .await;
                 }
             }
             DaemonEvent::App(_) | DaemonEvent::AppOutput { .. } | DaemonEvent::AppGone { .. } => {
@@ -425,13 +472,19 @@ impl Scheduler {
                 if self.state.terminals.is_terminal(block_id) =>
             {
                 if let Some(terminal) = self.state.terminals.set_ports(node_id, block_id, ports) {
-                    self.state.emit(ServerEvent::TerminalChanged { terminal });
+                    let pid = terminal.project_id;
+                    self.state
+                        .emit_for_project(pid, ServerEvent::TerminalChanged { terminal })
+                        .await;
                 }
             }
             // A run's ports come with its owner id, which no chat has.
             DaemonEvent::Ports { block_id, ports } if self.state.apps.is_run(block_id) => {
                 if let Some(run) = self.state.apps.set_ports(node_id, block_id, ports) {
-                    self.state.emit(ServerEvent::AppChanged { run });
+                    let pid = run.project_id;
+                    self.state
+                        .emit_for_project(pid, ServerEvent::AppChanged { run })
+                        .await;
                 }
             }
             DaemonEvent::Ports { block_id, ports } => {
@@ -439,7 +492,8 @@ impl Scheduler {
                     && self.state.ports.set(block_id, node_id, ports.clone())
                 {
                     self.state
-                        .emit(ServerEvent::PortsChanged { block_id, ports });
+                        .emit_for_block(block_id, ServerEvent::PortsChanged { block_id, ports })
+                        .await;
                 }
             }
             DaemonEvent::ChatTitle { block_id, title } => {
@@ -642,7 +696,8 @@ impl Scheduler {
             let title = db::blocks::get(db, bid)
                 .await?
                 .map_or_else(|| "A chat".into(), |b| b.title);
-            self.notice(NoticeLevel::Error, format!("\"{title}\" stopped: {d}"));
+            self.notice_block(bid, NoticeLevel::Error, format!("\"{title}\" stopped: {d}"))
+                .await;
         }
         if changed && b_reviewer(db, bid).await? {
             self.reviewer_ended(bid).await?;
@@ -667,6 +722,62 @@ impl Scheduler {
         req: DaemonRequest,
     ) -> RpcResult<HubResponse> {
         let db = &self.state.db;
+        // Enforce strict per-user isolation: a node may only touch projects/blocks of its owner.
+        let target_project = match &req {
+            DaemonRequest::FollowArtifacts { project_id }
+            | DaemonRequest::ArtifactsChanged { project_id, .. }
+            | DaemonRequest::CommitCasSnapshot { project_id, .. }
+            | DaemonRequest::LatestCasSnapshot { project_id, .. }
+            | DaemonRequest::ReconcileOffline { project_id, .. } => Some(*project_id),
+            _ => None,
+        };
+        if let Some(pid) = target_project {
+            match self.node_owns_project(node_id, pid).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(rpc_err(
+                        codes::NOT_FOUND,
+                        format!("project {pid} not accessible to node {node_id}"),
+                    ));
+                }
+                Err(e) => return Err(api_to_rpc(e)),
+            }
+        }
+        let target_block = match &req {
+            DaemonRequest::SwitchBranch { block_id, .. }
+            | DaemonRequest::OpenBranch { block_id, .. }
+            | DaemonRequest::MoveToNode { block_id, .. }
+            | DaemonRequest::Answers { block_id, .. }
+            | DaemonRequest::RenameBranch { block_id, .. }
+            | DaemonRequest::Overview { block_id }
+            | DaemonRequest::DashboardInfo { block_id, .. }
+            | DaemonRequest::AgentTool { block_id, .. }
+            | DaemonRequest::CatchUp { block_id, .. }
+            | DaemonRequest::ChatSetup { block_id, .. }
+            | DaemonRequest::Credentials { block_id }
+            | DaemonRequest::RequestCredential { block_id, .. } => Some(*block_id),
+            DaemonRequest::DashboardPost(post) => Some(post.block_id),
+            _ => None,
+        };
+        if let Some(bid) = target_block {
+            let pid = db::blocks::get(db, bid)
+                .await
+                .map_err(|e| api_to_rpc(e.into()))?
+                .map(|b| b.project_id);
+            let ok = match pid {
+                Some(pid) => self
+                    .node_owns_project(node_id, pid)
+                    .await
+                    .map_err(api_to_rpc)?,
+                None => false,
+            };
+            if !ok {
+                return Err(rpc_err(
+                    codes::NOT_FOUND,
+                    format!("block {bid} not accessible to node {node_id}"),
+                ));
+            }
+        }
         match req {
             DaemonRequest::FollowArtifacts { project_id } => self
                 .follow_artifacts(node_id, project_id)
@@ -1031,14 +1142,16 @@ impl Scheduler {
             };
             db::branches::insert(db, project_id, &row).await?;
             branches::changed(&self.state, project_id);
-            self.notice(
+            self.notice_project(
+                project_id,
                 NoticeLevel::Warn,
                 format!(
                     "{} had work on {branch} that was not synced when you deleted it. It is now \
                      on {q}.",
                     node.name
                 ),
-            );
+            )
+            .await;
             return Ok(outcome);
         }
         let harness = db::blocks::list_for_branch(db, project_id, branch)
@@ -1076,13 +1189,15 @@ impl Scheduler {
                 submit: false,
             })
             .await?;
-        self.notice(
+        self.notice_project(
+            project_id,
             NoticeLevel::Warn,
             format!(
                 "Offline work from {} on {branch} quarantined into {q}",
                 node.name
             ),
-        );
+        )
+        .await;
         Ok(ReconcileOutcome::Quarantined {
             branch: q,
             merge_block_id: Some(merge.id),

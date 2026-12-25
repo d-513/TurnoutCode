@@ -4,6 +4,7 @@
 
 use super::parse_id;
 use crate::{
+    auth::AuthUser,
     db,
     error::{ApiErr, ApiResult},
     state::AppState,
@@ -17,10 +18,14 @@ use turnout_protocol::{cas::BlobHash, ids::BlockId, media::shown_inline};
 
 pub async fn get(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path((block, hash)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let block: BlockId = parse_id(&block, "block")?;
+    db::blocks::get_owned(&state.db, block, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("block {block}")))?;
     let hash: BlobHash = hash
         .parse()
         .map_err(|_| ApiErr::BadRequest("not a hash".into()))?;

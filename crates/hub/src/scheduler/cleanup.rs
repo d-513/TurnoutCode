@@ -143,11 +143,13 @@ impl Scheduler {
     /// `GET /projects/{id}/branches/usage`.
     pub async fn branch_usage(&self, p: &Project) -> ApiResult<Vec<BranchUsage>> {
         let db = &self.state.db;
-        let nodes: HashMap<NodeId, Node> = db::nodes::list(db)
-            .await?
-            .into_iter()
-            .map(|n| (n.id, n))
-            .collect();
+        let nodes: HashMap<NodeId, Node> = match self.state.project_owner(p.id).await {
+            Some(u) => db::nodes::list_for_user(db, u).await?,
+            None => db::nodes::list(db).await?,
+        }
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
         let mut on_node: BTreeMap<NodeId, Vec<String>> = BTreeMap::new();
         let mut folders: BTreeMap<String, Vec<BranchFolder>> = BTreeMap::new();
         for w in db::workspaces::list_for_project(db, p.id).await? {
@@ -561,16 +563,26 @@ impl Scheduler {
         branches::drop_finished(&self.state, p.id).await?;
         // What ran there was stopped by the nodes as they let go of the folders.
         for r in self.state.apps.drop_of(p.id, Some(branch)) {
-            self.state.emit(ServerEvent::AppRemoved {
-                project_id: r.project_id,
-                run_id: r.id,
-            });
+            self.state
+                .emit_for_project(
+                    r.project_id,
+                    ServerEvent::AppRemoved {
+                        project_id: r.project_id,
+                        run_id: r.id,
+                    },
+                )
+                .await;
         }
         for t in self.state.terminals.drop_of(p.id, Some(branch)) {
-            self.state.emit(ServerEvent::TerminalRemoved {
-                project_id: t.project_id,
-                terminal_id: t.id,
-            });
+            self.state
+                .emit_for_project(
+                    t.project_id,
+                    ServerEvent::TerminalRemoved {
+                        project_id: t.project_id,
+                        terminal_id: t.id,
+                    },
+                )
+                .await;
         }
 
         let mut notes = Vec::new();
@@ -598,7 +610,9 @@ impl Scheduler {
             };
             for block_id in deleted {
                 self.state.live.forget(block_id);
-                self.state.emit(ServerEvent::BlockDeleted { block_id });
+                self.state
+                    .emit_for_project(p.id, ServerEvent::BlockDeleted { block_id })
+                    .await;
             }
             for id in waiting {
                 self.emit_block(id).await;
@@ -680,13 +694,15 @@ impl Scheduler {
         // Nothing that trying again would change. The folder still shows up in the usage.
         db::deleted::drop_removal(db, r).await?;
         self.removal_tries.lock().unwrap().remove(r);
-        self.notice(
+        self.notice_project(
+            p.id,
             NoticeLevel::Warn,
             format!(
                 "The folder of {} on {} was not deleted: {kept}.",
                 r.branch, node.name
             ),
-        );
+        )
+        .await;
         Ok(())
     }
 }

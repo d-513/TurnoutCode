@@ -336,6 +336,12 @@ export type ArtifactViewUrl = {
 	expires_at: number,
 };
 
+/**  Public sign-in methods advertised by `GET /api/v1/auth/methods`. */
+export type AuthMethods = {
+	password: boolean,
+	oidc?: OidcMethod | null,
+};
+
 /**  Where sandboxes of a backend come from. */
 export type BackendFamily = 
 /**  Turnout runs them itself on one of your computers (Docker/Podman, Firecracker). */
@@ -781,6 +787,12 @@ export type CasSnapshotMeta = {
 
 export type ChangeKind = "added" | "modified" | "deleted";
 
+export type ChangePasswordRequest = {
+	/**  Required when the user already has a password set. */
+	current_password?: string | null,
+	new_password: string,
+};
+
 /**  A file whose current state the Hub does not have. */
 export type ChangedFile = {
 	path: string,
@@ -1045,6 +1057,26 @@ export type CreateSandboxBackendRequest = {
 	settings: unknown,
 	/**  Secret name → value ([`secrets`]). */
 	secrets?: { [key in string]: string },
+};
+
+export type CreateUserRequest = {
+	username: string,
+	display_name?: string | null,
+	email?: string | null,
+	password?: string | null,
+	role?: UserRole,
+};
+
+export type CreateUserTokenRequest = {
+	label: string,
+	/**  Optional lifetime in days; `None` = does not expire until revoked. */
+	expires_in_days?: number | null,
+};
+
+export type CreateUserTokenResponse = {
+	/**  Raw bearer token (`tu_...`). Shown once and never stored in plaintext. */
+	token: string,
+	info: UserToken,
 };
 
 /**  `GET /credentials`: one credential, names only. */
@@ -1728,6 +1760,7 @@ export type LoginRequest = {
 export type LoginResponse = {
 	token: string,
 	expires_at: number,
+	user: User,
 };
 
 /**  What the node says between the server's own messages: how far the server is, and why not. */
@@ -1911,6 +1944,10 @@ export type OciSettings = {
 	insecure_tls?: boolean,
 	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
 	hub_url?: string | null,
+};
+
+export type OidcMethod = {
+	name: string,
 };
 
 export type OpenEditRequest = {
@@ -3007,6 +3044,17 @@ export type UpdateSandboxBackendRequest = {
 	secrets?: { [key in string]: string | null },
 };
 
+export type UpdateUserRequest = {
+	/**  `Some(Some(name))` sets, `Some(None)` clears, `None` leaves unchanged. */
+	display_name?: string | null,
+	/**  `Some(Some(email))` sets, `Some(None)` clears, `None` leaves unchanged. */
+	email?: string | null,
+	role?: UserRole | null,
+	disabled?: boolean | null,
+	/**  Reset the user's password (non-empty sets a new Argon2id hash; empty clears password login). */
+	password?: string | null,
+};
+
 /**  `POST /git-hosts`: add an account, or replace the one of the same host. */
 export type UpsertGitHostRequest = {
 	kind: ForgeKind,
@@ -3025,6 +3073,38 @@ export type UpsertHarnessProfileRequest = {
 	secret: HarnessProfileSecretInput,
 	bind_harnesses?: HarnessKind[],
 };
+
+/**  Public representation of a Hub user (never includes `password_hash`). */
+export type User = {
+	id: UserId,
+	username: string,
+	display_name?: string | null,
+	email?: string | null,
+	role: UserRole,
+	has_password: boolean,
+	/**  OIDC issuer identifiers linked to this user. */
+	oidc_providers: string[],
+	disabled: boolean,
+	created_at: number,
+	updated_at: number,
+};
+
+/**  `users.id` */
+export type UserId = string;
+
+export type UserRole = "admin" | "user";
+
+/**  Metadata for a revocable personal API token (never includes the raw token or its hash). */
+export type UserToken = {
+	id: UserTokenId,
+	label: string,
+	created_at: number,
+	last_used_at?: number | null,
+	expires_at?: number | null,
+};
+
+/**  `user_tokens.id` */
+export type UserTokenId = string;
 
 export type Version = {
 	mode: string,

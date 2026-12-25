@@ -1,8 +1,11 @@
-//! `projects` table.
+//! `projects` table (scoped per user via `owner_user_id`).
 
-use super::parse_col;
+use super::{parse_col, parse_opt};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
-use turnout_protocol::{ids::ProjectId, model::Project};
+use turnout_protocol::{
+    ids::{ProjectId, UserId},
+    model::Project,
+};
 
 const COLS: &str = "id, name, bare_repo_path, origin_url, default_branch, created_at";
 
@@ -23,12 +26,17 @@ fn from_row(r: &SqliteRow) -> Result<Project, sqlx::Error> {
     })
 }
 
-pub async fn insert(e: impl SqliteExecutor<'_>, p: &Project) -> Result<(), sqlx::Error> {
+pub async fn insert(
+    e: impl SqliteExecutor<'_>,
+    owner: UserId,
+    p: &Project,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO projects (id, name, bare_repo_path, origin_url, default_branch, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO projects (id, owner_user_id, name, bare_repo_path, origin_url, \
+         default_branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(p.id.to_string())
+    .bind(owner.to_string())
     .bind(&p.name)
     .bind(&p.bare_repo_path)
     .bind(&p.origin_url)
@@ -52,6 +60,47 @@ pub async fn get(
         .transpose()
 }
 
+pub async fn get_owned(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+    owner: UserId,
+) -> Result<Option<Project>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM projects WHERE id = ? AND owner_user_id = ?"
+    ))
+    .bind(id.to_string())
+    .bind(owner.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
+pub async fn is_owned(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+    owner: UserId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = ? AND owner_user_id = ?)")
+        .bind(id.to_string())
+        .bind(owner.to_string())
+        .fetch_one(e)
+        .await
+}
+
+pub async fn owner_of(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+) -> Result<Option<UserId>, sqlx::Error> {
+    let raw: Option<Option<String>> =
+        sqlx::query_scalar("SELECT owner_user_id FROM projects WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(e)
+            .await?;
+    parse_opt("owner_user_id", raw.flatten())
+}
+
 pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<Project>, sqlx::Error> {
     sqlx::query(&format!(
         "SELECT {COLS} FROM projects ORDER BY created_at, id"
@@ -60,6 +109,38 @@ pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<Project>, sqlx::Erro
     .await?
     .iter()
     .map(from_row)
+    .collect()
+}
+
+pub async fn list_for_user(
+    e: impl SqliteExecutor<'_>,
+    owner: UserId,
+) -> Result<Vec<Project>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS} FROM projects WHERE owner_user_id = ? ORDER BY created_at, id"
+    ))
+    .bind(owner.to_string())
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(from_row)
+    .collect()
+}
+
+pub async fn list_with_owner(
+    e: impl SqliteExecutor<'_>,
+) -> Result<Vec<(Project, Option<UserId>)>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS}, owner_user_id FROM projects ORDER BY created_at, id"
+    ))
+    .fetch_all(e)
+    .await?
+    .iter()
+    .map(|r| {
+        let p = from_row(r)?;
+        let owner = parse_opt("owner_user_id", r.try_get("owner_user_id")?)?;
+        Ok((p, owner))
+    })
     .collect()
 }
 

@@ -78,7 +78,9 @@ pub async fn push_and_open_pr(
         updated_at: now_ms(),
     };
     db::prs::upsert(&state.db, &pr).await?;
-    state.emit(ServerEvent::PrUpdated { pr: pr.clone() });
+    state
+        .emit_for_project(project_id, ServerEvent::PrUpdated { pr: pr.clone() })
+        .await;
     Ok((pr, pull))
 }
 

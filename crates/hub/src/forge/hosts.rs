@@ -1,8 +1,6 @@
-//! Accounts on Git hosts: one per host name, token sealed with `TURNOUT_SECRET_KEY`. `TURNOUT_GITHUB_TOKEN`
-//! from the Hub's configuration is the github.com account unless one is configured here.
-//!
-//! The Hub's own `git` (fetch, push to origin) authenticates with them over https through
-//! `http.<base_url>/.extraHeader`, passed in the environment ([`crate::git::RepoStore`]).
+//! Per-user accounts on Git hosts: one per `(owner_user_id, host)`, token sealed with
+//! `TURNOUT_SECRET_KEY`. `TURNOUT_GITHUB_TOKEN` from the Hub's configuration is the fallback
+//! github.com account for administrators only (unless they configured their own).
 
 use super::origin::{HostLike, host_of, normalize_base};
 use crate::{
@@ -13,11 +11,12 @@ use crate::{
 };
 use turnout_protocol::{
     api::{GitHost, UpsertGitHostRequest},
+    ids::UserId,
     model::ForgeKind,
     now_ms,
 };
 
-/// Id of the account that `TURNOUT_GITHUB_TOKEN` gives the Hub.
+/// Id of the account that `TURNOUT_GITHUB_TOKEN` gives admin users.
 pub const ENV_GITHUB: &str = "env:github.com";
 
 /// An account with its token in the clear. Never logged, never sent.
@@ -73,11 +72,11 @@ fn aad(id: &str) -> Vec<u8> {
     format!("turnout/git_host/v1/{id}").into_bytes()
 }
 
-/// Every account, with tokens.
-pub async fn accounts(state: &AppState) -> anyhow::Result<Vec<Account>> {
+/// Every account of `owner`, with tokens. `TURNOUT_GITHUB_TOKEN` fallback applies only to admins.
+pub async fn accounts(state: &AppState, owner: UserId) -> anyhow::Result<Vec<Account>> {
     let key = key(state)?;
     let mut out = Vec::new();
-    for r in db::git_hosts::list(&state.db).await? {
+    for r in db::git_hosts::list_for_user(&state.db, owner).await? {
         let token = match &r.encrypted_token {
             Some(blob) => match key.open(&aad(&r.id), blob) {
                 Ok(t) => Some(String::from_utf8(t)?),
@@ -97,13 +96,17 @@ pub async fn accounts(state: &AppState) -> anyhow::Result<Vec<Account>> {
             from_env: false,
         });
     }
+    let is_admin = db::users::get(&state.db, owner)
+        .await?
+        .is_some_and(|u| u.role.is_admin());
     let env = state
         .config
         .github_token
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty());
-    if let Some(token) = env
+    if is_admin
+        && let Some(token) = env
         && !out.iter().any(|a| a.host == "github.com")
     {
         out.push(Account {
@@ -118,8 +121,8 @@ pub async fn accounts(state: &AppState) -> anyhow::Result<Vec<Account>> {
     Ok(out)
 }
 
-pub async fn list(state: &AppState) -> ApiResult<Vec<GitHost>> {
-    Ok(accounts(state)
+pub async fn list(state: &AppState, owner: UserId) -> ApiResult<Vec<GitHost>> {
+    Ok(accounts(state, owner)
         .await
         .map_err(ApiErr::Internal)?
         .iter()
@@ -127,8 +130,8 @@ pub async fn list(state: &AppState) -> ApiResult<Vec<GitHost>> {
         .collect())
 }
 
-pub async fn get(state: &AppState, id: &str) -> ApiResult<Account> {
-    accounts(state)
+pub async fn get(state: &AppState, owner: UserId, id: &str) -> ApiResult<Account> {
+    accounts(state, owner)
         .await
         .map_err(ApiErr::Internal)?
         .into_iter()
@@ -136,13 +139,17 @@ pub async fn get(state: &AppState, id: &str) -> ApiResult<Account> {
         .ok_or_else(|| ApiErr::NotFound(format!("Git host {id}")))
 }
 
-/// Add an account, or replace the one of the same host.
-pub async fn upsert(state: &AppState, req: UpsertGitHostRequest) -> ApiResult<GitHost> {
+/// Add an account for `owner`, or replace the one of the same host.
+pub async fn upsert(
+    state: &AppState,
+    owner: UserId,
+    req: UpsertGitHostRequest,
+) -> ApiResult<GitHost> {
     let base_url = normalize_base(&req.base_url).ok_or_else(|| {
         ApiErr::BadRequest("base_url must be an http(s) address, e.g. https://gitlab.com".into())
     })?;
     let host = host_of(&base_url).expect("normalized");
-    let existing = db::git_hosts::by_host(&state.db, &host).await?;
+    let existing = db::git_hosts::by_host(&state.db, owner, &host).await?;
     let id = existing
         .as_ref()
         .map_or_else(|| uuid::Uuid::now_v7().to_string(), |r| r.id.clone());
@@ -158,6 +165,7 @@ pub async fn upsert(state: &AppState, req: UpsertGitHostRequest) -> ApiResult<Gi
     };
     let row = GitHostRow {
         id: id.clone(),
+        owner_user_id: owner,
         kind: req.kind.as_str().into(),
         base_url,
         host,
@@ -165,19 +173,19 @@ pub async fn upsert(state: &AppState, req: UpsertGitHostRequest) -> ApiResult<Gi
         updated_at: now_ms(),
     };
     db::git_hosts::upsert(&state.db, &row).await?;
-    apply_credentials(state).await;
-    Ok(get(state, &id).await?.public())
+    apply_credentials_for(state, owner).await;
+    Ok(get(state, owner, &id).await?.public())
 }
 
-pub async fn delete(state: &AppState, id: &str) -> ApiResult<GitHost> {
-    let account = get(state, id).await?;
+pub async fn delete(state: &AppState, owner: UserId, id: &str) -> ApiResult<GitHost> {
+    let account = get(state, owner, id).await?;
     if account.from_env {
         return Err(ApiErr::Conflict(
             "this account comes from the Hub's github_token (TURNOUT_GITHUB_TOKEN)".into(),
         ));
     }
-    db::git_hosts::delete(&state.db, id).await?;
-    apply_credentials(state).await;
+    db::git_hosts::delete(&state.db, owner, id).await?;
+    apply_credentials_for(state, owner).await;
     Ok(account.public())
 }
 
@@ -205,10 +213,26 @@ pub fn git_credentials(accounts: &[Account]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Hand the current tokens to the Hub's `git`. At start and after every change.
-pub async fn apply_credentials(state: &AppState) {
-    match accounts(state).await {
-        Ok(a) => state.repos.set_credentials(git_credentials(&a)),
-        Err(e) => tracing::warn!(error = %e, "can't load the accounts of Git hosts"),
+/// Hand `owner`'s tokens to the Hub's `git`.
+pub async fn apply_credentials_for(state: &AppState, owner: UserId) {
+    match accounts(state, owner).await {
+        Ok(a) => state.repos.set_credentials(owner, git_credentials(&a)),
+        Err(e) => tracing::warn!(%owner, error = %e, "can't load Git host accounts"),
+    }
+}
+
+/// Load every user's Git credentials and project-owner mappings into `RepoStore` (at startup).
+pub async fn apply_all_credentials(state: &AppState) {
+    if let Ok(projects) = db::projects::list_with_owner(&state.db).await {
+        for (p, owner) in projects {
+            if let Some(u) = owner {
+                state.remember_project_owner(p.id, u);
+            }
+        }
+    }
+    if let Ok(users) = db::users::list(&state.db).await {
+        for u in users {
+            apply_credentials_for(state, u.id).await;
+        }
     }
 }

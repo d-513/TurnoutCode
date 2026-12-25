@@ -15,12 +15,11 @@ use crate::{
     error::{ApiErr, ApiResult},
     settings,
 };
-use axum::{Json, extract::Path, extract::State};
 use std::time::Duration;
 use turnout_protocol::{
     api::{
         CodeQuery, CommitInfo, CommitOutcome, CommitRequest, CommitSuggestion, FileStatus,
-        PendingCommit, PushBranchRequest,
+        PendingCommit,
     },
     commit_message,
     events::NoticeLevel,
@@ -124,15 +123,9 @@ impl Scheduler {
 
     /// The same as the user's `POST branches/push`.
     async fn push(&self, p: ProjectId, branch: &str) -> ApiResult<()> {
-        let req = PushBranchRequest {
-            branch: branch.to_owned(),
-        };
-        let res = projects::push(
-            State(self.state.clone()),
-            Path(p.to_string()),
-            Ok(Json(req)),
-        );
-        res.await.map(|_| ())
+        projects::push_branch(&self.state, p, branch)
+            .await
+            .map(|_| ())
     }
 
     /// Start the queued commits whose branch nobody works on any more. Part of every scheduling
@@ -147,7 +140,8 @@ impl Scheduler {
             if let Err(e) = self.usable(p, branch).await {
                 db::commits::delete(db, p, branch).await?;
                 branches::changed(&self.state, p);
-                self.notice(NoticeLevel::Error, format!("Not committed: {e}"));
+                self.notice_project(p, NoticeLevel::Error, format!("Not committed: {e}"))
+                    .await;
                 continue;
             }
             // Offline, or moving: later.
@@ -181,26 +175,34 @@ impl Scheduler {
             Ok(commit) => commit,
             Err(e) => {
                 branches::changed(&self.state, p);
-                return self.notice(
-                    NoticeLevel::Error,
-                    format!("Not committed on {branch}: {e}"),
-                );
+                return self
+                    .notice_project(
+                        p,
+                        NoticeLevel::Error,
+                        format!("Not committed on {branch}: {e}"),
+                    )
+                    .await;
             }
         };
         let short = &commit.sha[..commit.sha.len().min(7)];
         if c.push
             && let Err(e) = self.push(p, &branch).await
         {
-            return self.notice(
-                NoticeLevel::Error,
-                format!("Committed {short} on {branch}, but pushing failed: {e}"),
-            );
+            return self
+                .notice_project(
+                    p,
+                    NoticeLevel::Error,
+                    format!("Committed {short} on {branch}, but pushing failed: {e}"),
+                )
+                .await;
         }
         let pushed = if c.push { " and pushed" } else { "" };
-        self.notice(
+        self.notice_project(
+            p,
             NoticeLevel::Info,
             format!("Committed {short} on {branch}{pushed}"),
-        );
+        )
+        .await;
     }
 
     /// `POST code/commit/suggest`: by an agent on the node that has the branch, else made from the

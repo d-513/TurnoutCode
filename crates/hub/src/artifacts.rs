@@ -323,11 +323,16 @@ impl Scheduler {
         tx.commit().await?;
         let paths: Vec<String> = ops.iter().map(|o| o.path().to_owned()).collect();
         tracing::debug!(project = %p, version, ?paths, "artifacts changed");
-        self.state.emit(ServerEvent::ArtifactsChanged {
-            project_id: p,
-            version,
-            paths: paths.clone(),
-        });
+        self.state
+            .emit_for_project(
+                p,
+                ServerEvent::ArtifactsChanged {
+                    project_id: p,
+                    version,
+                    paths: paths.clone(),
+                },
+            )
+            .await;
         // Whatever the source: the app, a node, an agent.
         self.dashboards_files_changed(p, &paths).await;
         if let Some(b) = &who.block {

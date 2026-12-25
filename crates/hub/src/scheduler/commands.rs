@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use turnout_protocol::{
     commands::{AgentCommand, AgentCommands},
     events::ServerEvent,
-    ids::{BlockId, NodeId, SessionEventId},
+    ids::{BlockId, NodeId, SessionEventId, UserId},
     model::{BlockStatus, HarnessKind, SessionEvent, SessionPayload},
     models::{AgentModel, AgentModels},
     now_ms,
@@ -62,9 +62,10 @@ impl Scheduler {
     }
 
     /// `GET /agent-commands`: what `harness` offers on `node`, else on the node of the chat
-    /// `block`, else where it was last reported. Empty when nothing is known yet.
-    pub async fn agent_commands(
+    /// `block`, else where it was last reported on one of `owner`'s nodes.
+    pub async fn agent_commands_for(
         &self,
+        owner: UserId,
         harness: HarnessKind,
         node: Option<NodeId>,
         block: Option<BlockId>,
@@ -88,7 +89,7 @@ impl Scheduler {
         {
             return Ok(c);
         }
-        Ok(db::commands::latest(db, harness)
+        Ok(db::commands::latest_for_user(db, owner, harness)
             .await?
             .unwrap_or(AgentCommands {
                 harness,
@@ -107,18 +108,24 @@ impl Scheduler {
     ) -> ApiResult<()> {
         let mut c = self.state.db.acquire().await?;
         if db::commands::set(&mut c, node, harness, &commands, now_ms()).await? {
-            self.state.emit(ServerEvent::AgentCommandsChanged {
-                node_id: node,
-                harness,
-            });
+            self.state
+                .emit_for_node(
+                    node,
+                    ServerEvent::AgentCommandsChanged {
+                        node_id: node,
+                        harness,
+                    },
+                )
+                .await;
         }
         Ok(())
     }
 
-    /// `GET /agent-models`: what `harness` offers on `node`, else where it was last reported.
-    /// Empty when nothing is known yet.
-    pub async fn agent_models(
+    /// `GET /agent-models`: what `harness` offers on `node`, else where it was last reported on
+    /// one of `owner`'s nodes.
+    pub async fn agent_models_for(
         &self,
+        owner: UserId,
         harness: HarnessKind,
         node: Option<NodeId>,
     ) -> ApiResult<AgentModels> {
@@ -128,7 +135,7 @@ impl Scheduler {
         {
             return Ok(m);
         }
-        Ok(db::models::latest(db, harness)
+        Ok(db::models::latest_for_user(db, owner, harness)
             .await?
             .unwrap_or(AgentModels {
                 harness,

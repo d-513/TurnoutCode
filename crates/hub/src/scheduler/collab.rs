@@ -145,11 +145,16 @@ impl Scheduler {
             )
             .await;
         }
-        self.state.emit(ServerEvent::OriginUpdated {
-            project_id: p.id,
-            branch: branch.to_owned(),
-            head: new.clone(),
-        });
+        self.state
+            .emit_for_project(
+                p.id,
+                ServerEvent::OriginUpdated {
+                    project_id: p.id,
+                    branch: branch.to_owned(),
+                    head: new.clone(),
+                },
+            )
+            .await;
         branches::changed(&self.state, p.id);
         Ok(replayed)
     }
@@ -200,13 +205,15 @@ impl Scheduler {
         match self.rebase_branch(p, branch, &theirs, &theirs).await? {
             Replayed::Done(_) => {
                 let n = found.own;
-                self.notice(
+                self.notice_project(
+                    p.id,
                     NoticeLevel::Info,
                     format!(
                         "Put {n} commit{} of {branch} on top of origin's",
                         if n == 1 { "" } else { "s" }
                     ),
-                );
+                )
+                .await;
                 Ok(true)
             }
             Replayed::Conflicts(_) | Replayed::NotLinear => Ok(false),
@@ -268,7 +275,12 @@ impl Scheduler {
                     });
                 row.parent_branch = Some(r.onto.clone());
                 db::branches::set_parent(&self.state.db, p.id, &row).await?;
-                self.notice(NoticeLevel::Info, format!("Moved {branch} onto {}", r.onto));
+                self.notice_project(
+                    p.id,
+                    NoticeLevel::Info,
+                    format!("Moved {branch} onto {}", r.onto),
+                )
+                .await;
                 res.commit = Some(new);
             }
             Replayed::Conflicts(paths) => {
@@ -420,7 +432,8 @@ impl Scheduler {
             self.emit_block(b.id).await;
         }
         branches::changed(&self.state, p);
-        self.notice(NoticeLevel::Info, format!("{from} is called {to} now"));
+        self.notice_project(p, NoticeLevel::Info, format!("{from} is called {to} now"))
+            .await;
         Ok(())
     }
 }

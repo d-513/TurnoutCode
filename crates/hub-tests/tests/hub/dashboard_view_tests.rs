@@ -41,43 +41,25 @@ impl Reply {
 
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: dir.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: "pw".into(),
-        api_token: Some("test-token".into()),
-        secret_key: SECRET.repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec![],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: None,
-        guest_daemon_dir: None,
-    };
-    let state = AppState {
-        config: Arc::new(config),
-        db: db::test_pool().await,
-        events: tokio::sync::broadcast::channel(16).0,
-        nodes: NodeRegistry::new("test-endpoint".into()),
-        repos: RepoStore::new(dir.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+    let mut config = HubConfig::for_test(dir.path().to_path_buf());
+    config.api_token = Some("test-token".into());
+    config.secret_key = SECRET.repeat(32);
+    let db = db::test_pool().await;
+    let admin_id = turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = AppState::new(
+        Arc::new(config),
+        db,
+        tokio::sync::broadcast::channel(16).0,
+        NodeRegistry::new("test-endpoint".into()),
+        RepoStore::new(dir.path().join("repos")),
+        turnout_cas::BlobStore::open(dir.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
-    };
+        turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
+    );
     let sched = Arc::new(Scheduler::new(state.clone()));
     let p = turnout_protocol::model::Project {
         id: ProjectId::new(),
@@ -89,7 +71,7 @@ async fn rig() -> Rig {
         default_branch: "main".into(),
         created_at: now_ms(),
     };
-    db::projects::insert(&state.db, &p).await.unwrap();
+    db::projects::insert(&state.db, admin_id, &p).await.unwrap();
     for (path, text) in [
         ("dashboards/fan/web/index.html", "<h1>fan</h1>"),
         ("dashboards/fan/web/app.mjs", "export {}"),

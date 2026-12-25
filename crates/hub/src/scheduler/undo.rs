@@ -159,11 +159,16 @@ impl Scheduler {
         }
         res?;
         branches::changed(&self.state, p);
-        self.state.emit(ServerEvent::OriginUpdated {
-            project_id: p,
-            branch: branch.to_owned(),
-            head: to.commit.clone(),
-        });
+        self.state
+            .emit_for_project(
+                p,
+                ServerEvent::OriginUpdated {
+                    project_id: p,
+                    branch: branch.to_owned(),
+                    head: to.commit.clone(),
+                },
+            )
+            .await;
         Ok(())
     }
 
@@ -319,10 +324,12 @@ impl Scheduler {
                 self.put_branch_held(p, branch, &to, UndoReason::TookTheirs, by)
                     .await?;
                 repos.set_seen(p, branch, &origin).await?;
-                self.notice(
+                self.notice_project(
+                    p,
                     NoticeLevel::Info,
                     format!("{branch} is origin's now. Yours is on {kept}."),
-                );
+                )
+                .await;
                 res.commit = Some(origin);
                 res.kept_on = Some(kept);
             }

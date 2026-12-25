@@ -128,7 +128,11 @@ impl Scheduler {
             .await?
             .ok_or_else(|| ApiErr::Internal(anyhow::anyhow!("duplicate session event id")))?;
         self.state
-            .emit(ServerEvent::SessionEventAppended { event: ev.clone() });
+            .emit_for_block(
+                block_id,
+                ServerEvent::SessionEventAppended { event: ev.clone() },
+            )
+            .await;
         Ok(ev)
     }
 
@@ -826,10 +830,12 @@ impl Scheduler {
             }
             (old_holder, lease.lease_epoch, actions)
         };
-        self.notice(
+        self.notice_project(
+            project_id,
             NoticeLevel::Warn,
             format!("{branch} is unlocked. The node that had it can't save to it any more."),
-        );
+        )
+        .await;
         if let Some(old) = old_holder
             && Some(old) != grant_to
         {
@@ -851,9 +857,10 @@ impl Scheduler {
             .ok_or_else(|| ApiErr::NotFound(format!("no lease for branch {branch}")))
     }
 
-    /// Mint a one-time join token (optionally for a built-in sandbox `parent_node_id` runs).
-    pub async fn mint_join_token(
+    /// Mint a one-time join token owned by `owner`.
+    pub async fn mint_join_token_for(
         &self,
+        owner: turnout_protocol::ids::UserId,
         name: &str,
         parent_node_id: Option<NodeId>,
     ) -> ApiResult<JoinTokenResponse> {
@@ -862,7 +869,7 @@ impl Scheduler {
             return Err(ApiErr::BadRequest("name must not be empty".into()));
         }
         if let Some(p) = parent_node_id {
-            db::nodes::get(&self.state.db, p)
+            db::nodes::get_owned(&self.state.db, p, owner)
                 .await?
                 .ok_or_else(|| ApiErr::NotFound(format!("node {p}")))?;
         }
@@ -874,6 +881,7 @@ impl Scheduler {
             &crypto::hash_token(&token),
             node_id,
             parent_node_id,
+            Some(owner),
             name,
             expires_at,
         )
@@ -886,10 +894,29 @@ impl Scheduler {
         })
     }
 
+    /// Mint a one-time join token (tests/internal: owned by parent's owner or bootstrap admin).
+    pub async fn mint_join_token(
+        &self,
+        name: &str,
+        parent_node_id: Option<NodeId>,
+    ) -> ApiResult<JoinTokenResponse> {
+        let owner = match parent_node_id {
+            Some(p) => db::nodes::owner_of(&self.state.db, p).await?,
+            None => db::users::first_admin(&self.state.db).await?.map(|u| u.id),
+        };
+        let Some(owner) = owner else {
+            return Err(ApiErr::Conflict(
+                "no owner user available for join token".into(),
+            ));
+        };
+        self.mint_join_token_for(owner, name, parent_node_id).await
+    }
+
     /// `POST /nodes/{id}/destroy`: destroy a sandbox with the backend that made it, or forget
     /// a computer. Returns the node as last seen (status `destroying`).
     pub async fn destroy(&self, id: NodeId) -> ApiResult<Node> {
         let db = &self.state.db;
+        let owner = self.state.node_owner(id).await;
         let mut node = db::nodes::get(db, id)
             .await?
             .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
@@ -904,7 +931,8 @@ impl Scheduler {
         }
         self.remove_node(id).await?;
         if node.sandbox_backend.is_some() {
-            self.state.emit(ServerEvent::SandboxBackendsChanged);
+            self.state
+                .emit_opt(owner, ServerEvent::SandboxBackendsChanged);
         }
         Ok(node)
     }
@@ -912,6 +940,7 @@ impl Scheduler {
     /// Delete a node row and every reference to it; re-queue its running blocks.
     pub async fn remove_node(&self, id: NodeId) -> ApiResult<()> {
         let db = &self.state.db;
+        let owner = self.state.node_owner(id).await;
         let had_branches = db::leases::projects_on(db, id).await?;
         let touched = {
             let _g = self.lock.lock().await;
@@ -936,7 +965,9 @@ impl Scheduler {
             tx.commit().await?;
             holds
         };
-        self.state.emit(ServerEvent::NodeRemoved { node_id: id });
+        self.state.forget_node_owner(id);
+        self.state
+            .emit_opt(owner, ServerEvent::NodeRemoved { node_id: id });
         for h in &touched {
             self.emit_block(h.block_id).await;
             self.emit_lease(h.project_id, &h.branch).await;

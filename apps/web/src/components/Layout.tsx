@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import type { Block, Project } from "../bindings";
 import { href, navigate, parseRoute, type Route } from "../lib/router";
 import { relativeTime, STATUS_LABEL } from "../lib/format";
-import { appStore, loadGraph, loadNodes, loadProjects, useApp } from "../store/app";
+import { appStore, loadGraph, loadNodes, loadProjects, logout, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
 import { SETTLE, settleTone, UNSETTLE } from "./Settle";
@@ -40,7 +40,7 @@ import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
 import { isMac } from "../lib/tauri";
 import { PlaceIcon } from "./PlaceIcon";
-import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconX, TurnoutLogo } from "./icons";
+import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconLogout, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconUser, IconX, TurnoutLogo } from "./icons";
 import { BranchName } from "./BranchName";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
 import { requestRename } from "../features/blocks/RenameChat";
@@ -448,6 +448,7 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
           <NavItem to="#/settings" active={route.name === "settings"} collapsed={collapsed} icon={<IconSettings size={16} />} onClick={onClose}>
             Settings
           </NavItem>
+          <SidebarAccount collapsed={collapsed} active={route.name === "settings" && route.tab === "account"} onClose={onClose} />
         </div>
       </nav>
     </>
@@ -956,6 +957,48 @@ function NavItem({
         </span>
       ) : null}
     </a>
+  );
+}
+
+function SidebarAccount({ collapsed, active, onClose }: { collapsed: boolean; active: boolean; onClose?: () => void }) {
+  const user = useApp((s) => s.currentUser);
+  if (!user) return null;
+  const label = user.display_name || user.username;
+  if (collapsed) {
+    return (
+      <NavItem to="#/settings/account" active={active} collapsed icon={<IconUser size={16} />} title={`${label} (@${user.username})`} onClick={onClose}>
+        Account
+      </NavItem>
+    );
+  }
+  return (
+    <div className="mt-1 flex items-center gap-1 border-t border-line-soft pt-1.5">
+      <a
+        href="#/settings/account"
+        onClick={onClose}
+        aria-current={active ? "page" : undefined}
+        className={cx(
+          "flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-sm font-medium pointer-coarse:h-11",
+          active ? "bg-fg/[0.085] text-fg" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+        )}
+      >
+        <IconUser size={15} className={cx("shrink-0", !active && "text-faint")} />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </a>
+      <Tooltip content="Sign out" side="top">
+        <IconButton
+          label="Sign out"
+          tooltip={false}
+          size="sm"
+          onClick={() => {
+            onClose?.();
+            logout();
+          }}
+        >
+          <IconLogout size={15} />
+        </IconButton>
+      </Tooltip>
+    </div>
   );
 }
 

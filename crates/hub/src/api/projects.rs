@@ -2,6 +2,7 @@
 
 use super::{body, parse_id};
 use crate::{
+    auth::AuthUser,
     branches, db,
     error::{ApiErr, ApiResult},
     forge, gc, git,
@@ -26,36 +27,38 @@ use turnout_protocol::{
     },
     collab::RestackRequest,
     events::{NoticeLevel, ServerEvent},
-    ids::ProjectId,
+    ids::{ProjectId, UserId},
     model::{Block, BlockStatus, BranchLease, HarnessKind, Project, PullRequest},
     now_ms,
 };
 
-pub(super) async fn project(state: &AppState, id: &str) -> ApiResult<Project> {
+pub(super) async fn project(state: &AppState, owner: UserId, id: &str) -> ApiResult<Project> {
     let id: ProjectId = parse_id(id, "project")?;
-    let mut p = db::projects::get(&state.db, id)
+    let mut p = db::projects::get_owned(&state.db, id, owner)
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("project {id}")))?;
-    forge::annotate(state, std::slice::from_mut(&mut p)).await?;
+    forge::annotate(state, owner, std::slice::from_mut(&mut p)).await?;
     Ok(p)
 }
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Project>>> {
-    let mut all = db::projects::list(&state.db).await?;
-    forge::annotate(&state, &mut all).await?;
+pub async fn list(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<Vec<Project>>> {
+    let mut all = db::projects::list_for_user(&state.db, auth.user_id).await?;
+    forge::annotate(&state, auth.user_id, &mut all).await?;
     Ok(Json(all))
 }
 
 pub async fn get_one(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Project>> {
-    Ok(Json(project(&state, &id).await?))
+    Ok(Json(project(&state, auth.user_id, &id).await?))
 }
 
 pub async fn create(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     req: Result<Json<CreateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
@@ -105,8 +108,9 @@ pub async fn create(
         default_branch,
         created_at: now_ms(),
     };
-    db::projects::insert(&state.db, &p).await?;
-    forge::annotate(&state, std::slice::from_mut(&mut p)).await?;
+    db::projects::insert(&state.db, auth.user_id, &p).await?;
+    state.remember_project_owner(id, auth.user_id);
+    forge::annotate(&state, auth.user_id, std::slice::from_mut(&mut p)).await?;
     let init = async {
         state.repos.init_bare(id, origin_url.as_deref()).await?;
         // Remote origin without an explicit branch: adopt origin's default (e.g. `master`)
@@ -141,7 +145,8 @@ pub async fn create(
     };
     if let Err(e) = init.await {
         tracing::warn!(project_id = %id, error = %e, "bare repo init failed");
-        sched.notice(
+        sched.notice_for(
+            auth.user_id,
             NoticeLevel::Warn,
             format!("project {name}: bare repo init failed: {e}"),
         );
@@ -152,11 +157,12 @@ pub async fn create(
 /// `PATCH /projects/{id}`: rename, change or remove the origin.
 pub async fn update(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<UpdateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
-    let mut p = project(&state, &id).await?;
+    let mut p = project(&state, auth.user_id, &id).await?;
     if let Some(name) = req.name {
         let name = name.trim();
         if name.is_empty() {
@@ -173,7 +179,7 @@ pub async fn update(
             .map(str::to_owned);
         if url != p.origin_url {
             branches::set_origin(&state, &p, url.as_deref()).await?;
-            p = project(&state, &id).await?;
+            p = project(&state, auth.user_id, &id).await?;
         }
     }
     Ok(Json(p))
@@ -182,22 +188,24 @@ pub async fn update(
 pub async fn merge_preview(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<MergePreviewRequest>, JsonRejection>,
 ) -> ApiResult<Json<Vec<BranchCompare>>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.merge_preview(p.id, req).await?))
 }
 
 pub async fn follow(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<FollowBaseRequest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     sched
         .follow_base(p.id, req.branch.trim(), req.base.as_deref().map(str::trim))
         .await?;
@@ -207,11 +215,12 @@ pub async fn follow(
 pub async fn archive(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<ArchiveBranchesRequest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     sched
         .archive_branches(p.id, &req.branches, req.archived)
         .await?;
@@ -221,47 +230,62 @@ pub async fn archive(
 pub async fn merge(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<MergeBranchesRequest>, JsonRejection>,
 ) -> ApiResult<Json<MergeBranchesResponse>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.merge_branches(p.id, req).await?))
 }
 
 /// Push one branch to `origin`.
 pub async fn push(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<PushBranchRequest>, JsonRejection>,
 ) -> ApiResult<Json<PushBranchResponse>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
-    validate_branch(&req.branch)?;
-    let replaced = match crate::history::push(&state, p.id, &req.branch).await {
+    let p = project(&state, auth.user_id, &id).await?;
+    Ok(Json(push_branch(&state, p.id, &req.branch).await?))
+}
+
+pub(crate) async fn push_branch(
+    state: &AppState,
+    project_id: ProjectId,
+    branch: &str,
+) -> ApiResult<PushBranchResponse> {
+    validate_branch(branch)?;
+    let replaced = match crate::history::push(state, project_id, branch).await {
         Ok(n) => n,
         Err(e) => {
             // If origin is ahead or was rewritten, show it.
-            branches::refresh_now(&state, p.id);
+            branches::refresh_now(state, project_id);
             return Err(ApiErr::Conflict(format!("{e:#}")));
         }
     };
-    branches::changed(&state, p.id);
+    branches::changed(state, project_id);
     let commit = state
         .repos
-        .rev_parse(p.id, &format!("refs/heads/{}", req.branch))
+        .rev_parse(project_id, &format!("refs/heads/{branch}"))
         .await?
         .unwrap_or_default();
-    state.emit(ServerEvent::OriginUpdated {
-        project_id: p.id,
-        branch: req.branch.clone(),
-        head: commit.clone(),
-    });
-    Ok(Json(PushBranchResponse {
-        branch: req.branch,
+    state
+        .emit_for_project(
+            project_id,
+            ServerEvent::OriginUpdated {
+                project_id,
+                branch: branch.to_owned(),
+                head: commit.clone(),
+            },
+        )
+        .await;
+    Ok(PushBranchResponse {
+        branch: branch.to_owned(),
         commit,
         replaced,
-    }))
+    })
 }
 
 /// Delete a project (cascades blocks, leases, PRs, snapshots) and its bare mirror. Refused
@@ -269,9 +293,10 @@ pub async fn push(
 /// chats finish) doesn't count. Worktrees on nodes and `origin` are left alone.
 pub async fn delete(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Project>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let db = &state.db;
     for b in db::blocks::list_for_project(db, p.id).await? {
         if db::leases::get_hold(db, b.id).await?.is_some() || b.status == BlockStatus::Running {
@@ -287,18 +312,25 @@ pub async fn delete(
         ));
     }
     db::projects::delete(db, p.id).await?;
+    state.forget_project_owner(p.id);
     for r in state.apps.drop_of(p.id, None) {
-        state.emit(ServerEvent::AppRemoved {
-            project_id: r.project_id,
-            run_id: r.id,
-        });
+        state.emit_to(
+            auth.user_id,
+            ServerEvent::AppRemoved {
+                project_id: r.project_id,
+                run_id: r.id,
+            },
+        );
     }
     // Their shells end with the folders on the nodes.
     for t in state.terminals.drop_of(p.id, None) {
-        state.emit(ServerEvent::TerminalRemoved {
-            project_id: t.project_id,
-            terminal_id: t.id,
-        });
+        state.emit_to(
+            auth.user_id,
+            ServerEvent::TerminalRemoved {
+                project_id: t.project_id,
+                terminal_id: t.id,
+            },
+        );
     }
     gc::soon(&state);
     // Their data goes with the project, at once.
@@ -316,11 +348,12 @@ pub async fn delete(
 /// now.
 pub async fn sync(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ProjectSyncResponse>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let mut out = ProjectSyncResponse::default();
-    if let Some(f) = forge::for_project(&state, &p).await?
+    if let Some(f) = forge::for_project(&state, auth.user_id, &p).await?
         && let Some(client) = &f.client
     {
         let report = forge::ForgeSync::default()
@@ -330,7 +363,7 @@ pub async fn sync(
                 ApiErr::Conflict(format!("syncing {}s failed: {e}", forge::pr_word(f.kind).0))
             })?;
         for pr in &report.updated_prs {
-            state.emit(ServerEvent::PrUpdated { pr: pr.clone() });
+            state.emit_to(auth.user_id, ServerEvent::PrUpdated { pr: pr.clone() });
         }
         out.prs_synced = true;
         out.updated_prs = report.updated_prs;
@@ -348,9 +381,10 @@ pub async fn sync(
 
 pub async fn graph(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<BranchGraph>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     // Answers with what is known; `BranchesChanged` follows if origin has news.
     branches::refresh_soon(&state, &p);
     Ok(Json(branches::graph(&state, &p).await?))
@@ -359,11 +393,12 @@ pub async fn graph(
 /// The commits of some lanes, for the timeline.
 pub async fn graph_commits(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<GraphCommitsRequest>, JsonRejection>,
 ) -> ApiResult<Json<Vec<LaneCommits>>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(
         branches::lane_commits(&state, &p, &req.branches, req.limit).await?,
     ))
@@ -373,11 +408,12 @@ pub async fn graph_commits(
 pub async fn create_branch(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<CreateBranchRequest>, JsonRejection>,
 ) -> ApiResult<Json<BranchLane>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     sched.create_branch(&p, &req.name, &req.from).await?;
     let lanes = branches::graph(&state, &p).await?.lanes;
     let lane = lanes.into_iter().find(|l| l.branch == req.name.trim());
@@ -389,20 +425,22 @@ pub async fn create_branch(
 pub async fn branch_usage(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<BranchUsage>>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.branch_usage(&p).await?))
 }
 
 pub async fn delete_branches(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<DeleteBranchesRequest>, JsonRejection>,
 ) -> ApiResult<Json<DeleteBranchesResponse>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     // Goes on if the client doesn't wait for it.
     let job = tokio::spawn(async move { sched.delete_branches(&p, req).await });
     job.await.map_err(|e| ApiErr::Internal(e.into()))?.map(Json)
@@ -412,41 +450,52 @@ pub async fn delete_branches(
 pub async fn pull(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<PullBranchRequest>, JsonRejection>,
 ) -> ApiResult<Json<MergeBranchesResponse>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.pull_branch(p.id, req).await?))
 }
 
 pub async fn restack(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<RestackRequest>, JsonRejection>,
 ) -> ApiResult<Json<MergeBranchesResponse>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.restack_branch(p.id, req).await?))
 }
 
 pub async fn prs(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<PullRequest>>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(db::prs::list_for_project(&state.db, p.id).await?))
 }
 
 pub async fn force_unlock(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<ForceUnlockRequest>, JsonRejection>,
 ) -> ApiResult<Json<BranchLease>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
+    if let Some(grant_to) = req.grant_to
+        && db::nodes::get_owned(&state.db, grant_to, auth.user_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiErr::NotFound(format!("node {grant_to}")));
+    }
     validate_branch(&req.branch)?;
     Ok(Json(
         sched.force_unlock(p.id, &req.branch, req.grant_to).await?,
@@ -499,11 +548,12 @@ async fn pr_task(
 pub async fn pr_action(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<PrActionRequest>, JsonRejection>,
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let get_pr = |n: i64| {
         let state = state.clone();
         async move {
@@ -512,7 +562,7 @@ pub async fn pr_action(
                 .ok_or_else(|| ApiErr::NotFound(format!("pull request {n}")))
         }
     };
-    let f = forge::for_project(&state, &p).await?;
+    let f = forge::for_project(&state, auth.user_id, &p).await?;
     let api = f.as_ref().and_then(|f| Some((f.client.as_ref()?, &f.repo)));
     let block = match req.action {
         PrAction::PushAndOpen { block_id, draft } => {
@@ -554,7 +604,11 @@ pub async fn pr_action(
                         forge::pr_word(client.kind()).0
                     ))
                 })?;
-                sched.notice(NoticeLevel::Info, forge::actions::opened_notice(&pr));
+                sched.notice_for(
+                    auth.user_id,
+                    NoticeLevel::Info,
+                    forge::actions::opened_notice(&pr),
+                );
             } else {
                 crate::history::push(&state, p.id, &b.branch)
                     .await
@@ -568,7 +622,8 @@ pub async fn pr_action(
                         "Turnout doesn't know this Git host; open the pull request there".into()
                     }
                 };
-                sched.notice(
+                sched.notice_for(
+                    auth.user_id,
                     NoticeLevel::Warn,
                     format!("Pushed {} to origin. {why}.", b.branch),
                 );
@@ -629,6 +684,13 @@ pub async fn pr_action(
             number,
             target_node_id,
         } => {
+            if let Some(nid) = target_node_id
+                && db::nodes::get_owned(&state.db, nid, auth.user_id)
+                    .await?
+                    .is_none()
+            {
+                return Err(ApiErr::NotFound(format!("node {nid}")));
+            }
             let pr = get_pr(number).await?;
             sched
                 .create_block(NewBlock {
@@ -664,8 +726,9 @@ pub async fn pr_action(
 pub async fn branch_sync(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<turnout_protocol::sync::BranchSyncView>>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.branch_sync(p.id).await?))
 }

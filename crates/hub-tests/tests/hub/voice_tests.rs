@@ -71,44 +71,25 @@ async fn fake_provider() -> (String, Seen) {
 
 async fn hub(base: String) -> (SocketAddr, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: dir.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: "pw".into(),
-        api_token: Some(TOKEN.into()),
-        secret_key: "cd".repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec![],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: None,
-        guest_daemon_dir: None,
-    };
+    let mut config = HubConfig::for_test(dir.path().to_path_buf());
+    config.api_token = Some(TOKEN.into());
+    config.secret_key = "cd".repeat(32);
+    let db = db::test_pool().await;
+    turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap();
     let (events, _) = tokio::sync::broadcast::channel(16);
-    let state = AppState {
-        config: Arc::new(config),
-        db: db::test_pool().await,
+    let state = AppState::new(
+        Arc::new(config),
+        db,
         events,
-        nodes: NodeRegistry::new("hub-test-endpoint".into()),
-        repos: RepoStore::new(dir.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+        NodeRegistry::new("hub-test-endpoint".into()),
+        RepoStore::new(dir.path().join("repos")),
+        turnout_cas::BlobStore::open(dir.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
-    };
+        turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
+    );
     let app = api::router(state).layer(Extension(VoiceBaseUrl(base)));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

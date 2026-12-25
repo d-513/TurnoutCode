@@ -4,6 +4,7 @@
 use super::{body, projects::project};
 use crate::{
     artifacts,
+    auth::AuthUser,
     error::{ApiErr, ApiResult},
     scheduler::Scheduler,
     state::AppState,
@@ -78,19 +79,21 @@ fn raw(a: &Artifact, bytes: Vec<u8>, headers: &HeaderMap, csp: &str) -> Response
 
 pub async fn list(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ArtifactList>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(artifacts::list(&state, p.id).await?))
 }
 
 pub async fn file(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
     headers: HeaderMap,
     q: Q,
 ) -> ApiResult<Response> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let (a, bytes) = artifacts::read(&state, p.id, &query(q)?.path).await?;
     Ok(raw(&a, bytes, &headers, NEVER_RUNS))
 }
@@ -98,11 +101,12 @@ pub async fn file(
 pub async fn put(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     q: Q,
     bytes: Bytes,
 ) -> ApiResult<Json<Artifact>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let q = query(q)?;
     let base = q
         .base
@@ -116,10 +120,11 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     q: Q,
 ) -> ApiResult<StatusCode> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     sched.delete_artifact(p.id, &query(q)?.path).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -127,19 +132,21 @@ pub async fn delete(
 pub async fn move_to(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<MoveArtifactRequest>, JsonRejection>,
 ) -> ApiResult<Json<ArtifactList>> {
     let req = body(req)?;
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     Ok(Json(sched.move_artifact(p.id, &req.from, &req.to).await?))
 }
 
 pub async fn view_url(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ArtifactViewUrl>> {
-    let p = project(&state, &id).await?;
+    let p = project(&state, auth.user_id, &id).await?;
     let (token, expires_at) = artifacts::view_token(&state.config.secret_key, p.id, now_ms());
     Ok(Json(ArtifactViewUrl {
         url: format!("{API_PREFIX}/artifacts/view/{token}"),

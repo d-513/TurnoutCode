@@ -168,6 +168,7 @@ impl Dispatch for MockDispatch {
 
 struct H {
     state: AppState,
+    admin_id: turnout_protocol::ids::UserId,
     sched: Arc<Scheduler>,
     mock: Arc<MockDispatch>,
     _dir: tempfile::TempDir,
@@ -175,48 +176,33 @@ struct H {
 
 async fn harness() -> H {
     let dir = tempfile::tempdir().unwrap();
-    let config = HubConfig {
-        hub_config: None,
-        hub_http_addr: "127.0.0.1:0".into(),
-        hub_data_dir: dir.path().to_path_buf(),
-        database_url: Some("sqlite::memory:".into()),
-        admin_user: "admin".into(),
-        admin_password: ADMIN_PW.into(),
-        api_token: Some(STATIC_TOKEN.into()),
-        secret_key: "ab".repeat(32),
-        github_token: None,
-        origin_poll_secs: 45,
-        web_dist: None,
-        preview_domain: "turnout.local".into(),
-        cors_origins: vec!["http://localhost:5173".into()],
-        hub_iroh_port: 0,
-        hub_iroh_advertise_addrs: vec![],
-        hub_guest_url: Some("http://10.0.0.1:7878".into()),
-        guest_daemon_dir: None,
-    };
+    let mut config = HubConfig::for_test(dir.path().to_path_buf());
+    config.admin_password = ADMIN_PW.into();
+    config.api_token = Some(STATIC_TOKEN.into());
+    config.cors_origins = vec!["http://localhost:5173".into()];
+    config.hub_guest_url = Some("http://10.0.0.1:7878".into());
+    let db = db::test_pool().await;
+    let admin_id = turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
+        .await
+        .unwrap()
+        .unwrap();
     let (events, _) = tokio::sync::broadcast::channel(1024);
-    let state = AppState {
-        config: Arc::new(config),
-        db: db::test_pool().await,
+    let state = AppState::new(
+        Arc::new(config),
+        db,
         events,
-        nodes: NodeRegistry::new("hub-test-endpoint".into()),
-        repos: RepoStore::new(dir.path().join("repos")),
-        vault: turnout_cas::BlobStore::open(dir.path().join("vault"))
+        NodeRegistry::new("hub-test-endpoint".into()),
+        RepoStore::new(dir.path().join("repos")),
+        turnout_cas::BlobStore::open(dir.path().join("vault"))
             .await
             .unwrap(),
-        branches: Default::default(),
-        live: Default::default(),
-        browsers: Default::default(),
-        desktops: Default::default(),
-        ports: Default::default(),
-        apps: Default::default(),
-        terminals: Default::default(),
-        dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
-    };
+        turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
+    );
     let mock = Arc::new(MockDispatch::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));
     H {
         state,
+        admin_id,
         sched,
         mock,
         _dir: dir,
@@ -246,7 +232,9 @@ impl H {
             default_branch: "main".into(),
             created_at: now_ms(),
         };
-        db::projects::insert(&self.state.db, &p).await.unwrap();
+        db::projects::insert(&self.state.db, self.admin_id, &p)
+            .await
+            .unwrap();
         p.id
     }
 
@@ -739,9 +727,15 @@ async fn expired_sessions_are_rejected() {
     let h = harness().await;
     let srv = h.serve().await;
     let token = "ts_expired";
-    db::sessions::insert(&h.state.db, &crypto::hash_token(token), 0, now_ms() - 1)
-        .await
-        .unwrap();
+    db::sessions::insert(
+        &h.state.db,
+        &crypto::hash_token(token),
+        h.admin_id,
+        0,
+        now_ms() - 1,
+    )
+    .await
+    .unwrap();
     let r = srv
         .http
         .get(srv.url("/nodes"))
@@ -1712,7 +1706,7 @@ async fn handshake_tokens_and_reconnect() {
         .unwrap();
     assert_eq!(w.node_id, jt.node_id);
     assert!(
-        matches!(rx.recv().await.unwrap(), ServerEvent::NodeUpserted { node } if node.status == NodeStatus::Online)
+        matches!(rx.recv().await.unwrap().event(), Some(ServerEvent::NodeUpserted { node }) if node.status == NodeStatus::Online)
     );
 
     // One-time token.
@@ -1938,7 +1932,8 @@ async fn child_node_status_from_parent() {
     let host = h.join("pve", None, provider_caps()).await;
     let child = h
         .sched
-        .provision_sandbox(
+        .provision_sandbox_for(
+            h.admin_id,
             &fc(host),
             turnout_protocol::sandboxes::ProvisionSandboxRequest {
                 name: Some("vm".into()),
@@ -2940,7 +2935,9 @@ async fn failed_destroy_leaves_the_sandbox_as_it_was() {
     n.parent_node_id = Some(parent);
     n.sandbox_backend = Some(fc(parent));
     n.provider_instance = Some("inst-1".into());
-    db::nodes::upsert(&h.state.db, &n).await.unwrap();
+    db::nodes::upsert(&h.state.db, Some(h.admin_id), &n)
+        .await
+        .unwrap();
     h.mock.fail.lock().unwrap().insert(parent);
     assert!(h.sched.destroy(child).await.is_err());
     let n = db::nodes::get(&h.state.db, child).await.unwrap().unwrap();
@@ -2957,7 +2954,9 @@ async fn chats_move_off_a_node_that_stopped_running_chats() {
     // The computer comes back as a provider only.
     let mut n = db::nodes::get(&h.state.db, old).await.unwrap().unwrap();
     n.capabilities = provider_caps();
-    db::nodes::upsert(&h.state.db, &n).await.unwrap();
+    db::nodes::upsert(&h.state.db, Some(h.admin_id), &n)
+        .await
+        .unwrap();
     let c = h.new_block(p, "feat/d", Some(old)).await;
     assert_eq!(c.status, BlockStatus::QueuedForLease);
 
@@ -3815,7 +3814,7 @@ async fn agent_access_edits_single_entries_and_never_returns_values() {
         .await;
     assert_eq!(a["env"], json!(["ANTHROPIC_BASE_URL"]));
     assert_eq!(a["files"], json!([".claude/settings.json"]));
-    let id = db::harness::binding_for(&h.state.db, HarnessKind::ClaudeCode)
+    let id = db::harness::binding_for(&h.state.db, h.admin_id, HarnessKind::ClaudeCode)
         .await
         .unwrap()
         .unwrap();
@@ -3928,11 +3927,13 @@ fn names(graph: &Value) -> Vec<&str> {
     v
 }
 
-async fn events_until_changed(rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>) {
+async fn events_until_changed(
+    rx: &mut tokio::sync::broadcast::Receiver<turnout_hub::state::ScopedEvent>,
+) {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while !matches!(
-            rx.recv().await.unwrap(),
-            ServerEvent::BranchesChanged { .. }
+            rx.recv().await.unwrap().event(),
+            Some(ServerEvent::BranchesChanged { .. })
         ) {}
     })
     .await
@@ -5428,7 +5429,7 @@ async fn live_text_is_there_until_its_event_is() {
         .await;
     let mut sent = 0;
     while let Ok(e) = rx.try_recv() {
-        sent += usize::from(matches!(e, ServerEvent::Live { .. }));
+        sent += usize::from(matches!(e.event(), Some(ServerEvent::Live { .. })));
     }
     assert_eq!(sent, 5);
     let live = srv.get(&format!("/blocks/{}", b.id)).await.1["live"].clone();
@@ -6699,8 +6700,9 @@ async fn a_deleted_branch_is_gone_and_stays_gone() {
         h.block(waits.id).await.status,
         BlockStatus::Planned | BlockStatus::Running
     ));
-    let told = std::iter::from_fn(|| rx.try_recv().ok())
-        .any(|e| matches!(e, ServerEvent::BlockDeleted { block_id } if block_id == chat));
+    let told = std::iter::from_fn(|| rx.try_recv().ok()).any(
+        |e| matches!(e.event(), Some(ServerEvent::BlockDeleted { block_id }) if *block_id == chat),
+    );
     assert!(told);
     assert_eq!(usage(&s, p, "feat/x").await, Value::Null);
 }
@@ -7381,12 +7383,16 @@ async fn going_back_stops_the_agent_and_removes_the_rest() {
 
     let mut news = vec![];
     while let Ok(e) = rx.try_recv() {
-        match e {
-            ServerEvent::SessionRewound { removed, .. } => {
+        match e.event() {
+            Some(ServerEvent::SessionRewound { removed, .. }) => {
                 news.push(format!("gone {}", removed.len()))
             }
-            ServerEvent::PinsChanged { pins, .. } => news.push(format!("pins {}", pins.len())),
-            ServerEvent::SessionEventAppended { event } => news.push(format!("new {}", event.seq)),
+            Some(ServerEvent::PinsChanged { pins, .. }) => {
+                news.push(format!("pins {}", pins.len()))
+            }
+            Some(ServerEvent::SessionEventAppended { event }) => {
+                news.push(format!("new {}", event.seq))
+            }
             _ => {}
         }
     }
@@ -7616,7 +7622,9 @@ async fn pins() {
     let url = |b: BlockId, i: usize| format!("/blocks/{b}/pins/{}", ids[i]);
     let mut rx = h.state.events.subscribe();
     let mut told = || {
-        let is_pins = |e: &ServerEvent| matches!(e, ServerEvent::PinsChanged { .. });
+        let is_pins = |e: &turnout_hub::state::ScopedEvent| {
+            matches!(e.event(), Some(ServerEvent::PinsChanged { .. }))
+        };
         std::iter::from_fn(|| rx.try_recv().ok())
             .filter(is_pins)
             .count()
@@ -8309,9 +8317,12 @@ async fn artifacts_the_user_writes_moves_and_deletes() {
     );
     assert!(a["block_id"].is_null());
     let first = a["hash"].as_str().unwrap().to_owned();
-    match rx.recv().await.unwrap() {
-        ServerEvent::ArtifactsChanged { version, paths, .. } => {
-            assert_eq!((version, paths), (1, vec!["plans/login.md".to_owned()]))
+    match rx.recv().await.unwrap().event() {
+        Some(ServerEvent::ArtifactsChanged { version, paths, .. }) => {
+            assert_eq!(
+                (*version, paths.clone()),
+                (1, vec!["plans/login.md".to_owned()])
+            )
         }
         e => panic!("{e:?}"),
     }
@@ -10462,8 +10473,8 @@ async fn a_chats_browser_is_kept_for_its_node_only() {
     report(n2, Some(state("http://evil/", false))).await; // not its chat
     let mut sent = vec![];
     while let Ok(e) = rx.try_recv() {
-        if let ServerEvent::BrowserChanged { state, .. } = e {
-            sent.push(state);
+        if let Some(ServerEvent::BrowserChanged { state, .. }) = e.event() {
+            sent.push(state.clone());
         }
     }
     assert_eq!(sent, vec![Some(state("http://localhost:3000/", false))]);
@@ -10480,7 +10491,10 @@ async fn a_chats_browser_is_kept_for_its_node_only() {
     assert!(h.state.browsers.of(b.id).is_none());
     let mut closed = false;
     while let Ok(e) = rx.try_recv() {
-        closed |= matches!(e, ServerEvent::BrowserChanged { state: None, .. });
+        closed |= matches!(
+            e.event(),
+            Some(ServerEvent::BrowserChanged { state: None, .. })
+        );
     }
     assert!(closed);
 }

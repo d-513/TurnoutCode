@@ -1,27 +1,30 @@
-//! Single-user auth (blueprint §10). OWNER: W2.
+//! Multi-user authentication & session management (password, OIDC, personal API tokens, static token).
 //!
-//! * `POST /auth/login`: constant-time compare against `config.admin_user/admin_password`,
-//!   issue a random `ts_…` session token, store `blake3(token)` in `api_sessions`
-//!   ([`SESSION_TTL_MS`]). The token is returned in JSON and also set as the
-//!   `turnout_session` HttpOnly cookie (with `Secure` behind HTTPS, and `Domain` when the Hub
-//!   host sits on/under `preview_domain` so authenticated web previews share the session).
-//! * Rate-limited per client key ([`LOGIN_MAX_FAILURES`] failed logins per [`LOGIN_WINDOW`]).
-//! * [`require_auth`] middleware accepts, in order: `Authorization: Bearer <token>`,
-//!   `?token=<token>` (WebSocket upgrades can't set headers), `turnout_session` cookie.
-//!   A token is valid if it equals `config.api_token` (constant time) or is a live session.
+//! * `GET /auth/methods`: public sign-in methods (`password`, optional `oidc`).
+//! * `POST /auth/login`: Argon2id verification against `users`, rate-limited per client key,
+//!   issues a random `ts_…` session token stored as `blake3(token)` in `api_sessions`
+//!   ([`SESSION_TTL_MS`]), sets `turnout_session` HttpOnly cookie.
+//! * `POST /auth/logout`: deletes current session from `api_sessions` and clears `turnout_session`.
+//! * `GET /auth/me`, `PUT /auth/password`, `GET|POST /auth/tokens`, `DELETE /auth/tokens/{id}`.
+//! * [`require_auth`] middleware accepts `Authorization: Bearer <token>`, `?token=<token>`, or
+//!   `turnout_session` cookie; resolves `AuthUser { user_id, username, role }`, immediately rejects
+//!   disabled users, and inserts [`AuthUser`] into request extensions.
 
 use crate::{
-    crypto, db,
+    config::HubConfig,
+    crypto,
+    db::{self, users::UserRow},
     error::{ApiErr, ApiResult},
     state::AppState,
 };
 use axum::{
     Json,
-    extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{FromRequestParts, Path, Request, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use sqlx::SqlitePool;
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -29,13 +32,20 @@ use std::{
 };
 use turnout_protocol::{
     api::{ApiError, LoginRequest, LoginResponse},
+    ids::{UserId, UserTokenId},
     now_ms,
+    users::{
+        AuthMethods, ChangePasswordRequest, CreateUserTokenRequest, CreateUserTokenResponse,
+        OidcMethod, User, UserRole, UserToken,
+    },
 };
 
 /// Session lifetime: 30 days.
 pub const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const SESSION_COOKIE: &str = "turnout_session";
 pub const SESSION_TOKEN_PREFIX: &str = "ts";
+pub const USER_TOKEN_PREFIX: &str = "tu";
+pub const MIN_PASSWORD_LEN: usize = 8;
 
 /// Login rate limit: max failed attempts per client bucket within the sliding window.
 pub const LOGIN_MAX_FAILURES: usize = 10;
@@ -43,6 +53,119 @@ pub const LOGIN_WINDOW: Duration = Duration::from_secs(5 * 60);
 const MAX_BUCKETS: usize = 2048;
 
 static LOGIN_FAILS: Mutex<Option<HashMap<String, Vec<Instant>>>> = Mutex::new(None);
+
+/// Authenticated user resolved by [`require_auth`] and available to handlers as an extractor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthUser {
+    pub user_id: UserId,
+    pub username: String,
+    pub role: UserRole,
+}
+
+impl AuthUser {
+    pub fn require_admin(&self) -> ApiResult<()> {
+        if self.role.is_admin() {
+            Ok(())
+        } else {
+            Err(ApiErr::Forbidden(
+                "administrator privileges required".into(),
+            ))
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
+    type Rejection = ApiErr;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<AuthUser>()
+            .cloned()
+            .ok_or(ApiErr::Unauthorized)
+    }
+}
+
+/// Presented token string stored in request extensions so `POST /auth/logout` can revoke it.
+#[derive(Clone, Debug)]
+pub struct PresentedToken(pub(crate) String);
+
+/// Ensure the configured bootstrap admin user exists when `admin_password` or `api_token` is set,
+/// and adopt any pre-multi-user rows (`owner_user_id IS NULL`) into that admin.
+pub async fn ensure_bootstrap_admin(
+    db: &SqlitePool,
+    cfg: &HubConfig,
+) -> anyhow::Result<Option<UserId>> {
+    let username = cfg.admin_user.trim();
+    let has_pw = !cfg.admin_password.is_empty();
+    let has_api_token = cfg
+        .api_token
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty());
+    if username.is_empty() || (!has_pw && !has_api_token) {
+        return Ok(None);
+    }
+
+    let now = now_ms();
+    if let Some(mut existing) = db::users::by_username(db, username).await? {
+        let mut changed = false;
+        if existing.role != UserRole::Admin {
+            existing.role = UserRole::Admin;
+            changed = true;
+        }
+        if has_pw && existing.password_hash.is_none() {
+            let pw = cfg.admin_password.clone();
+            let hash = tokio::task::spawn_blocking(move || crypto::hash_password(&pw))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))??;
+            existing.password_hash = Some(hash);
+            changed = true;
+        }
+        if changed {
+            existing.updated_at = now;
+            db::users::update(db, &existing).await?;
+        }
+        db::users::adopt_unowned(db, existing.id).await?;
+        return Ok(Some(existing.id));
+    }
+
+    let password_hash = if has_pw {
+        let pw = cfg.admin_password.clone();
+        Some(
+            tokio::task::spawn_blocking(move || crypto::hash_password(&pw))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))??,
+        )
+    } else {
+        None
+    };
+
+    let row = UserRow {
+        id: UserId::new(),
+        username: username.to_owned(),
+        display_name: Some("Administrator".into()),
+        email: None,
+        password_hash,
+        role: UserRole::Admin,
+        disabled_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+    match db::users::insert(db, &row).await {
+        Ok(()) => {
+            db::users::adopt_unowned(db, row.id).await?;
+            Ok(Some(row.id))
+        }
+        Err(_) => {
+            // Concurrent bootstrap (e.g. parallel calls): re-read the created row.
+            let existing = db::users::by_username(db, username)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("bootstrap admin user vanished"))?;
+            db::users::adopt_unowned(db, existing.id).await?;
+            Ok(Some(existing.id))
+        }
+    }
+}
 
 fn client_key(headers: &HeaderMap) -> String {
     // Reverse proxies append the connecting client IP to X-Forwarded-For; take the rightmost
@@ -186,11 +309,63 @@ pub fn session_cookie_header(
     cookie
 }
 
+/// Build a `Set-Cookie` header that clears `turnout_session`.
+pub fn clear_session_cookie_header(headers: &HeaderMap, preview_domain: Option<&str>) -> String {
+    let mut cookie = format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    if forwarded_proto(headers) == "https" {
+        cookie.push_str("; Secure");
+    }
+    if let Some(pd) = preview_domain {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        if let Some(d) = cookie_domain(host, pd) {
+            cookie.push_str(&format!("; Domain={d}"));
+        }
+    }
+    cookie
+}
+
+/// `GET /api/v1/auth/methods`: public sign-in methods supported by this Hub.
+pub async fn methods(State(state): State<AppState>) -> Json<AuthMethods> {
+    let oidc = state.config.oidc_enabled().then(|| {
+        let name = state.config.oidc_provider_name.trim();
+        OidcMethod {
+            name: if name.is_empty() {
+                "SSO".into()
+            } else {
+                name.to_owned()
+            },
+        }
+    });
+    Json(AuthMethods {
+        password: !state.config.disable_password_login,
+        oidc,
+    })
+}
+
+/// Create a new session in `api_sessions` and return `(raw_token, expires_at)`.
+pub async fn create_session(state: &AppState, user_id: UserId) -> ApiResult<(String, i64)> {
+    let token = crypto::random_token(SESSION_TOKEN_PREFIX);
+    let now = now_ms();
+    let expires_at = now + SESSION_TTL_MS;
+    db::sessions::insert(
+        &state.db,
+        &crypto::hash_token(&token),
+        user_id,
+        now,
+        expires_at,
+    )
+    .await?;
+    Ok((token, expires_at))
+}
+
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Response> {
+    if state.config.disable_password_login {
+        return Err(ApiErr::Forbidden("password sign-in is disabled".into()));
+    }
     let key = client_key(&headers);
     let now_inst = Instant::now();
     if let Some(wait) = check_rate_limit(&key, now_inst) {
@@ -208,25 +383,186 @@ pub async fn login(
         }
         return Ok(resp);
     }
-    let user_ok = crypto::ct_eq(&req.username, &state.config.admin_user);
-    let pass_ok = crypto::ct_eq(&req.password, &state.config.admin_password);
-    if !(user_ok & pass_ok) || state.config.admin_password.is_empty() {
+
+    let username = req.username.trim();
+    let user_row = if username.is_empty() {
+        None
+    } else {
+        db::users::by_username(&state.db, username).await?
+    };
+
+    let pw = req.password.clone();
+    let verified = match user_row.as_ref().and_then(|u| u.password_hash.clone()) {
+        Some(hash) if !pw.is_empty() => {
+            tokio::task::spawn_blocking(move || crypto::verify_password(&pw, &hash))
+                .await
+                .map_err(|e| ApiErr::Internal(e.into()))?
+        }
+        _ => {
+            // Timing equalizer: always spend Argon2id time even for unknown/passwordless users.
+            tokio::task::spawn_blocking(move || crypto::dummy_verify_password(&pw))
+                .await
+                .map_err(|e| ApiErr::Internal(e.into()))?;
+            false
+        }
+    };
+
+    let Some(user_row) = user_row.filter(|u| verified && !u.is_disabled()) else {
         record_failure(&key, now_inst);
         tracing::warn!(client = %key, "failed login attempt");
         return Err(ApiErr::Unauthorized);
-    }
+    };
+
     clear_failures(&key);
-    let token = crypto::random_token(SESSION_TOKEN_PREFIX);
-    let now = now_ms();
-    let expires_at = now + SESSION_TTL_MS;
-    db::sessions::insert(&state.db, &crypto::hash_token(&token), now, expires_at).await?;
+    let (token, expires_at) = create_session(&state, user_row.id).await?;
+    let user = db::users::to_public(&state.db, user_row).await?;
     let preview_domain = crate::settings::preview_domain(&state).await;
     let cookie = session_cookie_header(&token, &headers, Some(&preview_domain));
-    let mut resp = Json(LoginResponse { token, expires_at }).into_response();
+    let mut resp = Json(LoginResponse {
+        token,
+        expires_at,
+        user,
+    })
+    .into_response();
     if let Ok(v) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     Ok(resp)
+}
+
+/// `POST /api/v1/auth/logout`: revoke the current session token and clear `turnout_session`.
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    presented: Option<axum::Extension<PresentedToken>>,
+) -> ApiResult<Response> {
+    if let Some(axum::Extension(PresentedToken(tok))) = presented {
+        db::sessions::delete(&state.db, &crypto::hash_token(&tok)).await?;
+    }
+    if let Some(cookie_tok) = cookie_token(&headers) {
+        db::sessions::delete(&state.db, &crypto::hash_token(&cookie_tok)).await?;
+    }
+    let preview_domain = crate::settings::preview_domain(&state).await;
+    let clear = clear_session_cookie_header(&headers, Some(&preview_domain));
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    if let Ok(v) = HeaderValue::from_str(&clear) {
+        resp.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    Ok(resp)
+}
+
+/// `GET /api/v1/auth/me`: return the signed-in user's profile and role.
+pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<User>> {
+    let row = db::users::get(&state.db, auth.user_id)
+        .await?
+        .ok_or(ApiErr::Unauthorized)?;
+    if row.is_disabled() {
+        return Err(ApiErr::Unauthorized);
+    }
+    Ok(Json(db::users::to_public(&state.db, row).await?))
+}
+
+/// `PUT /api/v1/auth/password`: change the signed-in user's own password.
+pub async fn change_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    req: Result<Json<ChangePasswordRequest>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    if state.config.disable_password_login {
+        return Err(ApiErr::Forbidden("password sign-in is disabled".into()));
+    }
+    let req = crate::api::body(req)?;
+    if req.new_password.len() < MIN_PASSWORD_LEN {
+        return Err(ApiErr::BadRequest(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    let row = db::users::get(&state.db, auth.user_id)
+        .await?
+        .ok_or(ApiErr::Unauthorized)?;
+    if let Some(existing_hash) = row.password_hash {
+        let cur = req.current_password.unwrap_or_default();
+        let ok = tokio::task::spawn_blocking(move || crypto::verify_password(&cur, &existing_hash))
+            .await
+            .map_err(|e| ApiErr::Internal(e.into()))?;
+        if !ok {
+            return Err(ApiErr::BadRequest("current password is incorrect".into()));
+        }
+    }
+    let new_pw = req.new_password;
+    let hash = tokio::task::spawn_blocking(move || crypto::hash_password(&new_pw))
+        .await
+        .map_err(|e| ApiErr::Internal(e.into()))?
+        .map_err(|e| ApiErr::Internal(e.into()))?;
+    db::users::set_password_hash(&state.db, auth.user_id, Some(&hash), now_ms()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/auth/tokens`: list personal API tokens of the signed-in user.
+pub async fn list_tokens(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<Vec<UserToken>>> {
+    Ok(Json(db::users::list_tokens(&state.db, auth.user_id).await?))
+}
+
+/// `POST /api/v1/auth/tokens`: mint a new personal API token (raw token returned once).
+pub async fn create_token(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    req: Result<Json<CreateUserTokenRequest>, JsonRejection>,
+) -> ApiResult<Json<CreateUserTokenResponse>> {
+    let req = crate::api::body(req)?;
+    let label = req.label.trim();
+    if label.is_empty() || label.len() > 100 {
+        return Err(ApiErr::BadRequest(
+            "token label must be between 1 and 100 characters".into(),
+        ));
+    }
+    let now = now_ms();
+    let expires_at = match req.expires_in_days {
+        Some(0) => {
+            return Err(ApiErr::BadRequest(
+                "expires_in_days must be at least 1".into(),
+            ));
+        }
+        Some(days) => {
+            if days > 3650 {
+                return Err(ApiErr::BadRequest(
+                    "expires_in_days must be 3650 or fewer".into(),
+                ));
+            }
+            Some(now + i64::from(days) * 24 * 60 * 60 * 1000)
+        }
+        None => None,
+    };
+    let id = UserTokenId::new();
+    let token = crypto::random_token(USER_TOKEN_PREFIX);
+    let hash = crypto::hash_token(&token);
+    db::users::insert_token(&state.db, id, auth.user_id, label, &hash, now, expires_at).await?;
+    Ok(Json(CreateUserTokenResponse {
+        token,
+        info: UserToken {
+            id,
+            label: label.to_owned(),
+            created_at: now,
+            last_used_at: None,
+            expires_at,
+        },
+    }))
+}
+
+/// `DELETE /api/v1/auth/tokens/{token_id}`: revoke one of the signed-in user's personal API tokens.
+pub async fn delete_token(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let id: UserTokenId = crate::api::parse_id(&id, "token")?;
+    if !db::users::delete_token(&state.db, auth.user_id, id).await? {
+        return Err(ApiErr::NotFound(format!("token {id}")));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Extract the presented token (header, then `?token=`, then cookie).
@@ -267,10 +603,16 @@ pub fn query_token(query: Option<&str>) -> Option<String> {
 
 /// Extract the `turnout_session` cookie value.
 pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, SESSION_COOKIE)
+}
+
+/// Extract any named cookie value from `Cookie` headers.
+pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
     for v in headers.get_all(header::COOKIE) {
         let Ok(s) = v.to_str() else { continue };
         for c in s.split(';') {
-            if let Some(t) = c.trim().strip_prefix(&format!("{SESSION_COOKIE}="))
+            if let Some(t) = c.trim().strip_prefix(&prefix)
                 && !t.is_empty()
             {
                 return Some(t.to_owned());
@@ -280,7 +622,7 @@ pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -300,24 +642,70 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `true` if `token` is the static API token or a live session.
-pub async fn verify_token(state: &AppState, token: &str) -> ApiResult<bool> {
+fn to_auth_user(u: UserRow) -> Option<AuthUser> {
+    if u.is_disabled() {
+        return None;
+    }
+    Some(AuthUser {
+        user_id: u.id,
+        username: u.username,
+        role: u.role,
+    })
+}
+
+/// Resolve a presented token (static `TURNOUT_API_TOKEN`, live `api_sessions` session, or
+/// revocable `user_tokens` personal API token) into an active [`AuthUser`].
+pub async fn verify_token(state: &AppState, token: &str) -> ApiResult<Option<AuthUser>> {
+    let now = now_ms();
     if let Some(static_tok) = state.config.api_token.as_deref()
         && !static_tok.is_empty()
         && crypto::ct_eq(token, static_tok)
     {
-        return Ok(true);
+        let admin = match db::users::by_username(&state.db, state.config.admin_user.trim()).await? {
+            Some(u) => Some(u),
+            None => db::users::first_admin(&state.db).await?,
+        };
+        if let Some(u) = admin {
+            return Ok(to_auth_user(u));
+        }
+        // Fallback for unit tests that did not call `ensure_bootstrap_admin` explicitly.
+        if let Some(id) = ensure_bootstrap_admin(&state.db, &state.config)
+            .await
+            .map_err(ApiErr::Internal)?
+            && let Some(u) = db::users::get(&state.db, id).await?
+        {
+            return Ok(to_auth_user(u));
+        }
+        return Ok(None);
     }
-    Ok(db::sessions::is_valid(&state.db, &crypto::hash_token(token), now_ms()).await?)
+
+    let hash = crypto::hash_token(token);
+    if let Some(uid) = db::sessions::resolve_user(&state.db, &hash, now).await? {
+        return Ok(db::users::get(&state.db, uid).await?.and_then(to_auth_user));
+    }
+
+    if let Some((token_id, user)) = db::users::resolve_token(&state.db, &hash, now).await? {
+        if let Some(auth) = to_auth_user(user) {
+            let _ = db::users::touch_token(&state.db, token_id, now).await;
+            return Ok(Some(auth));
+        }
+        return Ok(None);
+    }
+
+    Ok(None)
 }
 
-/// axum middleware guarding everything except `/health` and `/auth/login`.
-pub async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+/// axum middleware guarding every protected route. Inserts [`AuthUser`] into request extensions.
+pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let token = extract_token(req.headers(), req.uri().query());
     match token {
         Some(t) => match verify_token(&state, &t).await {
-            Ok(true) => next.run(req).await,
-            Ok(false) => ApiErr::Unauthorized.into_response(),
+            Ok(Some(user)) => {
+                req.extensions_mut().insert(user);
+                req.extensions_mut().insert(PresentedToken(t));
+                next.run(req).await
+            }
+            Ok(None) => ApiErr::Unauthorized.into_response(),
             Err(e) => e.into_response(),
         },
         None => ApiErr::Unauthorized.into_response(),

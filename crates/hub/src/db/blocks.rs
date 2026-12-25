@@ -3,7 +3,7 @@
 use super::{json_col, parse_col, parse_opt, to_json};
 use sqlx::{Row, SqliteExecutor, sqlite::SqliteRow};
 use turnout_protocol::{
-    ids::{BlockId, NodeId, ProjectId},
+    ids::{BlockId, NodeId, ProjectId, UserId},
     model::{
         Block, BlockDependency, BlockStatus, HarnessKind, PermissionMode, SessionPayload,
         StartedBy, TitleSource, Work,
@@ -222,6 +222,37 @@ pub async fn get(e: impl SqliteExecutor<'_>, id: BlockId) -> Result<Option<Block
         .as_ref()
         .map(from_row)
         .transpose()
+}
+
+pub async fn get_owned(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+    owner: UserId,
+) -> Result<Option<Block>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {COLS}, {WORK} FROM blocks WHERE id = ? \
+         AND EXISTS(SELECT 1 FROM projects p WHERE p.id = blocks.project_id AND p.owner_user_id = ?)"
+    ))
+    .bind(id.to_string())
+    .bind(owner.to_string())
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(from_row)
+    .transpose()
+}
+
+pub async fn owner_of(
+    e: impl SqliteExecutor<'_>,
+    id: BlockId,
+) -> Result<Option<UserId>, sqlx::Error> {
+    let raw: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT p.owner_user_id FROM blocks b JOIN projects p ON p.id = b.project_id WHERE b.id = ?",
+    )
+    .bind(id.to_string())
+    .fetch_optional(e)
+    .await?;
+    parse_opt("owner_user_id", raw.flatten())
 }
 
 /// Newest first; `cursor` = id of the last item of the previous page (UUIDv7 ids sort by time).

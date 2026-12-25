@@ -352,6 +352,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
 
+        Cmd::Whoami => {
+            let u: turnout_protocol::users::User = c.get(routes::AUTH_ME, &[]).await?;
+            emit(json, &u, output::user)?;
+        }
+
         Cmd::Projects(cmd) => match cmd {
             ProjectsCmd::List => {
                 let ps: Vec<Project> = c.get(routes::PROJECTS, &[]).await?;

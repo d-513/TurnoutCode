@@ -5,6 +5,7 @@
 
 use super::{body, harness::upsert_profile, parse_id};
 use crate::{
+    auth::AuthUser,
     crypto, db,
     error::{ApiErr, ApiResult},
     scheduler::Scheduler,
@@ -24,15 +25,15 @@ use turnout_protocol::{
         UpdateAgentAccessRequest, UpsertHarnessProfileRequest,
     },
     credentials,
-    ids::{HarnessProfileId, NodeId},
+    ids::{HarnessProfileId, NodeId, UserId},
     model::{HarnessKind, HarnessProfileMeta, HarnessProfileSecret, IsolationTier, Node},
     rpc::{AgentSetupEntry, AgentSetupScan, DaemonResponse, HubRequest},
 };
 
 type Bound = Option<(HarnessProfileMeta, HarnessProfileSecret)>;
 
-async fn load(state: &AppState, id: HarnessProfileId) -> ApiResult<Bound> {
-    let Some(meta) = db::harness::get_meta(&state.db, id).await? else {
+async fn load(state: &AppState, owner: UserId, id: HarnessProfileId) -> ApiResult<Bound> {
+    let Some(meta) = db::harness::get_meta(&state.db, owner, id).await? else {
         return Ok(None);
     };
     let Some(blob) = db::harness::get_blob(&state.db, id).await? else {
@@ -50,10 +51,13 @@ async fn load(state: &AppState, id: HarnessProfileId) -> ApiResult<Bound> {
     Ok(Some((meta, secret)))
 }
 
-async fn bindings(state: &AppState) -> ApiResult<BTreeMap<&'static str, HarnessProfileId>> {
+async fn bindings(
+    state: &AppState,
+    owner: UserId,
+) -> ApiResult<BTreeMap<&'static str, HarnessProfileId>> {
     let mut out = BTreeMap::new();
     for h in HarnessKind::ALL {
-        if let Some(id) = db::harness::binding_for(&state.db, *h).await? {
+        if let Some(id) = db::harness::binding_for(&state.db, owner, *h).await? {
             out.insert(h.as_str(), id);
         }
     }
@@ -64,8 +68,8 @@ fn mcp_map(v: &Value) -> serde_json::Map<String, Value> {
     v["mcpServers"].as_object().cloned().unwrap_or_default()
 }
 
-async fn view(state: &AppState, harness: HarnessKind) -> ApiResult<AgentAccess> {
-    let bound = bindings(state).await?;
+async fn view(state: &AppState, owner: UserId, harness: HarnessKind) -> ApiResult<AgentAccess> {
+    let bound = bindings(state, owner).await?;
     let id = bound.get(harness.as_str()).copied();
     let shared_with = HarnessKind::ALL
         .iter()
@@ -73,7 +77,7 @@ async fn view(state: &AppState, harness: HarnessKind) -> ApiResult<AgentAccess> 
         .filter(|h| *h != harness && id.is_some() && bound.get(h.as_str()) == id.as_ref())
         .collect();
     let profile = match id {
-        Some(id) => load(state, id).await?,
+        Some(id) => load(state, owner, id).await?,
         None => None,
     };
     let (meta, secret) = profile.map_or((None, HarnessProfileSecret::default()), |(m, s)| {
@@ -91,10 +95,13 @@ async fn view(state: &AppState, harness: HarnessKind) -> ApiResult<AgentAccess> 
     })
 }
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<AgentAccess>>> {
+pub async fn list(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<Vec<AgentAccess>>> {
     let mut out = Vec::new();
     for h in HarnessKind::ALL {
-        out.push(view(&state, *h).await?);
+        out.push(view(&state, auth.user_id, *h).await?);
     }
     Ok(Json(out))
 }
@@ -118,9 +125,10 @@ fn check_path(p: &str) -> ApiResult<()> {
     })
 }
 
-/// Merge `req` into the profile bound to `harness`, creating and binding one if needed.
+/// Merge `req` into the profile bound to `harness` for `owner`, creating and binding one if needed.
 async fn apply(
     state: &AppState,
+    owner: UserId,
     harness: HarnessKind,
     req: UpdateAgentAccessRequest,
 ) -> ApiResult<AgentAccess> {
@@ -141,14 +149,14 @@ async fn apply(
     static EDITING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _g = EDITING.lock().await;
 
-    let id = match db::harness::binding_for(&state.db, harness).await? {
+    let id = match db::harness::binding_for(&state.db, owner, harness).await? {
         Some(id) => Some(id),
-        None => db::harness::get_meta_by_name(&state.db, harness.as_str())
+        None => db::harness::get_meta_by_name(&state.db, owner, harness.as_str())
             .await?
             .map(|m| m.id),
     };
     let current = match id {
-        Some(id) => load(state, id).await?,
+        Some(id) => load(state, owner, id).await?,
         None => None,
     };
     let (name, mut secret) = current.map_or_else(
@@ -181,6 +189,7 @@ async fn apply(
     }
     upsert_profile(
         state,
+        owner,
         UpsertHarnessProfileRequest {
             name,
             secret,
@@ -188,11 +197,12 @@ async fn apply(
         },
     )
     .await?;
-    view(state, harness).await
+    view(state, owner, harness).await
 }
 
 pub async fn update(
     State(state): State<AppState>,
+    auth: AuthUser,
     Path(harness): Path<String>,
     req: Result<Json<UpdateAgentAccessRequest>, JsonRejection>,
 ) -> ApiResult<Json<AgentAccess>> {
@@ -209,31 +219,39 @@ pub async fn update(
             )));
         }
     }
-    Ok(Json(apply(&state, harness, req).await?))
+    Ok(Json(apply(&state, auth.user_id, harness, req).await?))
 }
 
-/// Known agent config files on a node (no contents).
+/// Known agent config files on a node owned by the user (no contents).
 pub async fn scan(
+    State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<AgentConfigItem>>> {
     let id: NodeId = parse_id(&id, "node")?;
+    db::nodes::get_owned(&state.db, id, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
     match sched.ask_node(id, HubRequest::ScanAgentConfig).await? {
         DaemonResponse::AgentConfig(items) => Ok(Json(items)),
         _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
     }
 }
 
-/// Copy config files and single MCP servers (`mcp:<name>`) from a node into the agent's encrypted profile. Contents go from the
-/// node to the Hub; the browser only names them.
+/// Copy config files and single MCP servers (`mcp:<name>`) from a node into the agent's encrypted profile.
 pub async fn import(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(id): Path<String>,
     req: Result<Json<ImportAgentConfigRequest>, JsonRejection>,
 ) -> ApiResult<Json<AgentAccess>> {
     let req = body(req)?;
     let id: NodeId = parse_id(&id, "node")?;
+    db::nodes::get_owned(&state.db, id, auth.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
     if req.paths.is_empty() {
         return Err(ApiErr::BadRequest("pick at least one file".into()));
     }
@@ -259,7 +277,7 @@ pub async fn import(
             patch.files.insert(path, Some(content));
         }
     }
-    Ok(Json(apply(&state, req.harness, patch).await?))
+    Ok(Json(apply(&state, auth.user_id, req.harness, patch).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -269,15 +287,18 @@ pub async fn import(
 /// How long a node may take to look at its files. Nobody wants to wait for a sleeping laptop.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// The profile bound to `harness`, if any.
+/// The profile bound to `harness` for `owner`, if any.
 async fn bound_secret(
     state: &AppState,
+    owner: UserId,
     harness: HarnessKind,
 ) -> ApiResult<Option<HarnessProfileSecret>> {
-    Ok(match db::harness::binding_for(&state.db, harness).await? {
-        Some(id) => load(state, id).await?.map(|(_, s)| s),
-        None => None,
-    })
+    Ok(
+        match db::harness::binding_for(&state.db, owner, harness).await? {
+            Some(id) => load(state, owner, id).await?.map(|(_, s)| s),
+            None => None,
+        },
+    )
 }
 
 /// What Turnout has, in the form nodes report theirs.
@@ -361,9 +382,9 @@ struct Logins {
     sandboxes: bool,
 }
 
-async fn logins(state: &AppState, harness: HarnessKind) -> ApiResult<Logins> {
+async fn logins(state: &AppState, owner: UserId, harness: HarnessKind) -> ApiResult<Logins> {
     let mut out = Logins::default();
-    for c in db::credentials::list(&state.db).await? {
+    for c in db::credentials::list_for_user(&state.db, owner).await? {
         if !credentials::agents_of(&c.tool).contains(&harness) {
             continue;
         }
@@ -432,15 +453,16 @@ async fn sync_node(
 pub async fn sync(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(harness): Path<String>,
 ) -> ApiResult<Json<AgentSyncReport>> {
     let harness: HarnessKind = parse_id(&harness, "agent")?;
-    let secret = bound_secret(&state, harness).await?;
-    let runners = db::nodes::list(&state.db)
+    let secret = bound_secret(&state, auth.user_id, harness).await?;
+    let runners = db::nodes::list_for_user(&state.db, auth.user_id)
         .await?
         .into_iter()
         .filter(|n| n.capabilities.runner.is_some());
-    let logins = logins(&state, harness).await?;
+    let logins = logins(&state, auth.user_id, harness).await?;
     let nodes = futures::future::join_all(
         runners.map(|n| sync_node(&sched, harness, secret.as_ref(), logins, n)),
     )
@@ -459,12 +481,16 @@ pub struct EntryQuery {
 pub async fn entry(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
     Path(harness): Path<String>,
     Query(q): Query<EntryQuery>,
 ) -> ApiResult<Json<AgentEntryContent>> {
     let harness: HarnessKind = parse_id(&harness, "agent")?;
     if let Some(id) = q.node_id.as_deref().filter(|s| !s.is_empty()) {
         let id: NodeId = parse_id(id, "node")?;
+        db::nodes::get_owned(&state.db, id, auth.user_id)
+            .await?
+            .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
         let req = HubRequest::ReadAgentEntry {
             harness,
             kind: q.kind,
@@ -478,7 +504,9 @@ pub async fn entry(
             _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
         };
     }
-    let secret = bound_secret(&state, harness).await?.unwrap_or_default();
+    let secret = bound_secret(&state, auth.user_id, harness)
+        .await?
+        .unwrap_or_default();
     let missing = || ApiErr::NotFound(format!("{:?}", q.name));
     let hidden = (None, true);
     let shown = |(text, masked): (String, bool)| (Some(text), masked);

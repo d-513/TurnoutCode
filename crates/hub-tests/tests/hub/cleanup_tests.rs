@@ -64,46 +64,27 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("hub");
         std::fs::create_dir(&data_dir).unwrap();
-        let config = HubConfig {
-            hub_config: None,
-            hub_http_addr: "127.0.0.1:0".into(),
-            database_url: None,
-            hub_data_dir: data_dir.clone(),
-            admin_user: "admin".into(),
-            admin_password: "pw".into(),
-            api_token: None,
-            secret_key: "ab".repeat(32),
-            github_token: None,
-            origin_poll_secs: 45,
-            web_dist: None,
-            preview_domain: "turnout.local".into(),
-            cors_origins: vec![],
-            hub_iroh_port: 0,
-            hub_iroh_advertise_addrs: vec![],
-            hub_guest_url: None,
-            guest_daemon_dir: None,
-        };
+        let mut config = HubConfig::for_test(data_dir.clone());
+        config.database_url = None;
+        config.api_token = None;
         let endpoint = transport::bind_endpoint(&config).await.unwrap();
         let pool = db::connect(&config.database_url()).await.unwrap();
         db::migrate(&pool).await.unwrap();
-        let state = AppState {
-            config: Arc::new(config),
-            db: pool,
-            events: tokio::sync::broadcast::channel(1024).0,
-            nodes: NodeRegistry::new(endpoint.id().to_string()),
-            repos: RepoStore::new(data_dir.join("repos")),
-            vault: turnout_cas::BlobStore::open(data_dir.join("vault"))
+        let admin_id = turnout_hub::auth::ensure_bootstrap_admin(&pool, &config)
+            .await
+            .unwrap()
+            .unwrap();
+        let state = AppState::new(
+            Arc::new(config),
+            pool,
+            tokio::sync::broadcast::channel(1024).0,
+            NodeRegistry::new(endpoint.id().to_string()),
+            RepoStore::new(data_dir.join("repos")),
+            turnout_cas::BlobStore::open(data_dir.join("vault"))
                 .await
                 .unwrap(),
-            branches: Default::default(),
-            live: Default::default(),
-            browsers: Default::default(),
-            desktops: Default::default(),
-            ports: Default::default(),
-            apps: Default::default(),
-            terminals: Default::default(),
-            dashboards: turnout_hub::dashboards::Dashboards::new(data_dir.join("dashboards")),
-        };
+            turnout_hub::dashboards::Dashboards::new(data_dir.join("dashboards")),
+        );
         let sched = Arc::new(Scheduler::new(state.clone()));
         let handler: Arc<dyn DaemonHandler> = sched.clone();
         tokio::spawn(transport::serve(state.clone(), endpoint, handler));
@@ -120,7 +101,9 @@ impl World {
             default_branch: "main".into(),
             created_at: now_ms(),
         };
-        db::projects::insert(&state.db, &project).await.unwrap();
+        db::projects::insert(&state.db, admin_id, &project)
+            .await
+            .unwrap();
         state.repos.init_bare(id, None).await.unwrap();
         state.repos.ensure_initial_commit(id, "main").await.unwrap();
         Self {

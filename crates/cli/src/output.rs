@@ -69,6 +69,17 @@ pub fn health(h: &HealthResponse, hub: &str) -> String {
     )
 }
 
+pub fn user(u: &turnout_protocol::users::User) -> String {
+    format!(
+        "id:       {}\nusername: {}\nname:     {}\nemail:    {}\nrole:     {}\n",
+        u.id,
+        u.username,
+        opt(&u.display_name),
+        opt(&u.email),
+        u.role.as_str(),
+    )
+}
+
 pub fn projects(ps: &[Project], now: i64) -> String {
     if ps.is_empty() {
         return "No projects.\n".into();

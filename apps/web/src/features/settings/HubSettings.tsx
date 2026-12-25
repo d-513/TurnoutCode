@@ -11,7 +11,7 @@ import { appStore, logout, notify, useApp } from "../../store/app";
 import { AGENTS } from "./agents/catalog";
 import { GitHosts } from "./GitHosts";
 import { GitSshKey } from "./GitSshKey";
-import { Group, InfoRow, LoadingGroup, Setting } from "./parts";
+import { Group, InfoRow, LoadingGroup, Notice, Setting } from "./parts";
 
 // --- hub -------------------------------------------------------------------
 
@@ -154,6 +154,8 @@ function useModels(harness: HarnessKind | ""): AgentModels | null {
 
 function HubGlobalSettings() {
   const version = useApp((s) => s.hubVersion);
+  const currentUser = useApp((s) => s.currentUser);
+  const readOnly = !!currentUser && currentUser.role !== "admin";
   const offline = useHubLink().state === "offline";
   const [hub, setHub] = useState<HubSettings | null>(null);
   const [draft, setDraft] = useState<Draft>({
@@ -271,11 +273,12 @@ function HubGlobalSettings() {
 
   return (
     <>
+      {readOnly ? <Notice tone="muted">Hub-wide settings can only be changed by an administrator.</Notice> : null}
       <form
         noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (dirty && !offline && !pollBad && !limitsBad && !guestUrlBad && !idleStopBad && !saving) void save();
+          if (!readOnly && dirty && !offline && !pollBad && !limitsBad && !guestUrlBad && !idleStopBad && !saving) void save();
         }}
       >
         <Group
@@ -468,7 +471,7 @@ function HubGlobalSettings() {
           </Setting>
         </Group>
 
-        {dirty || error ? (
+        {!readOnly && (dirty || error) ? (
           <FormActions
             className="sticky bottom-0 z-10 mb-12 border-t border-line bg-bg py-3"
             status={error ? <span role="alert" className="text-err">{error}</span> : "Unsaved changes"}
