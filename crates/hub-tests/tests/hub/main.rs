@@ -9,6 +9,7 @@ mod artifacts_tests;
 mod browser_tests;
 mod check_tests;
 mod cleanup_tests;
+mod codegraph_tests;
 mod commands_tests;
 mod core_tests;
 mod dashboard_node_tests;

@@ -212,6 +212,7 @@ async fn harness() -> H {
         apps: Default::default(),
         terminals: Default::default(),
         dashboards: turnout_hub::dashboards::Dashboards::new(dir.path().join("dashboards")),
+        codegraph: turnout_hub::codegraph::CodeGraph::new(dir.path().join("codegraph")),
     };
     let mock = Arc::new(MockDispatch::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));

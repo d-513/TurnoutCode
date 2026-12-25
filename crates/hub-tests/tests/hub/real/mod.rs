@@ -87,6 +87,7 @@ pub async fn hub() -> Hub {
             Arc::new(dashboards::net::SystemNet),
             Default::default(),
         ),
+        codegraph: turnout_hub::codegraph::CodeGraph::new(dir.path().join("codegraph")),
     };
     let sched = Arc::new(Scheduler::new(state.clone()));
     tokio::spawn(transport::serve(

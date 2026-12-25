@@ -13,8 +13,8 @@ mod output;
 
 use anyhow::bail;
 use args::{
-    AppsCmd, ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CreateBlockArgs, DeleteBranchesArgs,
-    JoinTokenCmd, NodesCmd, ProjectsCmd,
+    AppsCmd, ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CodegraphCmd, CreateBlockArgs,
+    DeleteBranchesArgs, JoinTokenCmd, NodesCmd, ProjectsCmd,
 };
 use clap::Parser;
 use client::{HubClient, fill};
@@ -214,6 +214,270 @@ async fn apps(c: &HubClient, json: bool, cmd: AppsCmd) -> anyhow::Result<()> {
         AppsCmd::Logs { run } => {
             let o: AppOutput = c.get(&run_path(routes::APP_RUN_OUTPUT, run), &[]).await?;
             emit(json, &o, |o| o.text.clone())
+        }
+    }
+}
+
+async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Result<()> {
+    use std::io::Read;
+    use turnout_protocol::codegraph::{
+        CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphRepoSummary,
+        CodeGraphStatus, ImportScipResponse, TriggerCodeGraphIndexRequest,
+        UpdateCodeGraphConfigRequest, routes as cg_routes,
+    };
+    let proj_path = |tmpl: &str, id: turnout_protocol::ids::ProjectId| {
+        fill(tmpl, &[("project_id", &id.to_string())])
+    };
+    let format_status = |s: &CodeGraphStatus| {
+        let mut out = format!(
+            "State: {:?} (enabled: {}, cross-project: {})\n",
+            s.state, s.config.enabled, s.config.cross_project
+        );
+        if let Some(p) = &s.phase {
+            out.push_str(&format!(
+                "Phase: {p} ({}/{})\n",
+                s.files_done, s.files_total
+            ));
+        }
+        out.push_str(&format!(
+            "Indexed: {} files, {} symbols, {} edges ({})\n",
+            s.file_count,
+            s.symbol_count,
+            s.edge_count,
+            output::size(s.disk_bytes as i64)
+        ));
+        if !s.languages.is_empty() {
+            let langs: Vec<String> = s
+                .languages
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            out.push_str(&format!("Languages: {}\n", langs.join(", ")));
+        }
+        if let Some(scip) = &s.scip {
+            out.push_str(&format!(
+                "SCIP: {} ({} files, {} edges)\n",
+                scip.tool_name.as_deref().unwrap_or("imported"),
+                scip.covered_files,
+                scip.scip_edges
+            ));
+        }
+        if let Some(err) = &s.last_error {
+            out.push_str(&format!("Error: {err}\n"));
+        }
+        if !s.branches.is_empty() {
+            out.push_str("Branches:\n");
+            for b in &s.branches {
+                let sha = &b.commit_sha[..b.commit_sha.len().min(8)];
+                out.push_str(&format!(
+                    "  {} ({sha}) — {} files, {} symbols, {} edges\n",
+                    b.branch, b.file_count, b.symbol_count, b.edge_count
+                ));
+            }
+        }
+        if !s.warnings.is_empty() {
+            out.push_str(&format!("Warnings ({}):\n", s.warnings.len()));
+            for w in s.warnings.iter().take(10) {
+                out.push_str(&format!(
+                    "  [{}] {}: {}\n",
+                    w.branch, w.file_path, w.message
+                ));
+            }
+        }
+        out
+    };
+
+    match cmd {
+        CodegraphCmd::Status { project } => {
+            let st: CodeGraphStatus = c
+                .get(&proj_path(cg_routes::PROJECT_CODEGRAPH, project), &[])
+                .await?;
+            emit(json, &st, format_status)
+        }
+        CodegraphCmd::Enable {
+            project,
+            no_cross_project,
+            all_branches,
+        } => {
+            let patch = UpdateCodeGraphConfigRequest {
+                enabled: Some(true),
+                cross_project: Some(!no_cross_project),
+                index_all_branches: all_branches.then_some(true),
+                ..Default::default()
+            };
+            let body = serde_json::to_value(&patch)?;
+            let v = c
+                .call_value(
+                    Method::PATCH,
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH, project),
+                    Some(&body),
+                )
+                .await?;
+            let st: CodeGraphStatus = serde_json::from_value(v)?;
+            emit(json, &st, format_status)
+        }
+        CodegraphCmd::Disable { project } => {
+            let patch = UpdateCodeGraphConfigRequest {
+                enabled: Some(false),
+                ..Default::default()
+            };
+            let body = serde_json::to_value(&patch)?;
+            let v = c
+                .call_value(
+                    Method::PATCH,
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH, project),
+                    Some(&body),
+                )
+                .await?;
+            let st: CodeGraphStatus = serde_json::from_value(v)?;
+            emit(json, &st, format_status)
+        }
+        CodegraphCmd::Index {
+            project,
+            branch,
+            force,
+        } => {
+            let req = TriggerCodeGraphIndexRequest { branch, force };
+            let st: CodeGraphStatus = c
+                .post(
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH_INDEX, project),
+                    &req,
+                )
+                .await?;
+            emit(json, &st, format_status)
+        }
+        CodegraphCmd::Clear { project, yes } => {
+            confirm(
+                &format!("clear Code Graph index for project {project}"),
+                yes,
+            )?;
+            let v = c
+                .call_value(
+                    Method::DELETE,
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH, project),
+                    None,
+                )
+                .await?;
+            let st: CodeGraphStatus = serde_json::from_value(v)?;
+            emit(json, &st, format_status)
+        }
+        CodegraphCmd::Explore {
+            project,
+            query,
+            branch,
+            budget,
+            cross_project,
+        } => {
+            let req = CodeGraphQueryRequest {
+                kind: CodeGraphQueryKind::Explore,
+                query,
+                target: None,
+                branch,
+                project: None,
+                symbol_kind: None,
+                max_depth: None,
+                limit: None,
+                budget_chars: budget,
+                include_uncommitted: true,
+                cross_project,
+            };
+            let resp: CodeGraphQueryResponse = c
+                .post(
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH_QUERY, project),
+                    &req,
+                )
+                .await?;
+            emit(json, &resp, |r| r.rendered.clone())
+        }
+        CodegraphCmd::Impact {
+            project,
+            target,
+            branch,
+            depth,
+        } => {
+            let req = CodeGraphQueryRequest {
+                kind: CodeGraphQueryKind::Impact,
+                query: target,
+                target: None,
+                branch,
+                project: None,
+                symbol_kind: None,
+                max_depth: depth,
+                limit: None,
+                budget_chars: None,
+                include_uncommitted: true,
+                cross_project: false,
+            };
+            let resp: CodeGraphQueryResponse = c
+                .post(
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH_QUERY, project),
+                    &req,
+                )
+                .await?;
+            emit(json, &resp, |r| r.rendered.clone())
+        }
+        CodegraphCmd::ImportScip {
+            project,
+            file,
+            branch,
+            tool,
+        } => {
+            let bytes = match file.as_str() {
+                "-" => {
+                    let mut b = Vec::new();
+                    std::io::stdin().read_to_end(&mut b)?;
+                    b
+                }
+                p => std::fs::read(p)?,
+            };
+            let mut q: Vec<(&str, String)> = Vec::new();
+            if let Some(b) = branch {
+                q.push(("branch", b));
+            }
+            if let Some(t) = tool {
+                q.push(("tool", t));
+            }
+            let out = c
+                .raw(
+                    Method::POST,
+                    &proj_path(cg_routes::PROJECT_CODEGRAPH_SCIP, project),
+                    &q,
+                    Some(bytes),
+                )
+                .await?;
+            let resp: ImportScipResponse = serde_json::from_slice(&out)?;
+            emit(json, &resp, |r| {
+                format!(
+                    "Imported SCIP ({}): {} covered files, {} edges\n",
+                    r.scip.tool_name.as_deref().unwrap_or("unknown"),
+                    r.scip.covered_files,
+                    r.scip.scip_edges
+                )
+            })
+        }
+        CodegraphCmd::Repos => {
+            let repos: Vec<CodeGraphRepoSummary> = c.get(cg_routes::CODEGRAPH_REPOS, &[]).await?;
+            emit(json, &repos, |list| {
+                if list.is_empty() {
+                    return "No projects have Code Graph enabled.\n".into();
+                }
+                let mut s = String::new();
+                for r in list {
+                    let scip = if r.has_scip { " [SCIP]" } else { "" };
+                    s.push_str(&format!(
+                        "{} ({}) — {:?}, {} files, {} symbols, {} edges, {}{}\n",
+                        r.project_name,
+                        r.project_id,
+                        r.state,
+                        r.file_count,
+                        r.symbol_count,
+                        r.edge_count,
+                        output::size(r.disk_bytes as i64),
+                        scip
+                    ));
+                }
+                s
+            })
         }
     }
 }
@@ -473,6 +737,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
 
         Cmd::Apps(cmd) => apps(&c, json, cmd).await?,
+        Cmd::Codegraph(cmd) => codegraph(&c, json, cmd).await?,
 
         Cmd::Block(cmd) => match cmd {
             BlockCmd::List {

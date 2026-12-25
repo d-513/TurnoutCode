@@ -44,9 +44,16 @@ import type {
   CallDashboardRequest,
   CodeDiff,
   CodeFile,
+  CodeGraphQueryRequest,
+  CodeGraphQueryResponse,
+  CodeGraphRepoSummary,
+  CodeGraphStatus,
   BranchSyncView,
   CodeTree,
   CodeVersion,
+  ImportScipResponse,
+  TriggerCodeGraphIndexRequest,
+  UpdateCodeGraphConfigRequest,
   CommitOutcome,
   CommitRequest,
   CommitSuggestion,
@@ -481,6 +488,19 @@ export const api = {
     request<CredentialCheck>("POST", `/credentials/${enc(id)}/check`, { node_id: nodeId }),
   answerCredential: (blockId: BlockId, requestId: string, allow: boolean) =>
     request<Block>("POST", `/blocks/${enc(blockId)}/credential-requests/${enc(requestId)}`, { allow }),
+
+  /** Native Code Graph status, config, indexing, SCIP import, and queries. */
+  getCodegraph: (id: ProjectId) => request<CodeGraphStatus>("GET", `/projects/${enc(id)}/codegraph`),
+  updateCodegraph: (id: ProjectId, req: UpdateCodeGraphConfigRequest) =>
+    request<CodeGraphStatus>("PATCH", `/projects/${enc(id)}/codegraph`, req),
+  triggerCodegraphIndex: (id: ProjectId, req: TriggerCodeGraphIndexRequest = { branch: null, force: false }) =>
+    request<CodeGraphStatus>("POST", `/projects/${enc(id)}/codegraph/index`, req),
+  clearCodegraph: (id: ProjectId) => request<CodeGraphStatus>("DELETE", `/projects/${enc(id)}/codegraph`),
+  importCodegraphScip: (id: ProjectId, file: Blob, opts: { branch?: string; tool?: string } = {}) =>
+    requestRaw<ImportScipResponse>("POST", `/projects/${enc(id)}/codegraph/scip${query({ branch: opts.branch, tool: opts.tool })}`, file),
+  queryCodegraph: (id: ProjectId, req: CodeGraphQueryRequest) =>
+    request<CodeGraphQueryResponse>("POST", `/projects/${enc(id)}/codegraph/query`, req),
+  listCodegraphRepos: () => request<CodeGraphRepoSummary[]>("GET", "/codegraph/repos"),
 };
 
 /** `ws(s)://<hub>/api/v1<path>?token=…` for WebSocket endpoints (events, PTY, VNC). */

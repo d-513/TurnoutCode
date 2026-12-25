@@ -74,8 +74,9 @@ migrations/daemon/NNNN_*.sql the node's <state_dir>/local_cache.db
 crates/
   protocol/   shared contracts (§5.1); examples/export_bindings.rs = `make bindings`
   cas/        BlobStore (<root>/<hex[0..2]>/<hex>), walker (git status -z), snapshot, hydrate, unfinished (merges in progress)
+  codegraph/  native Rust Code Graph engine: tree-sitter (11 langs), SCIP wire/JSON decoder, content-addressed per-project SQLite+FTS5 store, resolution, dirty overlay, query engine (§5.22)
   hub/        src/{api,db,scheduler}/ = HTTP handlers / queries / rules; transport/ (iroh), git/ (mirrors), forge/ (git hosts),
-              sandboxes/, plus one file per topic (branches, code, edit, gc, live, ports, browser, proxy, voice, artifacts, credentials, …)
+              sandboxes/, plus one file per topic (branches, code, codegraph, edit, gc, live, ports, browser, proxy, voice, artifacts, credentials, …)
   hub-tests/  the Hub's integration tests: ONE binary, tests/hub/main.rs + <topic>_tests.rs modules; real/mod.rs = real Hub + nodes
   daemon/     src/ (config, hub_client, link, ipc, local_cache, local_view, enroll, child_env, agent_config, …),
               runner/ (everything a chat needs: acp, stream, cas_sync, workspace, tools, ports/, browser/, desktop/, netns/, …), executor/
@@ -84,7 +85,7 @@ crates/
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
   components/ Layout (shell, sidebar, top bar, place row), PageBranch, Palette, ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, terminal (shells on a branch), artifacts, dashboards, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
+  features/   auth, projects, graph (timeline), blocks (chat), code, codegraph, terminal (shells on a branch), artifacts, dashboards, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
   lib/        pure, tested logic: places, sidebar, palette, graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
   store/      app.ts, reducer.ts, chats.ts, settled.ts, remembered.ts (where you were per branch), recent.ts (palette)
 ```
@@ -161,7 +162,7 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, `[codegraph] {enabled, cross_project, exclude, max_file_bytes}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
 | others | `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
@@ -744,6 +745,17 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
   only the frame's own window, every field checked), `words.ts`. The frame is never `allow-same-origin`. Offline: `api/snapshot.ts::saveCall` keeps the last
   answer of each call, never of one that changed something.
 
+### 5.22 Code Graph (native, opt-in)
+
+`crates/codegraph`, `protocol/src/codegraph.rs`, Hub `codegraph.rs` + `api|db/codegraph.rs` (migration `0050_codegraph.sql`), daemon `runner/codegraph.rs`, CLI `turnout codegraph`, web `features/codegraph/`.
+* **Opt-in & zero overhead when off**: disabled by default per project (`project_codegraph_config.enabled = 0`). When disabled: zero background indexing, zero disk usage (no SQLite file created), and zero MCP tool tokens. Enabled via Project UI (`Code Graph` place), `PATCH /projects/{id}` (`codegraph_enabled`/`codegraph_cross_project`), or `PATCH /projects/{id}/codegraph`. `.turnout.toml` `[codegraph]` adds repo-level `exclude` globs and `max_file_bytes`.
+* **Isolated SQLite + content-addressed cache**: `<data_dir>/codegraph/<project_id>.db` (WAL + FTS5, never bloats `hub.db`). `blob_cache(content_hash, file_path)` ensures unchanged files across commits/branches are never re-parsed. Native tree-sitter extractors cover Rust, TypeScript/TSX, JavaScript/JSX, Python, Go, Java, C, C++, C#, Ruby, PHP; resilient to partial syntax errors.
+* **SCIP ingestion**: `POST /projects/{id}/codegraph/scip` accepts `.scip` protobuf or JSON indexes (zero-dependency decoder) and upgrades edges to compiler-verified `EdgeProvenance::Scip`.
+* **Freshness & observability**: `branches::changed` schedules debounced incremental indexing (bounded semaphore, ≤ 2 concurrent Hub-wide) only for enabled projects; queries layer uncommitted files from `code::working_tree` (`CasManifest`/vault) on-the-fly without mutating the base-commit DB. Real-time progress and counts stream over `ServerEvent::CodeGraphChanged`. Deleting a branch prunes it + GC's unreferenced `blob_cache`; deleting a project removes its `.db` file.
+* **MCP tools & sandbox isolation**: `StartBlockSpec.codegraph_enabled` gates `code_explore`, `code_impact`, `code_callers`, `code_search`, `code_repos` (plus concise instructions) in `daemon/src/runner/tools.rs`, forwarded via `DaemonRequest::AgentTool` → `Scheduler::agent_tool`. Sandboxed chats may only query their own project.
+* **Routes & CLI**: `GET|PATCH|DELETE /projects/{id}/codegraph`, `POST …/codegraph/{index,scip,query}`, `GET /codegraph/repos`, `POST /codegraph/query`. CLI: `turnout codegraph status|enable|disable|index|clear|explore|impact|import-scip|repos`.
+* **Web & offline**: Project place `#/projects/:id/codegraph` (`Timeline · Artifacts · Dashboards · Code Graph`), showing live status/progress (`Spinner` shunting bar), counts, languages, SCIP badge, indexed branches, warnings, settings, and interactive Explore/Impact/Callers/Search workbench. Offline shows cached status with mutating controls disabled (`NEEDS_HUB`).
+
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
@@ -797,7 +809,7 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   chat, New chat stays New chat). Pages never render a branch picker; moving a chat to another branch is its ⋯ menu ("Move to another
   branch…", `MoveControls.tsx::MoveToBranch`). A new chat's composer has its own branch field (`ChatComposer`, an existing branch or a new name).
 * **Places, not tabs** (`lib/places.ts`, pure + tested; `store/remembered.ts`): a branch has four fixed places, Chat · Code · Terminal ·
-  App (`BRANCH_PLACES`); a project three, Timeline · Artifacts · Dashboards. They are the place row under the top bar (desk), never closed and
+  App (`BRANCH_PLACES`); a project four, Timeline · Artifacts · Dashboards · Code Graph. They are the place row under the top bar (desk), never closed and
   always in the same spot; Cmd/Ctrl+1…4 (`placeKey`). The row is one switch (DESIGN.md, The Place Switch): icon + word segments on a grey track,
   the current one lifted, words hidden below `@container/places` 34rem. A place's icon is only `components/PlaceIcon.tsx` (row, phone bottom bar,
   sidebar, palette). Each branch remembers its last place, chat and Code file (`remember`, localStorage
@@ -844,7 +856,7 @@ actions, needs-you, palette; a row under it with the chat's title and facts and 
 · Chat · Code · Terminal · App (for the page's branch, else the last one, else the default).
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
-`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/dashboards[?name=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
+`…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/dashboards[?name=]`, `…/codegraph[?branch=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
 `#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)

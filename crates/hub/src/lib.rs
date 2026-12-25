@@ -34,6 +34,7 @@ pub mod auth;
 pub mod branches;
 pub mod browser;
 pub mod code;
+pub mod codegraph;
 pub mod collab;
 pub mod config;
 pub mod credentials;
@@ -114,6 +115,7 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
         apps: Default::default(),
         terminals: Default::default(),
         dashboards: dashboards::Dashboards::new(cfg.hub_data_dir.join("dashboards")),
+        codegraph: codegraph::CodeGraph::new(cfg.hub_data_dir.join("codegraph")),
     };
 
     if let Err(e) = credentials::adopt_agent_logins(&state).await {

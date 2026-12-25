@@ -16,6 +16,7 @@ import { RenameHost } from "./features/blocks/RenameChat";
 import { CodeView } from "./features/code/CodeView";
 import { ArtifactsView } from "./features/artifacts/ArtifactsView";
 import { DashboardsView } from "./features/dashboards/DashboardsView";
+import { CodeGraphView } from "./features/codegraph/CodeGraphView";
 import { AppsView } from "./features/apps/AppsView";
 import { TerminalView } from "./features/terminal/TerminalView";
 import { NodesView } from "./features/nodes/NodesView";
@@ -65,6 +66,8 @@ function Authed() {
         <ArtifactsView key={route.projectId} projectId={route.projectId} path={route.path} />
       ) : route.name === "dashboards" ? (
         <DashboardsView key={route.projectId} projectId={route.projectId} dashboard={route.dashboard} />
+      ) : route.name === "codegraph" ? (
+        <CodeGraphView key={route.projectId} projectId={route.projectId} initialBranch={route.branch} />
       ) : route.name === "app" ? (
         <AppsView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "terminal" ? (

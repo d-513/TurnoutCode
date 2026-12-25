@@ -47,6 +47,8 @@ pub struct AppState {
     pub terminals: crate::terminals::Terminals,
     /// Pages agents make, and their backends (`docs/Dashboards.md`).
     pub dashboards: crate::dashboards::Dashboards,
+    /// Native opt-in Code Graph per project (`<data_dir>/codegraph/<project_id>.db`).
+    pub codegraph: crate::codegraph::CodeGraph,
 }
 
 impl AppState {

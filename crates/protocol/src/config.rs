@@ -21,6 +21,23 @@ pub struct RepoConfig {
     /// `[[commands]]`: what can be started in the background from the Application page or by an
     /// agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
     pub commands: Vec<AppCommand>,
+    /// `[codegraph]`: optional repo-level defaults for Turnout's native Code Graph.
+    pub codegraph: CodeGraphRepoConfig,
+}
+
+/// `[codegraph]` in `.turnout.toml`: optional repository defaults for the native Code Graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct CodeGraphRepoConfig {
+    /// Hint whether Code Graph should be enabled for this repository (opt-in; Hub settings override).
+    pub enabled: Option<bool>,
+    /// Allow cross-project queries when enabled.
+    pub cross_project: Option<bool>,
+    /// Extra path prefixes / globs to skip while indexing (e.g. `["generated/", "fixtures/"]`).
+    pub exclude: Vec<String>,
+    /// Maximum file size in bytes to parse (default 1 MiB).
+    #[specta(optional, type = Option<specta_typescript::Number>)]
+    pub max_file_bytes: Option<u64>,
 }
 
 /// One `[[commands]]` entry: a named command that runs in a branch's folder, in the folder's Nix

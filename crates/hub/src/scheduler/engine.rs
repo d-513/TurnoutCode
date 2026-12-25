@@ -484,6 +484,11 @@ impl Scheduler {
             }
         };
         let dashboards = self.dashboard_notes(&block).await?;
+        let codegraph_enabled = self
+            .state
+            .codegraph
+            .is_enabled(&self.state.db, project.id)
+            .await;
         Ok(StartBlockSpec {
             step,
             merge: self.merge_to_start(&block).await?,
@@ -497,6 +502,7 @@ impl Scheduler {
             again: false,
             turn: None,
             dashboards,
+            codegraph_enabled,
         })
     }
 

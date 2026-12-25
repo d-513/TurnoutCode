@@ -376,6 +376,7 @@ async fn harness_running(limits: Limits, runner: Option<Arc<dyn Runner>>) -> H {
             net.clone(),
             limits,
         ),
+        codegraph: turnout_hub::codegraph::CodeGraph::new(dir.path().join("codegraph")),
     };
     let mock = Arc::new(Mock::default());
     let sched = Arc::new(Scheduler::with_dispatch(state.clone(), mock.clone()));

@@ -103,6 +103,7 @@ impl World {
             apps: Default::default(),
             terminals: Default::default(),
             dashboards: turnout_hub::dashboards::Dashboards::new(data_dir.join("dashboards")),
+            codegraph: turnout_hub::codegraph::CodeGraph::new(data_dir.join("codegraph")),
         };
         let sched = Arc::new(Scheduler::new(state.clone()));
         let handler: Arc<dyn DaemonHandler> = sched.clone();

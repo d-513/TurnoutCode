@@ -112,6 +112,9 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
             .unwrap()
             .remove(&project_id);
         state.emit(ServerEvent::BranchesChanged { project_id });
+        state
+            .codegraph
+            .schedule_debounced(state.clone(), project_id);
     });
 }
 

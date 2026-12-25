@@ -123,6 +123,14 @@
 //! | POST   | `/blocks/{block_id}/task`              | `TaskAction`         | `Block` (a task that needs the user) |
 //! | POST   | `/blocks/{block_id}/family/continue`   | –                    | `Block` (a paused family of agent-started chats goes on) |
 //! | POST   | `/blocks/{block_id}/desktop/take`      | `DesktopTakeRequest` | `DesktopState` (the chat's screen; `desktop`) |
+//! | GET    | `/projects/{project_id}/codegraph`     | –                    | `CodeGraphStatus` ([`crate::codegraph`]) |
+//! | PATCH  | `/projects/{project_id}/codegraph`     | `UpdateCodeGraphConfigRequest` | `CodeGraphStatus` |
+//! | DELETE | `/projects/{project_id}/codegraph`     | –                    | `CodeGraphStatus` (deletes index DB) |
+//! | POST   | `/projects/{project_id}/codegraph/index` | `TriggerCodeGraphIndexRequest` | `CodeGraphStatus` |
+//! | POST   | `/projects/{project_id}/codegraph/scip` | raw `.scip` or JSON (`?branch&tool`) | `ImportScipResponse` |
+//! | POST   | `/projects/{project_id}/codegraph/query` | `CodeGraphQueryRequest` | `CodeGraphQueryResponse` |
+//! | GET    | `/codegraph/repos`                     | –                    | `Vec<CodeGraphRepoSummary>` |
+//! | POST   | `/codegraph/query`                     | `CodeGraphQueryRequest` | `CodeGraphQueryResponse` |
 //! | GET    | `/ws`                                  | `?token`             | WS of `ServerEvent`     |
 //! | GET    | `/projects/{project_id}/lsp`           | `?branch&server&token` | WS of JSON text messages: LSP to and from a language server in the branch's folder on its node (`lsp`) |
 //!
@@ -923,6 +931,12 @@ pub struct UpdateProjectRequest {
     )]
     #[specta(optional, type = Option<String>)]
     pub origin_url: Option<Option<String>>,
+    /// Toggle native Code Graph indexing for this project (disabled by default).
+    #[serde(default)]
+    pub codegraph_enabled: Option<bool>,
+    /// Allow cross-project Code Graph querying when enabled.
+    #[serde(default)]
+    pub codegraph_cross_project: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

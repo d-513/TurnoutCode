@@ -203,8 +203,108 @@ impl Scheduler {
                     .ok_or_else(|| ApiErr::BadRequest("branch is missing".into()))?;
                 self.archive_for_agent(&b, &branch, archived).await
             }
+            "code_explore" | "code_impact" | "code_callers" | "code_search" | "code_repos" => {
+                self.codegraph_tool(&b, tool, &args).await
+            }
             t => Err(ApiErr::BadRequest(format!("there is no tool {t:?}"))),
         }
+    }
+
+    async fn codegraph_tool(&self, b: &Block, tool: &str, args: &Value) -> ApiResult<String> {
+        use turnout_protocol::codegraph::{CodeGraphQueryKind, CodeGraphQueryRequest};
+        let sandboxed = db::blocks::sandbox_only(&self.state.db, b.id).await?;
+        if tool == "code_repos" {
+            let repos = self
+                .state
+                .codegraph
+                .list_repos(&self.state, sandboxed.then_some(b.project_id))
+                .await?;
+            if repos.is_empty() {
+                return Ok("No Turnout projects currently have Code Graph enabled.".into());
+            }
+            let mut out = String::from("Enabled Code Graph projects:\n");
+            for r in repos {
+                let scip = if r.has_scip { ", SCIP" } else { "" };
+                let cross = if r.cross_project {
+                    ""
+                } else {
+                    " (single-project only)"
+                };
+                out.push_str(&format!(
+                    "- {} (default: {}, {} files, {} symbols, {} edges{}{})\n",
+                    r.project_name,
+                    r.default_branch,
+                    r.file_count,
+                    r.symbol_count,
+                    r.edge_count,
+                    scip,
+                    cross
+                ));
+            }
+            return Ok(out);
+        }
+
+        let query = arg(args, "query")
+            .or_else(|| arg(args, "symbol"))
+            .or_else(|| arg(args, "target"))
+            .or_else(|| arg(args, "from"))
+            .ok_or_else(|| ApiErr::BadRequest("query/symbol argument is required".into()))?;
+        let target = arg(args, "to").or_else(|| arg(args, "target"));
+        let kind = match tool {
+            "code_explore" => CodeGraphQueryKind::Explore,
+            "code_impact" => CodeGraphQueryKind::Impact,
+            "code_callers" => match args["direction"].as_str() {
+                Some("callees") => CodeGraphQueryKind::Callees,
+                Some("path") => CodeGraphQueryKind::Path,
+                _ if target.is_some() && args["to"].is_string() => CodeGraphQueryKind::Path,
+                _ => CodeGraphQueryKind::Callers,
+            },
+            "code_search" => {
+                if args["detail"].as_bool().unwrap_or(false) {
+                    CodeGraphQueryKind::Symbol
+                } else {
+                    CodeGraphQueryKind::Search
+                }
+            }
+            _ => CodeGraphQueryKind::Explore,
+        };
+        let project = arg(args, "project");
+        let branch = arg(args, "branch").or_else(|| {
+            if project.is_none() {
+                Some(b.branch.clone())
+            } else {
+                None
+            }
+        });
+        let req = CodeGraphQueryRequest {
+            kind,
+            query,
+            target: if kind == CodeGraphQueryKind::Path {
+                arg(args, "to")
+            } else {
+                None
+            },
+            branch,
+            project: project.clone(),
+            symbol_kind: arg(args, "kind"),
+            max_depth: args["max_depth"].as_u64().map(|v| v as u32),
+            limit: args["limit"].as_u64().map(|v| v as u32),
+            budget_chars: args["budget_chars"].as_u64().map(|v| v as u32),
+            include_uncommitted: args["include_uncommitted"].as_bool().unwrap_or(true),
+            cross_project: args["cross_project"].as_bool().unwrap_or(false),
+        };
+        let resp = if project.is_some() || req.cross_project {
+            self.state
+                .codegraph
+                .query_cross_project(&self.state, Some(b.project_id), !sandboxed, &req)
+                .await?
+        } else {
+            self.state
+                .codegraph
+                .query_project(&self.state, b.project_id, &req)
+                .await?
+        };
+        Ok(resp.rendered)
     }
 
     pub fn set_agent_wait(&self, d: Duration) {

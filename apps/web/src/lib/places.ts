@@ -8,7 +8,7 @@
 import { href, type Route } from "./router";
 
 export type BranchPlace = "chat" | "code" | "terminal" | "app";
-export type ProjectPlace = "timeline" | "artifacts" | "dashboards";
+export type ProjectPlace = "timeline" | "artifacts" | "dashboards" | "codegraph";
 export type Place = BranchPlace | ProjectPlace;
 
 export const BRANCH_PLACES: { place: BranchPlace; label: string }[] = [
@@ -22,6 +22,7 @@ export const PROJECT_PLACES: { place: ProjectPlace; label: string }[] = [
   { place: "timeline", label: "Timeline" },
   { place: "artifacts", label: "Artifacts" },
   { place: "dashboards", label: "Dashboards" },
+  { place: "codegraph", label: "Code Graph" },
 ];
 
 export const placeLabel = (p: Place): string => [...BRANCH_PLACES, ...PROJECT_PLACES].find((x) => x.place === p)!.label;
@@ -51,6 +52,8 @@ export function placeOfRoute(route: Route): Place | null {
       return "artifacts";
     case "dashboards":
       return "dashboards";
+    case "codegraph":
+      return "codegraph";
     default:
       return null;
   }

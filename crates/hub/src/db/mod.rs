@@ -16,6 +16,7 @@ pub mod artifacts;
 pub mod blocks;
 pub mod branches;
 pub mod checks;
+pub mod codegraph;
 pub mod collab;
 pub mod commands;
 pub mod commits;

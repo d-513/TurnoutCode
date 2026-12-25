@@ -12,7 +12,7 @@ import { PageHeader } from "../../components/Layout";
 import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
 import { Field, PathInput, TextField } from "../../components/form";
 import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
-import { IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
+import { IconCodeGraph, IconPlus, IconRefresh, IconTool, IconTrash } from "../../components/icons";
 import { getProjectFolders, isTauri, pickFolder, setProjectFolder } from "../../lib/tauri";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { PrActions } from "./PrActions";
@@ -170,6 +170,7 @@ function ProjectCard({
           label={`Actions for ${project.name}`}
           items={[
             { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
+            { label: "Code Graph…", icon: <IconCodeGraph size={14} />, onSelect: () => navigate({ name: "codegraph", projectId: project.id }) },
             { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
             { label: project.origin_url ? "Change origin…" : "Set origin…", icon: <IconTool size={14} />, onSelect: () => setDialog("origin") },
             ...(onFolderChange

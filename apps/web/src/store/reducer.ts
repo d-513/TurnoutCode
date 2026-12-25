@@ -8,6 +8,7 @@ import type {
   BranchLane,
   BranchLease,
   BranchSyncView,
+  CodeGraphStatus,
   PullRequest,
   LiveItem,
   Node,
@@ -44,6 +45,8 @@ export interface AppState {
   /** Goes up when a project's dashboards (files, modes) change; `<project>/<name>` when a dashboard's data does. */
   dashboardRevs: Record<ProjectId, number>;
   dashboardDataRevs: Record<string, number>;
+  /** Latest Code Graph status per project (live-updated via `ServerEvent::CodeGraphChanged`). */
+  codegraphs: Record<ProjectId, CodeGraphStatus>;
   details: Record<BlockId, BlockDetail>;
   /** Session events per block, sorted by `seq`, deduplicated. */
   events: Record<BlockId, SessionEvent[]>;
@@ -89,6 +92,7 @@ export const initialState = (token: string | null = null): AppState => ({
   artifactRevs: {},
   dashboardRevs: {},
   dashboardDataRevs: {},
+  codegraphs: {},
   details: {},
   events: {},
   live: {},
@@ -359,6 +363,9 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       const key = ev.data ? `${ev.project_id}/${ev.name}` : ev.project_id;
       return { ...s, [revs]: { ...s[revs], [key]: (s[revs][key] ?? 0) + 1 } };
     }
+
+    case "code_graph_changed":
+      return { ...s, codegraphs: { ...s.codegraphs, [ev.status.project_id]: ev.status } };
 
     case "notice":
       return pushNotice(s, ev.level, ev.message);

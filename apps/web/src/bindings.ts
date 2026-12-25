@@ -868,6 +868,138 @@ export type CodeFile = {
 	hash?: BlobHash | null,
 };
 
+/**  Per-project Code Graph settings stored on the Hub (opt-in, disabled by default). */
+export type CodeGraphConfig = {
+	enabled: boolean,
+	/**  Allow this project to participate in cross-project queries (and query other enabled repos). */
+	cross_project: boolean,
+	/**  Index every non-archived branch, not just the default branch and active branches. */
+	index_all_branches: boolean,
+	/**  Skip files larger than this byte cap. */
+	max_file_bytes: number,
+	/**  Additional glob/path prefix exclusions beyond built-in vendor/build ignores. */
+	exclude_globs: string[],
+};
+
+/**  Query kind for `POST /projects/{id}/codegraph/query` and `POST /codegraph/query`. */
+export type CodeGraphQueryKind = "explore" | "impact" | "callers" | "callees" | "path" | "search" | "symbol";
+
+/**  Unified query request for project-level and cross-project Code Graph queries. */
+export type CodeGraphQueryRequest = {
+	kind: CodeGraphQueryKind,
+	/**  Natural-language query, symbol name/ID, or file path (for `path`, this is the source symbol). */
+	query: string,
+	/**  Destination symbol for `path` queries. */
+	target?: string | null,
+	/**  Branch to query; `None` defaults to the project's default branch. */
+	branch?: string | null,
+	/**  Optional project name or ID for cross-project queries (`POST /codegraph/query`). */
+	project?: string | null,
+	/**  Optional symbol kind filter for `search` (`function`, `struct`, `class`, `method`, ...). */
+	symbol_kind?: string | null,
+	/**  Traversal depth for `impact`, `callers`, `callees`, `path` (default 3, max 8). */
+	max_depth?: number | null,
+	/**  Result limit (default 20, max 100). */
+	limit?: number | null,
+	/**  Character budget for source snippets in `explore` (default 14000). */
+	budget_chars?: number | null,
+	/**  Layer uncommitted files from the branch's latest CAS snapshot on top of the indexed commit. */
+	include_uncommitted?: boolean,
+	/**  Include cross-project results when querying across repos. */
+	cross_project?: boolean,
+};
+
+/**
+ *  Unified structured response returned by Code Graph queries (plus compact formatted markdown
+ *  suitable for direct MCP / CLI display).
+ */
+export type CodeGraphQueryResponse = {
+	kind: CodeGraphQueryKind,
+	branch?: string | null,
+	commit_sha?: string | null,
+	/**  Number of uncommitted files overlaid on top of the base commit for this query. */
+	dirty_files_overlaid: number,
+	/**  Primary matched symbols (for `explore`, `search`, `symbol`, or anchor symbols for `impact`/`callers`). */
+	symbols: GraphSymbol[],
+	/**  Incoming callers/dependents (direct & transitive). */
+	callers: GraphHit[],
+	/**  Outgoing callees/dependencies (direct & transitive). */
+	callees: GraphHit[],
+	/**  Call/reference paths discovered between focal symbols or for `path`. */
+	paths: GraphPath[],
+	/**  Affected test functions/files discovered by `explore` or `impact`. */
+	tests: GraphSymbol[],
+	/**  Verbatim line-numbered source snippets (budget-capped). */
+	snippets: SourceSnippet[],
+	/**  Non-fatal notes (e.g. "branch not yet indexed; showing live parse", "truncated to budget"). */
+	notes: string[],
+	/**  Compact text rendering ready for agents and CLI output. */
+	rendered: string,
+};
+
+/**  `[codegraph]` in `.turnout.toml`: optional repository defaults for the native Code Graph. */
+export type CodeGraphRepoConfig = {
+	/**  Hint whether Code Graph should be enabled for this repository (opt-in; Hub settings override). */
+	enabled?: boolean | null,
+	/**  Allow cross-project queries when enabled. */
+	cross_project?: boolean | null,
+	/**  Extra path prefixes / globs to skip while indexing (e.g. `["generated/", "fixtures/"]`). */
+	exclude?: string[],
+	/**  Maximum file size in bytes to parse (default 1 MiB). */
+	max_file_bytes?: number | null,
+};
+
+/**  Summary of an enabled repository for cross-project listing (`GET /codegraph/repos`). */
+export type CodeGraphRepoSummary = {
+	project_id: ProjectId,
+	project_name: string,
+	default_branch: string,
+	state: CodeGraphState,
+	cross_project: boolean,
+	file_count: number,
+	symbol_count: number,
+	edge_count: number,
+	languages: { [key in string]: number },
+	has_scip: boolean,
+	disk_bytes: number,
+	last_indexed_at?: number | null,
+};
+
+/**  High-level state of a project's Code Graph. */
+export type CodeGraphState = "disabled" | "idle" | "indexing" | "error";
+
+/**  Full observable state of a project's Code Graph (`GET /projects/{project_id}/codegraph`). */
+export type CodeGraphStatus = {
+	project_id: ProjectId,
+	config: CodeGraphConfig,
+	state: CodeGraphState,
+	/**  Human-readable phase while `state == Indexing` (e.g. `scanning`, `extracting`, `resolving`). */
+	phase?: string | null,
+	files_done: number,
+	files_total: number,
+	file_count: number,
+	symbol_count: number,
+	edge_count: number,
+	/**  Language name -> indexed file count. */
+	languages: { [key in string]: number },
+	branches: IndexedBranch[],
+	scip?: ScipStatus | null,
+	/**  Exact bytes on disk for `<data_dir>/codegraph/<project_id>.db` (+ WAL/SHM). */
+	disk_bytes: number,
+	last_indexed_at?: number | null,
+	last_duration_ms?: number | null,
+	last_error?: string | null,
+	warnings: CodeGraphWarning[],
+};
+
+/**  Parse warning or non-fatal issue recorded during indexing. */
+export type CodeGraphWarning = {
+	branch: string,
+	file_path: string,
+	message: string,
+	at: number,
+};
+
 export type CodeTree = {
 	/**  Commit the files are from. `None`: the branch has no such version (never pushed). */
 	commit?: CommitInfo | null,
@@ -1249,6 +1381,9 @@ export type DesktopWindow = {
 	focused: boolean,
 };
 
+/**  Edge provenance (`tree_sitter` heuristic vs compiler-verified `scip`). */
+export type EdgeProvenance = "tree_sitter" | "scip";
+
 /**
  *  The user edits a branch by hand. While it is open the branch is held as if a chat worked
  *  there: chats on it wait, merges into it are refused. Ends by itself when the editor has not
@@ -1448,6 +1583,58 @@ export type GraphCommitsRequest = {
 	limit?: number | null,
 };
 
+/**  A directed edge between two symbols. */
+export type GraphEdge = {
+	source_id: string,
+	source_name: string,
+	source_file: string,
+	target_id: string,
+	target_name: string,
+	target_file: string,
+	kind: string,
+	provenance: EdgeProvenance,
+	line?: number | null,
+};
+
+/**  A symbol reached during traversal (`callers`, `callees`, `impact`). */
+export type GraphHit = {
+	symbol: GraphSymbol,
+	depth: number,
+	edge_kind: string,
+	provenance: EdgeProvenance,
+	via?: string | null,
+};
+
+/**  A shortest call/reference path between two symbols. */
+export type GraphPath = {
+	from_id: string,
+	to_id: string,
+	steps: GraphSymbol[],
+	edges: GraphEdge[],
+};
+
+/**  A symbol returned by Code Graph queries. */
+export type GraphSymbol = {
+	id: string,
+	project_id?: ProjectId | null,
+	project_name?: string | null,
+	file_path: string,
+	language: string,
+	kind: string,
+	name: string,
+	qualified_name: string,
+	start_line: number,
+	end_line: number,
+	visibility?: string | null,
+	is_exported: boolean,
+	is_async: boolean,
+	is_test: boolean,
+	signature?: string | null,
+	docstring?: string | null,
+	/**  True if this symbol was overlaid from uncommitted working-tree changes. */
+	dirty: boolean,
+};
+
 /**  A tag made in a folder, with the branch it is on. */
 export type GraphTag = {
 	name: string,
@@ -1556,6 +1743,12 @@ export type ImportAgentConfigRequest = {
 	paths: string[],
 };
 
+/**  Result of importing a SCIP index (`POST /projects/{project_id}/codegraph/scip`). */
+export type ImportScipResponse = {
+	scip: ScipStatus,
+	status: CodeGraphStatus,
+};
+
 /**  Commits on `origin/<branch>` that the branch doesn't have yet. */
 export type Incoming = {
 	commits: number,
@@ -1601,6 +1794,16 @@ export type IncusSettings = {
 	insecure_tls?: boolean,
 	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
 	hub_url?: string | null,
+};
+
+/**  One indexed branch summary. */
+export type IndexedBranch = {
+	branch: string,
+	commit_sha: string,
+	indexed_at: number,
+	file_count: number,
+	symbol_count: number,
+	edge_count: number,
 };
 
 /**  `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`. */
@@ -2195,6 +2398,8 @@ export type RepoConfig = {
 	 *  agent (a dev server, a database, a watcher, a one-off task); see [`AppCommand`].
 	 */
 	commands?: AppCommand[],
+	/**  `[codegraph]`: optional repo-level defaults for Turnout's native Code Graph. */
+	codegraph?: CodeGraphRepoConfig,
 };
 
 /**  `POST /projects/{project_id}/branches/rewritten`. */
@@ -2421,6 +2626,15 @@ export type SavedFile = {
 	hash: BlobHash,
 };
 
+/**  Compiler-verified SCIP overlay status for a project. */
+export type ScipStatus = {
+	tool_name?: string | null,
+	tool_version?: string | null,
+	imported_at: number,
+	covered_files: number,
+	scip_edges: number,
+};
+
 export type ServerEvent = 
 /**  First frame after connect. */
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | 
@@ -2465,6 +2679,8 @@ export type ServerEvent =
  *  changed its data (`data: true`).
  */
 { type: "dashboard_changed"; project_id: ProjectId; name: string; data: boolean } | 
+/**  A project's Code Graph status, config, or indexing progress changed. */
+{ type: "code_graph_changed"; status: CodeGraphStatus } | 
 /**  Generic toast-level notice. */
 { type: "notice"; level: NoticeLevel; message: string };
 
@@ -2642,6 +2858,16 @@ brief: string };
  */
 export type SetGitSshKeyRequest = {
 	private_key?: string | null,
+};
+
+/**  Line-numbered verbatim source snippet grouped by file. */
+export type SourceSnippet = {
+	file_path: string,
+	start_line: number,
+	end_line: number,
+	dirty: boolean,
+	/**  Verbatim lines prefixed with `<line>\t<code>`. */
+	content: string,
 };
 
 /**  `POST /projects/{id}/apps/runs`. */
@@ -2846,6 +3072,14 @@ export type TranscribeResponse = {
 	model: string,
 };
 
+/**  `POST /projects/{project_id}/codegraph/index`. */
+export type TriggerCodeGraphIndexRequest = {
+	/**  Specific branch to index; `None` indexes the configured branch set. */
+	branch?: string | null,
+	/**  Ignore the content-addressed extraction cache and re-parse files. */
+	force?: boolean,
+};
+
 /**  Uncommitted work included in a `local` version. */
 export type UncommittedInfo = {
 	/**  Changed files (without `env` ones). */
@@ -2954,6 +3188,15 @@ export type UpdateBlockRequest = {
 	use_desktop?: boolean | null,
 };
 
+/**  `PATCH /projects/{project_id}/codegraph`. */
+export type UpdateCodeGraphConfigRequest = {
+	enabled?: boolean | null,
+	cross_project?: boolean | null,
+	index_all_branches?: boolean | null,
+	max_file_bytes?: number | null,
+	exclude_globs?: string[] | null,
+};
+
 export type UpdateDashboardRequest = {
 	/**  Also how a dropped mode is restored. */
 	mode?: DashboardMode | null,
@@ -2996,6 +3239,10 @@ export type UpdateProjectRequest = {
 	 *  computer. Refused, with nothing changed, if the Hub can't reach it.
 	 */
 	origin_url?: string | null,
+	/**  Toggle native Code Graph indexing for this project (disabled by default). */
+	codegraph_enabled?: boolean | null,
+	/**  Allow cross-project Code Graph querying when enabled. */
+	codegraph_cross_project?: boolean | null,
 };
 
 export type UpdateSandboxBackendRequest = {

@@ -13,6 +13,8 @@ export type Route =
   | { name: "artifacts"; projectId: string; path?: string }
   /** `dashboard`: the folder's name of the one to show (`?name=`), else the last one shown. */
   | { name: "dashboards"; projectId: string; dashboard?: string }
+  /** Native Code Graph status, configuration, SCIP import, and interactive explorer. */
+  | { name: "codegraph"; projectId: string; branch?: string }
   /** The project's applications: commands of `.turnout.toml` running on its branches; `branch` = the one in view. */
   | { name: "app"; projectId: string; branch?: string }
   /** A shell in a branch's folder, on `node` (else the node that holds the branch). */
@@ -98,6 +100,10 @@ export function parseRoute(full: string): Route {
     const dashboard = new URLSearchParams(search).get("name");
     return { name: "dashboards", projectId: parts[1], ...(dashboard ? { dashboard } : {}) };
   }
+  if (parts[0] === "projects" && parts[1] && parts[2] === "codegraph") {
+    const branch = new URLSearchParams(search).get("branch");
+    return { name: "codegraph", projectId: parts[1], ...(branch ? { branch } : {}) };
+  }
   if (parts[0] === "projects" && parts[1]) {
     const branch = new URLSearchParams(search).get("branch");
     return { name: "project", projectId: parts[1], ...(branch ? { branch } : {}) };
@@ -134,6 +140,8 @@ export function href(r: Route): string {
       return `#/projects/${e(r.projectId)}/artifacts${r.path ? `?path=${e(r.path).replace(/%2F/g, "/")}` : ""}`;
     case "dashboards":
       return `#/projects/${e(r.projectId)}/dashboards${search([["name", r.dashboard]])}`;
+    case "codegraph":
+      return `#/projects/${e(r.projectId)}/codegraph${search([["branch", r.branch]])}`;
     case "app":
       return `#/projects/${e(r.projectId)}/app${search([["branch", r.branch]])}`;
     case "terminal":
