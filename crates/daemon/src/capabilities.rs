@@ -99,7 +99,7 @@ pub async fn git_version() -> Option<String> {
     )
 }
 
-/// A screen agents can open apps on (`runner/desktop/`): sway, wayvnc and dbus-daemon found,
+/// A screen agents can open apps on (`runner/desktop/`): Sway on Linux or Tart VM on macOS,
 /// and not turned off.
 pub fn detect_gui() -> bool {
     !crate::runner::desktop::turned_off() && crate::runner::desktop::programs().is_ok()

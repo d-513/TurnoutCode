@@ -110,7 +110,38 @@ describe("ProjectsView", () => {
     expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("web");
     await userEvent.click(screen.getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(location.hash).toBe("#/projects/p2"));
-    expect(callBody(fetch, "POST /projects")).toEqual({ name: "web", origin_url: "https://github.com/acme/web.git", default_branch: null });
+    expect(callBody(fetch, "POST /projects")).toEqual({
+      name: "web",
+      origin_url: "https://github.com/acme/web.git",
+      default_branch: null,
+      default_use_browser: true,
+      default_use_desktop: false,
+    });
+  });
+
+  it("edits default project capabilities from the project menu", async () => {
+    const fetch = mockFetch({
+      "GET /projects": () => [project()],
+      "GET /projects/p1/graph": () => graph([]),
+      "PATCH /projects/p1": (b) => {
+        const patch = b as { default_use_browser?: boolean; default_use_desktop?: boolean };
+        return project({
+          default_use_browser: patch.default_use_browser ?? true,
+          default_use_desktop: patch.default_use_desktop ?? false,
+        });
+      },
+    });
+    render(<ProjectsView />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Default capabilities…" }));
+    const dialog = screen.getByRole("dialog", { name: "Default capabilities" });
+    await userEvent.click(within(dialog).getByRole("switch", { name: "Virtual screen" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save defaults" }));
+    expect(await screen.findByText(/virtual screen on by default/)).toBeTruthy();
+    expect(callBody(fetch, "PATCH /projects/p1")).toEqual({
+      default_use_browser: true,
+      default_use_desktop: true,
+    });
   });
 });
 
@@ -163,6 +194,8 @@ describe("CreateProjectModal local folder (desktop)", () => {
       name: "shop",
       origin_url: "git@github.com:acme/shop.git",
       default_branch: "trunk",
+      default_use_browser: true,
+      default_use_desktop: false,
     });
     expect(invoke).toHaveBeenCalledWith("set_project_folder", {
       projectId: "p3",

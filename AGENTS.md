@@ -161,7 +161,7 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[capabilities] {browser, desktop}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
 | others | `users`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
@@ -185,8 +185,8 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 * `config.rs` = `HubConfig` (defaults < `hub.toml` < env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`); `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
   branch, `sync_mode`, `agent_limits`, `helper_agent`, `hub_guest_url`, `sandbox_git_name`, `sandbox_git_email`, `sandbox_idle_stop_mins`).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
-* `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch).
-  `PATCH /projects/{id}` renames and changes origin. Delete is refused while a chat runs; it doesn't delete folders on nodes.
+* `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch) and optional `default_use_browser` (`true`) / `default_use_desktop` (`false`, opt-in; migration `0051_project_capabilities.sql`).
+  `PATCH /projects/{id}` renames, changes origin, and updates default capabilities. Delete is refused while a chat runs; it doesn't delete folders on nodes.
 * Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`).
 
 ### 5.3 Nodes
@@ -665,29 +665,15 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 ### 5.19 Computer use (a screen per chat)
 
-`docs/Computer_Use.md` (plan + as built), contract `protocol/src/desktop.rs`, daemon `runner/desktop/`, Hub `desktop.rs`, web `blocks/DesktopPanel.tsx` + `desktopView.ts`.
-* **Screen** (`desktop/mod.rs`, `session.rs`): a headless sway (pixman, 1280×800, no key bindings, windows floating and centred) per chat, started by the
-  first `desktop_*` call, with its own D-Bus (minimal config, no service dirs; also the accessibility bus), `at-spi2-registryd`, Xwayland, `HOME` and
-  `XDG_RUNTIME_DIR`; one process group (`ports.groups`), every program through `procs::command` with `TURNOUT_DESKTOP_OF=<chat>`. ≤ 4 per node, idle
-  close after 15 min without windows, closed on stop/move/fail/`desktop_close`; never restarted: leftovers are killed at daemon start (`stop_leftovers`).
-* **Environment**: `child_env::chat_private_names` strips `DISPLAY`, `WAYLAND_DISPLAY`, `AT_SPI_BUS_ADDRESS` and sway's socket from every chat
-  process (screen or not: an agent's app must never open on the user's desktop). `DBUS_SESSION_BUS_ADDRESS` is kept so agents (`agy`, `copilot`)
-  and host tools can reach the user's system keyring (`org.freedesktop.secrets`); Turnout's headless browser still removes it. `Runner::chat_env`
-  adds `Desktops::env` (the screen's fixed Wayland and AT-SPI paths whenever the node has the programs; `DISPLAY` once Xwayland runs;
-  `desktop_windows` also gives the screen's `DBUS_SESSION_BUS_ADDRESS` for Qt/Chromium trees or an isolated bus).
-* **Agent's hands** (`wl.rs`): the daemon is a Wayland client on its own thread: one virtual pointer and keyboard (own XKB keymap, any Unicode,
-  `keys.rs`), `ext-image-copy-capture` screenshots, `ext-data-control` clipboard. Never `uinput`/`ydotool`. Windows from sway IPC (`sway.rs`).
-* **Tree** (`atspi.rs`, zbus; `snapshot.rs`, pure): the daemon serves `org.a11y.Bus`/`org.a11y.Status` on the screen's bus, reads apps' trees with refs
-  `e<n>` (stale refs refused before any input) and diffs them with the browser's `diff`. **Screen text starts with `HEADER`**.
-* **Tools** (`tools.rs`, 17 `desktop_*`, listed lazily only when the node has the programs): actions return one line + a tree diff, screenshots are JPEG
-  (≤ 1568 px, 1.15 MP, coordinates mapped back) and chat Media. While the user has taken over, actions wait ≤ 60 s.
-* **View** (`view.rs`): `StreamHeader::Vnc` → wayvnc on the screen's unix socket (started by the first viewer, stopped 30 s after the last), relayed
-  as RFB; Key/Pointer/ClientCutText pass only while taken over, unknown messages end the stream. `DaemonEvent::Desktop` → Hub `Desktops` (from the
-  owning node only) → `ServerEvent::DesktopChanged`, `BlockDetail.desktop`; `GET /blocks/{id}/vnc` goes only to the node that reports the screen;
-  `POST /blocks/{id}/desktop/take {taken, focus?}` → `HubRequest::DesktopTake`. Web: "Screen: …" in the chat facts opens the panel (noVNC, lazy).
-* **Programs** (`session.rs::find`): `TURNOUT_DESKTOP_TOOLS`, then `PATH`, registryd also in `../libexec` and distro paths; `detect_gui` =
-  available. Nix `turnout-desktop-tools` (modules' `screens`, default on; dev shell; app wrapper); guests install them best-effort.
-  `make test` brings them from nixpkgs for the live test (`runner/desktop/tests.rs`).
+`docs/Computer_Use.md` (plan + as built + macOS research), contract `protocol/src/desktop.rs`, daemon `runner/desktop/` (`mod, session, keys, rfb, view` cross-platform; `linux, wl, sway, atspi, snapshot, tools` on Linux; `macos` on macOS), Hub `desktop.rs`, web `blocks/DesktopPanel.tsx` + `desktopView.ts` + `desktopCapture.ts`, `lib/capabilities.ts` + `blocks/Capabilities.tsx`.
+* **Opt-in by default**: `projects.default_use_browser = 1`, `projects.default_use_desktop = 0` (`0051_project_capabilities.sql`). New chats inherit from their project when `use_browser`/`use_desktop` are omitted (`None`); `PATCH /blocks/{id}` updates them live and sends `HubRequest::ConfigureBlock` to the holding or screen-reporting node (closing the screen immediately when turned off). When `use_desktop` is false, `desktop_*` tools are neither listed nor callable and `session::app_env` is not injected (while `child_env` still strips the user's real display variables).
+* **Linux screen** (`desktop/linux.rs`, `session.rs`): a headless sway (pixman, 1280×800, no key bindings, windows floating and centred with ink-on-paper titlebars `default_border normal 2` + `title_format "%title — %app_id"` and a lightweight top `swaybar` status bar reading `<rt>/bar_status`) per chat, started by the first `desktop_*` call, with its own D-Bus (minimal config, no service dirs; also the accessibility bus), `at-spi2-registryd`, Xwayland, `HOME` and `XDG_RUNTIME_DIR`; one process group (`ports.groups`), every program through `procs::command` with `TURNOUT_DESKTOP_OF=<chat>`. ≤ 4 per node, idle close after 15 min without windows, closed on stop/move/fail/`desktop_close`; never restarted: leftovers are killed at daemon start (`stop_leftovers`).
+* **macOS screen** (`desktop/macos.rs`, `rfb.rs`): macOS WindowServer enforces one cursor/focus/pasteboard per login session, so Turnout never hijacks the host desktop. Genuine isolation on macOS comes from (1) built-in Podman/Docker sandboxes (Linux Sway screen inside the container) or (2) **Tart** (`tart` + `TURNOUT_DESKTOP_VM=<base-vm>`): APFS CoW clones (`turnout-screen-*`) booted headlessly with `tart run --no-graphics --vnc-experimental`, driven via pure-Rust RFB 3.8 (`rfb.rs`, None + VNC DES auth) and streamed via `rfb::proxy_vnc` + `view::Filter`. `LocalSettings.desktop` (`DesktopStatusInfo`) reports backend availability in Settings → This computer (`local.desktop`).
+* **Environment**: `child_env::chat_private_names` strips `DISPLAY`, `WAYLAND_DISPLAY`, `AT_SPI_BUS_ADDRESS` and sway's socket from every chat process (screen or not: an agent's app must never open on the user's desktop). `DBUS_SESSION_BUS_ADDRESS` is kept so agents (`agy`, `copilot`) and host tools can reach the user's system keyring (`org.freedesktop.secrets`); Turnout's headless browser still removes it. `Runner::chat_env` adds `Desktops::env` only when `use_desktop` is true on a node with a Linux screen (`DISPLAY` once Xwayland runs).
+* **Agent's hands** (`wl.rs` on Linux, `rfb.rs` on macOS Tart VM): Wayland virtual pointer/keyboard (`keys.rs`) + `ext-image-copy-capture` + `ext-data-control` + sway IPC (`sway.rs`) + AT-SPI2 (`atspi.rs`/`snapshot.rs`) on Linux; pure-Rust RFB framebuffer/pointer/key/clipboard on macOS Tart VM. **Screen text starts with `HEADER`**.
+* **Tools** (`tools.rs` / `macos.rs::tools`, listed lazily only when `use_desktop` is enabled AND the node has a screen): screenshots are JPEG (≤ 1568 px, coordinates mapped back) and chat Media. While the user has taken over, actions wait ≤ 60 s.
+* **View** (`view.rs`, `rfb.rs::proxy_vnc`): `StreamHeader::Vnc` → wayvnc (Linux) or Tart VNC (macOS), filtered by `view::Filter` so Key/Pointer/ClientCutText pass only while taken over. `DaemonEvent::Desktop` → Hub `Desktops` (owning node only) → `ServerEvent::DesktopChanged`, `BlockDetail.desktop`; `POST /blocks/{id}/desktop/take {taken, focus?}` → `HubRequest::DesktopTake`. Web (`DesktopPanel.tsx` + `desktopCapture.ts`): forces a visible browser cursor (`crosshair` when open, `default` otherwise) in view-only mode (overriding noVNC's `cursor: none`) and enables `showDotCursor` when taken over; supports direct click-and-drag region screenshot capture (plus full-screen capture) in both `fit` and `actual` zoom modes with Copy PNG, Save PNG, and Attach to chat.
+* **Programs** (`session.rs::find` / `macos.rs::detect_status`): Linux checks `TURNOUT_DESKTOP_TOOLS` then `PATH` (`sway`, `swaybar`, `wayvnc`, `dbus-daemon`, `Xwayland`, `at-spi2-registryd`); macOS checks `tart` + `TURNOUT_DESKTOP_VM` (and detects Podman/Docker for sandbox guidance); `detect_gui` = available.
 * **Offline**: the screen and tools need no Hub (Media is kept and sent later); watching needs the Hub (`NEEDS_HUB`).
 
 ### 5.20 Terminals (a shell on a branch, not on a chat)
@@ -871,7 +857,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
 
 ### Message bars and chat
 * Two bars, one family: `blocks/Composer.tsx` (chat: Send, Stop, Retry, why it waits) and `graph/ChatComposer.tsx` (every new chat,
-  inline or on `NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`). Row: attach + Step left; `RunSettings.tsx`, mic, Send right.
+  inline or on `NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`). Row: attach + Step + `CapabilitiesButton` (`blocks/Capabilities.tsx`, extensible per-chat browser/screen/CUA popover inheriting project defaults) left; `RunSettings.tsx`, mic, Send right.
   Nothing appears or disappears in the row as you work; effort is always its own picker before the agent button
   (`RunSettings`: "High" / "Default", at every width and on phones; only an agent without effort steps has none), never nested in the agent button. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
 * `PromptArea` sizes itself (`useAutoGrow`): **never a `flex-1`/`min-h-0` item**.

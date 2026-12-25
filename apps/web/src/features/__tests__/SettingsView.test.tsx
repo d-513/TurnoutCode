@@ -28,6 +28,12 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
   cas_debounce_ms: 2000,
   browser_path: null,
   browser: "/usr/bin/chromium",
+  desktop: {
+    available: true,
+    backend: "sway",
+    summary: "Headless Sway (Wayland)",
+    detail: "Isolated Wayland screen per chat via /usr/bin/sway and /usr/bin/wayvnc.",
+  },
   run_chats: true,
   host_sandboxes: true,
   isolate_network: false,

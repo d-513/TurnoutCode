@@ -379,6 +379,12 @@ pub struct CreateProjectRequest {
     /// GitHub/Git origin to mirror into the Hub bare repo. `None` = empty local repo.
     pub origin_url: Option<String>,
     pub default_branch: Option<String>,
+    /// Default for new chats: allow Turnout's built-in headless browser (`None` = `true`).
+    #[serde(default)]
+    pub default_use_browser: Option<bool>,
+    /// Default for new chats: allow Turnout's isolated virtual screen (`None` = `false`, opt-in).
+    #[serde(default)]
+    pub default_use_desktop: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -395,10 +401,10 @@ pub struct CreateBlockRequest {
     pub model: Option<String>,
     /// `None` = the agent's default.
     pub effort: Option<Effort>,
-    /// Allow Turnout's built-in browser (`browser_*`); `None` = enabled (`true`).
+    /// Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`.
     #[serde(default)]
     pub use_browser: Option<bool>,
-    /// Allow Turnout's virtual screen (`desktop_*`, sway); `None` = enabled (`true`).
+    /// Allow Turnout's isolated virtual screen (`desktop_*`); `None` = project's `default_use_desktop`.
     #[serde(default)]
     pub use_desktop: Option<bool>,
     /// `None` = let the scheduler pick (or resolve `sandbox_backend_id`).
@@ -935,6 +941,12 @@ pub struct UpdateProjectRequest {
     )]
     #[specta(optional, type = Option<String>)]
     pub origin_url: Option<Option<String>>,
+    /// Default for new chats: allow Turnout's built-in browser (`None` = unchanged).
+    #[serde(default)]
+    pub default_use_browser: Option<bool>,
+    /// Default for new chats: allow Turnout's isolated virtual screen (`None` = unchanged).
+    #[serde(default)]
+    pub default_use_desktop: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

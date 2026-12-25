@@ -129,8 +129,15 @@ fn a_push_whose_answer_never_arrives_still_counts() {
             tip(&hub, p, "feat").await.as_deref() == Some(b.as_str())
         })
         .await;
-        let left = hub.state.repos.rev_parse(p, &incoming).await.unwrap();
-        assert_eq!(left, None, "the offer was taken");
+        until("the offer was taken", async || {
+            hub.state
+                .repos
+                .rev_parse(p, &incoming)
+                .await
+                .unwrap()
+                .is_none()
+        })
+        .await;
         drop((control, replies));
         conn.close(0u32.into(), b"bye");
         endpoint.close().await;

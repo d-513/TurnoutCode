@@ -30,6 +30,8 @@ import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts"
 import { StepPicker } from "../blocks/StepPicker";
 import { StepLine } from "../blocks/StepLine";
 import { ACCESS, RunSettings, type AccessChoice } from "../blocks/RunSettings";
+import { CapabilitiesButton } from "../blocks/Capabilities";
+import { projectCapabilityDefaults, type CapabilityValues } from "../../lib/capabilities";
 import { newestPlan, STEP_LABEL, stepRequest, stepSends } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
 import { useKnownArtifacts } from "../artifacts/data";
@@ -82,8 +84,8 @@ export function chatRequest(o: {
   permission?: PermissionMode | null;
   model?: string | null;
   effort?: Effort | null;
-  useBrowser?: boolean;
-  useDesktop?: boolean;
+  useBrowser?: boolean | null;
+  useDesktop?: boolean | null;
   /** Make it a task. */
   task?: TaskSpec | null;
 }): CreateBlockRequest {
@@ -95,8 +97,8 @@ export function chatRequest(o: {
     permission_mode: o.permission ?? null,
     model: o.model?.trim() || null,
     effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
-    use_browser: o.useBrowser ?? true,
-    use_desktop: o.useDesktop ?? true,
+    use_browser: o.useBrowser ?? null,
+    use_desktop: o.useDesktop ?? null,
     target_node_id: o.machine || null,
     sandbox_backend_id: o.sandboxBackendId || null,
     prompt: o.prompt.trim() || null,
@@ -115,20 +117,19 @@ function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefin
   return s.step_input.plan ? `${name} ${fileName(s.step_input.plan)}` : name;
 }
 
-// Agent, model, access, tools and node stay as last chosen: most people use the same ones all day.
+// Agent, model, access and node stay as last chosen: most people use the same ones all day.
+// Per-chat capabilities default from each project's settings (`default_use_browser`, `default_use_desktop`).
 // `node`: encoded NodeTarget (`any`, `node:<id>`, `backend:<id>`), or "" = never chosen (this computer).
-type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string; use_browser: boolean; use_desktop: boolean };
+type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string };
 const REMEMBER_KEY = "turnout.composer.v1";
 
 function remembered(): Remembered {
-  const fallback: Remembered = { harness: "claude_code", model: "", permission: "", effort: "", node: "", use_browser: true, use_desktop: true };
+  const fallback: Remembered = { harness: "claude_code", model: "", permission: "", effort: "", node: "" };
   try {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
     if (!NEW_ACCESS.some((a) => a.value === v.permission)) v.permission = "";
     if (typeof v.model !== "string") v.model = "";
-    if (typeof v.use_browser !== "boolean") v.use_browser = true;
-    if (typeof v.use_desktop !== "boolean") v.use_desktop = true;
     return v;
   } catch {
     return fallback;
@@ -197,7 +198,16 @@ export function ChatComposer({
   const ready = !offline && !uploading && (!!prompt.trim() || attachments.length > 0 || stepSends(step, false));
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
-  const [{ harness, model, permission, effort, node, use_browser, use_desktop }, setSettings] = useState(remembered);
+  const [{ harness, model, permission, effort, node }, setSettings] = useState(remembered);
+  const projectDefaults = useMemo(() => projectCapabilityDefaults(project), [project.default_use_browser, project.default_use_desktop]);
+  const [capOverrides, setCapOverrides] = useState<Partial<CapabilityValues>>({});
+  useEffect(() => {
+    setCapOverrides({});
+  }, [project.id]);
+  const capabilities: CapabilityValues = {
+    browser: capOverrides.browser ?? projectDefaults.browser,
+    desktop: capOverrides.desktop ?? projectDefaults.desktop,
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -314,8 +324,8 @@ export function ChatComposer({
       permission: permission || null,
       model: model || null,
       effort: effort || null,
-      useBrowser: use_browser,
-      useDesktop: use_desktop,
+      useBrowser: capabilities.browser,
+      useDesktop: capabilities.desktop,
       task: spec,
     });
     try {
@@ -448,6 +458,18 @@ export function ChatComposer({
               set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT }) : null),
             }}
           />
+          <CapabilitiesButton
+            values={capabilities}
+            defaults={projectDefaults}
+            onChange={(cap, enabled) => setCapOverrides((prev) => ({ ...prev, [cap]: enabled }))}
+            onReset={() => setCapOverrides({})}
+            context={{
+              node: nodeId ? nodes.find((n) => n.id === nodeId) ?? null : null,
+              sandboxBackend: sandboxBackendId ? storeBackends.find((b) => b.id === sandboxBackendId) ?? null : null,
+              nodes,
+            }}
+            scopeNote={`Defaults from ${project.name}`}
+          />
           <RunSettings
             harness={harness}
             onHarness={(v) => remember({ harness: v, ...(v !== harness ? { model: "" } : {}) })}
@@ -460,12 +482,6 @@ export function ChatComposer({
             access={permission}
             accessOptions={NEW_ACCESS}
             onAccess={(v) => remember({ permission: v as PermissionMode | "" })}
-            tools={{
-              browser: use_browser,
-              onBrowser: (v) => remember({ use_browser: v }),
-              desktop: use_desktop,
-              onDesktop: (v) => remember({ use_desktop: v }),
-            }}
             node={{
               control: (
                 <NodeSelector

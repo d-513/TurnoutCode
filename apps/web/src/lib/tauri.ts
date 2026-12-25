@@ -16,6 +16,14 @@ export type LocalSettingsSaved = Partial<{
   isolate_network: boolean;
 }>;
 
+/** Isolated virtual screen availability on this computer (`crates/daemon/src/runner/desktop/`). */
+export type DesktopStatusInfo = {
+  available: boolean;
+  backend: "sway" | "tart_vm" | "none" | string;
+  summary: string;
+  detail: string;
+};
+
 /** Effective local node (daemon) settings plus where they are stored. */
 export type LocalSettings = {
   node_name: string;
@@ -30,6 +38,8 @@ export type LocalSettings = {
   browser_path: string | null;
   /** The browser agents get, as found now; `null` = none (no browser tools on this computer). */
   browser: string | null;
+  /** Virtual screen backend availability on this computer (Linux Sway, macOS Tart VM, or why unavailable). */
+  desktop?: DesktopStatusInfo;
   /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Docker/Podman through. */
   run_chats: boolean;
   host_sandboxes: boolean;

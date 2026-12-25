@@ -1,12 +1,17 @@
-//! The user's view of a chat's screen: a Hub-opened `StreamHeader::Vnc` stream relayed to the
-//! screen's wayvnc. The node reads what the viewer sends (RFB client messages are few and simply
-//! framed) and lets keys, pointer and clipboard through only while the user has taken over;
-//! everything from wayvnc passes as it is.
+//! RFB client-to-server filtering for the user's view of a chat's screen.
+//!
+//! The node reads what the viewer sends (RFB client messages are few and simply framed) and lets
+//! keys, pointer and clipboard through only while the user has taken over; everything from the
+//! VNC server passes as it is.
 
+#[cfg(target_os = "linux")]
 use super::Desktops;
+#[cfg(target_os = "linux")]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(target_os = "linux")]
 use turnout_protocol::ids::BlockId;
 
+#[cfg(target_os = "linux")]
 impl Desktops {
     /// Serve one viewer until either side ends.
     pub async fn view<W, R>(&self, chat: BlockId, mut send: W, mut recv: R) -> anyhow::Result<()>
@@ -59,8 +64,10 @@ impl Desktops {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct Leaving(std::sync::Arc<super::Desktop>);
 
+#[cfg(target_os = "linux")]
 impl Drop for Leaving {
     fn drop(&mut self) {
         self.0.viewer(false);
@@ -90,6 +97,16 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// Create a filter already past the RFB handshake (used when the proxy handled handshake +
+    /// backend auth itself and now relays post-ClientInit messages).
+    pub fn post_init() -> Self {
+        Self {
+            stage: Stage::Messages,
+            buf: Vec::new(),
+            input_seen: false,
+        }
+    }
+
     /// Bytes from the viewer -> bytes for wayvnc. Input (keys, pointer, clipboard) only when
     /// `taken`. `Err`: not RFB as we know it; the connection ends.
     pub fn feed(&mut self, data: &[u8], taken: bool) -> anyhow::Result<Vec<u8>> {

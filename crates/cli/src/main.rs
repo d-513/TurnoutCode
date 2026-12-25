@@ -371,6 +371,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     name,
                     origin_url: origin,
                     default_branch,
+                    default_use_browser: None,
+                    default_use_desktop: None,
                 };
                 let p: Project = c.post(routes::PROJECTS, &req).await?;
                 emit(json, &p, |p| output::project(p, now))?;

@@ -18,7 +18,7 @@ describe("runSummary", () => {
 });
 
 function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
-  const on = { onHarness: vi.fn(), onModel: vi.fn(), onEffort: vi.fn(), onAccess: vi.fn(), onBrowser: vi.fn(), onDesktop: vi.fn(), onNode: vi.fn() };
+  const on = { onHarness: vi.fn(), onModel: vi.fn(), onEffort: vi.fn(), onAccess: vi.fn(), onNode: vi.fn() };
   render(
     <RunSettings
       harness="claude_code"
@@ -34,7 +34,6 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
       access=""
       accessOptions={ACCESS_NEW}
       onAccess={on.onAccess}
-      tools={{ browser: true, onBrowser: on.onBrowser, desktop: true, onDesktop: on.onDesktop }}
       node={{ value: "a", options: [{ value: "a", label: "alpha" }, { value: "b", label: "beta" }], onChange: on.onNode }}
       {...patch}
     />,
@@ -64,7 +63,7 @@ describe("RunSettings", () => {
     expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
   });
 
-  it("switches agent, model, access and browser/screen toggles while keeping the panel open", async () => {
+  it("switches agent, model and access while keeping the panel open", async () => {
     const on = setup();
     await userEvent.click(screen.getByRole("button", { name: "Agent and how it works: Claude Code" }));
     const panel = screen.getByRole("dialog", { name: "Agent and how it works" });
@@ -73,10 +72,6 @@ describe("RunSettings", () => {
     expect(on.onModel).toHaveBeenCalledWith("claude-opus-4-6");
     await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Access" })).getByRole("radio", { name: "Ask first" }));
     expect(on.onAccess).toHaveBeenCalledWith("ask");
-    await userEvent.click(within(panel).getByRole("switch", { name: "Built-in browser" }));
-    expect(on.onBrowser).toHaveBeenCalledWith(false);
-    await userEvent.click(within(panel).getByRole("switch", { name: "Virtual screen" }));
-    expect(on.onDesktop).toHaveBeenCalledWith(false);
     await userEvent.click(within(within(panel).getByRole("radiogroup", { name: "Agent" })).getByRole("radio", { name: "Codex" }));
     expect(on.onHarness).toHaveBeenCalledWith("codex");
     expect(screen.getByRole("dialog", { name: "Agent and how it works" })).toBeTruthy();

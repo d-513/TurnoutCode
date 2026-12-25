@@ -7,7 +7,7 @@ use turnout_protocol::{
     model::Project,
 };
 
-const COLS: &str = "id, name, bare_repo_path, origin_url, default_branch, created_at";
+const COLS: &str = "id, name, bare_repo_path, origin_url, default_branch, default_use_browser, default_use_desktop, created_at";
 
 /// `forge` is left to `crate::forge::annotate`: it depends on the configured Git hosts.
 fn from_row(r: &SqliteRow) -> Result<Project, sqlx::Error> {
@@ -22,6 +22,8 @@ fn from_row(r: &SqliteRow) -> Result<Project, sqlx::Error> {
             .and_then(crate::forge::origin::repo_path),
         origin_url,
         default_branch: r.try_get("default_branch")?,
+        default_use_browser: r.try_get("default_use_browser")?,
+        default_use_desktop: r.try_get("default_use_desktop")?,
         created_at: r.try_get("created_at")?,
     })
 }
@@ -33,7 +35,8 @@ pub async fn insert(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO projects (id, owner_user_id, name, bare_repo_path, origin_url, \
-         default_branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         default_branch, default_use_browser, default_use_desktop, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(p.id.to_string())
     .bind(owner.to_string())
@@ -41,6 +44,8 @@ pub async fn insert(
     .bind(&p.bare_repo_path)
     .bind(&p.origin_url)
     .bind(&p.default_branch)
+    .bind(p.default_use_browser)
+    .bind(p.default_use_desktop)
     .bind(p.created_at)
     .execute(e)
     .await?;
@@ -204,4 +209,21 @@ pub async fn set_default_branch(
             .rows_affected()
             > 0,
     )
+}
+
+pub async fn set_capabilities(
+    e: impl SqliteExecutor<'_>,
+    id: ProjectId,
+    default_use_browser: bool,
+    default_use_desktop: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE projects SET default_use_browser = ?, default_use_desktop = ? WHERE id = ?",
+    )
+    .bind(default_use_browser)
+    .bind(default_use_desktop)
+    .bind(id.to_string())
+    .execute(e)
+    .await?;
+    Ok(())
 }

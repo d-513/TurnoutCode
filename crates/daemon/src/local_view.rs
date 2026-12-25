@@ -270,6 +270,8 @@ fn made_up(id: ProjectId, near: &str) -> Project {
         forge: None,
         repo: None,
         default_branch: "main".into(),
+        default_use_browser: true,
+        default_use_desktop: false,
         created_at: 0,
     }
 }

@@ -3,6 +3,7 @@ declare module "@novnc/novnc" {
   export default class RFB extends EventTarget {
     constructor(target: HTMLElement, url: string | WebSocket, options?: { shared?: boolean; wsProtocols?: string[] });
     viewOnly: boolean;
+    showDotCursor: boolean;
     scaleViewport: boolean;
     clipViewport: boolean;
     resizeSession: boolean;

@@ -17,10 +17,6 @@ pub mod check;
 mod cleanup;
 pub mod credentials;
 pub mod dashboards;
-#[cfg(target_os = "linux")]
-pub mod desktop;
-#[cfg(not(target_os = "linux"))]
-#[path = "desktop/stub.rs"]
 pub mod desktop;
 mod edit;
 mod follow;
@@ -626,13 +622,14 @@ impl Runner {
             .is_none_or(|b| b.use_browser)
     }
 
-    /// Whether this chat may use Turnout's virtual screen (`desktop_*`, sway).
+    /// Whether this chat may use Turnout's virtual screen (`desktop_*`, sway / macOS VM).
+    /// Fail-closed (`false`) if the chat hasn't opted in.
     pub(super) fn chat_allows_desktop(&self, id: BlockId) -> bool {
         self.blocks
             .lock()
             .unwrap()
             .get(&id)
-            .is_none_or(|b| b.use_desktop)
+            .is_some_and(|b| b.use_desktop)
     }
 
     /// Variables of a chat's processes: its folder's, its ports, and its credentials.
@@ -1349,7 +1346,7 @@ impl Runner {
                     return Err(rpc_err(codes::NOT_FOUND, why));
                 };
                 if let Some(id) = focus
-                    && let Err(e) = d.sway.run(&format!("[con_id={id}] focus")).await
+                    && let Err(e) = d.focus_window(id).await
                 {
                     return Err(rpc_err(codes::NOT_FOUND, e));
                 }
