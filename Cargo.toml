@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/protocol",
     "crates/cas",
+    "crates/codegraph",
     "crates/hub",
     "crates/hub-tests",
     "crates/daemon",
@@ -13,6 +14,7 @@ members = [
 default-members = [
     "crates/protocol",
     "crates/cas",
+    "crates/codegraph",
     "crates/hub",
     "crates/hub-tests",
     "crates/daemon",
@@ -30,6 +32,7 @@ publish = false
 # --- internal crates ---
 turnout-protocol = { path = "crates/protocol" }
 turnout-cas = { path = "crates/cas" }
+turnout-codegraph = { path = "crates/codegraph" }
 turnout-daemon = { path = "crates/daemon" }
 turnout-hub = { path = "crates/hub" }
 

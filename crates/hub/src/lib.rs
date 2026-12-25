@@ -34,6 +34,7 @@ pub mod auth;
 pub mod branches;
 pub mod browser;
 pub mod code;
+pub mod codegraph;
 pub mod collab;
 pub mod config;
 pub mod credentials;

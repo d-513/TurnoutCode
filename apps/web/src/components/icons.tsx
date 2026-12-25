@@ -38,6 +38,14 @@ export const IconGraph = (p: P) => (
     <path d="M6 8v8M8 6c6 0 8 2 8 6" />
   </Svg>
 );
+export const IconCodeGraph = (p: P) => (
+  <Svg {...p}>
+    <circle cx="6" cy="6" r="2.2" />
+    <circle cx="18" cy="6" r="2.2" />
+    <circle cx="12" cy="18" r="2.2" />
+    <path d="M8.2 6h7.6M7.1 7.9l3.8 8.2M16.9 7.9l-3.8 8.2" />
+  </Svg>
+);
 export const IconNodes = (p: P) => (
   <Svg {...p}>
     <rect x="3" y="4" width="18" height="6" rx="1.5" />

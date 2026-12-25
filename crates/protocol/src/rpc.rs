@@ -561,6 +561,9 @@ pub struct StartBlockSpec {
     pub merge: Option<StartMerge>,
     /// The dashboards this chat is told about, all of them, sorted by name.
     pub dashboards: Vec<crate::dashboards::DashboardNote>,
+    /// Whether Turnout's Code Graph is enabled for this chat's project (gates MCP tools & prompt).
+    #[serde(default)]
+    pub codegraph_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

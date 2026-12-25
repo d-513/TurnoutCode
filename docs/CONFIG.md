@@ -16,7 +16,7 @@ Later wins: **built-in default < config file < environment variable < command-li
 | What | Path | Moved by |
 |---|---|---|
 | Hub config file | `$XDG_CONFIG_HOME/turnout/hub.toml` (may be missing) | `hub_config` |
-| Hub data (`hub.db`, `repos/`, `vault/`, `hub.key`, `hub.endpoint`, `hub.addrs`) | `$XDG_DATA_HOME/turnout/hub` | `hub_data_dir` |
+| Hub data (`hub.db`, `repos/`, `vault/`, `dashboards/`, `codegraph/`, `hub.key`, `hub.endpoint`, `hub.addrs`) | `$XDG_DATA_HOME/turnout/hub` | `hub_data_dir` |
 | Node config dir (`node.toml`, `settings.json`, `desktop.json`) | `$XDG_CONFIG_HOME/turnout` | `home`, `node_config` (file only) |
 | Node state (`node.key`, `local_cache.db`, `blobs/`, `profiles/`, `browser/`, `nixenv/`, `apps/`, `daemon.lock`) | `$XDG_STATE_HOME/turnout` | `home` |
 | Node socket (`daemon.sock`), desktop lock | `$XDG_RUNTIME_DIR/turnout`, else the state dir | `runtime_dir`, `home` |

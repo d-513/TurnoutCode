@@ -114,6 +114,9 @@ pub fn changed(state: &AppState, project_id: ProjectId) {
         state
             .emit_for_project(project_id, ServerEvent::BranchesChanged { project_id })
             .await;
+        state
+            .codegraph
+            .schedule_debounced(state.clone(), project_id);
     });
 }
 

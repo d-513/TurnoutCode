@@ -101,7 +101,7 @@ impl TestHub {
     async fn join_runner(&self, name: &str, gui: bool) -> NodeId {
         let jt = self
             .sched
-            .mint_join_token(self.admin_id, name, None)
+            .mint_join_token_for(self.admin_id, name, None)
             .await
             .unwrap();
         let caps = NodeCapabilities {

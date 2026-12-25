@@ -66,9 +66,79 @@ pub enum Cmd {
     /// The commands of `.turnout.toml` running on branches: list, start, stop, read their output.
     #[command(subcommand, visible_alias = "app")]
     Apps(AppsCmd),
+    /// Native Code Graph: status, enable/disable, index, clear, explore, impact, SCIP import.
+    #[command(subcommand, visible_alias = "cg")]
+    Codegraph(CodegraphCmd),
     /// Mint node join tokens.
     #[command(subcommand)]
     JoinToken(JoinTokenCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CodegraphCmd {
+    /// Show Code Graph status, counts, languages, disk usage, SCIP status, and warnings.
+    Status { project: ProjectId },
+    /// Enable Code Graph indexing for a project.
+    Enable {
+        project: ProjectId,
+        /// Disable cross-project querying for this project.
+        #[arg(long)]
+        no_cross_project: bool,
+        /// Index all non-archived branches instead of only default + recent branches.
+        #[arg(long)]
+        all_branches: bool,
+    },
+    /// Disable Code Graph indexing for a project.
+    Disable { project: ProjectId },
+    /// Trigger Code Graph indexing now.
+    Index {
+        project: ProjectId,
+        /// Index only this branch.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Ignore cached file extractions and re-parse all files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Delete a project's Code Graph SQLite index completely.
+    Clear {
+        project: ProjectId,
+        /// Skip the confirmation prompt.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Explore a codebase with a natural-language question, symbol, or file path.
+    Explore {
+        project: ProjectId,
+        query: String,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long)]
+        budget: Option<u32>,
+        #[arg(long)]
+        cross_project: bool,
+    },
+    /// Compute blast radius and relevant tests for a symbol or file.
+    Impact {
+        project: ProjectId,
+        target: String,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long)]
+        depth: Option<u32>,
+    },
+    /// Import a SCIP index (`.scip` protobuf or JSON) to upgrade edges to compiler-verified accuracy.
+    ImportScip {
+        project: ProjectId,
+        /// Path to the `.scip` or JSON file (or `-` for stdin).
+        file: String,
+        #[arg(long)]
+        branch: Option<String>,
+        #[arg(long)]
+        tool: Option<String>,
+    },
+    /// List all Turnout projects with Code Graph enabled.
+    Repos,
 }
 
 #[derive(Debug, Subcommand)]

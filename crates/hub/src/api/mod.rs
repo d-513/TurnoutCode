@@ -12,6 +12,7 @@ mod apps;
 mod artifacts;
 mod blocks;
 mod code;
+mod codegraph;
 mod commands;
 mod credentials;
 mod dashboards;
@@ -47,6 +48,7 @@ use std::{str::FromStr, sync::Arc};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use turnout_protocol::{
     api::{API_PREFIX, HealthResponse, routes},
+    codegraph::routes as cg_routes,
     commands::routes as cmd_routes,
     sandboxes::routes as sb_routes,
 };
@@ -142,6 +144,28 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             routes::PROJECT_DASHBOARD_DATA,
             delete(dashboards::delete_data),
         )
+        .route(
+            cg_routes::PROJECT_CODEGRAPH,
+            get(codegraph::status)
+                .patch(codegraph::update)
+                .delete(codegraph::clear),
+        )
+        .route(
+            cg_routes::PROJECT_CODEGRAPH_INDEX,
+            post(codegraph::trigger_index),
+        )
+        .route(
+            cg_routes::PROJECT_CODEGRAPH_SCIP,
+            post(codegraph::import_scip).layer(DefaultBodyLimit::max(
+                turnout_protocol::codegraph::MAX_SCIP_BYTES,
+            )),
+        )
+        .route(
+            cg_routes::PROJECT_CODEGRAPH_QUERY,
+            post(codegraph::query_project),
+        )
+        .route(cg_routes::CODEGRAPH_REPOS, get(codegraph::list_repos))
+        .route(cg_routes::CODEGRAPH_QUERY, post(codegraph::query_global))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_BRANCH_SYNC, get(projects::branch_sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))

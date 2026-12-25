@@ -138,6 +138,7 @@ function reloadAll() {
   Object.keys(s.events).forEach((bid) => void loadEvents(bid, true).catch(() => {}));
   Object.keys(s.details).forEach((bid) => void loadBlock(bid).catch(() => {}));
   Object.keys(s.appOutputs).forEach((id) => void loadAppOutput(id).catch(() => {}));
+  Object.keys(s.codegraphs).forEach((pid) => void loadCodegraph(pid).catch(() => {}));
 }
 
 // Without the Hub, what the store last heard of this computer's node (often "offline", said by a
@@ -226,6 +227,16 @@ export async function loadProjects() {
   const projects = await api.listProjects();
   set((s) => ({ ...s, projects }));
   return projects;
+}
+
+export async function loadCodegraph(projectId: ProjectId) {
+  const status = await api.getCodegraph(projectId);
+  set((s) => ({ ...s, codegraphs: { ...s.codegraphs, [projectId]: status } }));
+  return status;
+}
+
+export function setCodegraphStatus(status: import("../bindings").CodeGraphStatus) {
+  set((s) => ({ ...s, codegraphs: { ...s.codegraphs, [status.project_id]: status } }));
 }
 
 export async function createProject(req: CreateProjectRequest) {

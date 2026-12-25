@@ -559,6 +559,10 @@ impl Scheduler {
             self.emit_block(id).await;
         }
         branches::forget(&self.state, p.id, branch);
+        self.state
+            .codegraph
+            .prune_branch(&self.state, p.id, branch)
+            .await;
         repos.forget_branch(p.id, branch).await?;
         branches::drop_finished(&self.state, p.id).await?;
         // What ran there was stopped by the nodes as they let go of the folders.

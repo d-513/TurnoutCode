@@ -16,6 +16,7 @@ test = false
 [dependencies]
 turnout-protocol = { workspace = true }
 turnout-cas = { workspace = true }
+turnout-codegraph = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }

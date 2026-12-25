@@ -197,18 +197,30 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
         return StatusCode::ACCEPTED.into_response(); // a notification
     };
     let result = match req["method"].as_str().unwrap_or_default() {
-        "initialize" => Ok(json!({
-            "protocolVersion": version(&req["params"]),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": format!(
+        "initialize" => {
+            let cg = s
+                .runner
+                .get()
+                .and_then(Weak::upgrade)
+                .is_some_and(|r| r.chat_codegraph_enabled(chat));
+            let mut instr = format!(
                 "{INSTRUCTIONS} {} {} {} {}",
                 super::agents::INSTRUCTIONS,
                 super::apps::INSTRUCTIONS,
                 super::credentials::INSTRUCTIONS,
                 dashboards::INSTRUCTIONS
-            ),
-        })),
+            );
+            if cg {
+                instr.push(' ');
+                instr.push_str(super::codegraph::INSTRUCTIONS);
+            }
+            Ok(json!({
+                "protocolVersion": version(&req["params"]),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "turnout", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": instr,
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => {
             let r = s.runner.get().and_then(Weak::upgrade);
@@ -218,7 +230,8 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             let desktop = r
                 .as_ref()
                 .is_some_and(|r| r.chat_allows_desktop(chat) && r.desktops.available());
-            Ok(json!({ "tools": tools(ask, browser, desktop) }))
+            let codegraph = r.as_ref().is_some_and(|r| r.chat_codegraph_enabled(chat));
+            Ok(json!({ "tools": tools(ask, browser, desktop, codegraph) }))
         }
         "tools/call" => {
             let p = &req["params"];
@@ -270,7 +283,7 @@ fn version(params: &Value) -> &'static str {
 
 /// Claude otherwise hides them behind a search; not the browser's and the screen's, which most
 /// turns don't need. `browser`, `desktop`: this node has one.
-fn tools(ask: bool, browser: bool, desktop: bool) -> Value {
+fn tools(ask: bool, browser: bool, desktop: bool, codegraph: bool) -> Value {
     let mut all = definitions();
     if let (true, Some(a)) = (ask, all.as_array_mut()) {
         a.push(ask_definition());
@@ -280,6 +293,9 @@ fn tools(ask: bool, browser: bool, desktop: bool) -> Value {
         list.extend(super::agents::definitions());
         list.extend(super::apps::definitions());
         list.extend(dashboards::definitions());
+        if codegraph {
+            list.extend(super::codegraph::definitions());
+        }
     }
     for t in all.as_array_mut().into_iter().flatten() {
         t["_meta"] = json!({"anthropic/alwaysLoad": true});
@@ -510,6 +526,13 @@ async fn call_text(
         n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
         n if super::apps::is_tool(n) => r.app_tool(chat, n, args).await,
         n if dashboards::is_tool(n) => r.dashboard_tool(chat, n, args).await,
+        n if super::codegraph::is_tool(n) => {
+            anyhow::ensure!(
+                r.chat_codegraph_enabled(chat),
+                "Code Graph is disabled for this project."
+            );
+            r.agent_tool(chat, call_id, n, args).await
+        }
         n => anyhow::bail!("there is no tool {n:?}"),
     }
 }
@@ -674,8 +697,8 @@ mod tests {
 
     #[test]
     fn browser_tools_are_listed_only_with_a_browser_and_load_lazily() {
-        let without = tools(false, false, false).as_array().unwrap().len();
-        let with = tools(false, true, false);
+        let without = tools(false, false, false, false).as_array().unwrap().len();
+        let with = tools(false, true, false, false);
         let with = with.as_array().unwrap();
         assert_eq!(with.len(), without + 14);
         for t in with {
@@ -686,8 +709,8 @@ mod tests {
 
     #[test]
     fn desktop_tools_are_listed_only_with_a_screen_and_load_lazily() {
-        let without = tools(false, false, false).as_array().unwrap().len();
-        let with = tools(false, false, true);
+        let without = tools(false, false, false, false).as_array().unwrap().len();
+        let with = tools(false, false, true, false);
         let with = with.as_array().unwrap();
         let expected = if cfg!(target_os = "linux") {
             17
@@ -700,6 +723,42 @@ mod tests {
         for t in with {
             let lazy = t["name"].as_str().unwrap().starts_with("desktop_");
             assert_eq!(t.get("_meta").is_none(), lazy, "{}", t["name"]);
+        }
+    }
+
+    #[test]
+    fn codegraph_tools_are_listed_only_when_enabled() {
+        let without = tools(false, false, false, false);
+        let without_arr = without.as_array().unwrap();
+        assert!(
+            !without_arr
+                .iter()
+                .any(|t| t["name"].as_str().unwrap().starts_with("code_"))
+        );
+
+        let with = tools(false, false, false, true);
+        let with_arr = with.as_array().unwrap();
+        assert_eq!(with_arr.len(), without_arr.len() + 5);
+        for expected in [
+            "code_explore",
+            "code_impact",
+            "code_callers",
+            "code_search",
+            "code_repos",
+        ] {
+            let tool = with_arr
+                .iter()
+                .find(|t| t["name"] == expected)
+                .unwrap_or_else(|| panic!("missing {expected}"));
+            let words = tool["description"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .count();
+            assert!(
+                words <= 60,
+                "{expected} description too long: {words} words"
+            );
         }
     }
 

@@ -172,6 +172,10 @@ pub enum ServerEvent {
         name: String,
         data: bool,
     },
+    /// A project's Code Graph status, config, or indexing progress changed.
+    CodeGraphChanged {
+        status: crate::codegraph::CodeGraphStatus,
+    },
     /// Generic toast-level notice.
     Notice {
         level: NoticeLevel,

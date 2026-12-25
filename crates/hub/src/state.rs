@@ -81,6 +81,8 @@ pub struct AppState {
     pub dashboards: crate::dashboards::Dashboards,
     /// OIDC discovery/JWKS cache + in-memory single-use auth states.
     pub oidc: OidcRuntime,
+    /// Native opt-in Code Graph per project (`<data_dir>/codegraph/<project_id>.db`).
+    pub codegraph: crate::codegraph::CodeGraph,
     /// Lightweight owner lookup cache for hot-path event scoping.
     owners: Arc<RwLock<OwnershipCache>>,
 }
@@ -97,6 +99,7 @@ impl AppState {
         vault: BlobStore,
         dashboards: crate::dashboards::Dashboards,
     ) -> Self {
+        let codegraph = crate::codegraph::CodeGraph::new(config.hub_data_dir.join("codegraph"));
         Self {
             config,
             db,
@@ -113,6 +116,7 @@ impl AppState {
             terminals: Default::default(),
             dashboards,
             oidc: OidcRuntime::new(),
+            codegraph,
             owners: Default::default(),
         }
     }

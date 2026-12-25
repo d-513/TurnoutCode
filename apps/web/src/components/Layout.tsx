@@ -625,6 +625,9 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         <NavItem to={href({ name: "dashboards", projectId })} active={here === "dashboards"} collapsed={collapsed} icon={<PlaceIcon place="dashboards" size={16} />} title={page("Dashboards")} onClick={onClose}>
           Dashboards
         </NavItem>
+        <NavItem to={href({ name: "codegraph", projectId })} active={here === "codegraph"} collapsed={collapsed} icon={<PlaceIcon place="codegraph" size={16} />} title={page("Code Graph")} onClick={onClose}>
+          Code Graph
+        </NavItem>
         <NavItem
           to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}

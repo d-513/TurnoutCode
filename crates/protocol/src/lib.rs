@@ -27,6 +27,7 @@ pub mod apps;
 pub mod artifacts;
 pub mod browser;
 pub mod cas;
+pub mod codegraph;
 pub mod collab;
 pub mod commands;
 pub mod commit_message;
@@ -175,7 +176,28 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<tasks::TaskAction>();
 
     t.register_mut::<cas::CasManifest>()
-        .register_mut::<config::RepoConfig>();
+        .register_mut::<config::RepoConfig>()
+        .register_mut::<config::CodeGraphRepoConfig>();
+    // codegraph
+    t.register_mut::<codegraph::CodeGraphState>()
+        .register_mut::<codegraph::CodeGraphConfig>()
+        .register_mut::<codegraph::UpdateCodeGraphConfigRequest>()
+        .register_mut::<codegraph::TriggerCodeGraphIndexRequest>()
+        .register_mut::<codegraph::IndexedBranch>()
+        .register_mut::<codegraph::ScipStatus>()
+        .register_mut::<codegraph::CodeGraphWarning>()
+        .register_mut::<codegraph::CodeGraphStatus>()
+        .register_mut::<codegraph::CodeGraphRepoSummary>()
+        .register_mut::<codegraph::ImportScipResponse>()
+        .register_mut::<codegraph::EdgeProvenance>()
+        .register_mut::<codegraph::GraphSymbol>()
+        .register_mut::<codegraph::GraphEdge>()
+        .register_mut::<codegraph::GraphHit>()
+        .register_mut::<codegraph::GraphPath>()
+        .register_mut::<codegraph::SourceSnippet>()
+        .register_mut::<codegraph::CodeGraphQueryKind>()
+        .register_mut::<codegraph::CodeGraphQueryRequest>()
+        .register_mut::<codegraph::CodeGraphQueryResponse>();
     // api
     t.register_mut::<api::ApiError>()
         .register_mut::<api::LoginRequest>()

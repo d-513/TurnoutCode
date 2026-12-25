@@ -15,6 +15,7 @@ pub mod browser;
 pub mod cas_sync;
 pub mod check;
 mod cleanup;
+mod codegraph;
 pub mod credentials;
 pub mod dashboards;
 pub mod desktop;
@@ -89,6 +90,8 @@ pub struct BlockState {
     pub use_browser: bool,
     /// Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway).
     pub use_desktop: bool,
+    /// Whether Code Graph is enabled for this chat's project (gates `code_*` MCP tools).
+    pub codegraph_enabled: bool,
 }
 
 pub struct Runner {
@@ -632,6 +635,15 @@ impl Runner {
             .is_some_and(|b| b.use_desktop)
     }
 
+    /// Whether this chat's project has Code Graph enabled (`code_*` tools).
+    pub(super) fn chat_codegraph_enabled(&self, id: BlockId) -> bool {
+        self.blocks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|b| b.codegraph_enabled)
+    }
+
     /// Variables of a chat's processes: its folder's, its ports, and its credentials.
     fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
         self.chat_env_for(id, ws, self.chat_allows_desktop(id))
@@ -796,10 +808,12 @@ impl Runner {
             .unwrap()
             .get_mut(&block.id)
             .is_some_and(|b| {
-                let changed =
-                    b.use_browser != block.use_browser || b.use_desktop != block.use_desktop;
+                let changed = b.use_browser != block.use_browser
+                    || b.use_desktop != block.use_desktop
+                    || b.codegraph_enabled != spec.codegraph_enabled;
                 b.use_browser = block.use_browser;
                 b.use_desktop = block.use_desktop;
+                b.codegraph_enabled = spec.codegraph_enabled;
                 changed
             });
         if !block.use_browser {
@@ -904,6 +918,7 @@ impl Runner {
                 reviewer: block.reviewer,
                 use_browser: block.use_browser,
                 use_desktop: block.use_desktop,
+                codegraph_enabled: spec.codegraph_enabled,
             },
         );
         let prep = self.prepare_env(&acp_start.cwd, &emitter).await?;

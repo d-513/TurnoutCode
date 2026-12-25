@@ -193,6 +193,14 @@ pub async fn update(
             p.default_use_desktop = desktop;
         }
     }
+    if req.codegraph_enabled.is_some() || req.codegraph_cross_project.is_some() {
+        let patch = turnout_protocol::codegraph::UpdateCodeGraphConfigRequest {
+            enabled: req.codegraph_enabled,
+            cross_project: req.codegraph_cross_project,
+            ..Default::default()
+        };
+        state.codegraph.update_config(&state, p.id, patch).await?;
+    }
     Ok(Json(p))
 }
 
@@ -346,6 +354,7 @@ pub async fn delete(
     gc::soon(&state);
     // Their data goes with the project, at once.
     state.dashboards.drop_project(p.id).await;
+    state.codegraph.drop_project(p.id).await;
     let bare = state.repos.bare_path(p.id);
     if let Err(e) = tokio::fs::remove_dir_all(&bare).await
         && e.kind() != std::io::ErrorKind::NotFound

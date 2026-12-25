@@ -59,17 +59,20 @@ describe("navigation: project › branch › place", () => {
     expect(crumbs().getByRole("button", { name: "Branch: feat/x" })).toBeTruthy();
   });
 
-  it("has the branch's four places, always, and the project's three at project level", () => {
+  it("has the branch's four places, always, and the project's four at project level", () => {
     const { go } = mount({ name: "code", projectId: "p1", branch: "feat/x" });
     const row = () => within(screen.getByRole("navigation", { name: /^Places of/ }));
     expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Chat", "Code", "Terminal", "App"]);
     expect(row().getByRole("link", { name: "Code" }).getAttribute("aria-current")).toBe("page");
     expect(row().getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("#/blocks/c-b");
     go({ name: "artifacts", projectId: "p1" });
-    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Dashboards"]);
+    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Dashboards", "Code Graph"]);
     expect(row().getByRole("link", { name: "Dashboards" }).getAttribute("href")).toBe("#/projects/p1/dashboards");
+    expect(row().getByRole("link", { name: "Code Graph" }).getAttribute("href")).toBe("#/projects/p1/codegraph");
     fireEvent.keyDown(window, { key: "3", ctrlKey: true });
     expect(location.hash).toBe("#/projects/p1/dashboards");
+    fireEvent.keyDown(window, { key: "4", ctrlKey: true });
+    expect(location.hash).toBe("#/projects/p1/codegraph");
     go({ name: "dashboards", projectId: "p1", dashboard: "fan-out" });
     expect(crumbs().getByText("Dashboards").getAttribute("aria-current")).toBe("page");
     expect(within(document.querySelector("aside")!).getByRole("link", { name: "Dashboards" }).getAttribute("aria-current")).toBe("page");
