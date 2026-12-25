@@ -49,7 +49,7 @@ export function decodeTarget(raw: string): NodeTarget | null {
 const isUp = (n: Node) => n.status === "online";
 
 const providerIcon = (kind: SandboxBackend["kind"], size = 13) =>
-  kind === "firecracker" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconSandbox size={size} />;
+  kind === "firecracker" || kind === "tart" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconSandbox size={size} />;
 
 /** Human-readable label for the trigger button / summary. */
 export function describeTarget(

@@ -378,7 +378,7 @@ function Jump({ to, children }: { to: string; children: ReactNode }) {
 const rowId = (kind: "node" | "backend", id: string) => `${kind}-${id.replace(/[^\w-]/g, "_")}`;
 const isDim = (n: Node) => n.status === "offline" || n.status === "destroying";
 const providerIcon = (kind: string, size = 15) =>
-  kind === "firecracker" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconServer size={size} />;
+  kind === "firecracker" || kind === "tart" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconServer size={size} />;
 
 function Badge({ children, tone = "neutral", mono }: { children: ReactNode; tone?: "neutral" | "ok" | "warn" | "err" | "ink"; mono?: boolean }) {
   return (

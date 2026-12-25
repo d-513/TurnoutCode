@@ -19,7 +19,7 @@ export type LocalSettingsSaved = Partial<{
 /** Isolated virtual screen availability on this computer (`crates/daemon/src/runner/desktop/`). */
 export type DesktopStatusInfo = {
   available: boolean;
-  backend: "sway" | "tart_vm" | "none" | string;
+  backend: "sway" | "none" | string;
   summary: string;
   detail: string;
 };

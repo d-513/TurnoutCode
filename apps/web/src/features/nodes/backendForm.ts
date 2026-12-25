@@ -10,6 +10,7 @@ import type {
   OciSettings,
   SandboxBackend,
   SandboxBackendKind,
+  TartSettings,
   UpdateSandboxBackendRequest,
 } from "../../bindings";
 import { builtinLabel } from "./nodeTree";
@@ -21,6 +22,7 @@ export const BACKEND_LABEL: Record<SandboxBackendKind, string> = {
   incus: "Incus",
   oci: "Docker / Podman",
   firecracker: "MicroVMs (Firecracker)",
+  tart: "macOS VMs (Tart)",
 };
 
 /** Any kind in words, also one this page doesn't know yet (a newer daemon's built-in type). */
@@ -35,6 +37,7 @@ export const DOCKER_SOCKET = "/var/run/docker.sock";
 export const DEFAULT_INCUS_VM_IMAGE = "turnout-sandbox";
 export const DEFAULT_INCUS_CONTAINER_IMAGE = "turnout-sandbox-container";
 export const DEFAULT_OCI_IMAGE = "localhost/turnout-sandbox:latest";
+export const DEFAULT_TART_IMAGE = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
 
 /** How the Hub talks to a direct connected backend. */
 export type DirectLink = "socket" | "url";
@@ -75,6 +78,12 @@ export type BackendDraft = {
   };
   firecracker: {
     rootfs: string;
+    hub_url: string;
+  };
+  tart: {
+    image: string;
+    cpus: string;
+    mem_mib: string;
     hub_url: string;
   };
   /** Newly typed secret values; empty = keep what is set. */
@@ -120,6 +129,12 @@ export function emptyDraft(kind: SandboxBackendKind = "incus", family: "connecte
     },
     firecracker: {
       rootfs: "",
+      hub_url: "",
+    },
+    tart: {
+      image: "",
+      cpus: "",
+      mem_mib: "",
       hub_url: "",
     },
     secrets: {},
@@ -169,6 +184,13 @@ export function draftOf(b: SandboxBackend): BackendDraft {
       hub_url: str(s.hub_url),
     };
     d.link = d.oci.url ? "url" : "socket";
+  } else if (d.kind === "tart") {
+    d.tart = {
+      image: str(s.image),
+      cpus: numStr(s.cpus),
+      mem_mib: numStr(s.mem_mib),
+      hub_url: str(s.hub_url),
+    };
   } else {
     d.firecracker = {
       rootfs: str(s.rootfs),
@@ -227,7 +249,14 @@ export function draftErrors(d: BackendDraft, set: string[] = []): DraftErrors {
     }
   }
 
-  const hubUrl = d.kind === "incus" ? d.incus.hub_url : d.kind === "oci" ? d.oci.hub_url : d.firecracker.hub_url;
+  const hubUrl =
+    d.kind === "incus"
+      ? d.incus.hub_url
+      : d.kind === "oci"
+        ? d.oci.hub_url
+        : d.kind === "tart"
+          ? d.tart.hub_url
+          : d.firecracker.hub_url;
   if (hubUrl.trim() && !httpUrlOk(hubUrl)) e.hub_url = "An address starting with http:// or https://";
 
   if (d.kind === "incus") {
@@ -259,6 +288,9 @@ export function draftErrors(d: BackendDraft, set: string[] = []): DraftErrors {
     if (d.firecracker.rootfs.trim() && !d.firecracker.rootfs.trim().startsWith("/")) {
       e.rootfs = "An absolute path on that computer";
     }
+  } else if (d.kind === "tart") {
+    if (!posIntOk(d.tart.cpus)) e.cpus = "Must be a positive whole number";
+    if (!posIntOk(d.tart.mem_mib)) e.mem_mib = "Must be a positive whole number (MiB)";
   }
 
   for (const name of secretNames(d)) {
@@ -276,7 +308,7 @@ function route(d: BackendDraft): BackendRoute {
   return d.route === "via_node" && d.routeNode ? { kind: "via_node", node_id: d.routeNode, target: d.target.trim() } : { kind: "direct" };
 }
 
-export function settingsOf(d: BackendDraft): IncusSettings | OciSettings | FirecrackerSettings {
+export function settingsOf(d: BackendDraft): IncusSettings | OciSettings | FirecrackerSettings | TartSettings {
   if (d.kind === "incus") {
     const i = d.incus;
     const https = incusOverHttps(d);
@@ -311,6 +343,14 @@ export function settingsOf(d: BackendDraft): IncusSettings | OciSettings | Firec
       server_cert: https ? opt(o.server_cert) : null,
       insecure_tls: https && o.insecure_tls,
       hub_url: opt(o.hub_url),
+    };
+  }
+  if (d.kind === "tart") {
+    return {
+      image: opt(d.tart.image),
+      cpus: optNum(d.tart.cpus),
+      mem_mib: optNum(d.tart.mem_mib),
+      hub_url: opt(d.tart.hub_url),
     };
   }
   return {
@@ -372,6 +412,12 @@ export function configSummary(b: SandboxBackend): { label: string; value: string
     if (str(s.hub_url)) out.push({ label: "Hub URL", value: str(s.hub_url), mono: true });
   } else if (b.kind === "firecracker") {
     if (str(s.rootfs)) out.push({ label: "Rootfs", value: str(s.rootfs), mono: true });
+    if (str(s.hub_url)) out.push({ label: "Hub URL", value: str(s.hub_url), mono: true });
+  } else if (b.kind === "tart") {
+    out.push({ label: "Image", value: str(s.image) || DEFAULT_TART_IMAGE, mono: true });
+    const cpus = numStr(s.cpus) || "4";
+    const mem = numStr(s.mem_mib) ? `${Math.round((Number(s.mem_mib) / 1024) * 10) / 10} GiB` : "4 GiB";
+    out.push({ label: "Sizing", value: `${cpus} vCPU · ${mem}` });
     if (str(s.hub_url)) out.push({ label: "Hub URL", value: str(s.hub_url), mono: true });
   }
   return out;

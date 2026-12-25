@@ -236,5 +236,6 @@ const GENERIC = { label: "Image", placeholder: "", vmPlaceholder: "" };
 const KIND_TEXT: Partial<Record<string, { label: string; placeholder: string; vmPlaceholder: string }>> = {
   incus: { label: "Image", placeholder: DEFAULT_INCUS_CONTAINER_IMAGE, vmPlaceholder: DEFAULT_INCUS_VM_IMAGE },
   firecracker: { label: "Root disk image", placeholder: "/var/lib/turnout/rootfs.ext4", vmPlaceholder: "/var/lib/turnout/rootfs.ext4" },
+  tart: { label: "Base VM image", placeholder: "ghcr.io/cirruslabs/macos-sequoia-base:latest", vmPlaceholder: "ghcr.io/cirruslabs/macos-sequoia-base:latest" },
   oci: { label: "Image", placeholder: DEFAULT_OCI_IMAGE, vmPlaceholder: DEFAULT_OCI_IMAGE },
 };

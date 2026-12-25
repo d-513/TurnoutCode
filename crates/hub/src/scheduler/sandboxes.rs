@@ -19,7 +19,7 @@ use turnout_protocol::{
     sandboxes::{
         BackendFamily, BackendRoute, BackendStatus, BackendTestResult, CreateSandboxBackendRequest,
         FirecrackerSettings, GuestBootstrap, OciSettings, ProvisionSandboxRequest,
-        SandboxBackend as BackendView, SandboxBackendKind, SandboxCapabilities,
+        SandboxBackend as BackendView, SandboxBackendKind, SandboxCapabilities, TartSettings,
         UpdateSandboxBackendRequest, built_in_id, parse_built_in_id, sanitize_label,
     },
 };
@@ -55,9 +55,10 @@ impl SandboxBackend for BuiltInBackend {
             kind: self.kind,
             name: spec.name.clone(),
             template: spec.template.clone(),
-            vm: spec
-                .vm
-                .unwrap_or(self.kind == SandboxBackendKind::Firecracker),
+            vm: spec.vm.unwrap_or(matches!(
+                self.kind,
+                SandboxBackendKind::Firecracker | SandboxBackendKind::Tart
+            )),
             guest: spec.guest.clone(),
             cpus: spec.cpus,
             mem_mib: spec.mem_mib,
@@ -506,7 +507,8 @@ impl Scheduler {
         settings: &serde_json::Value,
     ) -> ApiResult<String> {
         let backend_hub_url = sb::hub_url_from_settings(settings);
-        let allow_loopback = kind == SandboxBackendKind::Oci && is_direct_or_local;
+        let allow_loopback = matches!(kind, SandboxBackendKind::Oci | SandboxBackendKind::Tart)
+            && is_direct_or_local;
         Ok(sb::guest_url(&self.state, backend_hub_url.as_deref(), allow_loopback).await?)
     }
 
@@ -640,6 +642,15 @@ impl Scheduler {
                         && template.is_none()
                     {
                         template = s.rootfs.filter(|r| !r.trim().is_empty());
+                    }
+                }
+                SandboxBackendKind::Tart => {
+                    if let Ok(s) = serde_json::from_value::<TartSettings>(settings) {
+                        if template.is_none() {
+                            template = s.image.filter(|i| !i.trim().is_empty());
+                        }
+                        cpus = s.cpus;
+                        mem_mib = s.mem_mib;
                     }
                 }
                 SandboxBackendKind::Incus => {}

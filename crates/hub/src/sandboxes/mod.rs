@@ -32,7 +32,7 @@ use turnout_protocol::{
     model::{IsolationTier, NodeStatus},
     sandboxes::{
         BackendRoute, BackendStatus, FirecrackerSettings, GuestBootstrap, IncusSettings,
-        OciSettings, SandboxBackendKind, SandboxCapabilities, parse_target, secrets,
+        OciSettings, SandboxBackendKind, SandboxCapabilities, TartSettings, parse_target, secrets,
     },
 };
 
@@ -107,7 +107,7 @@ pub fn secret_names(kind: SandboxBackendKind) -> &'static [&'static str] {
         SandboxBackendKind::Incus | SandboxBackendKind::Oci => {
             &[secrets::INCUS_CLIENT_CERT, secrets::INCUS_CLIENT_KEY]
         }
-        SandboxBackendKind::Firecracker => &[],
+        SandboxBackendKind::Firecracker | SandboxBackendKind::Tart => &[],
     }
 }
 
@@ -143,6 +143,9 @@ pub fn normalize_settings(
         }
         SandboxBackendKind::Firecracker => {
             serde_json::to_value(serde_json::from_value::<FirecrackerSettings>(v).map_err(bad)?)
+        }
+        SandboxBackendKind::Tart => {
+            serde_json::to_value(serde_json::from_value::<TartSettings>(v).map_err(bad)?)
         }
     }
     .map_err(|e| ApiErr::Internal(e.into()))

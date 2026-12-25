@@ -2634,7 +2634,9 @@ export type SandboxBackendKind = "incus" |
  *  OCI containers through Podman (preferred, rootless) or Docker, built-in on a computer or
  *  connected through the Docker/Podman HTTP API.
  */
-"oci" | "firecracker";
+"oci" | "firecracker" | 
+/**  macOS (and Linux) VMs via Tart (Apple `Virtualization.framework`), built-in on Apple Silicon Macs. */
+"tart";
 
 export type SandboxCapabilities = {
 	containers: boolean,
@@ -3045,6 +3047,18 @@ export type SyncProgress = {
 	bytes_total: number,
 	/**  Why it failed, in words (`Failed` only). */
 	error?: string | null,
+};
+
+/**  Hub-stored overrides for Built-in Tart macOS VM backends (Apple Silicon Macs). */
+export type TartSettings = {
+	/**  Base Tart VM image name or OCI reference (default [`DEFAULT_TART_IMAGE`]). */
+	image?: string | null,
+	/**  vCPU limit per VM (default `4`). */
+	cpus?: number | null,
+	/**  Memory limit per VM in MiB (default `4096`). */
+	mem_mib?: number | null,
+	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
+	hub_url?: string | null,
 };
 
 /**  A task as it stands (`Block::task`). */

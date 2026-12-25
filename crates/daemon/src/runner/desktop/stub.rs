@@ -14,11 +14,28 @@ pub fn programs() -> Result<(), String> {
 }
 
 pub fn desktop_status() -> DesktopStatusInfo {
-    DesktopStatusInfo {
-        available: false,
-        backend: "none".into(),
-        summary: "Unavailable".into(),
-        detail: "Isolated virtual screens are supported on Linux (Sway) and macOS (Tart VM or Podman/Docker sandbox).".into(),
+    if super::turned_off() {
+        return DesktopStatusInfo {
+            available: false,
+            backend: "none".into(),
+            summary: "Turned off".into(),
+            detail: "Virtual screens are disabled on this computer (TURNOUT_DESKTOP=off).".into(),
+        };
+    }
+    if cfg!(target_os = "macos") {
+        DesktopStatusInfo {
+            available: false,
+            backend: "none".into(),
+            summary: "Linux / sandboxes only".into(),
+            detail: "macOS WindowServer shares one cursor, focus, and pasteboard across the login session, so Turnout never hijacks your Mac's desktop. Use a Linux sandbox (Podman/Docker/Incus) for isolated virtual screens, or the Tart sandbox provider for full macOS VMs.".into(),
+        }
+    } else {
+        DesktopStatusInfo {
+            available: false,
+            backend: "none".into(),
+            summary: "Linux only".into(),
+            detail: "Isolated virtual screens (headless Sway + WayVNC) are supported on Linux computers and Linux sandboxes.".into(),
+        }
     }
 }
 
@@ -29,7 +46,7 @@ impl Desktops {
         _runtime_dir: &Path,
         _state_root: PathBuf,
         _link: HubLink,
-        _ports: Weak<super::ports::Ports>,
+        _ports: Weak<crate::runner::ports::Ports>,
         _shutdown: CancellationToken,
     ) -> Arc<Self> {
         Arc::new(Self)

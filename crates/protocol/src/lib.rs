@@ -296,6 +296,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<sandboxes::IncusSettings>()
         .register_mut::<sandboxes::OciSettings>()
         .register_mut::<sandboxes::FirecrackerSettings>()
+        .register_mut::<sandboxes::TartSettings>()
         .register_mut::<sandboxes::BuiltInCapability>();
     // users / auth
     t.register_mut::<users::UserRole>()

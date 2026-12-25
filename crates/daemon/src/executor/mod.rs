@@ -6,6 +6,7 @@
 pub mod firecracker;
 pub mod forward;
 pub mod oci;
+pub mod tart;
 pub mod uds;
 
 use crate::config::DaemonConfig;
@@ -88,6 +89,11 @@ pub async fn detect(cfg: &DaemonConfig) -> Detected {
         firecracker::FirecrackerProvider::detect(&cfg.state_dir()).await,
     );
     out.record(SandboxBackendKind::Oci, oci::OciProvider::detect().await);
+    #[cfg(target_os = "macos")]
+    out.record(
+        SandboxBackendKind::Tart,
+        tart::TartProvider::detect(&cfg.state_dir()).await,
+    );
     out
 }
 

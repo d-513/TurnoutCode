@@ -389,7 +389,7 @@ export function LocalNodeSettings() {
         {settings.desktop?.available ? (
           <InfoRow
             label="Backend"
-            value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend === "tart_vm" ? "Tart (Apple Virtualization)" : settings.desktop.backend}
+            value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend}
             mono={false}
           />
         ) : null}

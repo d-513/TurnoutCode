@@ -93,7 +93,6 @@ Flags belong to `turnoutd run`. Options marked *no flag* are read where they are
 | `lsp_path` | none (Nix packages set it) | | folders of shipped language servers, after `PATH`; no flag |
 | `desktop` | `on` | | `off` = no screens for agents (Linux); no flag |
 | `desktop_tools` | none (Nix packages set it) | | folder with sway, wayvnc, dbus-daemon, Xwayland, at-spi2-registryd, before `PATH`; no flag |
-| `desktop_vm` | none | | macOS: base Tart VM image name cloned per chat for isolated macOS virtual screens (`tart run --no-graphics --vnc-experimental`); no flag |
 | `hub_ca_cert` | none | | extra PEM CA bundle trusted when dialing `hub_url` over HTTPS; no flag |
 | `lsp_idle_secs` | `600` | | stop a language server this long after its last viewer; no flag |
 | `fc_kernel`, `fc_rootfs` | none | | Firecracker guest kernel and rootfs (both required); no flag |
@@ -106,6 +105,10 @@ Flags belong to `turnoutd run`. Options marked *no flag* are read where they are
 | `oci_image` | `docker.io/library/debian:trixie` | | container sandbox image; no flag |
 | `oci_cpus`, `oci_mem_mib` | `2`, `4096` | | container limits; no flag |
 | `oci_network` | its own per container | | runtime network (never `host`); no flag |
+| `tart_bin` | `tart` on `PATH` | | Apple Silicon macOS Tart CLI binary; no flag |
+| `tart_image` | `ghcr.io/cirruslabs/macos-sequoia-base:latest` | | default base Tart VM image (also overridable in Nodes UI); no flag |
+| `tart_cpus`, `tart_mem_mib` | `4`, `4096` | | default Tart VM size (also overridable in Nodes UI); no flag |
+| `tart_ssh_user`, `tart_ssh_password`, `tart_ssh_key` | `admin`, `admin`, none | | SSH credentials for bootstrapping Tart guests (key disables password askpass); no flag |
 
 `turnoutd join <hub_url> [--join-token T | --api-token T] [--node-name N] [--run-chats off] [--host-sandboxes off] [--no-service]`
 saves `hub_url`, `node_name` and the roles in `settings.json`.

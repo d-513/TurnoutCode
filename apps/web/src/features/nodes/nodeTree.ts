@@ -123,6 +123,8 @@ export function builtinLabel(kind: string): string {
       return "MicroVMs (Firecracker)";
     case "oci":
       return "Docker / Podman";
+    case "tart":
+      return "macOS VMs (Tart)";
     default:
       return kind ? kind[0].toUpperCase() + kind.slice(1) : "Sandboxes";
   }

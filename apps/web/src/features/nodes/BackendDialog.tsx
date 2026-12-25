@@ -13,6 +13,7 @@ import {
   DEFAULT_INCUS_CONTAINER_IMAGE,
   DEFAULT_INCUS_VM_IMAGE,
   DEFAULT_OCI_IMAGE,
+  DEFAULT_TART_IMAGE,
   DOCKER_SOCKET,
   INCUS_SOCKET,
   SECRET,
@@ -74,6 +75,8 @@ export function BackendDialog({
     update((d) => ({ ...d, oci: { ...d.oci, [k]: v } }));
   const fc = <K extends keyof BackendDraft["firecracker"]>(k: K) => (v: BackendDraft["firecracker"][K]) =>
     update((d) => ({ ...d, firecracker: { ...d.firecracker, [k]: v } }));
+  const tart = <K extends keyof BackendDraft["tart"]>(k: K) => (v: BackendDraft["tart"][K]) =>
+    update((d) => ({ ...d, tart: { ...d.tart, [k]: v } }));
 
   const routes = useMemo(() => {
     const list = routeNodes(nodes);
@@ -146,9 +149,22 @@ export function BackendDialog({
       ? `It still has ${saved.sandbox_count === 1 ? "a sandbox" : `${saved.sandbox_count} sandboxes`}. Destroy them first.`
       : null;
   const label = BACKEND_LABEL[draft.kind];
-  const hubUrl = draft.kind === "incus" ? draft.incus.hub_url : draft.kind === "oci" ? draft.oci.hub_url : draft.firecracker.hub_url;
+  const hubUrl =
+    draft.kind === "incus"
+      ? draft.incus.hub_url
+      : draft.kind === "oci"
+        ? draft.oci.hub_url
+        : draft.kind === "tart"
+          ? draft.tart.hub_url
+          : draft.firecracker.hub_url;
   const setHubUrl = (v: string) =>
-    draft.kind === "incus" ? incus("hub_url")(v) : draft.kind === "oci" ? oci("hub_url")(v) : fc("hub_url")(v);
+    draft.kind === "incus"
+      ? incus("hub_url")(v)
+      : draft.kind === "oci"
+        ? oci("hub_url")(v)
+        : draft.kind === "tart"
+          ? tart("hub_url")(v)
+          : fc("hub_url")(v);
 
   return (
     <Modal
@@ -321,6 +337,25 @@ export function BackendDialog({
           <Field label="Root disk image override" optional error={err("rootfs")} hint="Absolute path on this computer. Empty uses TURNOUT_FC_ROOTFS.">
             <TextField mono placeholder="/var/lib/turnout/rootfs.ext4" value={draft.firecracker.rootfs} onValue={fc("rootfs")} />
           </Field>
+        ) : null}
+
+        {draft.kind === "tart" ? (
+          <div className="grid gap-x-4 sm:grid-cols-2">
+            <Field
+              label="Base VM image"
+              optional
+              className="sm:col-span-2"
+              hint="Local Tart VM name or OCI reference (e.g. ghcr.io/cirruslabs/macos-sequoia-base:latest). Empty uses TURNOUT_TART_IMAGE."
+            >
+              <TextField mono placeholder={DEFAULT_TART_IMAGE} value={draft.tart.image} onValue={tart("image")} />
+            </Field>
+            <Field label="vCPUs" optional error={err("cpus")}>
+              <TextField mono inputMode="numeric" placeholder="4" value={draft.tart.cpus} onValue={tart("cpus")} />
+            </Field>
+            <Field label="Memory (MiB)" optional error={err("mem_mib")}>
+              <TextField mono inputMode="numeric" placeholder="4096" value={draft.tart.mem_mib} onValue={tart("mem_mib")} />
+            </Field>
+          </div>
         ) : null}
 
         {secretNames(draft).map((name) => (

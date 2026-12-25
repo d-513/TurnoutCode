@@ -41,6 +41,8 @@ pub const DEFAULT_SANDBOX_OCI_IMAGE: &str = "localhost/turnout-sandbox:latest";
 pub const DEFAULT_INCUS_VM_IMAGE: &str = "turnout-sandbox";
 /// Default Fedora bootc container image alias in Incus (`make sandbox-container-image`).
 pub const DEFAULT_INCUS_CONTAINER_IMAGE: &str = "turnout-sandbox-container";
+/// Default macOS base image for Tart Apple Virtualization VMs.
+pub const DEFAULT_TART_IMAGE: &str = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
 
 pub mod routes {
     pub const SANDBOX_BACKENDS: &str = "/sandbox-backends";
@@ -68,6 +70,8 @@ pub enum SandboxBackendKind {
     /// connected through the Docker/Podman HTTP API.
     Oci,
     Firecracker,
+    /// macOS (and Linux) VMs via Tart (Apple `Virtualization.framework`), built-in on Apple Silicon Macs.
+    Tart,
 }
 
 impl SandboxBackendKind {
@@ -76,6 +80,7 @@ impl SandboxBackendKind {
             Self::Incus => "incus",
             Self::Oci => "oci",
             Self::Firecracker => "firecracker",
+            Self::Tart => "tart",
         }
     }
 
@@ -84,6 +89,7 @@ impl SandboxBackendKind {
             Self::Incus => "Incus",
             Self::Oci => "Docker / Podman",
             Self::Firecracker => "MicroVMs (Firecracker)",
+            Self::Tart => "macOS VMs (Tart)",
         }
     }
 
@@ -94,7 +100,7 @@ impl SandboxBackendKind {
 
     /// Whether this kind can run as a built-in executor on a computer.
     pub fn supports_built_in(self) -> bool {
-        matches!(self, Self::Oci | Self::Firecracker)
+        matches!(self, Self::Oci | Self::Firecracker | Self::Tart)
     }
 
     /// One honest sentence on what it makes and how well it keeps agents apart.
@@ -110,6 +116,10 @@ impl SandboxBackendKind {
             Self::Firecracker => {
                 "MicroVMs Turnout starts on this computer: each has its own kernel. Needs KVM, \
                  a guest kernel and a root filesystem."
+            }
+            Self::Tart => {
+                "Apple Virtualization macOS (and Linux) VMs via Tart on Apple Silicon Macs: \
+                 instant APFS copy-on-write clones with full kernel and session isolation."
             }
         }
     }
@@ -128,6 +138,7 @@ impl std::str::FromStr for SandboxBackendKind {
             "incus" => Self::Incus,
             "oci" => Self::Oci,
             "firecracker" => Self::Firecracker,
+            "tart" => Self::Tart,
             other => return Err(format!("unknown sandbox backend kind `{other}`")),
         })
     }
@@ -367,6 +378,23 @@ pub struct FirecrackerSettings {
     /// Optional override rootfs path on the host node.
     #[serde(default)]
     pub rootfs: Option<String>,
+    /// The Hub's address as guests reach it (overrides global `hub_guest_url`).
+    #[serde(default)]
+    pub hub_url: Option<String>,
+}
+
+/// Hub-stored overrides for Built-in Tart macOS VM backends (Apple Silicon Macs).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct TartSettings {
+    /// Base Tart VM image name or OCI reference (default [`DEFAULT_TART_IMAGE`]).
+    #[serde(default)]
+    pub image: Option<String>,
+    /// vCPU limit per VM (default `4`).
+    #[serde(default)]
+    pub cpus: Option<u32>,
+    /// Memory limit per VM in MiB (default `4096`).
+    #[serde(default)]
+    pub mem_mib: Option<u32>,
     /// The Hub's address as guests reach it (overrides global `hub_guest_url`).
     #[serde(default)]
     pub hub_url: Option<String>,
