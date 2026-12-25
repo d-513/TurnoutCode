@@ -3,7 +3,7 @@
 //! memory, processes and files. Linux also: no new privileges and a seccomp filter that leaves reading,
 //! writing, memory and the clock. There is no way to open anything then, so no landlock either.
 
-use super::{CPU, MEMORY_BYTES};
+use super::CPU;
 use anyhow::{Context, Result};
 use std::io::Error;
 
@@ -65,6 +65,7 @@ fn close_files() -> Result<()> {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::super::MEMORY_BYTES;
     use super::*;
 
     /// What the program itself takes, plus QuickJS's share, plus copies on their way in or out.

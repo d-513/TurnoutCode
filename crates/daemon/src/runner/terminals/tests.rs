@@ -105,10 +105,11 @@ async fn a_place_has_numbered_terminals_with_their_own_ports_in_the_folder() {
     )
     .await;
     assert!(out.contains("set-up-done"), "setup is shown: {out}");
-    assert!(
-        out.contains(&format!("at={}", f.ws.path.display())),
-        "{out}"
-    );
+    let dir =
+        f.ws.path
+            .canonicalize()
+            .unwrap_or_else(|_| f.ws.path.clone());
+    assert!(out.contains(&format!("at={}", dir.display())), "{out}");
     assert!(out.contains(&format!("owner={}", one.id.owner())), "{out}");
     let port = |out: &str| -> u16 {
         out.split("port=")

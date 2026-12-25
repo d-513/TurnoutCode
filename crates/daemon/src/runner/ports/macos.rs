@@ -125,7 +125,7 @@ impl Owners {
     }
 }
 
-pub fn process(pid: u32) -> Option<Proc> {
+fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = size_of::<libc::proc_bsdinfo>() as c_int;
     // SAFETY: the buffer is one `proc_bsdinfo`.
@@ -138,9 +138,11 @@ pub fn process(pid: u32) -> Option<Proc> {
             size,
         )
     };
-    if n != size {
-        return None;
-    }
+    (n == size).then_some(info)
+}
+
+pub fn process(pid: u32) -> Option<Proc> {
+    let info = bsd_info(pid)?;
     let mut name = [0u8; 256];
     // SAFETY: the buffer is as long as said.
     let len = unsafe { libc::proc_name(pid as c_int, name.as_mut_ptr().cast(), name.len() as u32) };
@@ -156,6 +158,13 @@ pub fn process(pid: u32) -> Option<Proc> {
         pgid: info.pbi_pgid,
         name,
     })
+}
+
+/// When `pid` started (seconds and microseconds since the epoch), to tell a process from a reused
+/// PID when SIP hides its environment in `KERN_PROCARGS2`.
+pub fn process_start_time(pid: u32) -> Option<(u64, u64)> {
+    let info = bsd_info(pid)?;
+    Some((info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
 /// The value of `name` in the process's environment (`KERN_PROCARGS2`: argc, the executable,

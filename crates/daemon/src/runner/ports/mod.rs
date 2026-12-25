@@ -42,6 +42,17 @@ pub fn env_var(pid: u32, name: &str) -> Option<String> {
     }
 }
 
+/// When `pid` started, on platforms where a process's environment can't always be read.
+pub fn process_start_time(pid: u32) -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    return os::process_start_time(pid);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod os {
     //! Nowhere else to look: nothing is found.

@@ -114,7 +114,7 @@ impl Run {
                 // Also if the script went on after the limit and finished.
                 (Ok(_), Some(_)) => Err(out_of_cpu()),
                 (Ok(v), None) => Ok(v),
-                (Err(e), _) => Err(self.why(&ctx, e)),
+                (Err(e), _) => Err(self.why(&rt, &ctx, e)),
             }
         })
     }
@@ -229,7 +229,7 @@ impl Run {
     }
 
     /// What went wrong, for who called.
-    fn why(&self, ctx: &Ctx<'_>, e: Failed) -> String {
+    fn why(&self, rt: &Runtime, ctx: &Ctx<'_>, e: Failed) -> String {
         let e = match e {
             Failed::Why(why) => return why,
             Failed::Js(e) => e,
@@ -240,6 +240,11 @@ impl Run {
             Error::Allocation => out_of_memory(),
             Error::Exception => match thrown.as_exception() {
                 Some(e) if e.message().as_deref() == Some("out of memory") => out_of_memory(),
+                None if thrown.is_null()
+                    && rt.memory_usage().malloc_size as usize >= MEMORY_BYTES / 2 =>
+                {
+                    out_of_memory()
+                }
                 _ => shown(ctx, thrown),
             },
             e => e.to_string(),

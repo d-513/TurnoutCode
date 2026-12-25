@@ -186,6 +186,7 @@ fn terminals_open_on_the_node_with_the_branch_and_move_with_it() {
         assert_eq!(v["node_id"], laptop_id, "the branch is on its node now");
         let folder = hub.dir.path().join("laptop/code/app");
         assert!(folder.join(".turnout.toml").exists());
+        let folder = folder.canonicalize().unwrap_or(folder);
 
         // The shell: in the folder, after its setup, with a port block of its own.
         let pty = |t: &str| format!("/terminals/{t}/pty?cols=100&rows=30");

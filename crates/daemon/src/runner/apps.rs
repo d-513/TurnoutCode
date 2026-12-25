@@ -97,6 +97,13 @@ pub struct Apps {
     groups_dir: PathBuf,
 }
 
+/// A process group an earlier daemon of this state dir left running.
+pub struct Leftover {
+    run: String,
+    group: u32,
+    started: Option<(u64, u64)>,
+}
+
 impl Apps {
     pub(super) fn new(
         link: HubLink,
@@ -120,18 +127,26 @@ impl Apps {
     /// The commands an earlier daemon of this state dir left running (it was killed or crashed),
     /// taken from `groups_dir` before any new run is written there. Nobody follows them any more
     /// and a node never restarts a command by itself: [`stop_leftovers`] stops them.
-    pub fn leftovers(&self) -> Vec<(String, u32)> {
+    pub fn leftovers(&self) -> Vec<Leftover> {
         let Ok(entries) = std::fs::read_dir(&self.groups_dir) else {
             return Vec::new();
         };
         let mut left = Vec::new();
         for e in entries.flatten() {
             let path = e.path();
-            if let Some(g) = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| t.trim().parse::<u32>().ok())
-            {
-                left.push((e.file_name().to_string_lossy().into_owned(), g));
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let mut parts = text.split_whitespace();
+                if let Some(group) = parts.next().and_then(|s| s.parse::<u32>().ok()) {
+                    let started = parts.next().and_then(|s| {
+                        let (sec, usec) = s.split_once('.')?;
+                        Some((sec.parse().ok()?, usec.parse().ok()?))
+                    });
+                    left.push(Leftover {
+                        run: e.file_name().to_string_lossy().into_owned(),
+                        group,
+                        started,
+                    });
+                }
             }
             let _ = std::fs::remove_file(&path);
         }
@@ -139,8 +154,12 @@ impl Apps {
     }
 
     fn remember_group(&self, id: RunId, group: i32) {
+        let note = match super::ports::process_start_time(group as u32) {
+            Some((sec, usec)) => format!("{group} {sec}.{usec}"),
+            None => group.to_string(),
+        };
         let write = std::fs::create_dir_all(&self.groups_dir)
-            .and_then(|()| std::fs::write(self.groups_dir.join(id.to_string()), group.to_string()));
+            .and_then(|()| std::fs::write(self.groups_dir.join(id.to_string()), note));
         if let Err(e) = write {
             tracing::warn!(%id, error = %e, "can't note a command's process group");
         }
@@ -999,10 +1018,20 @@ impl Runner {
 }
 
 /// Stops what [`Apps::leftovers`] found, if each group still is that run's (`TURNOUT_RUN_ID` in
-/// its environment): a reused group id is left alone.
-pub async fn stop_leftovers(left: Vec<(String, u32)>) {
-    for (run, g) in left {
-        if super::ports::env_var(g, "TURNOUT_RUN_ID").as_deref() == Some(run.as_str()) {
+/// its environment, or matching process start time where SIP hides the environment): a reused
+/// group id is left alone.
+pub async fn stop_leftovers(left: Vec<Leftover>) {
+    for Leftover {
+        run,
+        group: g,
+        started,
+    } in left
+    {
+        let matches = match super::ports::env_var(g, "TURNOUT_RUN_ID") {
+            Some(found) => found == run,
+            None => started.is_some() && super::ports::process_start_time(g) == started,
+        };
+        if matches {
             tracing::info!(%run, group = g, "stopping a command an earlier daemon left running");
             procs::stop_group(g as i32).await;
         }

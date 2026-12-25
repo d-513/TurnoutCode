@@ -689,7 +689,8 @@ mod tests {
         let without = tools(false, false, false).as_array().unwrap().len();
         let with = tools(false, false, true);
         let with = with.as_array().unwrap();
-        assert_eq!(with.len(), without + 17);
+        let expected = if cfg!(target_os = "linux") { 17 } else { 0 };
+        assert_eq!(with.len(), without + expected);
         for t in with {
             let lazy = t["name"].as_str().unwrap().starts_with("desktop_");
             assert_eq!(t.get("_meta").is_none(), lazy, "{}", t["name"]);
