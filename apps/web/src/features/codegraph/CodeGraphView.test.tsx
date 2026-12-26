@@ -12,8 +12,7 @@ const disabledStatus: CodeGraphStatus = {
   project_id: PROJECT_ID,
   config: {
     enabled: false,
-    cross_project: true,
-    index_all_branches: false,
+    scip_enabled: false,
     max_file_bytes: 1_048_576,
     exclude_globs: [],
   },
@@ -36,7 +35,7 @@ const disabledStatus: CodeGraphStatus = {
 
 const indexedStatus: CodeGraphStatus = {
   ...disabledStatus,
-  config: { ...disabledStatus.config, enabled: true },
+  config: { ...disabledStatus.config, enabled: true, scip_enabled: true },
   state: "idle",
   file_count: 4,
   symbol_count: 18,
@@ -50,6 +49,18 @@ const indexedStatus: CodeGraphStatus = {
       file_count: 4,
       symbol_count: 18,
       edge_count: 27,
+      dirty_count: 1,
+      is_base: true,
+    },
+    {
+      branch: "feat/auth",
+      commit_sha: "1234567890abcdef",
+      indexed_at: Date.now() - 3000,
+      file_count: 2,
+      symbol_count: 0,
+      edge_count: 0,
+      dirty_count: 0,
+      is_base: false,
     },
   ],
   scip: {
@@ -88,18 +99,21 @@ describe("CodeGraphView", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows opt-in empty state when disabled and toggles enabled", async () => {
+  it("shows opt-in empty state when disabled and toggles enabled + SCIP", async () => {
     vi.spyOn(api, "getCodegraph").mockResolvedValue(disabledStatus);
     vi.spyOn(api, "getGraph").mockResolvedValue({ project_id: PROJECT_ID, lanes: [], dependencies: [] });
     const updateSpy = vi.spyOn(api, "updateCodegraph").mockResolvedValue(indexedStatus);
 
     render(<CodeGraphView projectId={PROJECT_ID} />);
-    await screen.findByText("Code Graph is off for this project");
+    await screen.findByText("Code Graph is off");
 
-    const toggle = screen.getByRole("switch", { name: /Enable Code Graph/i });
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Enable" }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(PROJECT_ID, { enabled: true }));
-    await screen.findByText(/SCIP active \(rust-analyzer/i);
+    await screen.findByText(/SCIP · rust-analyzer/i);
+    expect(screen.getByText("+2 changed")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch", { name: /SCIP indexing/i }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(PROJECT_ID, { scip_enabled: false }));
   });
 
   it("runs interactive explorer queries and displays symbols, callers, tests, and snippets", async () => {
@@ -113,8 +127,6 @@ describe("CodeGraphView", () => {
       symbols: [
         {
           id: "function:1",
-          project_id: PROJECT_ID,
-          project_name: "demo",
           file_path: "src/auth.rs",
           language: "rust",
           kind: "function",
@@ -135,8 +147,6 @@ describe("CodeGraphView", () => {
         {
           symbol: {
             id: "function:2",
-            project_id: PROJECT_ID,
-            project_name: "demo",
             file_path: "src/api.rs",
             language: "rust",
             kind: "function",
@@ -163,8 +173,6 @@ describe("CodeGraphView", () => {
       tests: [
         {
           id: "function:3",
-          project_id: PROJECT_ID,
-          project_name: "demo",
           file_path: "tests/auth_test.rs",
           language: "rust",
           kind: "function",
@@ -204,6 +212,6 @@ describe("CodeGraphView", () => {
     await screen.findByText("handle_login");
     expect(screen.getByText("test_login_flow")).toBeTruthy();
     expect(screen.getByText("SCIP")).toBeTruthy();
-    expect(screen.getByText(/1 uncommitted file overlaid/i)).toBeTruthy();
+    expect(screen.getAllByText(/1 uncommitted/i).length).toBeGreaterThanOrEqual(1);
   });
 });

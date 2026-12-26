@@ -187,8 +187,6 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<codegraph::ScipStatus>()
         .register_mut::<codegraph::CodeGraphWarning>()
         .register_mut::<codegraph::CodeGraphStatus>()
-        .register_mut::<codegraph::CodeGraphRepoSummary>()
-        .register_mut::<codegraph::ImportScipResponse>()
         .register_mut::<codegraph::EdgeProvenance>()
         .register_mut::<codegraph::GraphSymbol>()
         .register_mut::<codegraph::GraphEdge>()

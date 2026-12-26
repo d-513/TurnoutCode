@@ -732,14 +732,8 @@ mod tests {
 
         let with = tools(false, false, false, true);
         let with_arr = with.as_array().unwrap();
-        assert_eq!(with_arr.len(), without_arr.len() + 5);
-        for expected in [
-            "code_explore",
-            "code_impact",
-            "code_callers",
-            "code_search",
-            "code_repos",
-        ] {
+        assert_eq!(with_arr.len(), without_arr.len() + 4);
+        for expected in ["code_explore", "code_impact", "code_callers", "code_search"] {
             let tool = with_arr
                 .iter()
                 .find(|t| t["name"] == expected)

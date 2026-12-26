@@ -155,17 +155,9 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             post(codegraph::trigger_index),
         )
         .route(
-            cg_routes::PROJECT_CODEGRAPH_SCIP,
-            post(codegraph::import_scip).layer(DefaultBodyLimit::max(
-                turnout_protocol::codegraph::MAX_SCIP_BYTES,
-            )),
-        )
-        .route(
             cg_routes::PROJECT_CODEGRAPH_QUERY,
             post(codegraph::query_project),
         )
-        .route(cg_routes::CODEGRAPH_REPOS, get(codegraph::list_repos))
-        .route(cg_routes::CODEGRAPH_QUERY, post(codegraph::query_global))
         .route(routes::PROJECT_SYNC, post(projects::sync))
         .route(routes::PROJECT_BRANCH_SYNC, get(projects::branch_sync))
         .route(routes::PROJECT_GRAPH, get(projects::graph))

@@ -39,6 +39,7 @@ pub mod questions;
 pub(crate) mod readonly;
 mod reconcile;
 mod rename;
+pub mod scip;
 mod steps;
 pub mod stream;
 mod switch;
@@ -122,6 +123,10 @@ pub struct Runner {
     dashboards: dashboards::Dashboards,
     /// The guide to dashboards, written at start (agents are pointed to it).
     skill: Option<PathBuf>,
+    /// The Code Graph guide (`SKILL.md`), written at start (only referenced when Code Graph is enabled).
+    codegraph_skill: Option<PathBuf>,
+    /// `TURNOUT_LSP_PATH` for finding shipped language servers / SCIP indexers like `rust-analyzer`.
+    shipped_lsp: Option<String>,
     /// One change of branch at a time ([`switch`]).
     switching: tokio::sync::Mutex<()>,
     /// Folders of other branches that chats have open ([`open`]).
@@ -224,6 +229,14 @@ impl Runner {
                 None
             }
         };
+        let codegraph_skill = match codegraph::write_skill(&cfg.state_dir()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::warn!(error = %e, "writing the Code Graph guide failed");
+                None
+            }
+        };
+        let shipped_lsp = crate::config::var("lsp_path");
         let debounce = Duration::from_millis(cfg.cas_debounce_ms);
         let artifacts = artifacts::Artifacts::new(
             store.clone(),
@@ -274,6 +287,8 @@ impl Runner {
             tools,
             dashboards,
             skill,
+            codegraph_skill,
+            shipped_lsp,
             switching: Default::default(),
             opened: Default::default(),
             strays: Default::default(),
@@ -579,6 +594,7 @@ impl Runner {
         block_id: BlockId,
         harness: HarnessKind,
         artifacts: &Path,
+        codegraph_enabled: bool,
     ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
         let req = DaemonRequest::ChatSetup { block_id, harness };
         let setup = match self.link.request(req).await? {
@@ -587,7 +603,8 @@ impl Runner {
         };
         let (home, _) = self.credentials.open(block_id)?;
         self.credentials.give(block_id, setup.credentials.clone())?;
-        self.agent_profile(setup, harness, home, artifacts).await
+        self.agent_profile(setup, harness, home, artifacts, codegraph_enabled)
+            .await
     }
 
     /// The agent's setup with its login, for a session: in sandboxes written into `home`.
@@ -597,6 +614,7 @@ impl Runner {
         harness: HarnessKind,
         home: PathBuf,
         artifacts: &Path,
+        codegraph_enabled: bool,
     ) -> anyhow::Result<Option<Arc<MaterializedProfile>>> {
         if setup.profile.is_none() && setup.logins.is_empty() {
             return Ok(None);
@@ -608,7 +626,10 @@ impl Runner {
             secret.files.extend(l.files);
         }
         let mode = ProfileMode::for_tier(self.tier);
-        let note = artifacts::note(artifacts, self.skill.as_deref());
+        let cg_skill = codegraph_enabled
+            .then_some(self.codegraph_skill.as_deref())
+            .flatten();
+        let note = artifacts::note(artifacts, self.skill.as_deref(), cg_skill);
         let p = tokio::task::spawn_blocking(move || {
             profile::materialize(&secret, harness, mode, &home, &note)
         })
@@ -789,7 +810,12 @@ impl Runner {
             }
         }
         let profile = self
-            .chat_setup(block.id, block.harness, &ws.artifacts)
+            .chat_setup(
+                block.id,
+                block.harness,
+                &ws.artifacts,
+                spec.codegraph_enabled,
+            )
             .await?;
         if let Err(e) = self.cas.watch(spec.project.id, &block.branch, &ws.path) {
             tracing::warn!(error = %e, "cas watcher failed to start");
@@ -905,6 +931,10 @@ impl Runner {
             ),
             artifacts: Some(ws.artifacts.clone()),
             skill: self.skill.clone(),
+            codegraph_skill: spec
+                .codegraph_enabled
+                .then(|| self.codegraph_skill.clone())
+                .flatten(),
         };
         self.blocks.lock().unwrap().insert(
             block.id,
@@ -1304,7 +1334,7 @@ impl Runner {
                 )
                 .map_err(|e| rpc_err(codes::INTERNAL, e))?;
                 let p = self
-                    .agent_profile(setup.0, harness, folder.home(), &artifacts)
+                    .agent_profile(setup.0, harness, folder.home(), &artifacts, false)
                     .await
                     .inspect_err(|e| tracing::warn!(error = %format!("{e:#}"), "no login for a one-shot agent"))
                     .ok()
@@ -1778,6 +1808,18 @@ impl Runner {
                     .await
                     .map_err(terminal_err)?;
                 Ok(DaemonResponse::Ack)
+            }
+            HubRequest::RunScipIndex { project_id, branch } => {
+                let wt = self
+                    .worktree_path(project_id, &branch)
+                    .await
+                    .map_err(not_found)?;
+                let run = scip::run_in_folder(&wt, &self.nix, self.shipped_lsp.as_deref()).await;
+                Ok(DaemonResponse::ScipIndex {
+                    tool_name: run.tool_name,
+                    data: run.data,
+                    note: run.note,
+                })
             }
             HubRequest::ExecutorProvision { .. }
             | HubRequest::ExecutorOp { .. }

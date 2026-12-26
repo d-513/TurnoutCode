@@ -6,8 +6,7 @@ const baseStatus = (over: Partial<CodeGraphStatus> = {}): CodeGraphStatus => ({
   project_id: "p1",
   config: {
     enabled: true,
-    cross_project: true,
-    index_all_branches: false,
+    scip_enabled: false,
     max_file_bytes: 1_048_576,
     exclude_globs: [],
   },

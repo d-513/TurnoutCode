@@ -751,6 +751,8 @@ pub struct AcpStart {
     /// The guide to dashboards ([`super::dashboards::SKILL`] written to a file), which the session's
     /// note points to.
     pub skill: Option<PathBuf>,
+    /// The Code Graph guide (`SKILL.md`), passed ONLY when Code Graph is enabled for the project.
+    pub codegraph_skill: Option<PathBuf>,
 }
 
 /// Where a session works.
@@ -1776,7 +1778,13 @@ async fn run_session(
             // In sandboxes it is in the agent's own file.
             let note = (start.artifacts.as_deref())
                 .filter(|_| profile.is_none_or(|p| p.dir.is_none()))
-                .map(|dir| super::artifacts::note(dir, start.skill.as_deref()));
+                .map(|dir| {
+                    super::artifacts::note(
+                        dir,
+                        start.skill.as_deref(),
+                        start.codegraph_skill.as_deref(),
+                    )
+                });
             let text = [note.as_deref(), user].into_iter().flatten();
             let text = text.collect::<Vec<_>>().join("\n\n");
             // For agents that take none with the session: at the top of the first prompt.
@@ -1809,8 +1817,9 @@ async fn run_session(
             {
                 let mut dirs = vec![all];
                 dirs.extend(start.artifacts.as_deref().filter(|a| !a.starts_with(all)));
-                // So that the agent may read the guide to dashboards.
+                // So that the agent may read the guides (dashboards, and codegraph when enabled).
                 dirs.extend(start.skill.as_deref().and_then(|s| s.parent()));
+                dirs.extend(start.codegraph_skill.as_deref().and_then(|s| s.parent()));
                 params["additionalDirectories"] = serde_json::json!(dirs);
             }
             let prompt_caps = caps["promptCapabilities"].clone();
@@ -2501,6 +2510,7 @@ mod tests {
             tools: None,
             artifacts: None,
             skill: None,
+            codegraph_skill: None,
         };
         let cfg = build_agent(&start).unwrap().into_config();
         let script = &cfg.arguments()[1];

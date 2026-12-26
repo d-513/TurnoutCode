@@ -899,69 +899,56 @@ export type CodeFile = {
 /**  Per-project Code Graph settings stored on the Hub (opt-in, disabled by default). */
 export type CodeGraphConfig = {
 	enabled: boolean,
-	/**  Allow this project to participate in cross-project queries (and query other enabled repos). */
-	cross_project: boolean,
-	/**  Index every non-archived branch, not just the default branch and active branches. */
-	index_all_branches: boolean,
+	/**
+	 *  Optionally run available compiler SCIP indexers (`rust-analyzer`, `scip-typescript`,
+	 *  `scip-go`, `scip-python`) automatically on a connected node holding the default branch.
+	 */
+	scip_enabled: boolean,
 	/**  Skip files larger than this byte cap. */
 	max_file_bytes: number,
 	/**  Additional glob/path prefix exclusions beyond built-in vendor/build ignores. */
 	exclude_globs: string[],
 };
 
-/**  Query kind for `POST /projects/{id}/codegraph/query` and `POST /codegraph/query`. */
+/**  Query kind for `POST /projects/{id}/codegraph/query`. */
 export type CodeGraphQueryKind = "explore" | "impact" | "callers" | "callees" | "path" | "search" | "symbol";
 
-/**  Unified query request for project-level and cross-project Code Graph queries. */
+/**  Request body for `POST /projects/{id}/codegraph/query`. */
 export type CodeGraphQueryRequest = {
 	kind: CodeGraphQueryKind,
-	/**  Natural-language query, symbol name/ID, or file path (for `path`, this is the source symbol). */
+	/**  Natural-language question, symbol name, file path, or symbol ID. */
 	query: string,
 	/**  Destination symbol for `path` queries. */
 	target?: string | null,
-	/**  Branch to query; `None` defaults to the project's default branch. */
+	/**  Branch to query (defaults to project's default branch). */
 	branch?: string | null,
-	/**  Optional project name or ID for cross-project queries (`POST /codegraph/query`). */
-	project?: string | null,
-	/**  Optional symbol kind filter for `search` (`function`, `struct`, `class`, `method`, ...). */
+	/**  Optional symbol kind filter (`function`, `method`, `struct`, `class`, ...). */
 	symbol_kind?: string | null,
-	/**  Traversal depth for `impact`, `callers`, `callees`, `path` (default 3, max 8). */
+	/**  Max traversal depth (default 3, clamped 1..=8). */
 	max_depth?: number | null,
-	/**  Result limit (default 20, max 100). */
+	/**  Max results per section (default 20, clamped 1..=100). */
 	limit?: number | null,
-	/**  Character budget for source snippets in `explore` (default 14000). */
+	/**  Max characters of verbatim source snippets returned by `explore`/`symbol` (default 14000). */
 	budget_chars?: number | null,
-	/**  Layer uncommitted files from the branch's latest CAS snapshot on top of the indexed commit. */
+	/**  Include uncommitted working-tree changes on the queried branch (default `true`). */
 	include_uncommitted?: boolean,
-	/**  Include cross-project results when querying across repos. */
-	cross_project?: boolean,
 };
 
-/**
- *  Unified structured response returned by Code Graph queries (plus compact formatted markdown
- *  suitable for direct MCP / CLI display).
- */
+/**  Structured + pre-rendered response for Code Graph queries (used by both Web UI and MCP tools). */
 export type CodeGraphQueryResponse = {
 	kind: CodeGraphQueryKind,
 	branch?: string | null,
 	commit_sha?: string | null,
-	/**  Number of uncommitted files overlaid on top of the base commit for this query. */
+	/**  Number of uncommitted working-tree files included in this answer. */
 	dirty_files_overlaid: number,
-	/**  Primary matched symbols (for `explore`, `search`, `symbol`, or anchor symbols for `impact`/`callers`). */
 	symbols: GraphSymbol[],
-	/**  Incoming callers/dependents (direct & transitive). */
 	callers: GraphHit[],
-	/**  Outgoing callees/dependencies (direct & transitive). */
 	callees: GraphHit[],
-	/**  Call/reference paths discovered between focal symbols or for `path`. */
 	paths: GraphPath[],
-	/**  Affected test functions/files discovered by `explore` or `impact`. */
 	tests: GraphSymbol[],
-	/**  Verbatim line-numbered source snippets (budget-capped). */
 	snippets: SourceSnippet[],
-	/**  Non-fatal notes (e.g. "branch not yet indexed; showing live parse", "truncated to budget"). */
 	notes: string[],
-	/**  Compact text rendering ready for agents and CLI output. */
+	/**  Compact text rendering sent directly to coding agents via MCP. */
 	rendered: string,
 };
 
@@ -969,28 +956,12 @@ export type CodeGraphQueryResponse = {
 export type CodeGraphRepoConfig = {
 	/**  Hint whether Code Graph should be enabled for this repository (opt-in; Hub settings override). */
 	enabled?: boolean | null,
-	/**  Allow cross-project queries when enabled. */
-	cross_project?: boolean | null,
+	/**  Hint whether compiler-accurate SCIP indexing should run automatically on nodes. */
+	scip_enabled?: boolean | null,
 	/**  Extra path prefixes / globs to skip while indexing (e.g. `["generated/", "fixtures/"]`). */
 	exclude?: string[],
 	/**  Maximum file size in bytes to parse (default 1 MiB). */
 	max_file_bytes?: number | null,
-};
-
-/**  Summary of an enabled repository for cross-project listing (`GET /codegraph/repos`). */
-export type CodeGraphRepoSummary = {
-	project_id: ProjectId,
-	project_name: string,
-	default_branch: string,
-	state: CodeGraphState,
-	cross_project: boolean,
-	file_count: number,
-	symbol_count: number,
-	edge_count: number,
-	languages: { [key in string]: number },
-	has_scip: boolean,
-	disk_bytes: number,
-	last_indexed_at?: number | null,
 };
 
 /**  High-level state of a project's Code Graph. */
@@ -1001,7 +972,7 @@ export type CodeGraphStatus = {
 	project_id: ProjectId,
 	config: CodeGraphConfig,
 	state: CodeGraphState,
-	/**  Human-readable phase while `state == Indexing` (e.g. `scanning`, `extracting`, `resolving`). */
+	/**  Human-readable phase while `state == Indexing` (e.g. `scanning`, `extracting`, `resolving`, `scip`). */
 	phase?: string | null,
 	files_done: number,
 	files_total: number,
@@ -1668,8 +1639,6 @@ export type GraphPath = {
 /**  A symbol returned by Code Graph queries. */
 export type GraphSymbol = {
 	id: string,
-	project_id?: ProjectId | null,
-	project_name?: string | null,
 	file_path: string,
 	language: string,
 	kind: string,
@@ -1683,7 +1652,7 @@ export type GraphSymbol = {
 	is_test: boolean,
 	signature?: string | null,
 	docstring?: string | null,
-	/**  True if this symbol was overlaid from uncommitted working-tree changes. */
+	/**  True if this symbol comes from uncommitted working-tree changes. */
 	dirty: boolean,
 };
 
@@ -1795,12 +1764,6 @@ export type ImportAgentConfigRequest = {
 	paths: string[],
 };
 
-/**  Result of importing a SCIP index (`POST /projects/{project_id}/codegraph/scip`). */
-export type ImportScipResponse = {
-	scip: ScipStatus,
-	status: CodeGraphStatus,
-};
-
 /**  Commits on `origin/<branch>` that the branch doesn't have yet. */
 export type Incoming = {
 	commits: number,
@@ -1848,14 +1811,19 @@ export type IncusSettings = {
 	hub_url?: string | null,
 };
 
-/**  One indexed branch summary. */
+/**  Summary of the default base branch or a tracked active branch overlay. */
 export type IndexedBranch = {
 	branch: string,
 	commit_sha: string,
 	indexed_at: number,
+	/**  For the base branch: total indexed files. For other branches: files differing from base. */
 	file_count: number,
 	symbol_count: number,
 	edge_count: number,
+	/**  Uncommitted files currently included in this branch's index/overlay. */
+	dirty_count?: number,
+	/**  True for the primary base branch stored in SQLite; false for lightweight diff-overlaid branches. */
+	is_base?: boolean,
 };
 
 /**  `nodes.isolation_tier`. Root nodes are `host`; provider-spawned children are `sandboxed`. */
@@ -3154,7 +3122,7 @@ export type TranscribeResponse = {
 
 /**  `POST /projects/{project_id}/codegraph/index`. */
 export type TriggerCodeGraphIndexRequest = {
-	/**  Specific branch to index; `None` indexes the configured branch set. */
+	/**  Specific branch to warm; `None` indexes the default branch and warms active branches. */
 	branch?: string | null,
 	/**  Ignore the content-addressed extraction cache and re-parse files. */
 	force?: boolean,
@@ -3271,8 +3239,7 @@ export type UpdateBlockRequest = {
 /**  `PATCH /projects/{project_id}/codegraph`. */
 export type UpdateCodeGraphConfigRequest = {
 	enabled?: boolean | null,
-	cross_project?: boolean | null,
-	index_all_branches?: boolean | null,
+	scip_enabled?: boolean | null,
 	max_file_bytes?: number | null,
 	exclude_globs?: string[] | null,
 };
@@ -3325,8 +3292,6 @@ export type UpdateProjectRequest = {
 	default_use_desktop?: boolean | null,
 	/**  Toggle native Code Graph indexing for this project (disabled by default). */
 	codegraph_enabled?: boolean | null,
-	/**  Allow cross-project Code Graph querying when enabled. */
-	codegraph_cross_project?: boolean | null,
 };
 
 export type UpdateSandboxBackendRequest = {

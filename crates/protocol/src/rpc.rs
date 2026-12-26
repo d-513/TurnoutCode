@@ -729,6 +729,12 @@ pub enum HubRequest {
         /// The agent's setup and login, as for a chat in this project here.
         setup: Option<Json<ChatSetup>>,
     },
+    /// Run an installed compiler SCIP indexer (`rust-analyzer`, `scip-typescript`, `scip-go`,
+    /// `scip-python`) in the branch's folder on this node and return the raw `.scip` payload.
+    RunScipIndex {
+        project_id: ProjectId,
+        branch: String,
+    },
     /// A short title for a chat, from a one-shot session of `harness` (no tools) that is given the
     /// chat's first message. Answered with `ChatTitle(None)` when the agent gave none. ~20 s.
     SuggestChatTitle {
@@ -878,6 +884,12 @@ pub enum DaemonResponse {
     },
     /// `agent`: who wrote it; `None` = made from the changed files.
     CommitMessage(crate::api::CommitSuggestion),
+    /// Result of [`HubRequest::RunScipIndex`]: empty `data` with `note` when no indexer ran.
+    ScipIndex {
+        tool_name: Option<String>,
+        data: Vec<u8>,
+        note: Option<String>,
+    },
     /// A chat's title ([`HubRequest::SuggestChatTitle`]); `None`: the agent gave none.
     ChatTitle(Option<String>),
     /// `stale`: files that are not what the edits started from; then nothing was changed.

@@ -219,19 +219,17 @@ async fn apps(c: &HubClient, json: bool, cmd: AppsCmd) -> anyhow::Result<()> {
 }
 
 async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Result<()> {
-    use std::io::Read;
     use turnout_protocol::codegraph::{
-        CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphRepoSummary,
-        CodeGraphStatus, ImportScipResponse, TriggerCodeGraphIndexRequest,
-        UpdateCodeGraphConfigRequest, routes as cg_routes,
+        CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphStatus,
+        TriggerCodeGraphIndexRequest, UpdateCodeGraphConfigRequest, routes as cg_routes,
     };
     let proj_path = |tmpl: &str, id: turnout_protocol::ids::ProjectId| {
         fill(tmpl, &[("project_id", &id.to_string())])
     };
     let format_status = |s: &CodeGraphStatus| {
         let mut out = format!(
-            "State: {:?} (enabled: {}, cross-project: {})\n",
-            s.state, s.config.enabled, s.config.cross_project
+            "State: {:?} (enabled: {}, scip: {})\n",
+            s.state, s.config.enabled, s.config.scip_enabled
         );
         if let Some(p) = &s.phase {
             out.push_str(&format!(
@@ -257,7 +255,7 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
         if let Some(scip) = &s.scip {
             out.push_str(&format!(
                 "SCIP: {} ({} files, {} edges)\n",
-                scip.tool_name.as_deref().unwrap_or("imported"),
+                scip.tool_name.as_deref().unwrap_or("active"),
                 scip.covered_files,
                 scip.scip_edges
             ));
@@ -269,10 +267,22 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
             out.push_str("Branches:\n");
             for b in &s.branches {
                 let sha = &b.commit_sha[..b.commit_sha.len().min(8)];
-                out.push_str(&format!(
-                    "  {} ({sha}) — {} files, {} symbols, {} edges\n",
-                    b.branch, b.file_count, b.symbol_count, b.edge_count
-                ));
+                let dirty = if b.dirty_count > 0 {
+                    format!(", {} uncommitted", b.dirty_count)
+                } else {
+                    String::new()
+                };
+                if b.is_base {
+                    out.push_str(&format!(
+                        "  {} ({sha}, base) — {} files, {} symbols, {} edges{dirty}\n",
+                        b.branch, b.file_count, b.symbol_count, b.edge_count
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "  {} ({sha}) — +{} changed files{dirty}\n",
+                        b.branch, b.file_count
+                    ));
+                }
             }
         }
         if !s.warnings.is_empty() {
@@ -294,15 +304,10 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
                 .await?;
             emit(json, &st, format_status)
         }
-        CodegraphCmd::Enable {
-            project,
-            no_cross_project,
-            all_branches,
-        } => {
+        CodegraphCmd::Enable { project, scip } => {
             let patch = UpdateCodeGraphConfigRequest {
                 enabled: Some(true),
-                cross_project: Some(!no_cross_project),
-                index_all_branches: all_branches.then_some(true),
+                scip_enabled: scip.then_some(true),
                 ..Default::default()
             };
             let body = serde_json::to_value(&patch)?;
@@ -366,20 +371,17 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
             query,
             branch,
             budget,
-            cross_project,
         } => {
             let req = CodeGraphQueryRequest {
                 kind: CodeGraphQueryKind::Explore,
                 query,
                 target: None,
                 branch,
-                project: None,
                 symbol_kind: None,
                 max_depth: None,
                 limit: None,
                 budget_chars: budget,
                 include_uncommitted: true,
-                cross_project,
             };
             let resp: CodeGraphQueryResponse = c
                 .post(
@@ -400,13 +402,11 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
                 query: target,
                 target: None,
                 branch,
-                project: None,
                 symbol_kind: None,
                 max_depth: depth,
                 limit: None,
                 budget_chars: None,
                 include_uncommitted: true,
-                cross_project: false,
             };
             let resp: CodeGraphQueryResponse = c
                 .post(
@@ -415,69 +415,6 @@ async fn codegraph(c: &HubClient, json: bool, cmd: CodegraphCmd) -> anyhow::Resu
                 )
                 .await?;
             emit(json, &resp, |r| r.rendered.clone())
-        }
-        CodegraphCmd::ImportScip {
-            project,
-            file,
-            branch,
-            tool,
-        } => {
-            let bytes = match file.as_str() {
-                "-" => {
-                    let mut b = Vec::new();
-                    std::io::stdin().read_to_end(&mut b)?;
-                    b
-                }
-                p => std::fs::read(p)?,
-            };
-            let mut q: Vec<(&str, String)> = Vec::new();
-            if let Some(b) = branch {
-                q.push(("branch", b));
-            }
-            if let Some(t) = tool {
-                q.push(("tool", t));
-            }
-            let out = c
-                .raw(
-                    Method::POST,
-                    &proj_path(cg_routes::PROJECT_CODEGRAPH_SCIP, project),
-                    &q,
-                    Some(bytes),
-                )
-                .await?;
-            let resp: ImportScipResponse = serde_json::from_slice(&out)?;
-            emit(json, &resp, |r| {
-                format!(
-                    "Imported SCIP ({}): {} covered files, {} edges\n",
-                    r.scip.tool_name.as_deref().unwrap_or("unknown"),
-                    r.scip.covered_files,
-                    r.scip.scip_edges
-                )
-            })
-        }
-        CodegraphCmd::Repos => {
-            let repos: Vec<CodeGraphRepoSummary> = c.get(cg_routes::CODEGRAPH_REPOS, &[]).await?;
-            emit(json, &repos, |list| {
-                if list.is_empty() {
-                    return "No projects have Code Graph enabled.\n".into();
-                }
-                let mut s = String::new();
-                for r in list {
-                    let scip = if r.has_scip { " [SCIP]" } else { "" };
-                    s.push_str(&format!(
-                        "{} ({}) — {:?}, {} files, {} symbols, {} edges, {}{}\n",
-                        r.project_name,
-                        r.project_id,
-                        r.state,
-                        r.file_count,
-                        r.symbol_count,
-                        r.edge_count,
-                        output::size(r.disk_bytes as i64),
-                        scip
-                    ));
-                }
-                s
-            })
         }
     }
 }

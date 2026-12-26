@@ -2,15 +2,18 @@
 //!
 //! - Optional / opt-in per project (disabled by default: ZERO background work, ZERO disk usage).
 //! - Isolated per-project SQLite store under `<data_dir>/codegraph/<project_id>.db`.
-//! - Bounded concurrency (`MAX_CONCURRENT_INDEXES = 2`), debounced branch-change indexing,
-//!   and real-time `ServerEvent::CodeGraphChanged` progress updates.
-//! - Live uncommitted working-tree overlay via `crate::code::working_tree` (Git tip + CAS vault).
+//! - Stores ONE base-branch graph (`default_branch`, including uncommitted working-tree edits
+//!   marked `dirty`) plus a shared content-addressed `blob_cache` for zero-duplication multi-branch
+//!   and uncommitted diff overlays.
+//! - Optional automatic SCIP (`scip_enabled`, off by default) runs compiler indexers on an online
+//!   node holding the default branch workspace, upgrading tree-sitter edges to compiler accuracy.
 
 use crate::{
     code, db,
     error::{ApiErr, ApiResult},
     state::AppState,
 };
+use sqlx::Row;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
@@ -19,24 +22,39 @@ use std::{
 };
 use tokio::sync::Semaphore;
 use turnout_codegraph::{
-    CodeGraphStore, DirtyFile, FileInput, QueryContext, render_response, run_query,
+    CodeGraphStore, DirtyFile, FileInput, QueryContext, is_likely_binary, run_query,
     should_skip_path,
 };
 use turnout_protocol::{
+    cas::BlobHash,
     codegraph::{
-        CodeGraphConfig, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphRepoSummary,
-        CodeGraphState, CodeGraphStatus, ImportScipResponse, UpdateCodeGraphConfigRequest,
+        CodeGraphConfig, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphState,
+        CodeGraphStatus, UpdateCodeGraphConfigRequest,
     },
     config::{REPO_CONFIG_FILE, RepoConfig},
     events::ServerEvent,
-    ids::{ProjectId, UserId},
+    ids::{NodeId, ProjectId, UserId},
     now_ms,
+    rpc::{DaemonResponse, HubRequest},
 };
 
 const MAX_CONCURRENT_INDEXES: usize = 2;
 const DEBOUNCE_DELAY: Duration = Duration::from_millis(1200);
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
-const DEFAULT_MAX_BRANCHES: usize = 6;
+const MAX_WARMED_BRANCHES: usize = 32;
+const SCIP_RPC_TIMEOUT: Duration = Duration::from_secs(190);
+
+#[derive(Clone)]
+enum FileSource {
+    GitBlob(String),
+    Vault(BlobHash),
+    Inline(Vec<u8>),
+}
+
+struct EffectiveFile {
+    input: FileInput,
+    source: FileSource,
+}
 
 #[derive(Clone)]
 pub struct CodeGraph(Arc<Inner>);
@@ -122,7 +140,8 @@ impl CodeGraph {
         Ok(st)
     }
 
-    /// Update per-project Code Graph settings; kicks off background indexing when toggled on.
+    /// Update per-project Code Graph settings; kicks off background indexing when toggled on
+    /// or when automatic SCIP is enabled on an already-enabled project.
     pub async fn update_config(
         &self,
         state: &AppState,
@@ -134,14 +153,12 @@ impl CodeGraph {
             .ok_or_else(|| ApiErr::NotFound(format!("project {project_id}")))?;
         let mut cfg = db::codegraph::get_config(&state.db, project_id).await?;
         let was_enabled = cfg.enabled;
+        let was_scip = cfg.scip_enabled;
         if let Some(v) = patch.enabled {
             cfg.enabled = v;
         }
-        if let Some(v) = patch.cross_project {
-            cfg.cross_project = v;
-        }
-        if let Some(v) = patch.index_all_branches {
-            cfg.index_all_branches = v;
+        if let Some(v) = patch.scip_enabled {
+            cfg.scip_enabled = v;
         }
         if let Some(v) = patch.max_file_bytes {
             cfg.max_file_bytes = v.clamp(16 * 1024, 16 * 1024 * 1024);
@@ -170,7 +187,7 @@ impl CodeGraph {
                     ServerEvent::CodeGraphChanged { status: st.clone() },
                 )
                 .await;
-        } else if !was_enabled {
+        } else if !was_enabled || (cfg.scip_enabled && !was_scip) {
             st.state = CodeGraphState::Idle;
             st.last_error = None;
             db::codegraph::upsert_status(&state.db, &st).await?;
@@ -180,7 +197,6 @@ impl CodeGraph {
                     ServerEvent::CodeGraphChanged { status: st.clone() },
                 )
                 .await;
-            // Trigger background indexing immediately so enabling feels instant and observable.
             self.spawn_index(state.clone(), project_id, None, false);
         } else {
             db::codegraph::upsert_status(&state.db, &st).await?;
@@ -194,10 +210,9 @@ impl CodeGraph {
         Ok(st)
     }
 
-    /// Schedule a debounced background re-index when branches change.
+    /// Schedule a debounced background re-index when branches or uncommitted snapshots change.
     /// Zero work when Code Graph is disabled for this project!
     pub fn schedule_debounced(&self, state: AppState, project_id: ProjectId) {
-        // Fast synchronous check against cache when populated.
         if let Some(set) = self.0.enabled_cache.lock().unwrap().as_ref()
             && !set.contains(&project_id)
         {
@@ -219,7 +234,7 @@ impl CodeGraph {
         });
     }
 
-    /// Trigger an immediate background index task (returns current status immediately).
+    /// Trigger an immediate background index task.
     pub fn spawn_index(
         &self,
         state: AppState,
@@ -238,8 +253,9 @@ impl CodeGraph {
         });
     }
 
-    /// Synchronously index one or all configured branches of `project_id`, updating Hub status
-    /// and emitting real-time `ServerEvent::CodeGraphChanged` events.
+    /// Synchronously index the project's base branch (with uncommitted files), optionally run
+    /// automatic SCIP on an online node, warm active non-default branch overlays, and prune
+    /// deleted branches.
     pub async fn index_project_now(
         &self,
         state: &AppState,
@@ -288,10 +304,7 @@ impl CodeGraph {
         match res {
             Ok(()) => {
                 let store = self.store(project_id);
-                let stats = store
-                    .stats(&project.default_branch)
-                    .await
-                    .map_err(ApiErr::Internal)?;
+                let stats = store.stats().await.map_err(ApiErr::Internal)?;
                 st.state = CodeGraphState::Idle;
                 st.phase = None;
                 st.files_done = stats.file_count;
@@ -349,77 +362,40 @@ impl CodeGraph {
             .into_keys()
             .collect();
 
-        let target_branches: Vec<(String, String)> = if let Some(b) = branch_only {
-            match all_heads.get(b) {
-                Some(sha) => vec![(b.to_owned(), sha.clone())],
-                None => anyhow::bail!("branch {b:?} does not exist in project mirror"),
-            }
-        } else {
-            let mut list: Vec<(String, String)> = Vec::new();
-            if let Some(sha) = all_heads.get(&project.default_branch) {
-                list.push((project.default_branch.clone(), sha.clone()));
-            }
-            let mut others: Vec<(String, String)> = all_heads
-                .into_iter()
-                .filter(|(b, _)| b != &project.default_branch && !archived.contains(b))
-                .collect();
-            others.sort_by(|a, b| a.0.cmp(&b.0));
-            if !cfg.index_all_branches {
-                others.truncate(DEFAULT_MAX_BRANCHES.saturating_sub(1));
-            }
-            list.extend(others);
-            list
-        };
+        if let Some(b) = branch_only
+            && !all_heads.contains_key(b)
+        {
+            anyhow::bail!("branch {b:?} does not exist in project mirror");
+        }
 
         let store = self.store(project_id);
         let mut last_emit = Instant::now();
 
-        for (branch, commit_sha) in target_branches {
-            let tree = state.repos.ls_tree(project_id, &commit_sha, None).await?;
-
-            // Merge repo-level `.turnout.toml` `[codegraph]` excludes and max_file_bytes if present.
-            let mut max_bytes = cfg.max_file_bytes;
-            let mut excludes = cfg.exclude_globs.clone();
-            if let Some(entry) = tree.get(REPO_CONFIG_FILE)
-                && let Ok(raw) = state.repos.read_blob(project_id, &entry.oid).await
-                && let Ok(text) = String::from_utf8(raw)
-                && let Ok(repo_cfg) = RepoConfig::from_toml_str(&text)
-            {
-                if let Some(mb) = repo_cfg.codegraph.max_file_bytes {
-                    max_bytes = max_bytes.min(mb.max(16 * 1024));
-                }
-                excludes.extend(repo_cfg.codegraph.exclude);
-            }
-
-            let files: Vec<FileInput> = tree
-                .iter()
-                .filter_map(|(path, entry)| {
-                    let size = entry.size?.max(0) as u64;
-                    if should_skip_path(path, size, max_bytes, &excludes) {
-                        return None;
-                    }
-                    Some(FileInput {
-                        file_path: path.clone(),
-                        content_hash: entry.oid.clone(),
-                        size_bytes: size,
-                    })
-                })
-                .collect();
-
+        // 1. Index the base (`default_branch`) graph INCLUDING uncommitted working-tree files.
+        let base_branch = &project.default_branch;
+        if let Some(head_sha) = all_heads.get(base_branch) {
+            let (commit_sha, effective, _uncommitted) =
+                build_effective_tree(state, project_id, base_branch, cfg, true).await?;
+            let commit_sha = commit_sha.unwrap_or_else(|| head_sha.clone());
+            let files: Vec<FileInput> = effective.values().map(|e| e.input.clone()).collect();
+            let sources: Arc<HashMap<String, FileSource>> =
+                Arc::new(effective.into_iter().map(|(p, e)| (p, e.source)).collect());
             let repos = state.repos.clone();
+            let vault = state.vault.clone();
             store
-                .index_branch(
-                    &branch,
+                .index_base_branch(
+                    base_branch,
                     &commit_sha,
                     &files,
                     force,
                     |f| {
                         let repos = repos.clone();
-                        let oid = f.content_hash.clone();
-                        async move { repos.read_blob(project_id, &oid).await }
+                        let vault = vault.clone();
+                        let source = sources.get(&f.file_path).cloned();
+                        async move { read_file_source(&repos, &vault, project_id, source).await }
                     },
                     |prog| {
-                        st.phase = Some(format!("{} ({branch})", prog.phase));
+                        st.phase = Some(prog.phase.to_owned());
                         st.files_done = prog.files_done;
                         st.files_total = prog.files_total;
                         if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
@@ -432,8 +408,138 @@ impl CodeGraph {
                     },
                 )
                 .await?;
+
+            // 2. Optional automatic SCIP upgrade on a connected node holding the base branch.
+            if cfg.scip_enabled {
+                let scip_current = store.scip_commit_sha().await?;
+                if force || scip_current.as_deref() != Some(commit_sha.as_str()) {
+                    st.phase = Some("scip".into());
+                    state.emit_project_sync(
+                        project_id,
+                        ServerEvent::CodeGraphChanged { status: st.clone() },
+                    );
+                    self.run_node_scip(state, project_id, base_branch, &commit_sha)
+                        .await;
+                }
+            }
         }
+
+        // 3. Pre-warm lightweight `blob_cache` overlays for active non-default branches.
+        //    No node/edge duplication; branches are ordered by recent activity, never alphabetically
+        //    truncated, and any un-warmed branch is still queryable live on demand.
+        let base_hashes = store.base_file_hashes().await?;
+        let active_branches = pick_active_branches(
+            state,
+            project_id,
+            base_branch,
+            &all_heads,
+            &archived,
+            branch_only,
+        )
+        .await?;
+
+        for (branch, head_sha) in active_branches {
+            let Ok((commit_sha, effective, dirty_count)) =
+                build_effective_tree(state, project_id, &branch, cfg, true).await
+            else {
+                continue;
+            };
+            let commit_sha = commit_sha.unwrap_or(head_sha);
+            let mut diff_files = Vec::new();
+            let mut sources = HashMap::new();
+            for (path, ef) in effective {
+                let same_as_base = base_hashes
+                    .get(&path)
+                    .is_some_and(|(h, _)| h == &ef.input.content_hash);
+                if !same_as_base {
+                    sources.insert(path, ef.source);
+                    diff_files.push(ef.input);
+                }
+            }
+            let sources = Arc::new(sources);
+            let repos = state.repos.clone();
+            let vault = state.vault.clone();
+            let _ = store
+                .warm_branch_overlay(&branch, &commit_sha, &diff_files, dirty_count, |f| {
+                    let repos = repos.clone();
+                    let vault = vault.clone();
+                    let source = sources.get(&f.file_path).cloned();
+                    async move { read_file_source(&repos, &vault, project_id, source).await }
+                })
+                .await;
+        }
+
+        // 4. Prune deleted Git branches and unreferenced blob_cache entries.
+        let live_branches: HashSet<String> = all_heads.into_keys().collect();
+        store.prune_stale_branches(&live_branches).await?;
         Ok(())
+    }
+
+    async fn run_node_scip(
+        &self,
+        state: &AppState,
+        project_id: ProjectId,
+        branch: &str,
+        commit_sha: &str,
+    ) {
+        let store = self.store(project_id);
+        let _ = store.clear_warnings_for_path("scip").await;
+        let owner = match db::projects::owner_of(&state.db, project_id).await {
+            Ok(Some(o)) => o,
+            _ => return,
+        };
+        let Some(node_id) = pick_scip_node(state, owner, project_id, branch).await else {
+            let _ = store
+                .append_warning(
+                    branch,
+                    "scip",
+                    &format!("No online node has a workspace for {branch}; using tree-sitter."),
+                )
+                .await;
+            return;
+        };
+        let req = HubRequest::RunScipIndex {
+            project_id,
+            branch: branch.to_owned(),
+        };
+        match state
+            .nodes
+            .request_with_timeout(node_id, req, SCIP_RPC_TIMEOUT)
+            .await
+        {
+            Ok(DaemonResponse::ScipIndex {
+                tool_name,
+                data,
+                note,
+            }) => {
+                if !data.is_empty() {
+                    if let Err(e) = store
+                        .import_scip(&data, tool_name.as_deref(), Some(commit_sha))
+                        .await
+                    {
+                        let _ = store
+                            .append_warning(branch, "scip", &format!("SCIP import failed: {e}"))
+                            .await;
+                    }
+                } else if let Some(msg) = note {
+                    let _ = store.append_warning(branch, "scip", &msg).await;
+                }
+            }
+            Ok(_) => {
+                let _ = store
+                    .append_warning(
+                        branch,
+                        "scip",
+                        "Unexpected response from node SCIP indexer.",
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let _ = store
+                    .append_warning(branch, "scip", &format!("Node SCIP failed: {}", e.message))
+                    .await;
+            }
+        }
     }
 
     /// Delete `<project_id>.db` and reset stored metrics to zero.
@@ -497,10 +603,9 @@ impl CodeGraph {
             tracing::warn!(%project_id, %branch, error = %e, "codegraph prune_branch failed");
             return;
         }
-        if let Ok(Some(project)) = db::projects::get(&state.db, project_id).await
-            && let Ok(cfg) = db::codegraph::get_config(&state.db, project_id).await
+        if let Ok(cfg) = db::codegraph::get_config(&state.db, project_id).await
             && let Ok(mut st) = db::codegraph::get_status(&state.db, project_id, cfg).await
-            && let Ok(stats) = store.stats(&project.default_branch).await
+            && let Ok(stats) = store.stats().await
         {
             st.branches = stats.branches;
             st.disk_bytes = stats.disk_bytes;
@@ -517,52 +622,8 @@ impl CodeGraph {
         let _ = self.store(project_id).clear().await;
     }
 
-    /// Import a SCIP index (protobuf or JSON) for a project and refresh observable status.
-    pub async fn import_scip(
-        &self,
-        state: &AppState,
-        project_id: ProjectId,
-        bytes: &[u8],
-        tool: Option<&str>,
-        branch: Option<&str>,
-    ) -> ApiResult<ImportScipResponse> {
-        let project = db::projects::get(&state.db, project_id)
-            .await?
-            .ok_or_else(|| ApiErr::NotFound(format!("project {project_id}")))?;
-        let cfg = db::codegraph::get_config(&state.db, project_id).await?;
-        let plock = self.project_lock(project_id);
-        let _guard = plock.lock().await;
-
-        let store = self.store(project_id);
-        let scip = store
-            .import_scip(bytes, tool, branch)
-            .await
-            .map_err(|e| ApiErr::BadRequest(format!("invalid SCIP index: {e}")))?;
-
-        let stats = store
-            .stats(&project.default_branch)
-            .await
-            .map_err(ApiErr::Internal)?;
-        let mut st = db::codegraph::get_status(&state.db, project_id, cfg).await?;
-        st.file_count = stats.file_count;
-        st.symbol_count = stats.symbol_count;
-        st.edge_count = stats.edge_count;
-        st.languages = stats.languages;
-        st.branches = stats.branches;
-        st.scip = Some(scip.clone());
-        st.disk_bytes = stats.disk_bytes;
-        db::codegraph::upsert_status(&state.db, &st).await?;
-        state
-            .emit_for_project(
-                project_id,
-                ServerEvent::CodeGraphChanged { status: st.clone() },
-            )
-            .await;
-        Ok(ImportScipResponse { scip, status: st })
-    }
-
-    /// Query a single project's Code Graph, automatically layering uncommitted files from the
-    /// branch's latest CAS snapshot when `req.include_uncommitted` is true.
+    /// Query a single project's Code Graph on any branch (including newly created branches and
+    /// live uncommitted files) by diffing the branch's working tree against the indexed base.
     pub async fn query_project(
         &self,
         state: &AppState,
@@ -588,60 +649,79 @@ impl CodeGraph {
             .unwrap_or(&project.default_branch)
             .to_owned();
 
-        // Build uncommitted file overlay if requested.
-        let mut dirty_files = HashMap::new();
-        let mut tree_oids: HashMap<String, String> = HashMap::new();
-        if let Ok((_target, tree, overlay)) = code::working_tree(state, project_id, &branch).await {
-            for (path, entry) in &tree {
-                tree_oids.insert(path.clone(), entry.oid.clone());
+        let store = self.store(project_id);
+        let base_hashes = store.base_file_hashes().await.unwrap_or_default();
+
+        let mut overlay_files: HashMap<String, DirtyFile> = HashMap::new();
+        let mut sources: HashMap<String, FileSource> = HashMap::new();
+        let mut commit_sha = None;
+        let mut uncommitted_count = 0u32;
+
+        if let Ok((sha, effective, dirty_cnt)) =
+            build_effective_tree(state, project_id, &branch, &cfg, req.include_uncommitted).await
+        {
+            commit_sha = sha;
+            uncommitted_count = dirty_cnt;
+
+            // Diff effective branch files against indexed base_files.
+            for (path, ef) in &effective {
+                sources.insert(path.clone(), ef.source.clone());
+                let matches_base = base_hashes
+                    .get(path)
+                    .is_some_and(|(base_hash, base_dirty)| {
+                        base_hash == &ef.input.content_hash && *base_dirty == ef.input.dirty
+                    });
+                if !matches_base
+                    && let Ok(bytes) = read_file_source(
+                        &state.repos,
+                        &state.vault,
+                        project_id,
+                        Some(ef.source.clone()),
+                    )
+                    .await
+                    && !is_likely_binary(&bytes)
+                {
+                    overlay_files.insert(
+                        path.clone(),
+                        DirtyFile::Modified {
+                            content: String::from_utf8_lossy(&bytes).into_owned(),
+                            content_hash: Some(ef.input.content_hash.clone()),
+                            uncommitted: ef.input.dirty,
+                        },
+                    );
+                }
             }
-            if req.include_uncommitted {
-                for (path, change) in overlay {
-                    match change.content {
-                        code::Content::Vault(hash) => {
-                            if let Ok(bytes) = tokio::fs::read(state.vault.blob_path(&hash)).await
-                                && !turnout_codegraph::is_likely_binary(&bytes)
-                            {
-                                dirty_files.insert(
-                                    path,
-                                    DirtyFile::Modified {
-                                        content: String::from_utf8_lossy(&bytes).into_owned(),
-                                    },
-                                );
-                            }
-                        }
-                        code::Content::Merged(bytes) => {
-                            if !turnout_codegraph::is_likely_binary(&bytes) {
-                                dirty_files.insert(
-                                    path,
-                                    DirtyFile::Modified {
-                                        content: String::from_utf8_lossy(&bytes).into_owned(),
-                                    },
-                                );
-                            }
-                        }
-                        code::Content::Gone => {
-                            dirty_files.insert(path, DirtyFile::Deleted);
-                        }
-                    }
+
+            // Files present in base_files that do not exist in this branch's effective tree.
+            for base_path in base_hashes.keys() {
+                if !effective.contains_key(base_path) {
+                    overlay_files.insert(
+                        base_path.clone(),
+                        DirtyFile::Deleted {
+                            uncommitted: req.include_uncommitted
+                                && branch == project.default_branch,
+                        },
+                    );
                 }
             }
         }
 
-        let store = self.store(project_id);
         let ctx = QueryContext {
-            project_id,
-            project_name: project.name.clone(),
             branch,
-            dirty_files,
+            commit_sha,
+            overlay_files,
+            uncommitted_count,
         };
         let repos = state.repos.clone();
+        let vault = state.vault.clone();
         let resp = run_query(&store, &ctx, req, |file_path| {
             let repos = repos.clone();
-            let oid = tree_oids.get(file_path).cloned();
+            let vault = vault.clone();
+            let source = sources.get(file_path).cloned();
             async move {
-                let oid = oid?;
-                let bytes = repos.read_blob(project_id, &oid).await.ok()?;
+                let bytes = read_file_source(&repos, &vault, project_id, source)
+                    .await
+                    .ok()?;
                 Some(String::from_utf8_lossy(&bytes).into_owned())
             }
         })
@@ -649,141 +729,231 @@ impl CodeGraph {
         .map_err(ApiErr::Internal)?;
         Ok(resp)
     }
+}
 
-    /// List enabled Code Graph repositories owned by `owner` (optionally restricted to
-    /// `only_project` for sandboxes).
-    pub async fn list_repos(
-        &self,
-        state: &AppState,
-        owner: UserId,
-        only_project: Option<ProjectId>,
-    ) -> ApiResult<Vec<CodeGraphRepoSummary>> {
-        let projects = db::projects::list_for_user(&state.db, owner).await?;
-        let mut out = Vec::new();
-        for p in projects {
-            if only_project.is_some_and(|only| only != p.id) {
-                continue;
-            }
-            let cfg = db::codegraph::get_config(&state.db, p.id).await?;
-            if !cfg.enabled {
-                continue;
-            }
-            let st = db::codegraph::get_status(&state.db, p.id, cfg.clone()).await?;
-            let disk_bytes = self.store(p.id).disk_bytes().await;
-            out.push(CodeGraphRepoSummary {
-                project_id: p.id,
-                project_name: p.name,
-                default_branch: p.default_branch,
-                state: st.state,
-                cross_project: cfg.cross_project,
-                file_count: st.file_count,
-                symbol_count: st.symbol_count,
-                edge_count: st.edge_count,
-                languages: st.languages,
-                has_scip: st.scip.is_some(),
-                disk_bytes,
-                last_indexed_at: st.last_indexed_at,
-            });
+/// Build the filtered effective working tree for `branch` (Git tip + optional CAS uncommitted overlay).
+async fn build_effective_tree(
+    state: &AppState,
+    project_id: ProjectId,
+    branch: &str,
+    cfg: &CodeGraphConfig,
+    include_uncommitted: bool,
+) -> anyhow::Result<(Option<String>, BTreeMap<String, EffectiveFile>, u32)> {
+    let (target, tree, overlay) = code::working_tree(state, project_id, branch)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    // Resolve `.turnout.toml` `[codegraph]` excludes and max_file_bytes (overlay wins if dirty).
+    let mut max_bytes = cfg.max_file_bytes;
+    let mut excludes = cfg.exclude_globs.clone();
+    let repo_cfg_bytes = if include_uncommitted && let Some(change) = overlay.get(REPO_CONFIG_FILE)
+    {
+        match &change.content {
+            code::Content::Vault(h) => tokio::fs::read(state.vault.blob_path(h)).await.ok(),
+            code::Content::Merged(b) => Some(b.clone()),
+            code::Content::Gone => None,
         }
-        Ok(out)
+    } else if let Some(entry) = tree.get(REPO_CONFIG_FILE) {
+        state.repos.read_blob(project_id, &entry.oid).await.ok()
+    } else {
+        None
+    };
+    if let Some(raw) = repo_cfg_bytes
+        && let Ok(text) = String::from_utf8(raw)
+        && let Ok(repo_cfg) = RepoConfig::from_toml_str(&text)
+    {
+        if let Some(mb) = repo_cfg.codegraph.max_file_bytes {
+            max_bytes = max_bytes.min(mb.max(16 * 1024));
+        }
+        excludes.extend(repo_cfg.codegraph.exclude);
     }
 
-    /// Cross-project query scoped strictly to `owner`'s projects: targets a named project
-    /// (`req.project`) or fans out across all enabled cross-project repositories.
-    /// Enforces `allow_other_projects = false` for sandboxed chats.
-    pub async fn query_cross_project(
-        &self,
-        state: &AppState,
-        owner: UserId,
-        caller_project: Option<ProjectId>,
-        allow_other_projects: bool,
-        req: &CodeGraphQueryRequest,
-    ) -> ApiResult<CodeGraphQueryResponse> {
-        let projects = db::projects::list_for_user(&state.db, owner).await?;
-        if let Some(target_name) = req
-            .project
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let found = projects
-                .into_iter()
-                .find(|p| {
-                    p.id.to_string() == target_name || p.name.eq_ignore_ascii_case(target_name)
-                })
-                .ok_or_else(|| ApiErr::NotFound(format!("project {target_name:?}")))?;
-            if caller_project.is_some_and(|c| c != found.id) {
-                if !allow_other_projects {
-                    return Err(ApiErr::Rejected(
-                        "Sandboxed chats may only query their own project's Code Graph.".into(),
-                    ));
-                }
-                let cfg = db::codegraph::get_config(&state.db, found.id).await?;
-                if !cfg.enabled || !cfg.cross_project {
-                    return Err(ApiErr::Rejected(format!(
-                        "Project \"{}\" does not allow cross-project Code Graph queries.",
-                        found.name
-                    )));
-                }
-            }
-            return self.query_project(state, found.id, req).await;
-        }
-
-        // Fan out across all eligible enabled projects!
-        let mut eligible = Vec::new();
-        for p in projects {
-            if !allow_other_projects && caller_project.is_some_and(|c| c != p.id) {
-                continue;
-            }
-            let cfg = db::codegraph::get_config(&state.db, p.id).await?;
-            if !cfg.enabled {
-                continue;
-            }
-            if caller_project.is_some_and(|c| c != p.id) && !cfg.cross_project {
-                continue;
-            }
-            eligible.push(p);
-        }
-
-        let mut merged = CodeGraphQueryResponse {
-            kind: req.kind,
-            branch: req.branch.clone(),
-            commit_sha: None,
-            dirty_files_overlaid: 0,
-            symbols: Vec::new(),
-            callers: Vec::new(),
-            callees: Vec::new(),
-            paths: Vec::new(),
-            tests: Vec::new(),
-            snippets: Vec::new(),
-            notes: Vec::new(),
-            rendered: String::new(),
+    let mut files: BTreeMap<String, EffectiveFile> = BTreeMap::new();
+    for (path, entry) in tree {
+        let Some(size) = entry.size else {
+            continue;
         };
+        let size = size.max(0) as u64;
+        if should_skip_path(&path, size, max_bytes, &excludes) {
+            continue;
+        }
+        files.insert(
+            path.clone(),
+            EffectiveFile {
+                input: FileInput {
+                    file_path: path,
+                    content_hash: entry.oid.clone(),
+                    size_bytes: size,
+                    dirty: false,
+                },
+                source: FileSource::GitBlob(entry.oid),
+            },
+        );
+    }
 
-        for p in eligible {
-            let mut sub_req = req.clone();
-            if caller_project.is_some_and(|c| c != p.id) {
-                // Other repos query their default branch unless specifically requested.
-                sub_req.branch = None;
-                sub_req.include_uncommitted = false;
-            }
-            if let Ok(r) = self.query_project(state, p.id, &sub_req).await {
-                merged.dirty_files_overlaid += r.dirty_files_overlaid;
-                merged.symbols.extend(r.symbols);
-                merged.callers.extend(r.callers);
-                merged.callees.extend(r.callees);
-                merged.paths.extend(r.paths);
-                merged.tests.extend(r.tests);
-                merged.snippets.extend(r.snippets);
+    let mut uncommitted_count = 0u32;
+    if include_uncommitted {
+        for (path, change) in overlay {
+            match change.content {
+                code::Content::Gone => {
+                    if files.remove(&path).is_some() {
+                        uncommitted_count = uncommitted_count.saturating_add(1);
+                    }
+                }
+                code::Content::Vault(hash) => {
+                    let size = change.size.unwrap_or(0).max(0) as u64;
+                    if should_skip_path(&path, size, max_bytes, &excludes) {
+                        files.remove(&path);
+                        continue;
+                    }
+                    uncommitted_count = uncommitted_count.saturating_add(1);
+                    files.insert(
+                        path.clone(),
+                        EffectiveFile {
+                            input: FileInput {
+                                file_path: path,
+                                content_hash: hash.as_str().to_owned(),
+                                size_bytes: size,
+                                dirty: true,
+                            },
+                            source: FileSource::Vault(hash),
+                        },
+                    );
+                }
+                code::Content::Merged(bytes) => {
+                    let size = bytes.len() as u64;
+                    if should_skip_path(&path, size, max_bytes, &excludes) {
+                        files.remove(&path);
+                        continue;
+                    }
+                    let hash = format!("blake3:{}", blake3::hash(&bytes).to_hex());
+                    uncommitted_count = uncommitted_count.saturating_add(1);
+                    files.insert(
+                        path.clone(),
+                        EffectiveFile {
+                            input: FileInput {
+                                file_path: path,
+                                content_hash: hash,
+                                size_bytes: size,
+                                dirty: true,
+                            },
+                            source: FileSource::Inline(bytes),
+                        },
+                    );
+                }
             }
         }
-        let limit = req.limit.unwrap_or(20).clamp(1, 100) as usize;
-        merged.symbols.truncate(limit);
-        merged.callers.truncate(limit * 2);
-        merged.callees.truncate(limit * 2);
-        merged.tests.truncate(20);
-        merged.snippets.truncate(12);
-        merged.rendered = render_response(&merged);
-        Ok(merged)
     }
+
+    Ok((target.commit, files, uncommitted_count))
+}
+
+async fn read_file_source(
+    repos: &crate::git::RepoStore,
+    vault: &turnout_cas::BlobStore,
+    project_id: ProjectId,
+    source: Option<FileSource>,
+) -> anyhow::Result<Vec<u8>> {
+    match source {
+        Some(FileSource::GitBlob(oid)) => repos.read_blob(project_id, &oid).await,
+        Some(FileSource::Vault(hash)) => Ok(tokio::fs::read(vault.blob_path(&hash)).await?),
+        Some(FileSource::Inline(bytes)) => Ok(bytes),
+        None => anyhow::bail!("file source unavailable"),
+    }
+}
+
+/// Select non-default branches to pre-warm in `blob_cache`, prioritized by recent lease/chat activity.
+async fn pick_active_branches(
+    state: &AppState,
+    project_id: ProjectId,
+    base_branch: &str,
+    all_heads: &BTreeMap<String, String>,
+    archived: &HashSet<String>,
+    branch_only: Option<&str>,
+) -> anyhow::Result<Vec<(String, String)>> {
+    if let Some(b) = branch_only {
+        if b == base_branch {
+            return Ok(Vec::new());
+        }
+        return Ok(all_heads
+            .get(b)
+            .map(|sha| vec![(b.to_owned(), sha.clone())])
+            .unwrap_or_default());
+    }
+
+    // Recency map from leases + blocks so active branches are always warmed first.
+    let mut activity: HashMap<String, i64> = HashMap::new();
+    for lease in db::leases::list_for_project(&state.db, project_id).await? {
+        activity
+            .entry(lease.branch)
+            .and_modify(|t| *t = (*t).max(lease.updated_at))
+            .or_insert(lease.updated_at);
+    }
+    for block in db::blocks::list_for_project(&state.db, project_id).await? {
+        activity
+            .entry(block.branch)
+            .and_modify(|t| *t = (*t).max(block.updated_at))
+            .or_insert(block.updated_at);
+    }
+
+    let mut others: Vec<(String, String, i64)> = all_heads
+        .iter()
+        .filter(|(b, _)| b.as_str() != base_branch && !archived.contains(b.as_str()))
+        .map(|(b, sha)| {
+            let ts = activity.get(b).copied().unwrap_or(0);
+            (b.clone(), sha.clone(), ts)
+        })
+        .collect();
+    others.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    others.truncate(MAX_WARMED_BRANCHES);
+    Ok(others.into_iter().map(|(b, sha, _)| (b, sha)).collect())
+}
+
+/// Find an online runner node owned by `owner` that has a workspace for `(project_id, branch)`.
+async fn pick_scip_node(
+    state: &AppState,
+    owner: UserId,
+    project_id: ProjectId,
+    branch: &str,
+) -> Option<NodeId> {
+    let pid = project_id.to_string();
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(Some((holder,))) = sqlx::query_as::<_, (String,)>(
+        "SELECT holder_node_id FROM branch_leases
+         WHERE project_id = ? AND branch = ? AND holder_node_id IS NOT NULL",
+    )
+    .bind(&pid)
+    .bind(branch)
+    .fetch_optional(&state.db)
+    .await
+    {
+        candidates.push(holder);
+    }
+    if let Ok(rows) =
+        sqlx::query("SELECT node_id FROM workspaces WHERE project_id = ? AND branch = ?")
+            .bind(&pid)
+            .bind(branch)
+            .fetch_all(&state.db)
+            .await
+    {
+        candidates.extend(
+            rows.iter()
+                .filter_map(|r| r.try_get::<String, _>("node_id").ok()),
+        );
+    }
+    for c in candidates {
+        let Ok(node_id) = c.parse::<NodeId>() else {
+            continue;
+        };
+        if db::nodes::owner_of(&state.db, node_id).await.ok().flatten() != Some(owner) {
+            continue;
+        }
+        let Ok(Some(node)) = db::nodes::get(&state.db, node_id).await else {
+            continue;
+        };
+        if node.capabilities.runner.is_some() && state.nodes.is_online(node_id).await {
+            return Some(node_id);
+        }
+    }
+    None
 }

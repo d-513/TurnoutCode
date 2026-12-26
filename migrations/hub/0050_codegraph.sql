@@ -5,8 +5,7 @@
 CREATE TABLE project_codegraph_config (
     project_id          TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     enabled             INTEGER NOT NULL DEFAULT 0,
-    cross_project       INTEGER NOT NULL DEFAULT 1,
-    index_all_branches  INTEGER NOT NULL DEFAULT 0,
+    scip_enabled        INTEGER NOT NULL DEFAULT 0,
     max_file_bytes      INTEGER NOT NULL DEFAULT 1048576,
     exclude_globs_json  TEXT NOT NULL DEFAULT '[]',
     updated_at          INTEGER NOT NULL

@@ -27,6 +27,25 @@ pub fn symbol_node_id(
     format!("{kind}:{hex_str}")
 }
 
+/// Deterministic fingerprint for a branch's working tree (commit SHA + sorted files + dirty flags).
+pub fn compute_tree_hash(commit_sha: &str, files: &[FileInput]) -> String {
+    let mut sorted: Vec<(&str, &str, bool)> = files
+        .iter()
+        .map(|f| (f.file_path.as_str(), f.content_hash.as_str(), f.dirty))
+        .collect();
+    sorted.sort_unstable();
+    let mut h = blake3::Hasher::new();
+    h.update(commit_sha.as_bytes());
+    h.update(b"\0");
+    for (path, hash, dirty) in sorted {
+        h.update(path.as_bytes());
+        h.update(b"\0");
+        h.update(hash.as_bytes());
+        h.update(if dirty { b":1\n" } else { b":0\n" });
+    }
+    h.finalize().to_hex().to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolNode {
     pub id: String,
@@ -51,8 +70,6 @@ impl SymbolNode {
     pub fn to_graph_symbol(&self, dirty: bool) -> GraphSymbol {
         GraphSymbol {
             id: self.id.clone(),
-            project_id: None,
-            project_name: None,
             file_path: self.file_path.clone(),
             language: self.language.clone(),
             kind: self.kind.clone(),
@@ -104,20 +121,28 @@ pub struct FileExtraction {
     pub warnings: Vec<String>,
 }
 
-/// Input file for branch indexing.
+/// Input file for indexing (committed blob or uncommitted working-tree file).
 #[derive(Clone, Debug)]
 pub struct FileInput {
     pub file_path: String,
     /// Content hash (Git blob OID or BLAKE3 hex) used to hit the content-addressed parse cache.
     pub content_hash: String,
     pub size_bytes: u64,
+    /// True when this file comes from uncommitted working-tree changes rather than the Git commit.
+    pub dirty: bool,
 }
 
-/// Uncommitted file override layered on top of an indexed commit during queries.
+/// File delta overlaid on top of the indexed base branch during queries (either a committed
+/// feature-branch diff or an uncommitted working-tree edit).
 #[derive(Clone, Debug)]
 pub enum DirtyFile {
-    /// Added or modified file content in the working tree / CAS snapshot.
-    Modified { content: String },
-    /// File removed in the working tree.
-    Deleted,
+    /// Added or modified file content relative to the indexed base branch.
+    Modified {
+        content: String,
+        content_hash: Option<String>,
+        /// True when this file is uncommitted in the working tree.
+        uncommitted: bool,
+    },
+    /// File removed relative to the indexed base branch.
+    Deleted { uncommitted: bool },
 }

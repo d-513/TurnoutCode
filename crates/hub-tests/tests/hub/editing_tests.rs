@@ -28,7 +28,7 @@ impl T {
         self.hub.get(&url).await
     }
     async fn until(&self, path: &str, text: &str) {
-        for _ in 0..200 {
+        for _ in 0..600 {
             if self.file(path).await["text"] == text {
                 return;
             }

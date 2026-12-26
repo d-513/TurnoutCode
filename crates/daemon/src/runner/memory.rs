@@ -522,6 +522,7 @@ mod tests {
                 )),
                 tools: None,
                 skill: None,
+                codegraph_skill: None,
             };
             self.acp.start(start).await.unwrap();
         }

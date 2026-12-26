@@ -193,10 +193,9 @@ pub async fn update(
             p.default_use_desktop = desktop;
         }
     }
-    if req.codegraph_enabled.is_some() || req.codegraph_cross_project.is_some() {
+    if let Some(enabled) = req.codegraph_enabled {
         let patch = turnout_protocol::codegraph::UpdateCodeGraphConfigRequest {
-            enabled: req.codegraph_enabled,
-            cross_project: req.codegraph_cross_project,
+            enabled: Some(enabled),
             ..Default::default()
         };
         state.codegraph.update_config(&state, p.id, patch).await?;

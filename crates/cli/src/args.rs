@@ -81,19 +81,16 @@ pub enum CodegraphCmd {
     /// Enable Code Graph indexing for a project.
     Enable {
         project: ProjectId,
-        /// Disable cross-project querying for this project.
+        /// Also enable automatic compiler-accurate SCIP indexing on connected nodes.
         #[arg(long)]
-        no_cross_project: bool,
-        /// Index all non-archived branches instead of only default + recent branches.
-        #[arg(long)]
-        all_branches: bool,
+        scip: bool,
     },
     /// Disable Code Graph indexing for a project.
     Disable { project: ProjectId },
     /// Trigger Code Graph indexing now.
     Index {
         project: ProjectId,
-        /// Index only this branch.
+        /// Warm only this branch in addition to the default branch.
         #[arg(long)]
         branch: Option<String>,
         /// Ignore cached file extractions and re-parse all files.
@@ -107,7 +104,7 @@ pub enum CodegraphCmd {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Explore a codebase with a natural-language question, symbol, or file path.
+    /// Explore a codebase with a question, symbol, or two-symbol flow.
     Explore {
         project: ProjectId,
         query: String,
@@ -115,8 +112,6 @@ pub enum CodegraphCmd {
         branch: Option<String>,
         #[arg(long)]
         budget: Option<u32>,
-        #[arg(long)]
-        cross_project: bool,
     },
     /// Compute blast radius and relevant tests for a symbol or file.
     Impact {
@@ -127,18 +122,6 @@ pub enum CodegraphCmd {
         #[arg(long)]
         depth: Option<u32>,
     },
-    /// Import a SCIP index (`.scip` protobuf or JSON) to upgrade edges to compiler-verified accuracy.
-    ImportScip {
-        project: ProjectId,
-        /// Path to the `.scip` or JSON file (or `-` for stdin).
-        file: String,
-        #[arg(long)]
-        branch: Option<String>,
-        #[arg(long)]
-        tool: Option<String>,
-    },
-    /// List all Turnout projects with Code Graph enabled.
-    Repos,
 }
 
 #[derive(Debug, Subcommand)]

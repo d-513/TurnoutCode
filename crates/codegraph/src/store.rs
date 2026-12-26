@@ -1,13 +1,18 @@
 //! Per-project isolated SQLite + FTS5 Code Graph store (`<data_dir>/codegraph/<project_id>.db`).
 //!
-//! Zero bloat to `hub.db`. Content-addressed `blob_cache` ensures files unchanged between
-//! commits or branches are NEVER re-parsed by tree-sitter.
+//! Architecture (1× disk across any number of branches):
+//! - Stores ONE full graph in `nodes`, `edges`, `nodes_fts`, and `branch_files` for the project's
+//!   base (`default_branch`), including its uncommitted working-tree files.
+//! - Stores a shared content-addressed `blob_cache(content_hash, file_path)` across all branches
+//!   and uncommitted edits so unchanged files are NEVER re-parsed.
+//! - Non-default branches store ONLY lightweight metadata (`active_branches`) and their differing
+//!   file cache references (`branch_diff_refs`) — zero duplicated nodes/edges/FTS5 rows.
 
 use crate::extract::extract_file;
 use crate::filter::is_likely_binary;
 use crate::resolve::resolve_graph;
 use crate::scip::{ScipResolvedEdge, distill_scip_edges, parse_scip};
-use crate::types::{FileExtraction, FileInput, GraphEdgeRow, SymbolNode};
+use crate::types::{FileExtraction, FileInput, GraphEdgeRow, SymbolNode, compute_tree_hash};
 use sqlx::{
     Connection, Executor, Row, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
@@ -19,7 +24,14 @@ use std::time::{Duration, Instant};
 use turnout_protocol::codegraph::{CodeGraphWarning, EdgeProvenance, IndexedBranch, ScipStatus};
 use turnout_protocol::now_ms;
 
+const SCHEMA_VERSION: i64 = 2;
+
 const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_meta (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    version         INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS blob_cache (
     content_hash    TEXT NOT NULL,
     file_path       TEXT NOT NULL,
@@ -29,27 +41,44 @@ CREATE TABLE IF NOT EXISTS blob_cache (
     PRIMARY KEY (content_hash, file_path)
 );
 
-CREATE TABLE IF NOT EXISTS branches (
-    branch          TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS base_meta (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    branch          TEXT NOT NULL,
     commit_sha      TEXT NOT NULL,
+    state_hash      TEXT NOT NULL,
     indexed_at      INTEGER NOT NULL,
     file_count      INTEGER NOT NULL,
     symbol_count    INTEGER NOT NULL,
-    edge_count      INTEGER NOT NULL
+    edge_count      INTEGER NOT NULL,
+    dirty_count     INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS branch_files (
+CREATE TABLE IF NOT EXISTS active_branches (
+    branch          TEXT PRIMARY KEY,
+    commit_sha      TEXT NOT NULL,
+    state_hash      TEXT NOT NULL,
+    indexed_at      INTEGER NOT NULL,
+    changed_files   INTEGER NOT NULL,
+    dirty_count     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS branch_diff_refs (
     branch          TEXT NOT NULL,
     file_path       TEXT NOT NULL,
     content_hash    TEXT NOT NULL,
-    language        TEXT NOT NULL,
-    size_bytes      INTEGER NOT NULL,
     PRIMARY KEY (branch, file_path)
 );
 
+CREATE TABLE IF NOT EXISTS base_files (
+    file_path       TEXT PRIMARY KEY,
+    content_hash    TEXT NOT NULL,
+    language        TEXT NOT NULL,
+    size_bytes      INTEGER NOT NULL,
+    dirty           INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
-    branch          TEXT NOT NULL,
-    id              TEXT NOT NULL,
+    id              TEXT PRIMARY KEY,
     file_path       TEXT NOT NULL,
     language        TEXT NOT NULL,
     kind            TEXT NOT NULL,
@@ -63,28 +92,26 @@ CREATE TABLE IF NOT EXISTS nodes (
     is_exported     INTEGER NOT NULL,
     is_async        INTEGER NOT NULL,
     is_test         INTEGER NOT NULL,
+    dirty           INTEGER NOT NULL DEFAULT 0,
     signature       TEXT,
-    docstring       TEXT,
-    PRIMARY KEY (branch, id)
+    docstring       TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_nodes_branch_file ON nodes (branch, file_path);
-CREATE INDEX IF NOT EXISTS idx_nodes_branch_name ON nodes (branch, name);
-CREATE INDEX IF NOT EXISTS idx_nodes_branch_kind ON nodes (branch, kind);
+CREATE INDEX IF NOT EXISTS idx_nodes_file ON nodes (file_path);
+CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes (name);
+CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes (kind);
 
 CREATE TABLE IF NOT EXISTS edges (
-    branch          TEXT NOT NULL,
     source_id       TEXT NOT NULL,
     target_id       TEXT NOT NULL,
     kind            TEXT NOT NULL,
     provenance      TEXT NOT NULL,
     line            INTEGER,
-    PRIMARY KEY (branch, source_id, target_id, kind)
+    PRIMARY KEY (source_id, target_id, kind)
 );
-CREATE INDEX IF NOT EXISTS idx_edges_source ON edges (branch, source_id, kind);
-CREATE INDEX IF NOT EXISTS idx_edges_target ON edges (branch, target_id, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_source ON edges (source_id, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_target ON edges (target_id, kind);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-    branch UNINDEXED,
     id UNINDEXED,
     name,
     qualified_name,
@@ -98,6 +125,7 @@ CREATE TABLE IF NOT EXISTS scip_meta (
     id              INTEGER PRIMARY KEY CHECK (id = 1),
     tool_name       TEXT,
     tool_version    TEXT,
+    commit_sha      TEXT,
     imported_at     INTEGER NOT NULL,
     covered_files   INTEGER NOT NULL,
     scip_edges      INTEGER NOT NULL
@@ -125,7 +153,7 @@ CREATE TABLE IF NOT EXISTS parse_warnings (
 );
 "#;
 
-/// Progress callback payload emitted while indexing a branch.
+/// Progress callback payload emitted while indexing.
 #[derive(Clone, Debug)]
 pub struct IndexProgress {
     pub phase: &'static str,
@@ -133,7 +161,7 @@ pub struct IndexProgress {
     pub files_total: u32,
 }
 
-/// Summary returned after indexing a branch.
+/// Summary returned after indexing the base branch.
 #[derive(Clone, Debug)]
 pub struct BranchIndexSummary {
     pub branch: String,
@@ -141,6 +169,7 @@ pub struct BranchIndexSummary {
     pub file_count: u32,
     pub symbol_count: u32,
     pub edge_count: u32,
+    pub dirty_count: u32,
     pub cache_hits: u32,
     pub parsed_files: u32,
     pub duration_ms: u64,
@@ -158,6 +187,13 @@ pub struct StoreStats {
     pub scip: Option<ScipStatus>,
     pub disk_bytes: u64,
     pub warnings: Vec<CodeGraphWarning>,
+}
+
+/// Loaded base graph ready for querying or overlaying.
+pub(crate) struct BaseGraph {
+    pub commit_sha: String,
+    pub nodes: Vec<(SymbolNode, bool)>,
+    pub edges: Vec<GraphEdgeRow>,
 }
 
 #[derive(Clone, Debug)]
@@ -209,21 +245,48 @@ impl CodeGraphStore {
         if let Some(parent) = self.path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let opts = SqliteConnectOptions::new()
-            .filename(&self.path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_secs(30));
-        let mut conn = SqliteConnection::connect_with(&opts).await?;
-        conn.execute(SCHEMA).await?;
+        let open = || {
+            SqliteConnectOptions::new()
+                .filename(&self.path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal)
+                .busy_timeout(Duration::from_secs(30))
+        };
+        let mut conn = SqliteConnection::connect_with(&open()).await?;
+        // Rebuild cleanly if an older on-disk schema version is present (no backward-compat shims).
+        let ver: Option<i64> = sqlx::query_scalar("SELECT version FROM schema_meta WHERE id = 1")
+            .fetch_optional(&mut conn)
+            .await
+            .ok()
+            .flatten();
+        if ver != Some(SCHEMA_VERSION) {
+            let has_tables: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap_or(0);
+            if has_tables > 0 {
+                drop(conn);
+                let _ = self.clear().await;
+                conn = SqliteConnection::connect_with(&open()).await?;
+            }
+            conn.execute(SCHEMA).await?;
+            sqlx::query(
+                "INSERT INTO schema_meta (id, version) VALUES (1, ?)
+                 ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            )
+            .bind(SCHEMA_VERSION)
+            .execute(&mut conn)
+            .await?;
+        }
         Ok(conn)
     }
 
-    /// Index a branch at `commit_sha` using `files` + an async content loader `load_bytes`.
-    /// Files whose `(content_hash, file_path)` are already in `blob_cache` are NEVER re-parsed
-    /// (unless `force == true`).
-    pub async fn index_branch<F, Fut, P>(
+    /// Index the project's base (`default_branch`) working tree (committed + uncommitted files).
+    /// Files whose `(content_hash, file_path)` are in `blob_cache` are NEVER re-parsed.
+    pub async fn index_base_branch<F, Fut, P>(
         &self,
         branch: &str,
         commit_sha: &str,
@@ -238,27 +301,29 @@ impl CodeGraphStore {
         P: FnMut(IndexProgress),
     {
         let t0 = Instant::now();
+        let state_hash = compute_tree_hash(commit_sha, files);
         let mut conn = self.connect().await?;
 
-        // Fast short-circuit: if this branch is already indexed at this exact commit and not forced,
-        // skip all work immediately!
         if !force
             && let Some(row) = sqlx::query(
-                "SELECT commit_sha, file_count, symbol_count, edge_count FROM branches WHERE branch = ?",
+                "SELECT branch, state_hash, file_count, symbol_count, edge_count, dirty_count
+                 FROM base_meta WHERE id = 1",
             )
-            .bind(branch)
             .fetch_optional(&mut conn)
             .await?
         {
-            let existing_sha: String = row.try_get("commit_sha")?;
-            if existing_sha == commit_sha {
+            let existing_branch: String = row.try_get("branch")?;
+            let existing_hash: String = row.try_get("state_hash")?;
+            if existing_branch == branch && existing_hash == state_hash {
+                let fc = row.try_get::<i64, _>("file_count")? as u32;
                 return Ok(BranchIndexSummary {
                     branch: branch.to_owned(),
                     commit_sha: commit_sha.to_owned(),
-                    file_count: row.try_get::<i64, _>("file_count")? as u32,
+                    file_count: fc,
                     symbol_count: row.try_get::<i64, _>("symbol_count")? as u32,
                     edge_count: row.try_get::<i64, _>("edge_count")? as u32,
-                    cache_hits: row.try_get::<i64, _>("file_count")? as u32,
+                    dirty_count: row.try_get::<i64, _>("dirty_count")? as u32,
+                    cache_hits: fc,
                     parsed_files: 0,
                     duration_ms: t0.elapsed().as_millis() as u64,
                     skipped_unchanged: true,
@@ -273,7 +338,6 @@ impl CodeGraphStore {
             files_total: total,
         });
 
-        // Load existing blob cache hits in memory for this batch.
         let mut cached: HashMap<(String, String), FileExtraction> = HashMap::new();
         if !force {
             let rows =
@@ -293,11 +357,15 @@ impl CodeGraphStore {
         let mut extractions: Vec<FileExtraction> = Vec::with_capacity(files.len());
         let mut newly_cached: Vec<(String, FileExtraction)> = Vec::new();
         let mut file_records: Vec<(&FileInput, String)> = Vec::with_capacity(files.len());
+        let mut dirty_paths: HashSet<String> = HashSet::new();
         let mut cache_hits = 0u32;
         let mut parsed_files = 0u32;
         let mut warnings: Vec<(String, String)> = Vec::new();
 
         for (i, file) in files.iter().enumerate() {
+            if file.dirty {
+                dirty_paths.insert(file.file_path.clone());
+            }
             let key = (file.content_hash.clone(), file.file_path.clone());
             if let Some(ex) = cached.remove(&key) {
                 cache_hits += 1;
@@ -363,10 +431,10 @@ impl CodeGraphStore {
         let file_count = file_records.len() as u32;
         let symbol_count = nodes.iter().filter(|n| n.kind != "file").count() as u32;
         let edge_count = edges.len() as u32;
+        let dirty_count = file_records.iter().filter(|(f, _)| f.dirty).count() as u32;
 
         let mut tx = conn.begin().await?;
 
-        // Persist newly parsed files in blob_cache.
         for (hash, ex) in &newly_cached {
             let json = serde_json::to_string(ex)?;
             sqlx::query(
@@ -386,39 +454,38 @@ impl CodeGraphStore {
             .await?;
         }
 
-        // Replace this branch's tables atomically.
         for stmt in [
-            "DELETE FROM branch_files WHERE branch = ?",
-            "DELETE FROM nodes WHERE branch = ?",
-            "DELETE FROM edges WHERE branch = ?",
-            "DELETE FROM nodes_fts WHERE branch = ?",
-            "DELETE FROM parse_warnings WHERE branch = ?",
+            "DELETE FROM base_files",
+            "DELETE FROM nodes",
+            "DELETE FROM edges",
+            "DELETE FROM nodes_fts",
+            "DELETE FROM parse_warnings",
         ] {
-            sqlx::query(stmt).bind(branch).execute(&mut *tx).await?;
+            sqlx::query(stmt).execute(&mut *tx).await?;
         }
 
         for (file, lang) in &file_records {
             sqlx::query(
-                "INSERT INTO branch_files (branch, file_path, content_hash, language, size_bytes)
+                "INSERT INTO base_files (file_path, content_hash, language, size_bytes, dirty)
                  VALUES (?, ?, ?, ?, ?)",
             )
-            .bind(branch)
             .bind(&file.file_path)
             .bind(&file.content_hash)
             .bind(lang)
             .bind(file.size_bytes as i64)
+            .bind(i64::from(file.dirty))
             .execute(&mut *tx)
             .await?;
         }
 
         for n in &nodes {
+            let is_dirty = dirty_paths.contains(&n.file_path);
             sqlx::query(
-                "INSERT INTO nodes (branch, id, file_path, language, kind, name, qualified_name,
+                "INSERT INTO nodes (id, file_path, language, kind, name, qualified_name,
                  start_line, end_line, start_col, end_col, visibility, is_exported, is_async,
-                 is_test, signature, docstring)
+                 is_test, dirty, signature, docstring)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
-            .bind(branch)
             .bind(&n.id)
             .bind(&n.file_path)
             .bind(&n.language)
@@ -433,16 +500,16 @@ impl CodeGraphStore {
             .bind(i64::from(n.is_exported))
             .bind(i64::from(n.is_async))
             .bind(i64::from(n.is_test))
+            .bind(i64::from(is_dirty))
             .bind(&n.signature)
             .bind(&n.docstring)
             .execute(&mut *tx)
             .await?;
 
             sqlx::query(
-                "INSERT INTO nodes_fts (branch, id, name, qualified_name, file_path, signature, docstring)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO nodes_fts (id, name, qualified_name, file_path, signature, docstring)
+                 VALUES (?, ?, ?, ?, ?, ?)",
             )
-            .bind(branch)
             .bind(&n.id)
             .bind(&n.name)
             .bind(&n.qualified_name)
@@ -455,10 +522,9 @@ impl CodeGraphStore {
 
         for e in &edges {
             sqlx::query(
-                "INSERT OR REPLACE INTO edges (branch, source_id, target_id, kind, provenance, line)
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO edges (source_id, target_id, kind, provenance, line)
+                 VALUES (?, ?, ?, ?, ?)",
             )
-            .bind(branch)
             .bind(&e.source_id)
             .bind(&e.target_id)
             .bind(&e.kind)
@@ -481,21 +547,27 @@ impl CodeGraphStore {
         }
 
         sqlx::query(
-            "INSERT INTO branches (branch, commit_sha, indexed_at, file_count, symbol_count, edge_count)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(branch) DO UPDATE SET
+            "INSERT INTO base_meta
+             (id, branch, commit_sha, state_hash, indexed_at, file_count, symbol_count, edge_count, dirty_count)
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               branch = excluded.branch,
                commit_sha = excluded.commit_sha,
+               state_hash = excluded.state_hash,
                indexed_at = excluded.indexed_at,
                file_count = excluded.file_count,
                symbol_count = excluded.symbol_count,
-               edge_count = excluded.edge_count",
+               edge_count = excluded.edge_count,
+               dirty_count = excluded.dirty_count",
         )
         .bind(branch)
         .bind(commit_sha)
+        .bind(&state_hash)
         .bind(now)
         .bind(i64::from(file_count))
         .bind(i64::from(symbol_count))
         .bind(i64::from(edge_count))
+        .bind(i64::from(dirty_count))
         .execute(&mut *tx)
         .await?;
 
@@ -507,6 +579,7 @@ impl CodeGraphStore {
             file_count,
             symbol_count,
             edge_count,
+            dirty_count,
             cache_hits,
             parsed_files,
             duration_ms: t0.elapsed().as_millis() as u64,
@@ -514,12 +587,242 @@ impl CodeGraphStore {
         })
     }
 
-    /// Import a SCIP protobuf or JSON index and upgrade matching edges on already-indexed branches.
+    /// Pre-warm `blob_cache` for files on a non-default branch that differ from `base_files`
+    /// without duplicating any `nodes`, `edges`, or `nodes_fts` rows.
+    pub async fn warm_branch_overlay<F, Fut>(
+        &self,
+        branch: &str,
+        commit_sha: &str,
+        diff_files: &[FileInput],
+        dirty_count: u32,
+        mut load_bytes: F,
+    ) -> anyhow::Result<u32>
+    where
+        F: FnMut(&FileInput) -> Fut,
+        Fut: Future<Output = anyhow::Result<Vec<u8>>>,
+    {
+        let state_hash = compute_tree_hash(commit_sha, diff_files);
+        let mut conn = self.connect().await?;
+
+        if let Some(existing_hash) = sqlx::query_scalar::<_, String>(
+            "SELECT state_hash FROM active_branches WHERE branch = ?",
+        )
+        .bind(branch)
+        .fetch_optional(&mut conn)
+        .await?
+            && existing_hash == state_hash
+        {
+            return Ok(0);
+        }
+
+        let mut parsed = 0u32;
+        let mut newly_cached: Vec<(String, FileExtraction)> = Vec::new();
+        for f in diff_files {
+            let exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM blob_cache WHERE content_hash = ? AND file_path = ?",
+            )
+            .bind(&f.content_hash)
+            .bind(&f.file_path)
+            .fetch_optional(&mut conn)
+            .await?;
+            if exists.is_some() {
+                continue;
+            }
+            if let Ok(bytes) = load_bytes(f).await
+                && !is_likely_binary(&bytes)
+            {
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(ex) = extract_file(&f.file_path, &text, None) {
+                    parsed += 1;
+                    newly_cached.push((f.content_hash.clone(), ex));
+                }
+            }
+        }
+
+        let now = now_ms();
+        let mut tx = conn.begin().await?;
+        for (hash, ex) in &newly_cached {
+            let json = serde_json::to_string(ex)?;
+            sqlx::query(
+                "INSERT INTO blob_cache (content_hash, file_path, language, extraction_json, updated_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(content_hash, file_path) DO UPDATE SET
+                   language = excluded.language,
+                   extraction_json = excluded.extraction_json,
+                   updated_at = excluded.updated_at",
+            )
+            .bind(hash)
+            .bind(&ex.file_path)
+            .bind(&ex.language)
+            .bind(&json)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query("DELETE FROM branch_diff_refs WHERE branch = ?")
+            .bind(branch)
+            .execute(&mut *tx)
+            .await?;
+        for f in diff_files {
+            sqlx::query(
+                "INSERT OR REPLACE INTO branch_diff_refs (branch, file_path, content_hash)
+                 VALUES (?, ?, ?)",
+            )
+            .bind(branch)
+            .bind(&f.file_path)
+            .bind(&f.content_hash)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO active_branches (branch, commit_sha, state_hash, indexed_at, changed_files, dirty_count)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(branch) DO UPDATE SET
+               commit_sha = excluded.commit_sha,
+               state_hash = excluded.state_hash,
+               indexed_at = excluded.indexed_at,
+               changed_files = excluded.changed_files,
+               dirty_count = excluded.dirty_count",
+        )
+        .bind(branch)
+        .bind(commit_sha)
+        .bind(&state_hash)
+        .bind(now)
+        .bind(diff_files.len() as i64)
+        .bind(i64::from(dirty_count))
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(parsed)
+    }
+
+    /// Return the indexed base branch's `file_path -> (content_hash, dirty)` map.
+    pub async fn base_file_hashes(&self) -> anyhow::Result<HashMap<String, (String, bool)>> {
+        if !self.exists().await {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.connect().await?;
+        let rows = sqlx::query("SELECT file_path, content_hash, dirty FROM base_files")
+            .fetch_all(&mut conn)
+            .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for r in rows {
+            out.insert(
+                r.try_get("file_path")?,
+                (
+                    r.try_get("content_hash")?,
+                    r.try_get::<i64, _>("dirty")? != 0,
+                ),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Look up `(content_hash, file_path)` in `blob_cache`, parsing and persisting on miss.
+    pub(crate) async fn get_or_extract_cached(
+        &self,
+        file_path: &str,
+        content_hash: Option<&str>,
+        content: &str,
+    ) -> anyhow::Result<FileExtraction> {
+        let Some(hash) = content_hash else {
+            return extract_file(file_path, content, None);
+        };
+        if self.exists().await
+            && let Ok(mut conn) = self.connect().await
+        {
+            if let Ok(Some(json)) = sqlx::query_scalar::<_, String>(
+                "SELECT extraction_json FROM blob_cache WHERE content_hash = ? AND file_path = ?",
+            )
+            .bind(hash)
+            .bind(file_path)
+            .fetch_optional(&mut conn)
+            .await
+                && let Ok(ex) = serde_json::from_str::<FileExtraction>(&json)
+            {
+                return Ok(ex);
+            }
+            let ex = extract_file(file_path, content, None)?;
+            if let Ok(json) = serde_json::to_string(&ex) {
+                let _ = sqlx::query(
+                    "INSERT INTO blob_cache (content_hash, file_path, language, extraction_json, updated_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(content_hash, file_path) DO UPDATE SET
+                       language = excluded.language,
+                       extraction_json = excluded.extraction_json,
+                       updated_at = excluded.updated_at",
+                )
+                .bind(hash)
+                .bind(&ex.file_path)
+                .bind(&ex.language)
+                .bind(&json)
+                .bind(now_ms())
+                .execute(&mut conn)
+                .await;
+            }
+            return Ok(ex);
+        }
+        extract_file(file_path, content, None)
+    }
+
+    /// Record a non-fatal warning (e.g., when SCIP indexing is enabled but no indexer is on a node).
+    pub async fn append_warning(
+        &self,
+        branch: &str,
+        file_path: &str,
+        message: &str,
+    ) -> anyhow::Result<()> {
+        let mut conn = self.connect().await?;
+        sqlx::query(
+            "INSERT INTO parse_warnings (branch, file_path, message, at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(branch)
+        .bind(file_path)
+        .bind(message)
+        .bind(now_ms())
+        .execute(&mut conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Clear previous warnings for a given logical `file_path` (e.g. `"scip"`).
+    pub async fn clear_warnings_for_path(&self, file_path: &str) -> anyhow::Result<()> {
+        if !self.exists().await {
+            return Ok(());
+        }
+        let mut conn = self.connect().await?;
+        sqlx::query("DELETE FROM parse_warnings WHERE file_path = ?")
+            .bind(file_path)
+            .execute(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Commit SHA the current SCIP overlay was generated from (if any).
+    pub async fn scip_commit_sha(&self) -> anyhow::Result<Option<String>> {
+        if !self.exists().await {
+            return Ok(None);
+        }
+        let mut conn = self.connect().await?;
+        Ok(
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT commit_sha FROM scip_meta WHERE id = 1",
+            )
+            .fetch_optional(&mut conn)
+            .await?
+            .flatten(),
+        )
+    }
+
+    /// Import a SCIP protobuf or JSON index and upgrade matching edges on the base branch.
     pub async fn import_scip(
         &self,
         bytes: &[u8],
         tool_override: Option<&str>,
-        target_branch: Option<&str>,
+        commit_sha: Option<&str>,
     ) -> anyhow::Result<ScipStatus> {
         let parsed = parse_scip(bytes)?;
         let (covered_files, scip_edges) = distill_scip_edges(&parsed);
@@ -559,31 +862,18 @@ impl CodeGraphStore {
             .await?;
         }
 
-        // Apply SCIP edges immediately onto already-indexed branches!
-        let branches: Vec<String> = match target_branch {
-            Some(b) => vec![b.to_owned()],
-            None => sqlx::query("SELECT branch FROM branches")
-                .fetch_all(&mut *tx)
-                .await?
-                .into_iter()
-                .filter_map(|r| r.try_get("branch").ok())
-                .collect(),
-        };
-
+        // Upgrade matching edges in the base branch immediately.
+        let base_nodes = load_nodes_tx(&mut tx).await?;
         let mut applied_edges = 0u32;
-        for b in &branches {
-            let branch_nodes = load_branch_nodes_tx(&mut tx, b).await?;
-            if branch_nodes.is_empty() {
-                continue;
-            }
+        if !base_nodes.is_empty() {
             let mut by_file: HashMap<&str, Vec<usize>> = HashMap::new();
-            for (idx, n) in branch_nodes.iter().enumerate() {
+            for (idx, (n, _)) in base_nodes.iter().enumerate() {
                 by_file.entry(n.file_path.as_str()).or_default().push(idx);
             }
-            let mut branch_added = 0u32;
+            let plain: Vec<SymbolNode> = base_nodes.iter().map(|(n, _)| n.clone()).collect();
             for se in &scip_edges {
                 let Some(src_i) = crate::resolve::find_enclosing_node(
-                    &branch_nodes,
+                    &plain,
                     &by_file,
                     &se.source_file,
                     se.source_line,
@@ -591,7 +881,7 @@ impl CodeGraphStore {
                     continue;
                 };
                 let Some(dst_i) = crate::resolve::find_enclosing_node(
-                    &branch_nodes,
+                    &plain,
                     &by_file,
                     &se.target_file,
                     se.target_line,
@@ -602,30 +892,25 @@ impl CodeGraphStore {
                     continue;
                 }
                 sqlx::query(
-                    "INSERT INTO edges (branch, source_id, target_id, kind, provenance, line)
-                     VALUES (?, ?, ?, ?, 'scip', ?)
-                     ON CONFLICT(branch, source_id, target_id, kind) DO UPDATE SET
+                    "INSERT INTO edges (source_id, target_id, kind, provenance, line)
+                     VALUES (?, ?, ?, 'scip', ?)
+                     ON CONFLICT(source_id, target_id, kind) DO UPDATE SET
                        provenance = 'scip',
                        line = excluded.line",
                 )
-                .bind(b)
-                .bind(&branch_nodes[src_i].id)
-                .bind(&branch_nodes[dst_i].id)
+                .bind(&plain[src_i].id)
+                .bind(&plain[dst_i].id)
                 .bind(&se.kind)
                 .bind(i64::from(se.source_line))
                 .execute(&mut *tx)
                 .await?;
-                branch_added += 1;
+                applied_edges += 1;
             }
-            applied_edges = applied_edges.max(branch_added);
-            let total_edges: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM edges WHERE branch = ?")
-                    .bind(b)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            sqlx::query("UPDATE branches SET edge_count = ? WHERE branch = ?")
+            let total_edges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM edges")
+                .fetch_one(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE base_meta SET edge_count = ? WHERE id = 1")
                 .bind(total_edges)
-                .bind(b)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -639,17 +924,19 @@ impl CodeGraphStore {
             scip_edges: scip_edge_count,
         };
         sqlx::query(
-            "INSERT INTO scip_meta (id, tool_name, tool_version, imported_at, covered_files, scip_edges)
-             VALUES (1, ?, ?, ?, ?, ?)
+            "INSERT INTO scip_meta (id, tool_name, tool_version, commit_sha, imported_at, covered_files, scip_edges)
+             VALUES (1, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                tool_name = excluded.tool_name,
                tool_version = excluded.tool_version,
+               commit_sha = excluded.commit_sha,
                imported_at = excluded.imported_at,
                covered_files = excluded.covered_files,
                scip_edges = excluded.scip_edges",
         )
         .bind(&status.tool_name)
         .bind(&status.tool_version)
+        .bind(commit_sha)
         .bind(status.imported_at)
         .bind(i64::from(status.covered_files))
         .bind(i64::from(status.scip_edges))
@@ -660,29 +947,40 @@ impl CodeGraphStore {
         Ok(status)
     }
 
-    /// Prune a deleted branch and garbage-collect unreferenced `blob_cache` entries.
-    pub async fn prune_branch(&self, branch: &str) -> anyhow::Result<()> {
+    /// Prune deleted branches and garbage-collect unreferenced `blob_cache` entries.
+    pub async fn prune_stale_branches(
+        &self,
+        live_branches: &HashSet<String>,
+    ) -> anyhow::Result<()> {
         if !self.exists().await {
             return Ok(());
         }
         let mut conn = self.connect().await?;
+        let existing: Vec<String> = sqlx::query_scalar("SELECT branch FROM active_branches")
+            .fetch_all(&mut conn)
+            .await?;
         let mut tx = conn.begin().await?;
-        for stmt in [
-            "DELETE FROM branches WHERE branch = ?",
-            "DELETE FROM branch_files WHERE branch = ?",
-            "DELETE FROM nodes WHERE branch = ?",
-            "DELETE FROM edges WHERE branch = ?",
-            "DELETE FROM nodes_fts WHERE branch = ?",
-            "DELETE FROM parse_warnings WHERE branch = ?",
-        ] {
-            sqlx::query(stmt).bind(branch).execute(&mut *tx).await?;
+        for b in existing {
+            if !live_branches.contains(&b) {
+                sqlx::query("DELETE FROM active_branches WHERE branch = ?")
+                    .bind(&b)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM branch_diff_refs WHERE branch = ?")
+                    .bind(&b)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
-        // GC unreferenced blob_cache rows so disk stays tight.
         sqlx::query(
             "DELETE FROM blob_cache WHERE NOT EXISTS (
-                SELECT 1 FROM branch_files bf
+                SELECT 1 FROM base_files bf
                 WHERE bf.content_hash = blob_cache.content_hash
                   AND bf.file_path = blob_cache.file_path
+            ) AND NOT EXISTS (
+                SELECT 1 FROM branch_diff_refs dr
+                WHERE dr.content_hash = blob_cache.content_hash
+                  AND dr.file_path = blob_cache.file_path
             )",
         )
         .execute(&mut *tx)
@@ -691,50 +989,97 @@ impl CodeGraphStore {
         Ok(())
     }
 
-    /// Collect accurate stats across the store (default branch counts + per-branch breakdown + disk bytes).
-    pub async fn stats(&self, primary_branch: &str) -> anyhow::Result<StoreStats> {
+    /// Prune a single deleted branch and GC unreferenced `blob_cache` entries.
+    pub async fn prune_branch(&self, branch: &str) -> anyhow::Result<()> {
+        if !self.exists().await {
+            return Ok(());
+        }
+        let mut conn = self.connect().await?;
+        let mut tx = conn.begin().await?;
+        sqlx::query("DELETE FROM active_branches WHERE branch = ?")
+            .bind(branch)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM branch_diff_refs WHERE branch = ?")
+            .bind(branch)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM blob_cache WHERE NOT EXISTS (
+                SELECT 1 FROM base_files bf
+                WHERE bf.content_hash = blob_cache.content_hash
+                  AND bf.file_path = blob_cache.file_path
+            ) AND NOT EXISTS (
+                SELECT 1 FROM branch_diff_refs dr
+                WHERE dr.content_hash = blob_cache.content_hash
+                  AND dr.file_path = blob_cache.file_path
+            )",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Collect accurate stats across the store (base branch + active overlaid branches + disk bytes).
+    pub async fn stats(&self) -> anyhow::Result<StoreStats> {
         if !self.exists().await {
             return Ok(StoreStats::default());
         }
         let mut conn = self.connect().await?;
-        let branch_rows = sqlx::query(
-            "SELECT branch, commit_sha, indexed_at, file_count, symbol_count, edge_count
-             FROM branches ORDER BY indexed_at DESC",
-        )
-        .fetch_all(&mut conn)
-        .await?;
+        let mut branches = Vec::new();
+        let mut file_count = 0u32;
+        let mut symbol_count = 0u32;
+        let mut edge_count = 0u32;
 
-        let mut branches = Vec::with_capacity(branch_rows.len());
-        for r in branch_rows {
+        if let Some(r) = sqlx::query(
+            "SELECT branch, commit_sha, indexed_at, file_count, symbol_count, edge_count, dirty_count
+             FROM base_meta WHERE id = 1",
+        )
+        .fetch_optional(&mut conn)
+        .await?
+        {
+            file_count = r.try_get::<i64, _>("file_count")? as u32;
+            symbol_count = r.try_get::<i64, _>("symbol_count")? as u32;
+            edge_count = r.try_get::<i64, _>("edge_count")? as u32;
             branches.push(IndexedBranch {
                 branch: r.try_get("branch")?,
                 commit_sha: r.try_get("commit_sha")?,
                 indexed_at: r.try_get("indexed_at")?,
-                file_count: r.try_get::<i64, _>("file_count")? as u32,
-                symbol_count: r.try_get::<i64, _>("symbol_count")? as u32,
-                edge_count: r.try_get::<i64, _>("edge_count")? as u32,
+                file_count,
+                symbol_count,
+                edge_count,
+                dirty_count: r.try_get::<i64, _>("dirty_count")? as u32,
+                is_base: true,
             });
         }
 
-        let summary_branch = branches
-            .iter()
-            .find(|b| b.branch == primary_branch)
-            .or_else(|| branches.first())
-            .cloned();
+        let active_rows = sqlx::query(
+            "SELECT branch, commit_sha, indexed_at, changed_files, dirty_count
+             FROM active_branches ORDER BY indexed_at DESC",
+        )
+        .fetch_all(&mut conn)
+        .await?;
+        for r in active_rows {
+            branches.push(IndexedBranch {
+                branch: r.try_get("branch")?,
+                commit_sha: r.try_get("commit_sha")?,
+                indexed_at: r.try_get("indexed_at")?,
+                file_count: r.try_get::<i64, _>("changed_files")? as u32,
+                symbol_count: 0,
+                edge_count: 0,
+                dirty_count: r.try_get::<i64, _>("dirty_count")? as u32,
+                is_base: false,
+            });
+        }
 
         let mut languages = BTreeMap::new();
-        if let Some(sb) = &summary_branch {
-            let lang_rows = sqlx::query(
-                "SELECT language, COUNT(*) AS cnt FROM branch_files WHERE branch = ? GROUP BY language",
-            )
-            .bind(&sb.branch)
-            .fetch_all(&mut conn)
-            .await?;
-            for r in lang_rows {
-                let lang: String = r.try_get("language")?;
-                let cnt: i64 = r.try_get("cnt")?;
-                languages.insert(lang, cnt as u32);
-            }
+        let lang_rows =
+            sqlx::query("SELECT language, COUNT(*) AS cnt FROM base_files GROUP BY language")
+                .fetch_all(&mut conn)
+                .await?;
+        for r in lang_rows {
+            languages.insert(r.try_get("language")?, r.try_get::<i64, _>("cnt")? as u32);
         }
 
         let scip = sqlx::query(
@@ -770,9 +1115,9 @@ impl CodeGraphStore {
 
         let disk_bytes = self.disk_bytes().await;
         Ok(StoreStats {
-            file_count: summary_branch.as_ref().map_or(0, |b| b.file_count),
-            symbol_count: summary_branch.as_ref().map_or(0, |b| b.symbol_count),
-            edge_count: summary_branch.as_ref().map_or(0, |b| b.edge_count),
+            file_count,
+            symbol_count,
+            edge_count,
             languages,
             branches,
             scip,
@@ -781,29 +1126,22 @@ impl CodeGraphStore {
         })
     }
 
-    pub(crate) async fn load_branch_graph(
-        &self,
-        branch: &str,
-    ) -> anyhow::Result<Option<(String, Vec<SymbolNode>, Vec<GraphEdgeRow>)>> {
+    pub(crate) async fn load_base_graph(&self) -> anyhow::Result<Option<BaseGraph>> {
         if !self.exists().await {
             return Ok(None);
         }
         let mut conn = self.connect().await?;
-        let Some(commit_sha): Option<String> =
-            sqlx::query_scalar("SELECT commit_sha FROM branches WHERE branch = ?")
-                .bind(branch)
-                .fetch_optional(&mut conn)
-                .await?
+        let Some(meta) = sqlx::query("SELECT commit_sha FROM base_meta WHERE id = 1")
+            .fetch_optional(&mut conn)
+            .await?
         else {
             return Ok(None);
         };
-        let nodes = load_branch_nodes_conn(&mut conn, branch).await?;
-        let edge_rows = sqlx::query(
-            "SELECT source_id, target_id, kind, provenance, line FROM edges WHERE branch = ?",
-        )
-        .bind(branch)
-        .fetch_all(&mut conn)
-        .await?;
+        let nodes = load_nodes_conn(&mut conn).await?;
+        let edge_rows =
+            sqlx::query("SELECT source_id, target_id, kind, provenance, line FROM edges")
+                .fetch_all(&mut conn)
+                .await?;
         let mut edges = Vec::with_capacity(edge_rows.len());
         for r in edge_rows {
             edges.push(GraphEdgeRow {
@@ -814,13 +1152,16 @@ impl CodeGraphStore {
                 line: r.try_get::<Option<i64>, _>("line")?.map(|v| v as u32),
             });
         }
-        Ok(Some((commit_sha, nodes, edges)))
+        Ok(Some(BaseGraph {
+            commit_sha: meta.try_get("commit_sha")?,
+            nodes,
+            edges,
+        }))
     }
 
-    /// Run an FTS5 search over `nodes_fts` for `branch` and return ranked node IDs.
+    /// Run an FTS5 search over `nodes_fts` and return ranked node IDs.
     pub(crate) async fn fts_search(
         &self,
-        branch: &str,
         fts_query: &str,
         limit: u32,
     ) -> anyhow::Result<Vec<String>> {
@@ -829,9 +1170,8 @@ impl CodeGraphStore {
         }
         let mut conn = self.connect().await?;
         let rows = sqlx::query(
-            "SELECT id FROM nodes_fts WHERE branch = ? AND nodes_fts MATCH ? ORDER BY bm25(nodes_fts) LIMIT ?",
+            "SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY bm25(nodes_fts) LIMIT ?",
         )
-        .bind(branch)
         .bind(fts_query)
         .bind(i64::from(limit))
         .fetch_all(&mut conn)
@@ -845,10 +1185,9 @@ impl CodeGraphStore {
         }
     }
 
-    /// Recursive CTE query in SQLite for fast transitive callers / impact when no dirty overlay is active.
+    /// Recursive CTE query in SQLite for fast transitive callers when querying base with no overlay.
     pub(crate) async fn recursive_callers(
         &self,
-        branch: &str,
         seed_ids: &[String],
         max_depth: u32,
         limit: u32,
@@ -862,15 +1201,13 @@ impl CodeGraphStore {
             "WITH RECURSIVE reach(node_id, depth, edge_kind, provenance, via_id) AS (
                 SELECT e.source_id, 1, e.kind, e.provenance, e.target_id
                 FROM edges e
-                WHERE e.branch = ?
-                  AND e.target_id IN ({placeholders})
+                WHERE e.target_id IN ({placeholders})
                   AND e.kind IN ('calls', 'imports', 'extends', 'implements', 'instantiates', 'references', 'decorates', 'tests')
                 UNION ALL
                 SELECT e.source_id, r.depth + 1, e.kind, e.provenance, e.target_id
                 FROM edges e
                 JOIN reach r ON e.target_id = r.node_id
-                WHERE e.branch = ?
-                  AND r.depth < ?
+                WHERE r.depth < ?
                   AND e.kind IN ('calls', 'imports', 'extends', 'implements', 'instantiates', 'references', 'decorates', 'tests')
             )
             SELECT node_id, MIN(depth) AS depth, edge_kind, provenance, via_id
@@ -880,11 +1217,11 @@ impl CodeGraphStore {
             ORDER BY depth ASC, node_id ASC
             LIMIT ?"
         );
-        let mut q = sqlx::query(&sql).bind(branch);
+        let mut q = sqlx::query(&sql);
         for id in seed_ids {
             q = q.bind(id);
         }
-        q = q.bind(branch).bind(i64::from(max_depth));
+        q = q.bind(i64::from(max_depth));
         for id in seed_ids {
             q = q.bind(id);
         }
@@ -931,8 +1268,9 @@ async fn load_scip_overlay(
     Ok((files, edges))
 }
 
-fn row_to_node(r: &sqlx::sqlite::SqliteRow) -> Result<SymbolNode, sqlx::Error> {
-    Ok(SymbolNode {
+fn row_to_node(r: &sqlx::sqlite::SqliteRow) -> Result<(SymbolNode, bool), sqlx::Error> {
+    let dirty = r.try_get::<i64, _>("dirty")? != 0;
+    let node = SymbolNode {
         id: r.try_get("id")?,
         file_path: r.try_get("file_path")?,
         language: r.try_get("language")?,
@@ -949,34 +1287,29 @@ fn row_to_node(r: &sqlx::sqlite::SqliteRow) -> Result<SymbolNode, sqlx::Error> {
         is_test: r.try_get::<i64, _>("is_test")? != 0,
         signature: r.try_get("signature")?,
         docstring: r.try_get("docstring")?,
-    })
+    };
+    Ok((node, dirty))
 }
 
-async fn load_branch_nodes_conn(
-    conn: &mut SqliteConnection,
-    branch: &str,
-) -> anyhow::Result<Vec<SymbolNode>> {
+async fn load_nodes_conn(conn: &mut SqliteConnection) -> anyhow::Result<Vec<(SymbolNode, bool)>> {
     let rows = sqlx::query(
         "SELECT id, file_path, language, kind, name, qualified_name, start_line, end_line,
-         start_col, end_col, visibility, is_exported, is_async, is_test, signature, docstring
-         FROM nodes WHERE branch = ?",
+         start_col, end_col, visibility, is_exported, is_async, is_test, dirty, signature, docstring
+         FROM nodes",
     )
-    .bind(branch)
     .fetch_all(&mut *conn)
     .await?;
     rows.iter().map(|r| Ok(row_to_node(r)?)).collect()
 }
 
-async fn load_branch_nodes_tx(
+async fn load_nodes_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    branch: &str,
-) -> anyhow::Result<Vec<SymbolNode>> {
+) -> anyhow::Result<Vec<(SymbolNode, bool)>> {
     let rows = sqlx::query(
         "SELECT id, file_path, language, kind, name, qualified_name, start_line, end_line,
-         start_col, end_col, visibility, is_exported, is_async, is_test, signature, docstring
-         FROM nodes WHERE branch = ?",
+         start_col, end_col, visibility, is_exported, is_async, is_test, dirty, signature, docstring
+         FROM nodes",
     )
-    .bind(branch)
     .fetch_all(&mut **tx)
     .await?;
     rows.iter().map(|r| Ok(row_to_node(r)?)).collect()

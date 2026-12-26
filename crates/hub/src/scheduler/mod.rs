@@ -102,6 +102,11 @@ impl Dispatch for RegistryDispatch {
                     .request_with_timeout(node_id, req, DELETE_TIMEOUT)
                     .await
             }
+            HubRequest::RunScipIndex { .. } => {
+                self.0
+                    .request_with_timeout(node_id, req, Duration::from_secs(190))
+                    .await
+            }
             req => self.0.request(node_id, req).await,
         }
     }

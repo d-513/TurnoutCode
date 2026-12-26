@@ -33,8 +33,8 @@ pub struct RepoConfig {
 pub struct CodeGraphRepoConfig {
     /// Hint whether Code Graph should be enabled for this repository (opt-in; Hub settings override).
     pub enabled: Option<bool>,
-    /// Allow cross-project queries when enabled.
-    pub cross_project: Option<bool>,
+    /// Hint whether compiler-accurate SCIP indexing should run automatically on nodes.
+    pub scip_enabled: Option<bool>,
     /// Extra path prefixes / globs to skip while indexing (e.g. `["generated/", "fixtures/"]`).
     pub exclude: Vec<String>,
     /// Maximum file size in bytes to parse (default 1 MiB).

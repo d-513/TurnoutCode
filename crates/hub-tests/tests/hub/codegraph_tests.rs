@@ -1,8 +1,13 @@
 //! Hub integration tests for Turnout's native Code Graph:
-//! opt-in lifecycle, Git mirror indexing, content-addressed cache, uncommitted CAS overlay,
-//! SCIP ingestion, explore/impact/callers/search/path queries, cross-project queries, and cleanup.
+//! opt-in lifecycle, uncommitted indexing, base+diff multi-branch overlays (including line-shifted
+//! symbols and stale branch pruning), automatic node SCIP over real iroh RPC, SKILL.md writing,
+//! and strict multi-user isolation.
 
-use std::{collections::BTreeMap, net::SocketAddr, path::Path, process::Command, sync::Arc};
+use crate::real;
+use std::{
+    collections::BTreeMap, net::SocketAddr, os::unix::fs::PermissionsExt, path::Path,
+    process::Command, sync::Arc,
+};
 use turnout_hub::{
     api, config::HubConfig, db, git::RepoStore, state::AppState, transport::NodeRegistry,
 };
@@ -10,9 +15,9 @@ use turnout_protocol::{
     api::{CreateProjectRequest, UpdateProjectRequest},
     cas::CasManifest,
     codegraph::{
-        CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphRepoSummary,
-        CodeGraphState, CodeGraphStatus, EdgeProvenance, ImportScipResponse,
-        TriggerCodeGraphIndexRequest, UpdateCodeGraphConfigRequest,
+        CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, CodeGraphState,
+        CodeGraphStatus, EdgeProvenance, SKILL_PATH, TriggerCodeGraphIndexRequest,
+        UpdateCodeGraphConfigRequest,
     },
     events::ServerEvent,
     model::Project,
@@ -90,7 +95,7 @@ fn url(addr: SocketAddr, path: &str) -> String {
 }
 
 #[tokio::test]
-async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
+async fn codegraph_opt_in_uncommitted_indexing_multibranch_overlay_and_clear() {
     let (addr, state, _dir) = boot_hub().await;
     let client = http();
 
@@ -141,6 +146,7 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
         .unwrap();
     assert_eq!(st.state, CodeGraphState::Disabled);
     assert!(!st.config.enabled);
+    assert!(!st.config.scip_enabled);
     assert_eq!(st.disk_bytes, 0);
     assert!(!state.codegraph.store(project.id).exists().await);
 
@@ -167,7 +173,6 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
             default_use_browser: None,
             default_use_desktop: None,
             codegraph_enabled: Some(true),
-            codegraph_cross_project: Some(true),
         })
         .send()
         .await
@@ -178,7 +183,6 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
         .await
         .unwrap();
 
-    // Trigger explicit synchronous index so we have deterministic completion without sleeping.
     let indexed: CodeGraphStatus = client
         .post(url(
             addr,
@@ -186,7 +190,7 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
         ))
         .bearer_auth(TOKEN)
         .json(&TriggerCodeGraphIndexRequest {
-            branch: Some("main".into()),
+            branch: None,
             force: false,
         })
         .send()
@@ -204,8 +208,9 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
     assert!(indexed.disk_bytes > 0);
     assert_eq!(indexed.languages.get("rust"), Some(&3));
     assert_eq!(indexed.branches.len(), 1);
+    assert!(indexed.branches[0].is_base);
+    assert_eq!(indexed.branches[0].dirty_count, 0);
 
-    // Confirm ServerEvent::CodeGraphChanged was emitted (scoped to owner).
     let mut saw_cg_event = false;
     while let Ok(ev) = rx.try_recv() {
         if matches!(ev.event(), Some(ServerEvent::CodeGraphChanged { status }) if status.project_id == project.id)
@@ -215,7 +220,7 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
     }
     assert!(saw_cg_event, "expected CodeGraphChanged WS event");
 
-    // 4. Explore + Impact queries return symbols, callers, tests, and line-numbered snippets.
+    // 4. Explore returns symbols, callers, tests, and line-numbered snippets.
     let explore: CodeGraphQueryResponse = client
         .post(url(
             addr,
@@ -227,13 +232,11 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
             query: "verify_token".into(),
             target: None,
             branch: Some("main".into()),
-            project: None,
             symbol_kind: None,
             max_depth: Some(3),
             limit: Some(10),
             budget_chars: Some(8000),
             include_uncommitted: true,
-            cross_project: false,
         })
         .send()
         .await
@@ -258,7 +261,8 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
             .any(|sn| sn.content.contains("pub fn verify_token"))
     );
 
-    // 5. Layer an uncommitted file via CAS snapshot + vault blob and verify dirty overlay!
+    // 5. Add uncommitted file via CAS snapshot and re-index: uncommitted files are indexed
+    //    directly into the base SQLite + FTS5 graph (dirty_count == 1).
     let tip = state.repos.tip(project.id, "main").await.unwrap().unwrap();
     let dirty_src =
         b"pub fn verify_token(tok: &str) -> bool { tok.len() > 2 }\npub fn rotate_session() {}\n";
@@ -268,7 +272,7 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
     let manifest = CasManifest {
         branch: "main".into(),
         seq: 1,
-        base_commit: tip,
+        base_commit: tip.clone(),
         files: files_map,
         deleted: Vec::new(),
         env_files: BTreeMap::new(),
@@ -278,6 +282,23 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
     db::leases::insert_snapshot(&state.db, project.id, 1, &manifest, None, 1000)
         .await
         .unwrap();
+
+    let reindexed: CodeGraphStatus = client
+        .post(url(
+            addr,
+            &format!("/projects/{}/codegraph/index", project.id),
+        ))
+        .bearer_auth(TOKEN)
+        .json(&TriggerCodeGraphIndexRequest::default())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reindexed.branches[0].dirty_count, 1);
 
     let dirty_q: CodeGraphQueryResponse = client
         .post(url(
@@ -290,13 +311,11 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
             query: "rotate_session".into(),
             target: None,
             branch: Some("main".into()),
-            project: None,
             symbol_kind: None,
             max_depth: Some(2),
             limit: Some(10),
             budget_chars: Some(4000),
             include_uncommitted: true,
-            cross_project: false,
         })
         .send()
         .await
@@ -320,56 +339,23 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
             .any(|sn| sn.dirty && sn.content.contains("rotate_session"))
     );
 
-    // 6. Import SCIP index over HTTP and verify provenance upgrades to Scip.
-    let scip_payload = serde_json::json!({
-        "metadata": { "tool_info": { "name": "rust-analyzer", "version": "0.3" } },
-        "documents": [
-            {
-                "relative_path": "src/auth.rs",
-                "occurrences": [{ "range": [1, 7, 19], "symbol": "rust alpha auth/verify_token().", "symbol_roles": 1 }]
-            },
-            {
-                "relative_path": "src/api.rs",
-                "occurrences": [{ "range": [2, 4, 16], "symbol": "rust alpha auth/verify_token().", "symbol_roles": 0 }]
-            }
-        ]
-    });
-    let scip_res: ImportScipResponse = client
-        .post(url(
-            addr,
-            &format!("/projects/{}/codegraph/scip?branch=main", project.id),
-        ))
-        .bearer_auth(TOKEN)
-        .body(scip_payload.to_string())
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(scip_res.scip.tool_name.as_deref(), Some("rust-analyzer"));
-    assert!(scip_res.status.scip.is_some());
-
-    let callers: CodeGraphQueryResponse = client
+    // Querying with include_uncommitted: false cleanly excludes uncommitted symbols.
+    let clean_q: CodeGraphQueryResponse = client
         .post(url(
             addr,
             &format!("/projects/{}/codegraph/query", project.id),
         ))
         .bearer_auth(TOKEN)
         .json(&CodeGraphQueryRequest {
-            kind: CodeGraphQueryKind::Callers,
-            query: "verify_token".into(),
+            kind: CodeGraphQueryKind::Search,
+            query: "rotate_session".into(),
             target: None,
             branch: Some("main".into()),
-            project: None,
             symbol_kind: None,
-            max_depth: Some(2),
+            max_depth: None,
             limit: Some(10),
             budget_chars: None,
             include_uncommitted: false,
-            cross_project: false,
         })
         .send()
         .await
@@ -380,10 +366,115 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
         .await
         .unwrap();
     assert!(
-        callers
+        clean_q.symbols.is_empty(),
+        "include_uncommitted=false must hide uncommitted symbols: {:?}",
+        clean_q.symbols
+    );
+
+    // 6. Brand-new feature branch (never explicitly indexed yet) shifts line numbers in src/auth.rs:
+    //    querying it works immediately via base+diff overlay AND preserves clean callers!
+    git(repo.path(), &["checkout", "-b", "feat/z-shifted"]);
+    std::fs::write(
+        repo.path().join("src/auth.rs"),
+        "// line shift 1\n// line shift 2\npub fn verify_token(tok: &str) -> bool { tok.len() > 5 }\npub fn feat_token_check() {}\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-m", "shift auth lines"]);
+    let bare = state.repos.bare_path(project.id);
+    git(
+        repo.path(),
+        &[
+            "push",
+            bare.to_str().unwrap(),
+            "feat/z-shifted:refs/heads/feat/z-shifted",
+        ],
+    );
+
+    let feat_impact: CodeGraphQueryResponse = client
+        .post(url(
+            addr,
+            &format!("/projects/{}/codegraph/query", project.id),
+        ))
+        .bearer_auth(TOKEN)
+        .json(&CodeGraphQueryRequest {
+            kind: CodeGraphQueryKind::Impact,
+            query: "verify_token".into(),
+            target: None,
+            branch: Some("feat/z-shifted".into()),
+            symbol_kind: None,
+            max_depth: Some(3),
+            limit: Some(20),
+            budget_chars: None,
+            include_uncommitted: true,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        feat_impact
             .callers
             .iter()
-            .any(|h| h.symbol.name == "handle_login" && h.provenance == EdgeProvenance::Scip)
+            .any(|c| c.symbol.name == "handle_login"),
+        "clean callers must survive feature branch line shift: {:?}",
+        feat_impact.callers
+    );
+    assert!(
+        feat_impact
+            .tests
+            .iter()
+            .any(|t| t.name == "test_login_flow")
+    );
+
+    // Indexing warms the feature branch overlay as +1 changed file (no node duplication).
+    let with_feat: CodeGraphStatus = client
+        .post(url(
+            addr,
+            &format!("/projects/{}/codegraph/index", project.id),
+        ))
+        .bearer_auth(TOKEN)
+        .json(&TriggerCodeGraphIndexRequest::default())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let feat_row = with_feat
+        .branches
+        .iter()
+        .find(|b| b.branch == "feat/z-shifted")
+        .expect("feat/z-shifted warmed");
+    assert!(!feat_row.is_base);
+    assert_eq!(feat_row.file_count, 1);
+
+    // Deleting the branch in Git and re-indexing prunes it automatically.
+    git(&bare, &["branch", "-D", "feat/z-shifted"]);
+    let pruned: CodeGraphStatus = client
+        .post(url(
+            addr,
+            &format!("/projects/{}/codegraph/index", project.id),
+        ))
+        .bearer_auth(TOKEN)
+        .json(&TriggerCodeGraphIndexRequest::default())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !pruned.branches.iter().any(|b| b.branch == "feat/z-shifted"),
+        "deleted branch must be pruned"
     );
 
     // 7. Clear index removes SQLite file and zeroes disk bytes.
@@ -403,122 +494,178 @@ async fn codegraph_opt_in_index_queries_overlay_scip_and_clear() {
     assert!(!state.codegraph.store(project.id).exists().await);
 }
 
-#[tokio::test]
-async fn codegraph_cross_project_listing_and_fanout_query() {
-    let (addr, _state, _dir) = boot_hub().await;
-    let client = http();
+#[test]
+fn codegraph_automatic_node_scip_end_to_end() {
+    let bin_tmp = tempfile::tempdir().unwrap();
+    let fake_ra = bin_tmp.path().join("rust-analyzer");
+    std::fs::write(
+        &fake_ra,
+        r#"#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    shift
+    out="$1"
+  fi
+  shift
+done
+cat > "$out" <<'EOF'
+{
+  "metadata": { "tool_info": { "name": "rust-analyzer", "version": "0.3-test" } },
+  "documents": [
+    {
+      "relative_path": "src/auth.rs",
+      "occurrences": [{ "range": [0, 7, 19], "symbol": "rust demo auth/verify_token().", "symbol_roles": 1 }]
+    },
+    {
+      "relative_path": "src/api.rs",
+      "occurrences": [{ "range": [1, 44, 56], "symbol": "rust demo auth/verify_token().", "symbol_roles": 0 }]
+    }
+  ]
+}
+EOF
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_ra, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let repo_a = make_git_repo(&[(
-        "src/billing.rs",
-        "pub fn charge_card(cents: u64) -> bool { cents > 0 }\n",
-    )]);
-    let repo_b = make_git_repo(&[(
-        "src/mailer.ts",
-        "export function sendReceipt(id: string) { return id; }\n",
-    )]);
-
-    let proj_a: Project = client
-        .post(url(addr, "/projects"))
-        .bearer_auth(TOKEN)
-        .json(&CreateProjectRequest {
-            name: "billing".into(),
-            origin_url: Some(repo_a.path().display().to_string()),
-            default_branch: Some("main".into()),
-            default_use_browser: None,
-            default_use_desktop: None,
-        })
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let proj_b: Project = client
-        .post(url(addr, "/projects"))
-        .bearer_auth(TOKEN)
-        .json(&CreateProjectRequest {
-            name: "mailer".into(),
-            origin_url: Some(repo_b.path().display().to_string()),
-            default_branch: Some("main".into()),
-            default_use_browser: None,
-            default_use_desktop: None,
-        })
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-
-    for p in [&proj_a, &proj_b] {
-        client
-            .patch(url(addr, &format!("/projects/{}/codegraph", p.id)))
-            .bearer_auth(TOKEN)
-            .json(&UpdateCodeGraphConfigRequest {
-                enabled: Some(true),
-                cross_project: Some(true),
-                ..Default::default()
-            })
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        client
-            .post(url(addr, &format!("/projects/{}/codegraph/index", p.id)))
-            .bearer_auth(TOKEN)
-            .json(&TriggerCodeGraphIndexRequest::default())
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+    // SAFETY: sync #[test] sets env before spawning the tokio runtime (nextest runs per-process).
+    // Prepend `bin_tmp` to PATH so our fake `rust-analyzer` wins even if a real one is installed.
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    unsafe {
+        std::env::set_var("PATH", format!("{}:{orig_path}", bin_tmp.path().display()));
+        std::env::set_var("TURNOUT_LSP_PATH", bin_tmp.path());
     }
 
-    let repos: Vec<CodeGraphRepoSummary> = client
-        .get(url(addr, "/codegraph/repos"))
-        .bearer_auth(TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(repos.len(), 2);
+    real::run(None, async {
+        let hub = real::hub().await;
+        let node = real::node(&hub, "scip-runner").await;
+        let node_id = hub.state.nodes.online_nodes().await[0];
 
-    // Cross-project search from billing finds mailer's symbol!
-    let cross: CodeGraphQueryResponse = client
-        .post(url(addr, "/codegraph/query"))
-        .bearer_auth(TOKEN)
-        .json(&CodeGraphQueryRequest {
-            kind: CodeGraphQueryKind::Search,
-            query: "sendReceipt".into(),
-            target: None,
-            branch: None,
-            project: None,
-            symbol_kind: None,
-            max_depth: None,
-            limit: Some(10),
-            budget_chars: None,
-            include_uncommitted: false,
-            cross_project: true,
-        })
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
+        // Verify the SpannerCG-adapted SKILL.md guide was written to the daemon's state dir.
+        let skill_file = hub
+            .dir
+            .path()
+            .join("scip-runner")
+            .join("home")
+            .join(SKILL_PATH);
+        let skill_text = std::fs::read_to_string(&skill_file).expect("SKILL.md must be written");
+        assert!(skill_text.contains("code_explore"));
+        assert!(skill_text.contains("already read"));
+
+        // Create a Rust project with Cargo.toml so scip.rs picks rust-analyzer.
+        let p = hub
+            .post("/projects", serde_json::json!({"name": "scip-demo"}))
+            .await;
+        let pid: turnout_protocol::ids::ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+        let bare = hub.state.repos.bare_path(pid);
+        let seed = hub.dir.path().join("seed");
+        real::git(
+            hub.dir.path(),
+            &["clone", "-q", bare.to_str().unwrap(), "seed"],
+        )
+        .await;
+        std::fs::write(
+            seed.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
         .unwrap();
-    assert!(
-        cross
-            .symbols
-            .iter()
-            .any(|s| s.name == "sendReceipt" && s.project_name.as_deref() == Some("mailer"))
-    );
+        std::fs::create_dir_all(seed.join("src")).unwrap();
+        std::fs::write(
+            seed.join("src/auth.rs"),
+            "pub fn verify_token(tok: &str) -> bool { !tok.is_empty() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            seed.join("src/api.rs"),
+            "use crate::auth::verify_token;\npub fn handle_login(tok: &str) -> bool { verify_token(tok) }\n",
+        )
+        .unwrap();
+        real::git(&seed, &["add", "-A"]).await;
+        real::git(&seed, &["commit", "-qm", "seed rust repo"]).await;
+        real::git(&seed, &["push", "-q", "origin", "HEAD:main"]).await;
+
+        // Materialize the `main` workspace on the real node via an empty block (completes once prepared).
+        let block = hub
+            .post(
+                &format!("/projects/{pid}/blocks"),
+                serde_json::json!({
+                    "title": "checkout main",
+                    "branch": "main",
+                    "harness": "claude_code",
+                    "target_node_id": node_id,
+                    "depends_on": [],
+                    "submit": true
+                }),
+            )
+            .await;
+        let block_id = block["id"].as_str().unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let b = hub.get(&format!("/blocks/{block_id}")).await;
+            if b["block"]["status"] == "completed" {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for node workspace on main: {b}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        // Enable Code Graph WITH automatic SCIP enabled.
+        let (st_code, _) = hub
+            .call(
+                "PATCH",
+                &format!("/projects/{pid}/codegraph"),
+                Some(serde_json::json!({ "enabled": true, "scip_enabled": true })),
+            )
+            .await;
+        assert_eq!(st_code, 200);
+
+        // Trigger synchronous index: Hub runs tree-sitter + automatic node SCIP over iroh RPC!
+        let (idx_code, idx_val) = hub
+            .call(
+                "POST",
+                &format!("/projects/{pid}/codegraph/index"),
+                Some(serde_json::json!({ "force": true })),
+            )
+            .await;
+        assert_eq!(idx_code, 200, "index failed: {idx_val}");
+        let idx: CodeGraphStatus = serde_json::from_value(idx_val).unwrap();
+        let scip = idx.scip.as_ref().unwrap_or_else(|| {
+            panic!(
+                "expected automatic SCIP status, warnings={:?}",
+                idx.warnings
+            )
+        });
+        assert_eq!(scip.tool_name.as_deref(), Some("rust-analyzer"));
+        assert!(scip.scip_edges >= 1);
+
+        // Callers query confirms the edge was upgraded to EdgeProvenance::Scip!
+        let (q_code, q_val) = hub
+            .call(
+                "POST",
+                &format!("/projects/{pid}/codegraph/query"),
+                Some(serde_json::json!({
+                    "kind": "callers",
+                    "query": "verify_token",
+                    "branch": "main",
+                    "max_depth": 2
+                })),
+            )
+            .await;
+        assert_eq!(q_code, 200);
+        let q: CodeGraphQueryResponse = serde_json::from_value(q_val).unwrap();
+        assert!(
+            q.callers
+                .iter()
+                .any(|h| h.symbol.name == "handle_login" && h.provenance == EdgeProvenance::Scip),
+            "expected SCIP-upgraded caller edge, got: {:?}",
+            q.callers
+        );
+        node.stop(&hub).await;
+    });
 }
 
 #[tokio::test]
@@ -526,7 +673,6 @@ async fn codegraph_strict_multi_user_isolation() {
     let (addr, _state, _dir) = boot_hub().await;
     let client = http();
 
-    // Admin creates a repo with Code Graph + cross-project enabled.
     let repo_a = make_git_repo(&[(
         "src/secret_calc.rs",
         "pub fn compute_secret_tax(v: u64) -> u64 { v * 2 }\n",
@@ -554,7 +700,6 @@ async fn codegraph_strict_multi_user_isolation() {
         .bearer_auth(TOKEN)
         .json(&UpdateCodeGraphConfigRequest {
             enabled: Some(true),
-            cross_project: Some(true),
             ..Default::default()
         })
         .send()
@@ -641,13 +786,11 @@ async fn codegraph_strict_multi_user_isolation() {
                 query: "compute_secret_tax".into(),
                 target: None,
                 branch: None,
-                project: None,
                 symbol_kind: None,
                 max_depth: None,
                 limit: Some(10),
                 budget_chars: None,
                 include_uncommitted: false,
-                cross_project: false,
             })
             .send()
             .await
@@ -655,68 +798,10 @@ async fn codegraph_strict_multi_user_isolation() {
             .status(),
         404
     );
-
-    // Bob's global /codegraph/repos and /codegraph/query NEVER see admin's projects or symbols!
-    let bob_repos: Vec<CodeGraphRepoSummary> = client
-        .get(url(addr, "/codegraph/repos"))
-        .bearer_auth(bob_tok)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(bob_repos.is_empty(), "bob must not see admin's repos");
-
-    let bob_q: CodeGraphQueryResponse = client
-        .post(url(addr, "/codegraph/query"))
-        .bearer_auth(bob_tok)
-        .json(&CodeGraphQueryRequest {
-            kind: CodeGraphQueryKind::Search,
-            query: "compute_secret_tax".into(),
-            target: None,
-            branch: None,
-            project: None,
-            symbol_kind: None,
-            max_depth: None,
-            limit: Some(10),
-            budget_chars: None,
-            include_uncommitted: false,
-            cross_project: true,
-        })
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(
-        bob_q.symbols.is_empty(),
-        "bob must not see admin's symbols via cross-project query"
-    );
-
-    // Targeting admin's project by name returns 404 for bob.
     assert_eq!(
         client
-            .post(url(addr, "/codegraph/query"))
+            .delete(url(addr, &format!("/projects/{}/codegraph", proj_a.id)))
             .bearer_auth(bob_tok)
-            .json(&CodeGraphQueryRequest {
-                kind: CodeGraphQueryKind::Search,
-                query: "compute_secret_tax".into(),
-                target: None,
-                branch: None,
-                project: Some("admin-secret".into()),
-                symbol_kind: None,
-                max_depth: None,
-                limit: Some(10),
-                budget_chars: None,
-                include_uncommitted: false,
-                cross_project: true,
-            })
             .send()
             .await
             .unwrap()

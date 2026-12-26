@@ -32,13 +32,19 @@ use turnout_protocol::{
     rpc::{DaemonRequest, HubResponse},
 };
 
-/// Told to every agent: [`AGENT_NOTE`] about `dir`, and where the guide to dashboards is.
-pub fn note(dir: &Path, skill: Option<&Path>) -> String {
-    let note = AGENT_NOTE.replace("{dir}", &dir.display().to_string());
-    match skill {
-        Some(skill) => format!("{note}\n\n{}", super::dashboards::skill_line(skill)),
-        None => note,
+/// Told to every agent: [`AGENT_NOTE`] about `dir`, the dashboards guide, and (when Code Graph
+/// is enabled for this project) the Code Graph guide.
+pub fn note(dir: &Path, skill: Option<&Path>, codegraph_skill: Option<&Path>) -> String {
+    let mut out = AGENT_NOTE.replace("{dir}", &dir.display().to_string());
+    if let Some(skill) = skill {
+        out.push_str("\n\n");
+        out.push_str(&super::dashboards::skill_line(skill));
     }
+    if let Some(cg) = codegraph_skill {
+        out.push_str("\n\n");
+        out.push_str(&super::codegraph::skill_line(cg));
+    }
+    out
 }
 
 /// Text files embedded in a prompt, at most.

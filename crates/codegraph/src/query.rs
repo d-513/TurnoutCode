@@ -1,20 +1,18 @@
 //! Code Graph query engine: `explore`, `impact`, `callers`, `callees`, `path`, `search`, `symbol`.
 //!
-//! Layers uncommitted dirty-file changes on-the-fly over the indexed base-commit graph without
-//! mutating SQLite, and produces budget-capped verbatim line-numbered source snippets.
+//! Queries run against the indexed base (`default_branch`) SQLite graph with `blob_cache`-backed
+//! diff overlays for any other branch AND any live uncommitted working-tree changes.
 
-use crate::extract::extract_file;
 use crate::filter::detect_language;
 use crate::resolve::resolve_graph;
 use crate::store::CodeGraphStore;
-use crate::types::{DirtyFile, GraphEdgeRow, SymbolNode};
+use crate::types::{DirtyFile, FileExtraction, GraphEdgeRow, SymbolNode};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use turnout_protocol::codegraph::{
     CodeGraphQueryKind, CodeGraphQueryRequest, CodeGraphQueryResponse, EdgeProvenance, GraphEdge,
     GraphHit, GraphPath, GraphSymbol, SourceSnippet,
 };
-use turnout_protocol::ids::ProjectId;
 
 const DEFAULT_MAX_DEPTH: u32 = 3;
 const MAX_ALLOWED_DEPTH: u32 = 8;
@@ -22,36 +20,35 @@ const DEFAULT_LIMIT: u32 = 20;
 const MAX_LIMIT: u32 = 100;
 const DEFAULT_BUDGET_CHARS: usize = 14_000;
 
-/// Metadata about the project being queried (attached to returned symbols).
+/// Metadata about the branch being queried and any files that differ from the indexed base branch.
 #[derive(Clone, Debug)]
 pub struct QueryContext {
-    pub project_id: ProjectId,
-    pub project_name: String,
     pub branch: String,
-    pub dirty_files: HashMap<String, DirtyFile>,
+    pub commit_sha: Option<String>,
+    /// Files differing from the indexed base branch (committed branch diff + uncommitted edits).
+    pub overlay_files: HashMap<String, DirtyFile>,
+    /// Total uncommitted working-tree files on `branch` (both indexed and overlaid).
+    pub uncommitted_count: u32,
 }
 
 struct MergedGraph {
     commit_sha: Option<String>,
-    nodes: HashMap<String, (SymbolNode, bool)>, // id -> (node, dirty)
+    nodes: HashMap<String, (SymbolNode, bool)>, // id -> (node, uncommitted)
     outgoing: HashMap<String, Vec<GraphEdgeRow>>,
     incoming: HashMap<String, Vec<GraphEdgeRow>>,
-    dirty_files_overlaid: u32,
+    has_overlay: bool,
 }
 
 impl MergedGraph {
-    fn graph_symbol(&self, ctx: &QueryContext, id: &str) -> Option<GraphSymbol> {
+    fn graph_symbol(&self, id: &str) -> Option<GraphSymbol> {
         let (n, dirty) = self.nodes.get(id)?;
-        let mut s = n.to_graph_symbol(*dirty);
-        s.project_id = Some(ctx.project_id);
-        s.project_name = Some(ctx.project_name.clone());
-        Some(s)
+        Some(n.to_graph_symbol(*dirty))
     }
 }
 
 /// Execute any Code Graph query (`explore`, `impact`, `callers`, `callees`, `path`, `search`, `symbol`)
-/// against `store`, overlaying `ctx.dirty_files` on-the-fly and loading verbatim source snippets
-/// via `read_source`.
+/// against `store`, applying `ctx.overlay_files` (using `blob_cache` to avoid re-parsing) and
+/// loading verbatim source snippets via `read_source`.
 pub async fn run_query<F, Fut>(
     store: &CodeGraphStore,
     ctx: &QueryContext,
@@ -73,22 +70,48 @@ where
         .unwrap_or(DEFAULT_BUDGET_CHARS);
 
     let mut notes = Vec::new();
-    let (commit_sha, base_nodes, base_edges) = match store.load_branch_graph(&ctx.branch).await? {
-        Some((sha, n, e)) => (Some(sha), n, e),
+    let (base_commit, base_nodes, base_edges) = match store.load_base_graph().await? {
+        Some(base) => (Some(base.commit_sha), base.nodes, base.edges),
         None => {
-            notes.push(format!(
-                "Branch `{}` is not indexed yet; trigger indexing or wait for background indexing.",
-                ctx.branch
-            ));
+            notes.push("Project is not indexed yet; trigger indexing or wait for indexing.".into());
             (None, Vec::new(), Vec::new())
         }
     };
 
-    // Layer dirty/uncommitted files cleanly on top of base commit without touching SQLite.
-    let graph = build_merged_graph(commit_sha, base_nodes, base_edges, &ctx.dirty_files);
+    // Extract/load cached overlays for files differing from the base branch.
+    let mut overlay_extractions: Vec<(FileExtraction, bool)> = Vec::new();
+    let mut replaced_files: HashSet<String> = HashSet::new();
+    for (path, df) in &ctx.overlay_files {
+        replaced_files.insert(path.clone());
+        match df {
+            DirtyFile::Modified {
+                content,
+                content_hash,
+                uncommitted,
+            } => {
+                if detect_language(path).is_some()
+                    && let Ok(ex) = store
+                        .get_or_extract_cached(path, content_hash.as_deref(), content)
+                        .await
+                {
+                    overlay_extractions.push((ex, *uncommitted));
+                }
+            }
+            DirtyFile::Deleted { .. } => {}
+        }
+    }
+
+    let commit_sha = ctx.commit_sha.clone().or(base_commit);
+    let graph = build_merged_graph(
+        commit_sha,
+        base_nodes,
+        base_edges,
+        &replaced_files,
+        overlay_extractions,
+    );
     let fts_ids = if graph.commit_sha.is_some() {
         let fts_q = build_fts_query(&req.query);
-        store.fts_search(&ctx.branch, &fts_q, 60).await?
+        store.fts_search(&fts_q, 60).await?
     } else {
         Vec::new()
     };
@@ -104,13 +127,13 @@ where
             );
             let symbols = matched
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
             CodeGraphQueryResponse {
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers: Vec::new(),
                 callees: Vec::new(),
@@ -125,14 +148,14 @@ where
             let matched = rank_symbols(&graph, &fts_ids, &req.query, req.symbol_kind.as_deref(), 5);
             let symbols: Vec<GraphSymbol> = matched
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
-            let callers = traverse(&graph, ctx, &matched, true, 1, limit);
-            let callees = traverse(&graph, ctx, &matched, false, 1, limit);
+            let callers = traverse(&graph, &matched, true, 1, limit);
+            let callees = traverse(&graph, &matched, false, 1, limit);
             let snippets = collect_snippets(
                 &graph,
                 &matched,
-                &ctx.dirty_files,
+                &ctx.overlay_files,
                 budget,
                 &mut read_source,
                 &mut notes,
@@ -142,7 +165,7 @@ where
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers,
                 callees,
@@ -157,16 +180,15 @@ where
             let seeds = rank_symbols(&graph, &fts_ids, &req.query, req.symbol_kind.as_deref(), 5);
             let symbols = seeds
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
-            let callers = if graph.dirty_files_overlaid == 0 && graph.commit_sha.is_some() {
-                // Fast path: SQLite recursive CTE over indexed edges!
+            let callers = if !graph.has_overlay && graph.commit_sha.is_some() {
                 let cte = store
-                    .recursive_callers(&ctx.branch, &seeds, max_depth, limit as u32)
+                    .recursive_callers(&seeds, max_depth, limit as u32)
                     .await?;
                 cte.into_iter()
                     .filter_map(|(id, depth, edge_kind, provenance, via_id)| {
-                        let sym = graph.graph_symbol(ctx, &id)?;
+                        let sym = graph.graph_symbol(&id)?;
                         let via = graph
                             .nodes
                             .get(&via_id)
@@ -181,13 +203,13 @@ where
                     })
                     .collect()
             } else {
-                traverse(&graph, ctx, &seeds, true, max_depth, limit)
+                traverse(&graph, &seeds, true, max_depth, limit)
             };
             CodeGraphQueryResponse {
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers,
                 callees: Vec::new(),
@@ -202,14 +224,14 @@ where
             let seeds = rank_symbols(&graph, &fts_ids, &req.query, req.symbol_kind.as_deref(), 5);
             let symbols = seeds
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
-            let callees = traverse(&graph, ctx, &seeds, false, max_depth, limit);
+            let callees = traverse(&graph, &seeds, false, max_depth, limit);
             CodeGraphQueryResponse {
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers: Vec::new(),
                 callees,
@@ -224,9 +246,7 @@ where
             let from_ids = rank_symbols(&graph, &fts_ids, &req.query, None, 3);
             let target_q = req.target.as_deref().unwrap_or("");
             let to_fts = if graph.commit_sha.is_some() {
-                store
-                    .fts_search(&ctx.branch, &build_fts_query(target_q), 20)
-                    .await?
+                store.fts_search(&build_fts_query(target_q), 20).await?
             } else {
                 Vec::new()
             };
@@ -234,7 +254,7 @@ where
             let mut paths = Vec::new();
             for f in &from_ids {
                 for t in &to_ids {
-                    if let Some(p) = shortest_path(&graph, ctx, f, t, max_depth) {
+                    if let Some(p) = shortest_path(&graph, f, t, max_depth) {
                         paths.push(p);
                         if paths.len() >= 3 {
                             break;
@@ -253,13 +273,13 @@ where
             }
             let symbols = anchor_ids
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
             CodeGraphQueryResponse {
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers: Vec::new(),
                 callees: Vec::new(),
@@ -274,15 +294,15 @@ where
             let seeds = expand_impact_seeds(&graph, &fts_ids, &req.query, 8);
             let symbols = seeds
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
-            let callers = traverse(&graph, ctx, &seeds, true, max_depth, limit.max(40));
-            let tests = collect_relevant_tests(&graph, ctx, &seeds, &callers, 20);
+            let callers = traverse(&graph, &seeds, true, max_depth, limit.max(40));
+            let tests = collect_relevant_tests(&graph, &seeds, &callers, 20);
             CodeGraphQueryResponse {
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers,
                 callees: Vec::new(),
@@ -303,21 +323,19 @@ where
             );
             let symbols = focal_ids
                 .iter()
-                .filter_map(|id| graph.graph_symbol(ctx, id))
+                .filter_map(|id| graph.graph_symbol(id))
                 .collect();
             let top_anchors: Vec<String> = focal_ids.iter().take(6).cloned().collect();
-            let callers = traverse(&graph, ctx, &top_anchors, true, max_depth.min(2), 20);
-            let callees = traverse(&graph, ctx, &top_anchors, false, max_depth.min(2), 20);
-            let tests = collect_relevant_tests(&graph, ctx, &top_anchors, &callers, 12);
+            let callers = traverse(&graph, &top_anchors, true, max_depth.min(2), 20);
+            let callees = traverse(&graph, &top_anchors, false, max_depth.min(2), 20);
+            let tests = collect_relevant_tests(&graph, &top_anchors, &callers, 12);
 
-            // If the query mentions 2+ distinct tokens/symbols (a flow query like "login require_auth"),
-            // search for a call path between the top distinct hits!
             let mut paths = Vec::new();
             if focal_ids.len() >= 2 {
                 let first = &focal_ids[0];
                 for other in focal_ids.iter().skip(1).take(4) {
-                    if let Some(p) = shortest_path(&graph, ctx, first, other, max_depth)
-                        .or_else(|| shortest_path(&graph, ctx, other, first, max_depth))
+                    if let Some(p) = shortest_path(&graph, first, other, max_depth)
+                        .or_else(|| shortest_path(&graph, other, first, max_depth))
                     {
                         paths.push(p);
                         if paths.len() >= 2 {
@@ -327,7 +345,6 @@ where
                 }
             }
 
-            // Gather verbatim line-numbered snippets for focal symbols + path hops within budget.
             let mut snippet_ids = Vec::new();
             for id in &focal_ids {
                 if !snippet_ids.contains(id) {
@@ -344,7 +361,7 @@ where
             let snippets = collect_snippets(
                 &graph,
                 &snippet_ids,
-                &ctx.dirty_files,
+                &ctx.overlay_files,
                 budget,
                 &mut read_source,
                 &mut notes,
@@ -355,7 +372,7 @@ where
                 kind: req.kind,
                 branch: Some(ctx.branch.clone()),
                 commit_sha: graph.commit_sha.clone(),
-                dirty_files_overlaid: graph.dirty_files_overlaid,
+                dirty_files_overlaid: ctx.uncommitted_count,
                 symbols,
                 callers,
                 callees,
@@ -374,69 +391,103 @@ where
 
 fn build_merged_graph(
     commit_sha: Option<String>,
-    base_nodes: Vec<SymbolNode>,
+    base_nodes: Vec<(SymbolNode, bool)>,
     base_edges: Vec<GraphEdgeRow>,
-    dirty_files: &HashMap<String, DirtyFile>,
+    replaced_files: &HashSet<String>,
+    overlay_extractions: Vec<(FileExtraction, bool)>,
 ) -> MergedGraph {
+    let has_overlay = !replaced_files.is_empty();
     let mut nodes: HashMap<String, (SymbolNode, bool)> = HashMap::new();
-    let mut dirty_set: HashSet<&str> = HashSet::new();
-    let mut dirty_extractions = Vec::new();
-    let mut dirty_count = 0u32;
+    let mut replaced_node_ids: HashSet<String> = HashSet::new();
+    let mut old_by_key: HashMap<(String, String, String), String> = HashMap::new();
 
-    for (path, df) in dirty_files {
-        dirty_set.insert(path.as_str());
-        match df {
-            DirtyFile::Modified { content } => {
-                if detect_language(path).is_some()
-                    && let Ok(ex) = extract_file(path, content, None)
-                {
-                    dirty_extractions.push(ex);
-                    dirty_count += 1;
-                }
-            }
-            DirtyFile::Deleted => {
-                dirty_count += 1;
-            }
+    for (n, dirty) in base_nodes {
+        if replaced_files.contains(&n.file_path) {
+            old_by_key.insert(
+                (
+                    n.file_path.clone(),
+                    n.kind.clone(),
+                    n.qualified_name.clone(),
+                ),
+                n.id.clone(),
+            );
+            replaced_node_ids.insert(n.id);
+        } else {
+            nodes.insert(n.id.clone(), (n, dirty));
         }
     }
 
-    // Keep base nodes for clean files only.
-    for n in base_nodes {
-        if !dirty_set.contains(n.file_path.as_str()) {
-            nodes.insert(n.id.clone(), (n, false));
-        }
-    }
-
-    let mut edges: Vec<GraphEdgeRow> = base_edges
+    // Insert overlay nodes BEFORE filtering base edges, and remap shifted symbol IDs so clean
+    // callers keep pointing to modified functions even when line numbers shifted.
+    let mut id_remap: HashMap<String, String> = HashMap::new();
+    let mut overlay_edges: Vec<GraphEdgeRow> = Vec::new();
+    let mut uncommitted_by_file: HashMap<String, bool> = HashMap::new();
+    let plain_extractions: Vec<FileExtraction> = overlay_extractions
         .into_iter()
-        .filter(|e| nodes.contains_key(&e.source_id) && nodes.contains_key(&e.target_id))
+        .map(|(ex, unc)| {
+            uncommitted_by_file.insert(ex.file_path.clone(), unc);
+            ex
+        })
         .collect();
 
-    // If any dirty files were parsed, insert their nodes and resolve their references against
-    // the full combined node table!
-    if !dirty_extractions.is_empty() {
-        let (dirty_nodes, dirty_local_edges) =
-            resolve_graph(&dirty_extractions, &[], &HashSet::new());
-        for dn in dirty_nodes {
-            nodes.insert(dn.id.clone(), (dn, true));
+    if !plain_extractions.is_empty() {
+        let (ov_nodes, ov_local_edges) = resolve_graph(&plain_extractions, &[], &HashSet::new());
+        for dn in ov_nodes {
+            if let Some(old_id) = old_by_key.get(&(
+                dn.file_path.clone(),
+                dn.kind.clone(),
+                dn.qualified_name.clone(),
+            )) && old_id != &dn.id
+            {
+                id_remap.insert(old_id.clone(), dn.id.clone());
+            }
+            let unc = uncommitted_by_file
+                .get(&dn.file_path)
+                .copied()
+                .unwrap_or(false);
+            nodes.insert(dn.id.clone(), (dn, unc));
         }
-        edges.extend(dirty_local_edges);
+        overlay_edges.extend(ov_local_edges);
+    }
 
-        // Also resolve dirty unresolved refs against clean base symbols by name!
-        let mut clean_by_name: HashMap<String, String> = HashMap::new();
+    // Keep base edges whose source is from an unchanged file, remapping target IDs when needed.
+    let mut edges: Vec<GraphEdgeRow> = Vec::with_capacity(base_edges.len() + overlay_edges.len());
+    for mut e in base_edges {
+        if replaced_node_ids.contains(&e.source_id) {
+            continue;
+        }
+        if let Some(mapped) = id_remap.get(&e.target_id) {
+            e.target_id = mapped.clone();
+        }
+        if nodes.contains_key(&e.source_id) && nodes.contains_key(&e.target_id) {
+            edges.push(e);
+        }
+    }
+    edges.extend(overlay_edges);
+
+    // Resolve overlay unresolved references against the full combined node table (base + overlay)
+    // and synthesize `tests` edges for overlay test symbols.
+    if !plain_extractions.is_empty() {
+        let mut by_qn: HashMap<String, String> = HashMap::new();
+        let mut by_name: HashMap<String, String> = HashMap::new();
         for (id, (n, _)) in &nodes {
             if n.kind != "file" {
-                clean_by_name
-                    .entry(n.name.clone())
+                by_qn
+                    .entry(n.qualified_name.clone())
                     .or_insert_with(|| id.clone());
+                by_name.entry(n.name.clone()).or_insert_with(|| id.clone());
             }
         }
-        for ex in &dirty_extractions {
+        let mut new_edges = Vec::new();
+        for ex in &plain_extractions {
             for uref in &ex.unresolved_refs {
-                if let Some(target_id) = clean_by_name.get(&uref.target_name)
+                let target_id = by_qn
+                    .get(&uref.target_name)
+                    .or_else(|| by_name.get(&uref.target_name));
+                if let Some(target_id) = target_id
                     && *target_id != uref.from_id
                 {
-                    edges.push(GraphEdgeRow {
+                    new_edges.push(GraphEdgeRow {
                         source_id: uref.from_id.clone(),
                         target_id: target_id.clone(),
                         kind: uref.kind.clone(),
@@ -446,6 +497,27 @@ fn build_merged_graph(
                 }
             }
         }
+        let mut test_edges = Vec::new();
+        for e in &new_edges {
+            if matches!(
+                e.kind.as_str(),
+                "calls" | "instantiates" | "references" | "imports"
+            ) && let Some((src, _)) = nodes.get(&e.source_id)
+                && let Some((dst, _)) = nodes.get(&e.target_id)
+                && src.is_test
+                && !dst.is_test
+            {
+                test_edges.push(GraphEdgeRow {
+                    source_id: e.source_id.clone(),
+                    target_id: e.target_id.clone(),
+                    kind: "tests".to_owned(),
+                    provenance: e.provenance,
+                    line: e.line,
+                });
+            }
+        }
+        edges.extend(new_edges);
+        edges.extend(test_edges);
     }
 
     let mut outgoing: HashMap<String, Vec<GraphEdgeRow>> = HashMap::new();
@@ -470,7 +542,7 @@ fn build_merged_graph(
         nodes,
         outgoing,
         incoming,
-        dirty_files_overlaid: dirty_count,
+        has_overlay,
     }
 }
 
@@ -545,7 +617,6 @@ fn rank_symbols(
     if q_trim.is_empty() {
         return Vec::new();
     }
-    // Direct ID match first.
     if graph.nodes.contains_key(q_trim) {
         return vec![q_trim.to_owned()];
     }
@@ -612,7 +683,6 @@ fn rank_symbols(
             continue;
         }
 
-        // Centrality & signal adjustments (inspired by SpannerCG ranking).
         let in_deg = graph.incoming.get(id).map_or(0, Vec::len) as i64;
         let out_deg = graph.outgoing.get(id).map_or(0, Vec::len) as i64;
         score += (in_deg * 6 + out_deg * 2).min(80);
@@ -635,8 +705,6 @@ fn rank_symbols(
     scored.into_iter().take(limit).map(|(id, _)| id).collect()
 }
 
-/// For `impact`, if the query matches a file path, include all non-file symbols defined in that file
-/// as seeds so blast-radius captures every caller of every symbol in that file.
 fn expand_impact_seeds(
     graph: &MergedGraph,
     fts_ids: &[String],
@@ -660,7 +728,6 @@ fn expand_impact_seeds(
 
 fn traverse(
     graph: &MergedGraph,
-    ctx: &QueryContext,
     seeds: &[String],
     incoming_dir: bool,
     max_depth: u32,
@@ -694,7 +761,7 @@ fn traverse(
             if !visited.insert(next_id.clone()) {
                 continue;
             }
-            if let Some(sym) = graph.graph_symbol(ctx, next_id) {
+            if let Some(sym) = graph.graph_symbol(next_id) {
                 let via = graph.nodes.get(&cur).map(|(n, _)| n.qualified_name.clone());
                 hits.push(GraphHit {
                     symbol: sym,
@@ -720,13 +787,7 @@ fn traverse(
     hits
 }
 
-fn shortest_path(
-    graph: &MergedGraph,
-    ctx: &QueryContext,
-    from: &str,
-    to: &str,
-    max_depth: u32,
-) -> Option<GraphPath> {
+fn shortest_path(graph: &MergedGraph, from: &str, to: &str, max_depth: u32) -> Option<GraphPath> {
     if from == to {
         return None;
     }
@@ -750,7 +811,6 @@ fn shortest_path(
             }
             parent.insert(e.target_id.clone(), (cur.clone(), e.clone()));
             if e.target_id == to {
-                // Reconstruct path.
                 let mut rev_nodes = vec![to.to_owned()];
                 let mut rev_edges = Vec::new();
                 let mut walk = to.to_owned();
@@ -766,7 +826,7 @@ fn shortest_path(
                 rev_edges.reverse();
                 let steps = rev_nodes
                     .iter()
-                    .filter_map(|id| graph.graph_symbol(ctx, id))
+                    .filter_map(|id| graph.graph_symbol(id))
                     .collect();
                 let edges = rev_edges
                     .iter()
@@ -801,7 +861,6 @@ fn shortest_path(
 
 fn collect_relevant_tests(
     graph: &MergedGraph,
-    ctx: &QueryContext,
     seeds: &[String],
     callers: &[GraphHit],
     limit: usize,
@@ -814,7 +873,6 @@ fn collect_relevant_tests(
             test_ids.push(hit.symbol.id.clone());
         }
     }
-    // Also check direct `tests` edges targeting any seed or impacted caller.
     let targets: Vec<String> = seeds
         .iter()
         .cloned()
@@ -833,14 +891,14 @@ fn collect_relevant_tests(
     test_ids
         .into_iter()
         .take(limit)
-        .filter_map(|id| graph.graph_symbol(ctx, &id))
+        .filter_map(|id| graph.graph_symbol(&id))
         .collect()
 }
 
 async fn collect_snippets<F, Fut>(
     graph: &MergedGraph,
     symbol_ids: &[String],
-    dirty_files: &HashMap<String, DirtyFile>,
+    overlay_files: &HashMap<String, DirtyFile>,
     budget_chars: usize,
     read_source: &mut F,
     notes: &mut Vec<String>,
@@ -849,25 +907,25 @@ where
     F: FnMut(&str) -> Fut,
     Fut: Future<Output = Option<String>>,
 {
-    // Group requested line spans by file and merge overlapping spans.
-    let mut by_file: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+    let mut by_file: BTreeMap<String, (Vec<(u32, u32)>, bool)> = BTreeMap::new();
     for id in symbol_ids {
-        let Some((node, _)) = graph.nodes.get(id) else {
+        let Some((node, dirty)) = graph.nodes.get(id) else {
             continue;
         };
         let start = node.start_line.max(1);
         let end = node.end_line.max(start).min(start + 120);
-        by_file
+        let entry = by_file
             .entry(node.file_path.clone())
-            .or_default()
-            .push((start, end));
+            .or_insert_with(|| (Vec::new(), *dirty));
+        entry.0.push((start, end));
+        entry.1 |= *dirty;
     }
 
     let mut snippets = Vec::new();
     let mut used = 0usize;
     let mut truncated = false;
 
-    for (file_path, mut spans) in by_file {
+    for (file_path, (mut spans, node_dirty)) in by_file {
         if used >= budget_chars {
             truncated = true;
             break;
@@ -884,10 +942,14 @@ where
             }
         }
 
-        let (text, dirty) = match dirty_files.get(&file_path) {
-            Some(DirtyFile::Modified { content }) => (Some(content.clone()), true),
-            Some(DirtyFile::Deleted) => (None, true),
-            None => (read_source(&file_path).await, false),
+        let (text, dirty) = match overlay_files.get(&file_path) {
+            Some(DirtyFile::Modified {
+                content,
+                uncommitted,
+                ..
+            }) => (Some(content.clone()), *uncommitted),
+            Some(DirtyFile::Deleted { .. }) => (None, true),
+            None => (read_source(&file_path).await, node_dirty),
         };
         let Some(text) = text else {
             continue;
@@ -947,10 +1009,7 @@ pub fn render_response(r: &CodeGraphQueryResponse) -> String {
             out.push_str(&format!(" ({short})"));
         }
         if r.dirty_files_overlaid > 0 {
-            out.push_str(&format!(
-                " + {} uncommitted file(s) overlaid",
-                r.dirty_files_overlaid
-            ));
+            out.push_str(&format!(" + {} uncommitted", r.dirty_files_overlaid));
         }
         out.push('\n');
     }
@@ -962,15 +1021,10 @@ pub fn render_response(r: &CodeGraphQueryResponse) -> String {
     if !r.symbols.is_empty() {
         out.push_str("\n## Symbols\n");
         for s in &r.symbols {
-            let proj = s
-                .project_name
-                .as_deref()
-                .map(|p| format!("[{p}] "))
-                .unwrap_or_default();
             let dirty = if s.dirty { " [uncommitted]" } else { "" };
             let test = if s.is_test { " [test]" } else { "" };
             out.push_str(&format!(
-                "- {proj}{} ({}) — {}:{}-{}{}{}\n",
+                "- {} ({}) — {}:{}-{}{}{}\n",
                 s.qualified_name, s.kind, s.file_path, s.start_line, s.end_line, dirty, test
             ));
             if let Some(sig) = &s.signature {

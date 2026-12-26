@@ -396,6 +396,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
         tools: None,
         artifacts: None,
         skill: None,
+        codegraph_skill: None,
     };
     let agent = acp::build_agent(&start)?;
     let harness = a.harness;

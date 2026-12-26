@@ -1,24 +1,26 @@
-//! Native Code Graph contracts: configuration, observable indexing status, SCIP overlay metadata,
-//! and graph query DTOs (`explore`, `impact`, `callers`, `callees`, `path`, `search`, `symbol`).
+//! Native Code Graph contracts: configuration, observable indexing status, optional automatic SCIP
+//! metadata, and graph query DTOs (`explore`, `impact`, `callers`, `callees`, `path`, `search`, `symbol`).
 
 use crate::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// The agent guide for using Turnout Code Graph, adapted from SpannerCG's `SKILL.md`.
+pub const SKILL: &str = include_str!("codegraph/SKILL.md");
+/// Written to `<state_dir>/skills/codegraph/SKILL.md` on nodes and referenced when enabled.
+pub const SKILL_PATH: &str = "skills/codegraph/SKILL.md";
+
 /// Route path templates relative to [`crate::api::API_PREFIX`].
 pub mod routes {
     pub const PROJECT_CODEGRAPH: &str = "/projects/{project_id}/codegraph";
     pub const PROJECT_CODEGRAPH_INDEX: &str = "/projects/{project_id}/codegraph/index";
-    pub const PROJECT_CODEGRAPH_SCIP: &str = "/projects/{project_id}/codegraph/scip";
     pub const PROJECT_CODEGRAPH_QUERY: &str = "/projects/{project_id}/codegraph/query";
-    pub const CODEGRAPH_REPOS: &str = "/codegraph/repos";
-    pub const CODEGRAPH_QUERY: &str = "/codegraph/query";
 }
 
 /// Default per-file size cap (1 MiB) when extracting source files.
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 1024 * 1024;
-/// Maximum SCIP payload accepted over HTTP (64 MiB).
-pub const MAX_SCIP_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum SCIP payload returned from a node over iroh RPC (12 MiB, below the 16 MiB frame limit).
+pub const MAX_SCIP_RPC_BYTES: usize = 12 * 1024 * 1024;
 
 /// High-level state of a project's Code Graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -55,10 +57,9 @@ impl CodeGraphState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct CodeGraphConfig {
     pub enabled: bool,
-    /// Allow this project to participate in cross-project queries (and query other enabled repos).
-    pub cross_project: bool,
-    /// Index every non-archived branch, not just the default branch and active branches.
-    pub index_all_branches: bool,
+    /// Optionally run available compiler SCIP indexers (`rust-analyzer`, `scip-typescript`,
+    /// `scip-go`, `scip-python`) automatically on a connected node holding the default branch.
+    pub scip_enabled: bool,
     /// Skip files larger than this byte cap.
     #[specta(type = specta_typescript::Number)]
     pub max_file_bytes: u64,
@@ -70,8 +71,7 @@ impl Default for CodeGraphConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            cross_project: true,
-            index_all_branches: false,
+            scip_enabled: false,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             exclude_globs: Vec::new(),
         }
@@ -84,9 +84,7 @@ pub struct UpdateCodeGraphConfigRequest {
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
-    pub cross_project: Option<bool>,
-    #[serde(default)]
-    pub index_all_branches: Option<bool>,
+    pub scip_enabled: Option<bool>,
     #[serde(default)]
     #[specta(optional, type = Option<specta_typescript::Number>)]
     pub max_file_bytes: Option<u64>,
@@ -97,7 +95,7 @@ pub struct UpdateCodeGraphConfigRequest {
 /// `POST /projects/{project_id}/codegraph/index`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct TriggerCodeGraphIndexRequest {
-    /// Specific branch to index; `None` indexes the configured branch set.
+    /// Specific branch to warm; `None` indexes the default branch and warms active branches.
     #[serde(default)]
     pub branch: Option<String>,
     /// Ignore the content-addressed extraction cache and re-parse files.
@@ -105,16 +103,23 @@ pub struct TriggerCodeGraphIndexRequest {
     pub force: bool,
 }
 
-/// One indexed branch summary.
+/// Summary of the default base branch or a tracked active branch overlay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct IndexedBranch {
     pub branch: String,
     pub commit_sha: String,
     #[specta(type = specta_typescript::Number)]
     pub indexed_at: i64,
+    /// For the base branch: total indexed files. For other branches: files differing from base.
     pub file_count: u32,
     pub symbol_count: u32,
     pub edge_count: u32,
+    /// Uncommitted files currently included in this branch's index/overlay.
+    #[serde(default)]
+    pub dirty_count: u32,
+    /// True for the primary base branch stored in SQLite; false for lightweight diff-overlaid branches.
+    #[serde(default)]
+    pub is_base: bool,
 }
 
 /// Compiler-verified SCIP overlay status for a project.
@@ -144,7 +149,7 @@ pub struct CodeGraphStatus {
     pub project_id: ProjectId,
     pub config: CodeGraphConfig,
     pub state: CodeGraphState,
-    /// Human-readable phase while `state == Indexing` (e.g. `scanning`, `extracting`, `resolving`).
+    /// Human-readable phase while `state == Indexing` (e.g. `scanning`, `extracting`, `resolving`, `scip`).
     pub phase: Option<String>,
     pub files_done: u32,
     pub files_total: u32,
@@ -164,32 +169,6 @@ pub struct CodeGraphStatus {
     pub last_duration_ms: Option<u64>,
     pub last_error: Option<String>,
     pub warnings: Vec<CodeGraphWarning>,
-}
-
-/// Summary of an enabled repository for cross-project listing (`GET /codegraph/repos`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct CodeGraphRepoSummary {
-    pub project_id: ProjectId,
-    pub project_name: String,
-    pub default_branch: String,
-    pub state: CodeGraphState,
-    pub cross_project: bool,
-    pub file_count: u32,
-    pub symbol_count: u32,
-    pub edge_count: u32,
-    pub languages: BTreeMap<String, u32>,
-    pub has_scip: bool,
-    #[specta(type = specta_typescript::Number)]
-    pub disk_bytes: u64,
-    #[specta(type = Option<specta_typescript::Number>)]
-    pub last_indexed_at: Option<i64>,
-}
-
-/// Result of importing a SCIP index (`POST /projects/{project_id}/codegraph/scip`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-pub struct ImportScipResponse {
-    pub scip: ScipStatus,
-    pub status: CodeGraphStatus,
 }
 
 /// Edge provenance (`tree_sitter` heuristic vs compiler-verified `scip`).
@@ -223,8 +202,6 @@ impl EdgeProvenance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct GraphSymbol {
     pub id: String,
-    pub project_id: Option<ProjectId>,
-    pub project_name: Option<String>,
     pub file_path: String,
     pub language: String,
     pub kind: String,
@@ -238,7 +215,7 @@ pub struct GraphSymbol {
     pub is_test: bool,
     pub signature: Option<String>,
     pub docstring: Option<String>,
-    /// True if this symbol was overlaid from uncommitted working-tree changes.
+    /// True if this symbol comes from uncommitted working-tree changes.
     pub dirty: bool,
 }
 
@@ -286,7 +263,7 @@ pub struct SourceSnippet {
     pub content: String,
 }
 
-/// Query kind for `POST /projects/{id}/codegraph/query` and `POST /codegraph/query`.
+/// Query kind for `POST /projects/{id}/codegraph/query`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeGraphQueryKind {
@@ -299,68 +276,54 @@ pub enum CodeGraphQueryKind {
     Symbol,
 }
 
-/// Unified query request for project-level and cross-project Code Graph queries.
+/// Request body for `POST /projects/{id}/codegraph/query`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct CodeGraphQueryRequest {
     pub kind: CodeGraphQueryKind,
-    /// Natural-language query, symbol name/ID, or file path (for `path`, this is the source symbol).
+    /// Natural-language question, symbol name, file path, or symbol ID.
     pub query: String,
     /// Destination symbol for `path` queries.
     #[serde(default)]
     pub target: Option<String>,
-    /// Branch to query; `None` defaults to the project's default branch.
+    /// Branch to query (defaults to project's default branch).
     #[serde(default)]
     pub branch: Option<String>,
-    /// Optional project name or ID for cross-project queries (`POST /codegraph/query`).
-    #[serde(default)]
-    pub project: Option<String>,
-    /// Optional symbol kind filter for `search` (`function`, `struct`, `class`, `method`, ...).
+    /// Optional symbol kind filter (`function`, `method`, `struct`, `class`, ...).
     #[serde(default)]
     pub symbol_kind: Option<String>,
-    /// Traversal depth for `impact`, `callers`, `callees`, `path` (default 3, max 8).
+    /// Max traversal depth (default 3, clamped 1..=8).
     #[serde(default)]
     pub max_depth: Option<u32>,
-    /// Result limit (default 20, max 100).
+    /// Max results per section (default 20, clamped 1..=100).
     #[serde(default)]
     pub limit: Option<u32>,
-    /// Character budget for source snippets in `explore` (default 14000).
+    /// Max characters of verbatim source snippets returned by `explore`/`symbol` (default 14000).
     #[serde(default)]
     pub budget_chars: Option<u32>,
-    /// Layer uncommitted files from the branch's latest CAS snapshot on top of the indexed commit.
+    /// Include uncommitted working-tree changes on the queried branch (default `true`).
     #[serde(default = "default_true")]
     pub include_uncommitted: bool,
-    /// Include cross-project results when querying across repos.
-    #[serde(default)]
-    pub cross_project: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
-/// Unified structured response returned by Code Graph queries (plus compact formatted markdown
-/// suitable for direct MCP / CLI display).
+/// Structured + pre-rendered response for Code Graph queries (used by both Web UI and MCP tools).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct CodeGraphQueryResponse {
     pub kind: CodeGraphQueryKind,
     pub branch: Option<String>,
     pub commit_sha: Option<String>,
-    /// Number of uncommitted files overlaid on top of the base commit for this query.
+    /// Number of uncommitted working-tree files included in this answer.
     pub dirty_files_overlaid: u32,
-    /// Primary matched symbols (for `explore`, `search`, `symbol`, or anchor symbols for `impact`/`callers`).
     pub symbols: Vec<GraphSymbol>,
-    /// Incoming callers/dependents (direct & transitive).
     pub callers: Vec<GraphHit>,
-    /// Outgoing callees/dependencies (direct & transitive).
     pub callees: Vec<GraphHit>,
-    /// Call/reference paths discovered between focal symbols or for `path`.
     pub paths: Vec<GraphPath>,
-    /// Affected test functions/files discovered by `explore` or `impact`.
     pub tests: Vec<GraphSymbol>,
-    /// Verbatim line-numbered source snippets (budget-capped).
     pub snippets: Vec<SourceSnippet>,
-    /// Non-fatal notes (e.g. "branch not yet indexed; showing live parse", "truncated to budget").
     pub notes: Vec<String>,
-    /// Compact text rendering ready for agents and CLI output.
+    /// Compact text rendering sent directly to coding agents via MCP.
     pub rendered: String,
 }

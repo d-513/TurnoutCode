@@ -14,8 +14,7 @@ fn config_from_row(r: &SqliteRow) -> Result<CodeGraphConfig, sqlx::Error> {
     let exclude_globs: Vec<String> = serde_json::from_str(&globs_raw).unwrap_or_default();
     Ok(CodeGraphConfig {
         enabled: r.try_get::<i64, _>("enabled")? != 0,
-        cross_project: r.try_get::<i64, _>("cross_project")? != 0,
-        index_all_branches: r.try_get::<i64, _>("index_all_branches")? != 0,
+        scip_enabled: r.try_get::<i64, _>("scip_enabled")? != 0,
         max_file_bytes: r.try_get::<i64, _>("max_file_bytes")?.max(1024) as u64,
         exclude_globs,
     })
@@ -27,7 +26,7 @@ pub async fn get_config(
     project_id: ProjectId,
 ) -> Result<CodeGraphConfig, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT enabled, cross_project, index_all_branches, max_file_bytes, exclude_globs_json
+        "SELECT enabled, scip_enabled, max_file_bytes, exclude_globs_json
          FROM project_codegraph_config WHERE project_id = ?",
     )
     .bind(project_id.to_string())
@@ -62,20 +61,18 @@ pub async fn upsert_config(
     let globs = serde_json::to_string(&cfg.exclude_globs).unwrap_or_else(|_| "[]".into());
     sqlx::query(
         "INSERT INTO project_codegraph_config
-         (project_id, enabled, cross_project, index_all_branches, max_file_bytes, exclude_globs_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+         (project_id, enabled, scip_enabled, max_file_bytes, exclude_globs_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id) DO UPDATE SET
            enabled = excluded.enabled,
-           cross_project = excluded.cross_project,
-           index_all_branches = excluded.index_all_branches,
+           scip_enabled = excluded.scip_enabled,
            max_file_bytes = excluded.max_file_bytes,
            exclude_globs_json = excluded.exclude_globs_json,
            updated_at = excluded.updated_at",
     )
     .bind(project_id.to_string())
     .bind(i64::from(cfg.enabled))
-    .bind(i64::from(cfg.cross_project))
-    .bind(i64::from(cfg.index_all_branches))
+    .bind(i64::from(cfg.scip_enabled))
     .bind(cfg.max_file_bytes as i64)
     .bind(globs)
     .bind(now_ms())
@@ -88,7 +85,7 @@ pub async fn list_enabled(
     e: impl SqliteExecutor<'_>,
 ) -> Result<Vec<(ProjectId, CodeGraphConfig)>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT project_id, enabled, cross_project, index_all_branches, max_file_bytes, exclude_globs_json
+        "SELECT project_id, enabled, scip_enabled, max_file_bytes, exclude_globs_json
          FROM project_codegraph_config WHERE enabled = 1",
     )
     .fetch_all(e)
