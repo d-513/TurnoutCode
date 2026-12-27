@@ -1,0 +1,151 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+
+const toc = [
+  { id: "hub", label: "1. Deploy the Hub" },
+  { id: "secrets", label: "Required secrets" },
+  { id: "reverse-proxy", label: "TLS, previews & UDP" },
+  { id: "oidc", label: "Multi-user & OIDC" },
+  { id: "join", label: "2. Join computers" },
+  { id: "desktop", label: "3. Desktop & NixOS node" },
+  { id: "sandboxes", label: "4. Sandbox guest binary" },
+];
+---
+
+<DocsLayout
+  title="Deployment"
+  description="Concise deployment guide for Turnout Hub (NixOS, Podman/Docker), TLS previews, OIDC, and joining Linux/macOS nodes."
+  toc={toc}
+>
+  <h1>Deployment</h1>
+  <p class="doc-lead">
+    Run one <strong>Hub</strong> on a server, expose HTTPS + UDP for direct node links, then join any Linux or macOS machine with <code>turnoutd join</code>.
+  </p>
+
+  <h2 id="hub">1. Deploy the Hub</h2>
+
+  <h3>NixOS module</h3>
+  <pre><code># flake.nix: inputs.turnout.url = "github:&lt;owner&gt;/TurnoutCode";
+imports = [ inputs.turnout.nixosModules.hub ];
+
+services.turnout-hub = &#123;
+  enable = true;
+  listenAddress = "127.0.0.1";        # behind TLS reverse proxy ("0.0.0.0" for LAN)
+  port = 7878;
+  irohPort = 7879;                    # UDP: nodes dial this directly
+  # openFirewall = true;              # opens TCP 7878 + UDP 7879 globally; prefer firewallInterfaces for LAN/bridges
+  firewallInterfaces = [ "tailscale0" "incusbr0" ];
+  previewDomain = "turnout.example.com";
+  environmentFile = "/run/secrets/turnout-hub.env";  # keep out of Nix store
+&#125;;</code></pre>
+  <p>
+    Data lives in <code>/var/lib/turnout</code> (SQLite DB, bare Git mirrors, BLAKE3 vault, keys)—back it up. The unit runs as <code>turnout-hub</code> with <code>ProtectSystem=strict</code> and <code>ProtectHome=true</code>: set <code>allowLocalProjects = true</code> for local repos under <code>/home</code>, and <code>extraGroups = [ "incus-admin" ]</code> (or <code>"podman"</code>) for local socket sandbox backends.
+  </p>
+
+  <h3>Container (Podman or Docker)</h3>
+  <pre><code># Build locally (`make container`) or pull ghcr.io/&lt;owner&gt;/turnout-hub:latest (amd64 + arm64)
+podman run -d --name turnout-hub --env-file hub.env \
+  -p 127.0.0.1:7878:7878 -p 7879:7879/udp \
+  -v turnout-data:/var/lib/turnout \
+  localhost/turnout-hub:latest
+
+curl http://127.0.0.1:7878/api/v1/health</code></pre>
+  <p>
+    Or copy <code>hub.env.example</code> (<code>cp hub.env.example hub.env &amp;&amp; chmod 600 hub.env</code>) and run <code>podman-compose up -d</code> with <code>compose.yaml</code> (run <code>podman login ghcr.io</code> first while the GHCR package is private). The image runs as uid <code>10001</code> under <code>tini</code>, reads optional <code>/etc/turnout/hub.toml</code>, and stores state in <code>/var/lib/turnout</code> (use <code>:U</code> on rootless bind mounts).
+  </p>
+
+  <h2 id="secrets">Required secrets (<code>hub.env</code>)</h2>
+  <pre><code>TURNOUT_ADMIN_PASSWORD=&lt;strong-password&gt;
+TURNOUT_API_TOKEN=&lt;random-token&gt;          # CLI &amp; automated node enrolment
+TURNOUT_SECRET_KEY=&lt;openssl rand -hex 32&gt; # seals all stored credentials &amp; tokens
+# TURNOUT_GITHUB_TOKEN=ghp_...            # optional admin fallback</code></pre>
+
+  <div class="note note-warn">
+    <strong>Keep <code>TURNOUT_SECRET_KEY</code> with your backups.</strong> It encrypts every stored credential, SSH key, and sandbox backend secret. The Hub refuses to start with an all-zero placeholder key unless <code>TURNOUT_ALLOW_INSECURE_KEY=1</code> is set for local dev.
+  </div>
+
+  <h2 id="reverse-proxy">TLS, previews &amp; UDP</h2>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Setting / Port</th>
+          <th>Requirement</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>HTTPS + WebSocket</strong></td>
+          <td>Proxy <code>https://turnout.example.com</code> → <code>127.0.0.1:7878</code> with WebSocket upgrade and <code>X-Forwarded-Proto</code> / <code>Host</code> preserved.</td>
+        </tr>
+        <tr>
+          <td><strong>Wildcard previews</strong></td>
+          <td>Point <code>*.turnout.example.com</code> (wildcard DNS + TLS) to the Hub and set <code>TURNOUT_PREVIEW_DOMAIN=turnout.example.com</code>. Sharing the Hub's parent domain lets the HttpOnly <code>turnout_session</code> cookie authenticate previews automatically; the Hub strips that cookie before forwarding upstream.</td>
+        </tr>
+        <tr>
+          <td><strong>Direct iroh (UDP 7879)</strong></td>
+          <td>Forward <code>7879/udp</code> for direct P2P/LAN links. In bridge-networked containers, set <code>TURNOUT_HUB_IROH_ADVERTISE_ADDRS=&lt;lan-or-public-ip&gt;:7879</code> (or use <code>network_mode: host</code>). Without UDP, nodes fall back to public n0 relays.</td>
+        </tr>
+        <tr>
+          <td><strong>Guest URL</strong></td>
+          <td>For Incus or remote sandboxes, set <code>TURNOUT_HUB_GUEST_URL=https://turnout.example.com</code> (or per-backend in Settings) so guests can reach the Hub and download <code>turnoutd</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Private HTTPS CA</strong></td>
+          <td>For homelabs using an internal/self-signed CA, set <code>TURNOUT_HUB_CA_CERT=/path/to/ca.pem</code> (or <code>daemon.hubCaCert</code> in NixOS) on each node.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="oidc">Multi-user &amp; OIDC</h2>
+  <p>
+    Users are isolated from each other. Create accounts as admin in Settings → Users, or enable OIDC Authorization Code + PKCE (requires verified emails). Register callback URI <code>https://&lt;hub-host&gt;/api/v1/auth/oidc/callback</code> in your IdP (override with <code>TURNOUT_OIDC_REDIRECT_URL</code> if needed):
+  </p>
+  <pre><code>TURNOUT_OIDC_ISSUER=https://idp.example.com
+TURNOUT_OIDC_CLIENT_ID=turnout
+TURNOUT_OIDC_CLIENT_SECRET=...            # omit for public PKCE clients
+TURNOUT_OIDC_ADMIN_EMAILS=you@example.com # or TURNOUT_OIDC_ADMIN_GROUPS=admins
+TURNOUT_OIDC_ALLOWED_DOMAINS=example.com  # optional allowlist (emails/domains/groups)
+# TURNOUT_DISABLE_PASSWORD_LOGIN=on       # refused if OIDC is not configured</code></pre>
+
+  <h2 id="join">2. Join computers (<code>turnoutd join</code>)</h2>
+  <p>
+    On any Linux or macOS computer with <code>turnoutd</code> on <code>PATH</code> (or via <code>nix run github:&lt;owner&gt;/TurnoutCode#turnoutd -- join …</code>):
+  </p>
+  <pre><code># Copy the one-time token from Hub → Nodes → Add computer
+turnoutd join https://turnout.example.com --join-token &lt;token&gt;
+
+turnoutd status           # exit 0 when running and connected
+turnoutd leave            # stop &amp; remove background user service
+turnoutd leave --forget   # also delete node.key and local_cache.db</code></pre>
+  <ul>
+    <li><strong>No token stored.</strong> <code>join</code> exchanges the one-time token (or <code>--api-token</code>) for a Hub-recognized <code>node.key</code> in <code>~/.local/state/turnout/</code>, writes <code>hub_url</code> to <code>~/.config/turnout/node.toml</code>, and discards the token.</li>
+    <li><strong>Background service.</strong> Registers a systemd user unit (<code>~/.config/systemd/user/turnoutd.service</code>) on Linux or a LaunchAgent (<code>~/Library/LaunchAgents/dev.turnout.node.plist</code>) on macOS, capturing your shell's <code>PATH</code> so agent CLIs are found. Re-run <code>turnoutd join</code> after installing a new CLI.</li>
+    <li><strong>Logs &amp; headless servers:</strong> inspect logs with <code>journalctl --user -u turnoutd -f</code> (Linux) or <code>~/.local/state/turnout/turnoutd.log</code> (macOS). On headless Linux boxes, run <code>loginctl enable-linger $USER</code> so the user unit stays up after logout.</li>
+    <li><strong>Role flags:</strong> pass <code>--run-chats off</code> (sandbox host only) or <code>--host-sandboxes off</code> (runner only); pass <code>--no-service</code> to skip service registration.</li>
+  </ul>
+
+  <h2 id="desktop">3. Desktop app &amp; NixOS/home-manager nodes</h2>
+  <pre><code># NixOS (`nixosModules.desktop`) or home-manager (`homeManagerModules.desktop`)
+programs.turnout-desktop = &#123;
+  enable = true;                     # Tauri app + `turnout` CLI
+  daemon = &#123;
+    enable = true;                   # managed systemd user unit
+    hubUrl = "https://turnout.example.com";
+    nodeName = "laptop";
+    codeRoot = "~/code";
+    extraPackages = [ pkgs.claude-code pkgs.nodejs ];
+    environmentFile = "%h/.config/turnout/daemon.env"; # TURNOUT_API_TOKEN for first join
+  &#125;;
+&#125;;</code></pre>
+  <p>
+    <code>turnoutd join</code> never overwrites a NixOS/home-manager managed unit—it saves settings to <code>node.toml</code> and asks you to restart the service. Set <code>allowUiConfigEdit = false</code> on the Hub or daemon module to keep configuration strictly declarative from Nix. Standalone, the desktop app defaults to <strong>Smart Attach</strong> (<code>desktop_node=auto</code>), attaching to a running <code>turnoutd</code> over <code>daemon.sock</code> or embedding one; when <code>daemon.enable</code> and <code>daemon.autostart</code> are on, the NixOS/home-manager module sets <code>TURNOUT_DESKTOP_NODE=external</code> (env strictly beats <code>desktop.json</code>) so the app never races the systemd unit.
+  </p>
+
+  <h2 id="sandboxes">4. Sandbox guest binary &amp; images</h2>
+  <ul>
+    <li><strong>Guest binary:</strong> Sandboxes download <code>turnoutd</code> from <code>GET /api/v1/guest/turnoutd?arch=</code>. Container Hub images already ship a generic Linux binary; a <strong>NixOS</strong> Hub ships a Nix-linked binary, so non-Nix sandboxes (e.g. Fedora/Debian) need <code>TURNOUT_GUEST_DAEMON_DIR</code> pointed at a folder containing <code>&lt;arch&gt;/turnoutd</code> or <code>turnoutd-&lt;arch&gt;</code>.</li>
+    <li><strong>Pre-baked sandbox image:</strong> Build the shared Fedora bootc image (<code>make sandbox-image</code> / <code>make sandbox-vm-image</code>) to pre-install Node, Rust, Nix, Chromium, Sway/WayVNC, and ACP agents so cold sandboxes boot without package installs.</li>
+  </ul>
+</DocsLayout>

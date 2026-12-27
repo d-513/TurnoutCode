@@ -344,3 +344,164 @@ async fn manual() {
     }
     panic!("later.txt never arrived");
 }
+
+const WAIT_AGENT: &str = r#"
+log=$1; sid=none
+say() { printf '{"jsonrpc":"2.0",%s}\n' "$1"; }
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]*),"method".*/\1/p')
+  case "$line" in
+  *'"method":"initialize"'*)
+    say "\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}" ;;
+  *'"method":"session/new"'*)
+    sid=s$$; say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}" ;;
+  *'"method":"session/prompt"'*)
+    printf 'PROMPT\n' >> "$log"
+    case "$line" in
+    *WAIT*)
+      while [ ! -e "$log.go" ]; do sleep 0.05; done ;;
+    esac
+    say "\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}" ;;
+  esac
+done
+"#;
+
+#[test]
+fn editing_works_concurrently_on_same_node_and_blocks_other_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("agent.sh");
+    std::fs::write(&script, WAIT_AGENT).unwrap();
+    let log = dir.path().join("log");
+    let cmd = format!("sh {} {}", script.display(), log.display());
+    run(Some(&cmd), concurrent_edit(log));
+}
+
+async fn concurrent_edit(log: PathBuf) {
+    let hub = hub().await;
+    let p = hub.post("/projects", json!({"name": "app"})).await;
+    let p: ProjectId = p["id"].as_str().unwrap().parse().unwrap();
+    let bare = hub.state.repos.bare_path(p);
+    let seed = hub.dir.path().join("seed");
+    git(
+        hub.dir.path(),
+        &["clone", "-q", bare.to_str().unwrap(), "seed"],
+    )
+    .await;
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    git(&seed, &["add", "-A"]).await;
+    git(&seed, &["commit", "-qm", "seed"]).await;
+    git(&seed, &["push", "-q", "origin", "HEAD:main"]).await;
+
+    let t = T { hub, p };
+    let laptop = node(&t.hub, "laptop").await;
+    let server = node(&t.hub, "server").await;
+    let nodes = t.hub.get("/nodes").await;
+    let node_id = |name: &str| {
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (n1, n2) = (node_id("laptop"), node_id("server"));
+
+    // Start an active chat on laptop that stays running until `<log>.go` exists.
+    let url = format!("/projects/{p}/blocks");
+    let b1 = t
+        .hub
+        .post(
+            &url,
+            json!({
+                "title": "active", "branch": "main", "parent_branch": null,
+                "harness": "codex", "permission_mode": null, "effort": null,
+                "target_node_id": n1, "prompt": "WAIT", "depends_on": [],
+            }),
+        )
+        .await;
+    let b1_id = b1["id"].as_str().unwrap().to_owned();
+    for _ in 0..400 {
+        if log.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log.exists(), "agent never received prompt");
+    assert_eq!(
+        t.hub.get(&format!("/blocks/{b1_id}")).await["block"]["status"],
+        "running"
+    );
+
+    // Editing on the same node succeeds while the chat is actively running.
+    let tree = t
+        .hub
+        .get(&format!("/projects/{p}/code/files?branch=main"))
+        .await;
+    assert_eq!(tree["locked"], Value::Null, "{tree}");
+    let s = t.open().await;
+    assert_eq!(s["node_name"], "laptop");
+    let edits = json!([t.write("a.txt", "edited while busy\n").await]);
+    let saved = t.save(&s, edits).await;
+    assert_eq!(saved["stale"], json!([]), "{saved}");
+    assert_eq!(t.on_disk("a.txt").unwrap(), "edited while busy\n");
+    assert_eq!(t.file("a.txt").await["text"], "edited while busy\n");
+
+    // A chat targeting a second node queues while the edit session (and chat) hold main on laptop.
+    let b2 = t
+        .hub
+        .post(
+            &url,
+            json!({
+                "title": "other", "branch": "main", "parent_branch": null,
+                "harness": "codex", "permission_mode": null, "effort": null,
+                "target_node_id": n2, "prompt": "fast", "depends_on": [],
+            }),
+        )
+        .await;
+    let b2_id = b2["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        t.hub.get(&format!("/blocks/{b2_id}")).await["block"]["status"],
+        "queued_for_lease"
+    );
+
+    // Even after the first chat finishes, the open edit session on laptop still blocks server.
+    std::fs::write(log.with_extension("go"), "").unwrap();
+    for _ in 0..400 {
+        if t.hub.get(&format!("/blocks/{b1_id}")).await["block"]["status"] == "completed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        t.hub.get(&format!("/blocks/{b1_id}")).await["block"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        t.hub.get(&format!("/blocks/{b2_id}")).await["block"]["status"],
+        "queued_for_lease"
+    );
+
+    // Closing the edit session releases main to server, which hydrates our edit and completes.
+    t.close(&s).await;
+    for _ in 0..400 {
+        if t.hub.get(&format!("/blocks/{b2_id}")).await["block"]["status"] == "completed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        t.hub.get(&format!("/blocks/{b2_id}")).await["block"]["status"],
+        "completed"
+    );
+    let server_file = t.hub.dir.path().join("server/code/app/a.txt");
+    assert_eq!(
+        std::fs::read_to_string(server_file).unwrap(),
+        "edited while busy\n"
+    );
+
+    laptop.stop(&t.hub).await;
+    server.stop(&t.hub).await;
+}

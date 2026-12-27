@@ -1,0 +1,791 @@
+---
+// Interactive Turnout Signal Diagram — pure SVG + lightweight vanilla TS.
+// Follows DESIGN.md: ink on paper, colour only as information, crisp 1px/2px rails, quarter-circle bends.
+---
+
+<section id="signal-diagram" class="scroll-mt-20 border-t border-line py-16 sm:py-24">
+  <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+    <div class="mb-8 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+      <div class="max-w-2xl">
+        <h2 class="text-2xl font-semibold tracking-[-0.02em] text-fg sm:text-[1.75rem]">
+          How state stays apart from compute
+        </h2>
+        <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted">
+          Select a workflow to trace how Turnout routes prompts, branch leases, Git commits, and dirty files—or click any component in the diagram to inspect what it owns.
+        </p>
+      </div>
+      <a href="/docs" class="btn-secondary self-start lg:self-auto">
+        Architecture docs →
+      </a>
+    </div>
+
+    <!-- Outer shell (surface) cradling inset canvas (bg) like Turnout's desktop frame -->
+    <div class="rounded-2xl border border-line bg-surface p-2 sm:p-3">
+      <div
+        class="overflow-hidden rounded-[14px] bg-bg"
+        style="box-shadow: var(--shadow-canvas);"
+      >
+        <!-- Top control bar -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-pane px-4 py-2.5">
+          <div
+            class="place-track flex-wrap"
+            role="tablist"
+            aria-label="Architecture scenarios"
+            id="sd-scenarios"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected="true"
+              class="place-seg"
+              data-scenario="turn"
+            >
+              Run a turn
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="place-seg"
+              data-scenario="move"
+            >
+              Move mid-turn
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="place-seg"
+              data-scenario="phone"
+            >
+              Approve on phone
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="place-seg"
+              data-scenario="offline"
+            >
+              Offline &amp; reconcile
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              class="place-seg"
+              data-scenario="tools"
+            >
+              Preview &amp; screen
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2 text-xs text-muted">
+            <span class="font-mono tabular-nums" id="sd-step-counter">Step 1 / 4</span>
+            <button
+              type="button"
+              id="sd-prev"
+              class="btn-quiet !h-7 !px-2"
+              aria-label="Previous step"
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              id="sd-next"
+              class="btn-quiet !h-7 !px-2"
+              aria-label="Next step"
+            >
+              →
+            </button>
+          </div>
+        </div>
+
+        <!-- Main Diagram + Inspector split -->
+        <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_316px]">
+          <!-- SVG Canvas -->
+          <div class="relative overflow-x-auto border-b border-line p-4 sm:p-6 lg:border-r lg:border-b-0">
+            <svg
+              id="sd-svg"
+              viewBox="0 0 840 420"
+              class="mx-auto block h-auto w-full min-w-[600px] select-none"
+              role="img"
+              aria-label="Interactive Turnout Code system diagram showing Clients, Hub, and Nodes connected over HTTP/WebSocket and outbound iroh QUIC"
+            >
+              <!-- Subtle column zone labels -->
+              <text x="24" y="24" fill="var(--faint)" font-size="11" font-weight="500" font-family="var(--font-sans)">
+                CLIENTS
+              </text>
+              <text x="296" y="24" fill="var(--faint)" font-size="11" font-weight="500" font-family="var(--font-sans)">
+                HUB (turnout-hub)
+              </text>
+              <text x="610" y="24" fill="var(--faint)" font-size="11" font-weight="500" font-family="var(--font-sans)">
+                NODES (turnoutd)
+              </text>
+
+              <!-- Transport labels -->
+              <text x="236" y="54" text-anchor="middle" fill="var(--faint)" font-size="10.5" font-family="var(--font-mono)">
+                HTTP / WS
+              </text>
+              <text x="556" y="54" text-anchor="middle" fill="var(--faint)" font-size="10.5" font-family="var(--font-mono)">
+                iroh QUIC ◀
+              </text>
+              <text x="556" y="68" text-anchor="middle" fill="var(--ghost)" font-size="9.5" font-family="var(--font-sans)">
+                nodes dial out
+              </text>
+
+              <!-- Static base rails (hairlines) -->
+              <g id="sd-rails-base" fill="none" stroke="var(--line-strong)" stroke-width="1.5" stroke-linecap="round">
+                <!-- Desktop -> Hub -->
+                <path id="rail-desktop-hub" d="M 192 98 L 242 98 Q 254 98 254 110 L 254 138 Q 254 150 266 150 L 296 150" />
+                <!-- Phone -> Hub -->
+                <path id="rail-phone-hub" d="M 192 204 L 296 204" />
+                <!-- CLI/Browser -> Hub -->
+                <path id="rail-cli-hub" d="M 192 310 L 242 310 Q 254 310 254 298 L 254 270 Q 254 258 266 258 L 296 258" />
+
+                <!-- Hub -> Workstation -->
+                <path id="rail-hub-workstation" d="M 508 150 L 548 150 Q 560 150 560 138 L 560 110 Q 560 98 572 98 L 610 98" />
+                <!-- Hub -> LAN Server -->
+                <path id="rail-hub-server" d="M 508 204 L 610 204" />
+                <!-- Hub -> Sandbox -->
+                <path id="rail-hub-sandbox" d="M 508 258 L 548 258 Q 560 258 560 270 L 560 298 Q 560 310 572 310 L 610 310" />
+
+                <!-- Desktop local smart-attach loop to Workstation -->
+                <path
+                  id="rail-local-attach"
+                  d="M 108 138 L 108 378 Q 108 390 120 390 L 702 390 Q 714 390 714 378 L 714 140"
+                  stroke-dasharray="4 4"
+                />
+              </g>
+
+              <!-- Active animated signal overlay paths (toggled by JS) -->
+              <g id="sd-rails-active" fill="none" stroke-width="2.5" stroke-linecap="round">
+                <path data-active-rail="desktop-hub" d="M 192 98 L 242 98 Q 254 98 254 110 L 254 138 Q 254 150 266 150 L 296 150" opacity="0" />
+                <path data-active-rail="phone-hub" d="M 192 204 L 296 204" opacity="0" />
+                <path data-active-rail="cli-hub" d="M 192 310 L 242 310 Q 254 310 254 298 L 254 270 Q 254 258 266 258 L 296 258" opacity="0" />
+                <path data-active-rail="hub-workstation" d="M 508 150 L 548 150 Q 560 150 560 138 L 560 110 Q 560 98 572 98 L 610 98" opacity="0" />
+                <path data-active-rail="hub-server" d="M 508 204 L 610 204" opacity="0" />
+                <path data-active-rail="hub-sandbox" d="M 508 258 L 548 258 Q 560 258 560 270 L 560 298 Q 560 310 572 310 L 610 310" opacity="0" />
+                <path data-active-rail="local-attach" d="M 108 138 L 108 378 Q 108 390 120 390 L 702 390 Q 714 390 714 378 L 714 140" opacity="0" />
+              </g>
+
+              <!-- Local smart-attach caption -->
+              <text x="402" y="382" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--font-mono)">
+                offline: local_view via daemon.sock + local_cache.db
+              </text>
+
+              <!-- CLIENT NODES -->
+              <g class="sd-node cursor-pointer" data-node="desktop" tabindex="0" role="button" aria-label="Inspect Desktop App">
+                <rect x="24" y="60" width="168" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="38" y="84" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">Desktop App</text>
+                <text x="38" y="102" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">Tauri v2 · Smart Attach</text>
+                <text x="38" y="120" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Bundles UI + local daemon</text>
+              </g>
+
+              <g class="sd-node cursor-pointer" data-node="phone" tabindex="0" role="button" aria-label="Inspect Mobile PWA">
+                <rect x="24" y="166" width="168" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="38" y="190" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">Mobile PWA</text>
+                <text x="38" y="208" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">Installable · WS live</text>
+                <text x="38" y="226" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Approvals &amp; follow-ups</text>
+              </g>
+
+              <g class="sd-node cursor-pointer" data-node="cli" tabindex="0" role="button" aria-label="Inspect Browser and CLI">
+                <rect x="24" y="272" width="168" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="38" y="296" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">Browser &amp; CLI</text>
+                <text x="38" y="314" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">turnout status · forward</text>
+                <text x="38" y="332" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Previews &amp; TCP tunnels</text>
+              </g>
+
+              <!-- HUB CONTAINER -->
+              <g class="sd-node cursor-pointer" data-node="hub" tabindex="0" role="button" aria-label="Inspect Turnout Hub">
+                <rect x="296" y="60" width="212" height="288" rx="12" fill="var(--pane)" stroke="var(--fg)" stroke-width="1.5" />
+                <text x="312" y="85" fill="var(--fg)" font-size="14" font-weight="600" font-family="var(--font-sans)">Turnout Hub</text>
+                <text x="312" y="102" fill="var(--faint)" font-size="11" font-family="var(--font-mono)">axum · sqlx · iroh · /api/v1</text>
+
+                <!-- Internal Hub Subsystems (clickable) -->
+                <g class="sd-subnode" data-node="scheduler">
+                  <rect x="310" y="116" width="184" height="46" rx="8" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1" />
+                  <text x="322" y="135" fill="var(--fg)" font-size="12" font-weight="600" font-family="var(--font-sans)">Scheduler &amp; Leases</text>
+                  <text x="322" y="151" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">DAG · lease_epoch · FIFO</text>
+                </g>
+
+                <g class="sd-subnode" data-node="sync">
+                  <rect x="310" y="172" width="184" height="48" rx="8" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1" />
+                  <text x="322" y="191" fill="var(--fg)" font-size="12" font-weight="600" font-family="var(--font-sans)">Two-Layer Vault</text>
+                  <text x="322" y="207" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">Bare Git + BLAKE3 CAS</text>
+                </g>
+
+                <g class="sd-subnode" data-node="proxy">
+                  <rect x="310" y="230" width="184" height="48" rx="8" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1" />
+                  <text x="322" y="249" fill="var(--fg)" font-size="12" font-weight="600" font-family="var(--font-sans)">Proxy &amp; Code Graph</text>
+                  <text x="322" y="265" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">Previews · PTY · VNC · LSP</text>
+                </g>
+
+                <g class="sd-subnode" data-node="auth">
+                  <rect x="310" y="288" width="184" height="46" rx="8" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1" />
+                  <text x="322" y="307" fill="var(--fg)" font-size="12" font-weight="600" font-family="var(--font-sans)">Auth &amp; Sealed Store</text>
+                  <text x="322" y="323" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">OIDC · Users · Credentials</text>
+                </g>
+              </g>
+
+              <!-- RUNNER / EXECUTOR NODES -->
+              <g class="sd-node cursor-pointer" data-node="workstation" tabindex="0" role="button" aria-label="Inspect Workstation Node">
+                <rect x="610" y="60" width="206" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="624" y="84" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">Workstation</text>
+                <text x="624" y="102" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">worktrees · ACP · Auto</text>
+                <text x="624" y="120" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Laptop or desktop runner</text>
+              </g>
+
+              <g class="sd-node cursor-pointer" data-node="server" tabindex="0" role="button" aria-label="Inspect LAN Server Node">
+                <rect x="610" y="166" width="206" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="624" y="190" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">LAN / Remote Box</text>
+                <text x="624" y="208" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">runner + executor + route</text>
+                <text x="624" y="226" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Always-on compute &amp; LSPs</text>
+              </g>
+
+              <g class="sd-node cursor-pointer" data-node="sandbox" tabindex="0" role="button" aria-label="Inspect Sandboxes">
+                <rect x="610" y="272" width="206" height="76" rx="10" fill="var(--overlay)" stroke="var(--line-strong)" stroke-width="1.25" />
+                <text x="624" y="296" fill="var(--fg)" font-size="13" font-weight="600" font-family="var(--font-sans)">Sandboxes</text>
+                <text x="624" y="314" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">Incus · OCI · FC · Tart</text>
+                <text x="624" y="332" fill="var(--faint)" font-size="11" font-family="var(--font-sans)">Full access · tmpfs creds</text>
+              </g>
+            </svg>
+          </div>
+
+          <!-- Right Readout / Inspector Panel -->
+          <div class="flex flex-col justify-between bg-pane p-5">
+            <div>
+              <div class="flex items-center justify-between gap-2 border-b border-line pb-3">
+                <div class="flex items-center gap-2">
+                  <span id="sd-status-mark" class="shunt-bar text-fg" aria-hidden="true"></span>
+                  <span id="sd-panel-title" class="text-sm font-semibold text-fg">
+                    1. Prompt dispatched
+                  </span>
+                </div>
+                <span id="sd-badge" class="font-mono text-xs text-faint">iroh QUIC</span>
+              </div>
+
+              <p id="sd-panel-body" class="mt-3 text-[0.875rem] leading-relaxed text-muted">
+                You send a message from Desktop or Phone. The Hub records the event in SQLite, checks the branch lease, and sends StartBlock over the node's outbound iroh QUIC link.
+              </p>
+
+              <!-- Step list for current scenario -->
+              <div class="mt-5 space-y-1" id="sd-step-list" aria-label="Scenario steps">
+                <!-- Populated by script -->
+              </div>
+            </div>
+
+            <div class="mt-6 border-t border-line pt-4">
+              <div class="flex items-center justify-between text-xs">
+                <span id="sd-detail-meta" class="font-mono text-faint">Click any box to inspect</span>
+                <a id="sd-doc-link" href="/docs/capabilities" class="font-medium text-fg no-underline hover:underline">
+                  Read spec →
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  interface Step {
+    title: string;
+    badge: string;
+    mark: "busy" | "warn" | "ok" | "dot";
+    body: string;
+    rails: { id: string; color: string; reverse?: boolean }[];
+    nodes: string[];
+    docHref: string;
+  }
+
+  interface Scenario {
+    steps: Step[];
+  }
+
+  interface NodeInfo {
+    title: string;
+    badge: string;
+    body: string;
+    docHref: string;
+    facts: string[];
+  }
+
+  const SCENARIOS: Record<string, Scenario> = {
+    turn: {
+      steps: [
+        {
+          title: "1. Prompt recorded in Hub",
+          badge: "POST /blocks",
+          mark: "busy",
+          body: "You send a prompt from Desktop or Browser. The Hub writes the canonical session event to SQLite and checks the (project, branch) lease.",
+          rails: [{ id: "desktop-hub", color: "var(--fg)" }],
+          nodes: ["desktop", "hub", "scheduler"],
+          docHref: "/docs",
+        },
+        {
+          title: "2. Dispatched over iroh QUIC",
+          badge: "StartBlock",
+          mark: "busy",
+          body: "The Hub sends StartBlock over the workstation's outbound iroh QUIC stream. No inbound ports or VPN rules are required on the node.",
+          rails: [{ id: "hub-workstation", color: "var(--rail-1)" }],
+          nodes: ["hub", "scheduler", "workstation"],
+          docHref: "/docs/deployment",
+        },
+        {
+          title: "3. Agent runs in branch worktree",
+          badge: "ACP stdio",
+          mark: "busy",
+          body: "turnoutd prepares the sibling Git worktree (~/code/<repo>-turnout/<branch>), assigns a 10-port block, and drives the CLI agent (Claude Code, Codex, Antigravity, …) over ACP.",
+          rails: [{ id: "hub-workstation", color: "var(--rail-1)", reverse: true }],
+          nodes: ["workstation"],
+          docHref: "/docs/capabilities",
+        },
+        {
+          title: "4. Two-layer sync to Vault",
+          badge: "Git + BLAKE3",
+          mark: "ok",
+          body: "Real commits push to the Hub's bare Git mirror; uncommitted edits are hashed with BLAKE3 and stored as a monotonic CAS manifest (seq: N). origin is untouched until you push.",
+          rails: [
+            { id: "hub-workstation", color: "var(--ok)", reverse: true },
+            { id: "desktop-hub", color: "var(--ok)", reverse: true },
+          ],
+          nodes: ["workstation", "hub", "sync", "desktop"],
+          docHref: "/docs/capabilities#sync",
+        },
+      ],
+    },
+    move: {
+      steps: [
+        {
+          title: "1. Flush & release on laptop",
+          badge: "FlushAndRelease",
+          mark: "busy",
+          body: "You move a running chat from Workstation to a Sandbox. The Hub stops the active turn cleanly and flushes the final Git commits + BLAKE3 CAS manifest.",
+          rails: [{ id: "hub-workstation", color: "var(--warn)", reverse: true }],
+          nodes: ["workstation", "hub", "sync"],
+          docHref: "/docs/capabilities#sync",
+        },
+        {
+          title: "2. Branch lease transfers",
+          badge: "lease_epoch",
+          mark: "busy",
+          body: "A branch lives on one node at a time. Once active_count reaches 0, the Hub hands the lease to the project's sandbox (reusing or auto-provisioning it).",
+          rails: [{ id: "hub-sandbox", color: "var(--rail-2)" }],
+          nodes: ["hub", "scheduler", "sandbox"],
+          docHref: "/docs/capabilities#sandboxes",
+        },
+        {
+          title: "3. Sandbox hydrates exact tree",
+          badge: "git + CAS",
+          mark: "busy",
+          body: "Guest turnoutd fetches base_commit from the Hub bare mirror, downloads only missing BLAKE3 blobs, restores dirty files & env_files, and materializes credentials into RAM-only tmpfs.",
+          rails: [{ id: "hub-sandbox", color: "var(--rail-2)" }],
+          nodes: ["hub", "sync", "auth", "sandbox"],
+          docHref: "/docs/capabilities#credentials",
+        },
+        {
+          title: "4. ACP handoff resumes",
+          badge: "Full access",
+          mark: "ok",
+          body: "The agent resumes inside the sandbox with Full access by default. Switching harnesses mid-chat synthesizes a compact handoff summary from Hub events.",
+          rails: [
+            { id: "hub-sandbox", color: "var(--ok)", reverse: true },
+            { id: "desktop-hub", color: "var(--ok)", reverse: true },
+          ],
+          nodes: ["sandbox", "hub", "desktop"],
+          docHref: "/docs/capabilities#agents",
+        },
+      ],
+    },
+    phone: {
+      steps: [
+        {
+          title: "1. Agent pauses for approval",
+          badge: "Needs you",
+          mark: "warn",
+          body: "A chat running on your LAN server hits a command approval or credential request. Its status flips to amber square (Needs you).",
+          rails: [{ id: "hub-server", color: "var(--warn)", reverse: true }],
+          nodes: ["server", "hub"],
+          docHref: "/docs/capabilities#agents",
+        },
+        {
+          title: "2. Phone PWA receives event",
+          badge: "WS event",
+          mark: "warn",
+          body: "The Hub broadcasts the scoped WebSocket event to your authenticated Mobile PWA. The top bar count highlights what waits for you across every project.",
+          rails: [{ id: "phone-hub", color: "var(--warn)", reverse: true }],
+          nodes: ["hub", "phone"],
+          docHref: "/docs",
+        },
+        {
+          title: "3. Approve from your pocket",
+          badge: "POST /approve",
+          mark: "busy",
+          body: "You inspect the exact command on your phone and approve it. Zero file sync happens—the phone speaks directly to the Hub's API.",
+          rails: [{ id: "phone-hub", color: "var(--fg)" }],
+          nodes: ["phone", "hub"],
+          docHref: "/docs",
+        },
+        {
+          title: "4. LAN box continues streaming",
+          badge: "Running",
+          mark: "ok",
+          body: "The Hub relays the approval over iroh QUIC to the LAN server. The agent completes the turn and streams tool calls and diffs back to every connected device.",
+          rails: [
+            { id: "hub-server", color: "var(--ok)" },
+            { id: "phone-hub", color: "var(--ok)", reverse: true },
+          ],
+          nodes: ["hub", "server", "phone"],
+          docHref: "/docs/capabilities",
+        },
+      ],
+    },
+    offline: {
+      steps: [
+        {
+          title: "1. Hub becomes unreachable",
+          badge: "Offline",
+          mark: "warn",
+          body: "Your laptop loses connectivity. Desktop never blocks with an error screen: it reads local folders via daemon.sock and overlays cached chats from local_cache.db.",
+          rails: [{ id: "local-attach", color: "var(--warn)" }],
+          nodes: ["desktop", "workstation"],
+          docHref: "/docs/capabilities#offline",
+        },
+        {
+          title: "2. Force unlock elsewhere",
+          badge: "lease_epoch + 1",
+          mark: "warn",
+          body: "If you force-unlock the same branch on another node, the Hub increments lease_epoch to fence the offline laptop and starts work from the last synced seq.",
+          rails: [{ id: "hub-server", color: "var(--rail-3)" }],
+          nodes: ["hub", "scheduler", "server"],
+          docHref: "/docs/capabilities#sync",
+        },
+        {
+          title: "3. Laptop reconnects",
+          badge: "Hello / Sync",
+          mark: "busy",
+          body: "When the laptop comes back online, turnoutd re-dials the Hub and compares its base_epoch against the Hub's current_epoch.",
+          rails: [{ id: "hub-workstation", color: "var(--fg)", reverse: true }],
+          nodes: ["workstation", "hub", "scheduler"],
+          docHref: "/docs/capabilities#sync",
+        },
+        {
+          title: "4. Quarantined, never lost",
+          badge: "No clobber",
+          mark: "ok",
+          body: "Because base_epoch < current_epoch, the Hub never overwrites. It quarantines offline commits and CAS files into <branch>-offline-<node> ready for reconciliation.",
+          rails: [
+            { id: "hub-workstation", color: "var(--ok)", reverse: true },
+            { id: "desktop-hub", color: "var(--ok)", reverse: true },
+          ],
+          nodes: ["hub", "sync", "desktop"],
+          docHref: "/docs/capabilities#sync",
+        },
+      ],
+    },
+    tools: {
+      steps: [
+        {
+          title: "1. Chat gets 10-port block",
+          badge: ":20010–20019",
+          mark: "busy",
+          body: "Every chat, app run, and branch terminal gets its own 10-port block (PORT, API_PORT, DB_PORT). Optional Linux network namespaces isolate each chat's loopback.",
+          rails: [{ id: "hub-server", color: "var(--rail-4)" }],
+          nodes: ["server", "hub", "proxy"],
+          docHref: "/docs/capabilities#ports",
+        },
+        {
+          title: "2. Headless browser & Sway screen",
+          badge: "browser_* · desktop_*",
+          mark: "busy",
+          body: "Agents can drive a per-chat headless Chromium via accessibility snapshots (diff-only for context economy) or an opt-in private Sway/Xwayland desktop on Linux.",
+          rails: [{ id: "hub-server", color: "var(--rail-4)", reverse: true }],
+          nodes: ["server"],
+          docHref: "/docs/capabilities#browser-desktop",
+        },
+        {
+          title: "3. Multiplexed over iroh streams",
+          badge: "Browser · Vnc · Tcp",
+          mark: "busy",
+          body: "Live JPEG browser frames, WayVNC RFB streams, PTY terminals, and LSP JSON-RPC all multiplex over the same outbound iroh QUIC link—no extra tunnels.",
+          rails: [{ id: "hub-server", color: "var(--fg)", reverse: true }],
+          nodes: ["server", "hub", "proxy"],
+          docHref: "/docs/capabilities#ports",
+        },
+        {
+          title: "4. Authenticated preview & takeover",
+          badge: "preview_domain",
+          mark: "ok",
+          body: "Open <port>-<branch>.<project>.<domain> behind your Hub session cookie, watch the agent's browser or screen beside the chat, or take over input with one click.",
+          rails: [
+            { id: "desktop-hub", color: "var(--ok)", reverse: true },
+            { id: "cli-hub", color: "var(--ok)", reverse: true },
+          ],
+          nodes: ["hub", "proxy", "desktop", "cli"],
+          docHref: "/docs/deployment#reverse-proxy",
+        },
+      ],
+    },
+  };
+
+  const NODES: Record<string, NodeInfo> = {
+    desktop: {
+      title: "Desktop App (Tauri v2)",
+      badge: "Linux · macOS",
+      body: "Bundles the web UI and embeds turnout-daemon via Smart Attach: attaches to a running background turnoutd over daemon.sock, or runs in-process and works offline.",
+      docHref: "/docs/deployment#desktop",
+      facts: ["Bundles apps/web/dist", "Smart Attach via daemon.sock", "Offline local_view + IndexedDB cache"],
+    },
+    phone: {
+      title: "Mobile PWA",
+      badge: "Installable Web App",
+      body: "Served directly by the Hub at /. Designed for checking in away from your desk: review diffs, answer Needs you approvals, send follow-ups, and start chats.",
+      docHref: "/docs",
+      facts: ["Zero file sync on phone", "Safe-area native layout", "Real-time WebSocket updates"],
+    },
+    cli: {
+      title: "Browser & turnout CLI",
+      badge: "/api/v1",
+      body: "Any modern browser works against the Hub. The turnout CLI manages status, ports, TCP forwards (turnout forward), artifacts, and Code Graph queries.",
+      docHref: "/docs/configuration",
+      facts: ["Bearer API tokens (tu_…)", "turnout forward <chat> <port>", "turnout codegraph explore|impact"],
+    },
+    hub: {
+      title: "Turnout Hub (turnout-hub)",
+      badge: "Authoritative Vault",
+      body: "Single Rust binary (axum + sqlx SQLite). Holds canonical chats, bare Git mirrors, BLAKE3 dirty-file vault, branch-lease scheduler, previews, and per-user auth.",
+      docHref: "/docs/deployment#hub",
+      facts: ["SQLite WAL + per-project Code Graph DBs", "Strict per-user isolation + OIDC PKCE", "Systemd (NixOS) or rootless container"],
+    },
+    scheduler: {
+      title: "Scheduler & Branch Leases",
+      badge: "DAG + Fencing",
+      body: "Coordinates parallel chats on the same branch & node, FIFO queues cross-node moves, and fences stale offline nodes with monotonic lease_epoch tokens.",
+      docHref: "/docs/capabilities#sync",
+      facts: ["1 node per branch at a time", "Subagent family limits & held reports", "Force-unlock quarantines, never clobbers"],
+    },
+    sync: {
+      title: "Two-Layer Vault (Git + CAS)",
+      badge: "Zero manual copy",
+      body: "Layer 1: bare Git mirrors piped over iroh streams via the turnout remote. Layer 2: BLAKE3 content-addressed vault storing only dirty/untracked files and include_ignored env files.",
+      docHref: "/docs/capabilities#sync",
+      facts: ["Respects .gitignore via git status -z", "Never mutates origin implicitly", "Auto-polls GitHub / GitLab / Gitea"],
+    },
+    proxy: {
+      title: "Reverse Proxy & Code Graph",
+      badge: "Streams + FTS5",
+      body: "Terminates authenticated subdomain previews, relays PTY/VNC/Browser/LSP sockets to the branch-holding node, and hosts the opt-in native tree-sitter + SCIP Code Graph.",
+      docHref: "/docs/capabilities#code",
+      facts: ["Strips session cookie before upstream", "15 LSP kinds via WebSocket mux", "Zero overhead when Code Graph is off"],
+    },
+    auth: {
+      title: "Auth & Sealed Credentials",
+      badge: "Argon2id + OIDC",
+      body: "Multi-user auth with Argon2id passwords, personal API tokens, and OIDC PKCE. Secrets are sealed at rest with TURNOUT_SECRET_KEY and masked in live output.",
+      docHref: "/docs/capabilities#credentials",
+      facts: ["API returns credential names only", "RAM-only $TURNOUT_CREDENTIALS per chat", "Per-user SSH keys & Git host tokens"],
+    },
+    workstation: {
+      title: "Workstation Node (turnoutd)",
+      badge: "runner + executor",
+      body: "Runs on your laptop or desktop via turnoutd join (systemd user service or macOS LaunchAgent). Keeps anchor repos clean and creates sibling worktrees per branch.",
+      docHref: "/docs/deployment#join",
+      facts: ["Auto access by default on host", "Inherits $HOME dotfiles (Nix-friendly)", "Never stores join or API tokens"],
+    },
+    server: {
+      title: "LAN / Remote Server Node",
+      badge: "Always-on runner",
+      body: "Dials out to the Hub over iroh QUIC with direct LAN address hints (no relay hops on local networks). Can also act as a route to private Incus or Docker/Podman APIs.",
+      docHref: "/docs/deployment#join",
+      facts: ["Zero inbound firewall ports", "Optional per-chat Linux netns (bwrap+pasta)", "Runs Nix dev shells & shipped LSPs"],
+    },
+    sandbox: {
+      title: "Sandboxes (Built-in & Connected)",
+      badge: "Untrusted tier",
+      body: "Isolated environments scoped per project: built-in Podman/Docker, Firecracker microVMs, and Apple Silicon Tart macOS VMs; connected Incus and remote Docker/Podman APIs.",
+      docHref: "/docs/capabilities#sandboxes",
+      facts: ["Full access by default inside sandboxes", "Hub restricts Git push & credential scope", "Shared Fedora bootc image pre-bakes agents"],
+    },
+  };
+
+  let activeScenario = "turn";
+  let activeStep = 0;
+
+  const scenarioBtns = document.querySelectorAll<HTMLButtonElement>("#sd-scenarios [data-scenario]");
+  const stepCounter = document.getElementById("sd-step-counter");
+  const prevBtn = document.getElementById("sd-prev");
+  const nextBtn = document.getElementById("sd-next");
+  const panelTitle = document.getElementById("sd-panel-title");
+  const panelBody = document.getElementById("sd-panel-body");
+  const badgeEl = document.getElementById("sd-badge");
+  const statusMark = document.getElementById("sd-status-mark");
+  const stepList = document.getElementById("sd-step-list");
+  const detailMeta = document.getElementById("sd-detail-meta");
+  const docLink = document.getElementById("sd-doc-link") as HTMLAnchorElement | null;
+
+  const activeRails = document.querySelectorAll<SVGPathElement>("[data-active-rail]");
+  const nodeGroups = document.querySelectorAll<SVGGElement>("[data-node]");
+
+  function setStatusMark(kind: "busy" | "warn" | "ok" | "dot") {
+    if (!statusMark) return;
+    statusMark.className = "";
+    statusMark.innerHTML = "";
+    if (kind === "busy") {
+      statusMark.className = "shunt-bar text-fg";
+    } else if (kind === "warn") {
+      statusMark.className = "inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]";
+      statusMark.style.backgroundColor = "var(--warn)";
+    } else if (kind === "ok") {
+      statusMark.style.backgroundColor = "";
+      statusMark.innerHTML =
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+    } else {
+      statusMark.className = "inline-block h-1.5 w-1.5 shrink-0 rounded-full";
+      statusMark.style.backgroundColor = "var(--faint)";
+    }
+  }
+
+  function highlightNodes(ids: string[]) {
+    const set = new Set(ids);
+    nodeGroups.forEach((g) => {
+      const id = g.dataset.node ?? "";
+      const rect = g.querySelector("rect");
+      if (!rect) return;
+      const isHighlighted = set.has(id);
+      if (id === "hub") {
+        rect.setAttribute("stroke", isHighlighted ? "var(--fg)" : "var(--line-strong)");
+        rect.setAttribute("stroke-width", isHighlighted ? "1.75" : "1.25");
+      } else {
+        rect.setAttribute("stroke", isHighlighted ? "var(--fg)" : "var(--line-strong)");
+        rect.setAttribute("stroke-width", isHighlighted ? "1.75" : "1.1");
+      }
+    });
+  }
+
+  function highlightRails(rails: { id: string; color: string; reverse?: boolean }[]) {
+    const map = new Map(rails.map((r) => [r.id, r]));
+    activeRails.forEach((p) => {
+      const id = p.dataset.activeRail ?? "";
+      const cfg = map.get(id);
+      p.classList.remove("signal-flow-line", "signal-flow-line-reverse");
+      if (cfg) {
+        p.setAttribute("opacity", "1");
+        p.setAttribute("stroke", cfg.color);
+        p.classList.add(cfg.reverse ? "signal-flow-line-reverse" : "signal-flow-line");
+      } else {
+        p.setAttribute("opacity", "0");
+      }
+    });
+  }
+
+  function renderStep() {
+    const sc = SCENARIOS[activeScenario];
+    if (!sc) return;
+    const step = sc.steps[activeStep];
+    if (!step) return;
+
+    if (stepCounter) stepCounter.textContent = `Step ${activeStep + 1} / ${sc.steps.length}`;
+    if (panelTitle) panelTitle.textContent = step.title;
+    if (panelBody) panelBody.textContent = step.body;
+    if (badgeEl) badgeEl.textContent = step.badge;
+    if (detailMeta) detailMeta.textContent = "Click any box to inspect";
+    if (docLink) {
+      docLink.href = step.docHref;
+      docLink.textContent = "Read spec →";
+    }
+    setStatusMark(step.mark);
+    highlightNodes(step.nodes);
+    highlightRails(step.rails);
+
+    if (stepList) {
+      stepList.innerHTML = "";
+      sc.steps.forEach((s, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className =
+          idx === activeStep
+            ? "flex w-full items-center justify-between rounded-lg bg-overlay px-3 py-2 text-left text-xs font-medium text-fg border border-line-strong cursor-pointer"
+            : "flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-muted hover:bg-hover hover:text-fg border border-transparent cursor-pointer";
+        btn.innerHTML = `<span>${s.title}</span><span class="font-mono text-[11px] text-faint">${s.badge}</span>`;
+        btn.addEventListener("click", () => {
+          activeStep = idx;
+          renderStep();
+        });
+        stepList.appendChild(btn);
+      });
+    }
+  }
+
+  function inspectNode(nodeId: string) {
+    const info = NODES[nodeId];
+    if (!info) return;
+    if (panelTitle) panelTitle.textContent = info.title;
+    if (panelBody) panelBody.textContent = info.body;
+    if (badgeEl) badgeEl.textContent = info.badge;
+    if (detailMeta) detailMeta.textContent = "Component view";
+    if (docLink) {
+      docLink.href = info.docHref;
+      docLink.textContent = "Open docs →";
+    }
+    setStatusMark("dot");
+    highlightNodes([nodeId]);
+    highlightRails([]);
+
+    if (stepList) {
+      stepList.innerHTML = "";
+      info.facts.forEach((fact) => {
+        const row = document.createElement("div");
+        row.className = "flex items-start gap-2 border-t border-line py-2 text-xs text-muted first:border-t-0";
+        row.innerHTML = `<span class="mt-1.5 inline-block h-1 w-1 shrink-0 rounded-full bg-faint"></span><span>${fact}</span>`;
+        stepList.appendChild(row);
+      });
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "mt-2 text-xs font-medium text-fg underline underline-offset-4 cursor-pointer bg-transparent border-0 p-0";
+      backBtn.textContent = "← Resume scenario trace";
+      backBtn.addEventListener("click", renderStep);
+      stepList.appendChild(backBtn);
+    }
+  }
+
+  scenarioBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeScenario = btn.dataset.scenario ?? "turn";
+      activeStep = 0;
+      scenarioBtns.forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+      renderStep();
+    });
+  });
+
+  prevBtn?.addEventListener("click", () => {
+    const len = SCENARIOS[activeScenario]?.steps.length ?? 1;
+    activeStep = (activeStep - 1 + len) % len;
+    renderStep();
+  });
+
+  nextBtn?.addEventListener("click", () => {
+    const len = SCENARIOS[activeScenario]?.steps.length ?? 1;
+    activeStep = (activeStep + 1) % len;
+    renderStep();
+  });
+
+  nodeGroups.forEach((g) => {
+    const activate = (e: Event) => {
+      e.stopPropagation();
+      const id = g.dataset.node;
+      if (id) inspectNode(id);
+    };
+    g.addEventListener("click", activate);
+    g.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate(e);
+      }
+    });
+  });
+
+  renderStep();
+</script>

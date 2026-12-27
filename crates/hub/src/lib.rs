@@ -70,11 +70,8 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     let key = crypto::SecretKey::from_hex(&cfg.secret_key)
         .map_err(|e| anyhow::anyhow!("TURNOUT_SECRET_KEY: {e}"))?;
     if key.is_placeholder() {
-        let allow_insecure = std::env::var("TURNOUT_ALLOW_INSECURE_KEY")
-            .ok()
-            .is_some_and(|v| {
-                matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-            });
+        let allow_insecure =
+            turnout_protocol::layered::env_switch("allow_insecure_key").unwrap_or(false);
         if !allow_insecure {
             anyhow::bail!(
                 "TURNOUT_SECRET_KEY is the all-zero placeholder; generate a real key with \

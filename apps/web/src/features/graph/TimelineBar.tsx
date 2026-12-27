@@ -36,7 +36,7 @@ export function TimelineBar({
   const all = l.zoom <= fit * 1.01;
   return (
     // Touch: as high as its 44px buttons and the line above them.
-    <div className="flex h-10 shrink-0 items-center gap-3 border-t border-line bg-bg pr-2 pl-4 max-md:pl-2 pointer-coarse:h-[calc(2.75rem+1px)]">
+    <div className="flex h-10 shrink-0 items-center gap-3 border-t border-line-soft bg-bg pr-2 pl-4 max-md:pl-2 pointer-coarse:h-[calc(2.75rem+1px)]">
       <div aria-live="polite" data-testid="readout" className="flex h-full w-[min(30rem,42%)] min-w-0 shrink-0 items-center gap-2 text-2xs whitespace-nowrap text-muted max-md:hidden">
         {hit ? <Readout layout={l} hit={hit} nodes={nodes} /> : <span className="truncate text-faint">
             <span className="pointer-coarse:hidden">Drag to move through time, Ctrl + wheel or pinch to zoom, End for Now</span>
@@ -96,26 +96,31 @@ function Strip({ layout: l, view, onJump }: { layout: TimelineLayout; view: Time
   const whole = overviewOf(l.model);
   const left = xOf(whole.scale, placeAt(l.scale, Math.min(view.left, l.nowX))) / whole.width;
   const right = Math.min(1, view.left + view.width >= l.width - 1 ? 1 : xOf(whole.scale, placeAt(l.scale, Math.min(l.nowX, view.left + view.width))) / whole.width);
-  const jump = (e: React.PointerEvent<SVGSVGElement>) => {
+  const jump = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     onJump(xOf(l.scale, placeAt(whole.scale, ((e.clientX - r.left) / r.width) * whole.width)));
   };
+  const winLeft = Math.max(0, Math.min(1, left)) * 100;
+  const winWidth = Math.max(0.8, (Math.max(left, right) - left) * 100);
   return (
-    <svg
+    <div
       aria-hidden
       data-testid="overview"
-      viewBox="0 0 1000 24"
-      preserveAspectRatio="none"
-      className="h-6 min-w-0 flex-1 cursor-ew-resize touch-none"
+      className="relative h-6 min-w-0 flex-1 cursor-ew-resize touch-none overflow-hidden rounded-lg bg-fg/[0.035]"
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture?.(e.pointerId);
         jump(e);
       }}
       onPointerMove={(e) => e.buttons & 1 && jump(e)}
     >
-      <StripLines layout={whole} />
-      <rect x={left * 1000} y={0} width={Math.max(6, (right - left) * 1000)} height={24} fill="var(--color-fg)" fillOpacity={0.08} stroke="var(--color-line-strong)" vectorEffect="non-scaling-stroke" />
-    </svg>
+      <svg viewBox="0 0 1000 24" preserveAspectRatio="none" className="h-full w-full">
+        <StripLines layout={whole} />
+      </svg>
+      <span
+        className="pointer-events-none absolute inset-y-0.5 rounded-md bg-fg/[0.08] outline -outline-offset-1 outline-line-strong"
+        style={{ left: `${winLeft}%`, width: `${Math.min(100 - winLeft, winWidth)}%` }}
+      />
+    </div>
   );
 }
 

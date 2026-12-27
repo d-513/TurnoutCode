@@ -4,6 +4,8 @@
 import type {
   DesktopState,
   DesktopTakeRequest,
+  NodeConfigView,
+  UpdateNodeConfigRequest,
   TaskAction,
   GoBackRequest,
   ResolveRewriteRequest,
@@ -469,6 +471,9 @@ export const api = {
   startNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/start`),
   stopNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/stop`),
   drainNode: (id: NodeId) => request<Node>("POST", `/nodes/${enc(id)}/drain`),
+  getNodeConfig: (id: NodeId) => request<NodeConfigView>("GET", `/nodes/${enc(id)}/config`),
+  updateNodeConfig: (id: NodeId, req: UpdateNodeConfigRequest) =>
+    request<NodeConfigView>("PATCH", `/nodes/${enc(id)}/config`, req),
 
   listSandboxBackends: () => request<SandboxBackend[]>("GET", "/sandbox-backends"),
   createSandboxBackend: (req: CreateSandboxBackendRequest) => request<SandboxBackend>("POST", "/sandbox-backends", req),

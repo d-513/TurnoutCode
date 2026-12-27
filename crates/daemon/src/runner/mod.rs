@@ -11,6 +11,7 @@ pub mod acp;
 pub mod agents;
 pub mod apps;
 pub mod artifacts;
+pub mod bg;
 pub mod browser;
 pub mod cas_sync;
 pub mod check;
@@ -147,6 +148,8 @@ pub struct Runner {
     pub ports: Arc<ports::Ports>,
     /// Commands of `.turnout.toml` that run in the background ([`apps`]).
     pub apps: Arc<apps::Apps>,
+    /// Chat-scoped ad-hoc background commands ([`bg`]).
+    pub bg: Arc<bg::BgProcesses>,
     /// Shells on branches' folders ([`terminals`]).
     pub terminals: Arc<terminals::Terminals>,
 }
@@ -317,6 +320,7 @@ impl Runner {
                 setting_up.clone(),
                 cfg.state_dir().join("apps"),
             ),
+            bg: bg::BgProcesses::new(ports.clone()),
             terminals: terminals::Terminals::new(
                 link.clone(),
                 cache,
@@ -327,9 +331,10 @@ impl Runner {
             ),
             ports: ports.clone(),
         });
-        // A chat whose agent failed is done with its browser and its screen.
+        // A chat whose agent failed is done with its browser, its screen, and its background commands.
         let browsers = Arc::downgrade(&runner.browsers);
         let desktops = Arc::downgrade(&runner.desktops);
+        let bg = Arc::downgrade(&runner.bg);
         let dashboards = runner.dashboards.clone();
         runner.acp.on_failed(move |id| {
             dashboards.close(id);
@@ -339,7 +344,18 @@ impl Runner {
             if let Some(d) = desktops.upgrade() {
                 d.close(id);
             }
+            if let Some(bg) = bg.upgrade() {
+                bg.stop_chat(id);
+            }
         });
+        {
+            let bg = runner.bg.clone();
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                stop.cancelled().await;
+                bg.stop_all().await;
+            });
+        }
         // A command may have started (or stopped) a server.
         let p = Arc::downgrade(&ports);
         runner.acp.on_tool_done(move |_| {
@@ -1243,6 +1259,7 @@ impl Runner {
             s.cancel();
         }
         self.acp.stop(block_id);
+        self.bg.stop_chat(block_id);
         self.ports.leave(block_id);
         self.browsers.close(block_id, true);
         self.desktops.close(block_id);
@@ -1277,6 +1294,7 @@ impl Runner {
             s.cancel();
         }
         self.acp.stop_and_wait(id).await;
+        self.bg.stop_chat_now(id).await;
         self.sync_open(id).await;
         self.stop_block(id);
         if let Err(e) = self.cache.set_block_active(id, false).await {
@@ -1501,6 +1519,9 @@ impl Runner {
                     .stop_branch_now(project_id, &branch, apps::LEFT_THE_NODE)
                     .await;
                 self.terminals.close_branch(project_id, &branch).await;
+                for b in self.blocks_on(project_id, &branch) {
+                    self.bg.stop_chat_now(b).await;
+                }
                 self.stop_branch(project_id, &branch);
                 workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
                     .await
@@ -1830,7 +1851,9 @@ impl Runner {
             | HubRequest::InspectAgentSetup { .. }
             | HubRequest::ReadAgentEntry { .. }
             | HubRequest::ReadLogin { .. }
-            | HubRequest::CheckCredential { .. } => {
+            | HubRequest::CheckCredential { .. }
+            | HubRequest::GetNodeConfig
+            | HubRequest::UpdateNodeConfig { .. } => {
                 Err(rpc_err(codes::UNSUPPORTED, "node request routed to runner"))
             }
         }

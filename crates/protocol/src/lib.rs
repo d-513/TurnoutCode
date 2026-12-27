@@ -111,7 +111,8 @@ pub fn specta_types() -> specta::Types {
     // desktop
     t.register_mut::<desktop::DesktopState>()
         .register_mut::<desktop::DesktopWindow>()
-        .register_mut::<desktop::DesktopTakeRequest>();
+        .register_mut::<desktop::DesktopTakeRequest>()
+        .register_mut::<desktop::DesktopStatusInfo>();
     // model
     t.register_mut::<model::Project>()
         .register_mut::<model::Node>()
@@ -224,6 +225,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::UpsertHarnessProfileRequest>()
         .register_mut::<api::HubSettings>()
         .register_mut::<api::UpdateHubSettingsRequest>()
+        .register_mut::<api::NodeConfigView>()
+        .register_mut::<api::UpdateNodeConfigRequest>()
         .register_mut::<agents::AgentLimits>()
         .register_mut::<sync::SyncMode>()
         .register_mut::<sync::BranchSyncView>()

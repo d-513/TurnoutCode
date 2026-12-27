@@ -223,6 +223,9 @@ pub mod routes {
     pub const NODE_START: &str = "/nodes/{node_id}/start";
     /// `POST`: stop a running sandbox instance without destroying it.
     pub const NODE_STOP: &str = "/nodes/{node_id}/stop";
+    /// `GET` / `PATCH`: read or edit a connected node's `node.toml` configuration
+    /// ([`super::NodeConfigView`], [`super::UpdateNodeConfigRequest`]).
+    pub const NODE_CONFIG: &str = "/nodes/{node_id}/config";
     pub const HARNESS_PROFILES: &str = "/harness-profiles";
     /// `DELETE`: remove one harness profile (its harness bindings cascade).
     pub const HARNESS_PROFILE: &str = "/harness-profiles/{profile_id}";
@@ -1322,12 +1325,22 @@ pub struct HarnessProfileSecretInput {
     pub global_instructions: Option<String>,
 }
 
-/// `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
-/// `origin_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
-/// the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
+/// `GET /settings`: global Hub configuration + status. Precedence is strictly
+/// `built-in default < hub.toml < hub_settings DB (UI) < TURNOUT_* env < CLI flag`.
+/// Fields listed in `env_overrides` are pinned by the environment or CLI and cannot be
+/// superseded from the UI. Never contains secrets.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct HubSettings {
     pub hub_data_dir: String,
+    /// Path to `hub.toml` (read-only info).
+    #[serde(default)]
+    pub config_path: String,
+    /// Whether UI edits (`PATCH /settings`) are enabled (`allow_ui_config_edit`).
+    #[serde(default = "default_true")]
+    pub allow_ui_config_edit: bool,
+    /// Setting keys pinned by `TURNOUT_*` env vars or CLI flags (UI cannot override these).
+    #[serde(default)]
+    pub env_overrides: Vec<String>,
     /// Web preview host suffix: `<branch>.<project>.<preview_domain>`.
     pub preview_domain: String,
     /// How often origins, pull requests and CI are checked (seconds, min 10).
@@ -1343,8 +1356,8 @@ pub struct HubSettings {
     pub sync_mode: crate::sync::SyncMode,
     /// Which agent, model and effort do the Hub's git work ([`crate::models::HelperAgent`]).
     pub helper_agent: crate::models::HelperAgent,
-    /// Default HTTP(S) URL sandboxes connect to when joining the Hub (overrides
-    /// `TURNOUT_HUB_GUEST_URL`; a backend's own `hub_url` still wins).
+    /// Default HTTP(S) URL sandboxes connect to when joining the Hub (a backend's own `hub_url`
+    /// still wins).
     #[serde(default)]
     pub hub_guest_url: Option<String>,
     /// Git `user.name` configured in newly provisioned sandboxes (falls back to the Hub's git
@@ -1358,6 +1371,89 @@ pub struct HubSettings {
     /// Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop).
     #[serde(default)]
     pub sandbox_idle_stop_mins: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Effective node daemon (`turnoutd`) configuration plus its `node.toml` content and lock metadata.
+/// Used both by local desktop IPC (`get_local_settings` / `update_local_settings`) and by the Hub
+/// API (`GET` / `PATCH /nodes/{node_id}/config`) for remote connected nodes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct NodeConfigView {
+    /// Display name sent to the Hub (`node_name` or hostname).
+    pub node_name: String,
+    /// Absolute anchor-checkout root (`<code_root>/<repo>`).
+    pub code_root: String,
+    /// Absolute custom worktree root; `None` = sibling `<code_root>/<repo>-turnout/`.
+    pub worktree_root: Option<String>,
+    /// Human-readable worktree path pattern, e.g. `/Users/me/code/<repo>-turnout/<branch>`.
+    pub worktree_pattern: String,
+    pub hub_url: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub cas_debounce_ms: u64,
+    /// Configured browser for agents (`browser_path`); `None` = look on `PATH`.
+    pub browser_path: Option<String>,
+    /// Detected browser binary (`None` = no browser tools on this node).
+    pub browser: Option<String>,
+    /// Virtual screen availability on this node.
+    pub desktop: crate::desktop::DesktopStatusInfo,
+    /// Runner role: chats run on this node.
+    pub run_chats: bool,
+    /// Executor role: this node runs built-in sandboxes.
+    pub host_sandboxes: bool,
+    /// Linux: chats that start from now on get a network of their own.
+    pub isolate_network: bool,
+    /// Why `isolate_network` cannot be enabled here (`None` when available).
+    pub isolate_network_unavailable: Option<String>,
+    /// Node identity, local database and blobs (read-only).
+    pub state_dir: String,
+    /// Path to `node.toml` (read-only).
+    pub config_path: String,
+    /// Current raw contents of `node.toml` (`""` if not created yet).
+    pub toml: String,
+    /// Option keys explicitly present in `node.toml` (lets UI show Reset actions).
+    pub file_keys: Vec<String>,
+    /// Option keys currently pinned by `TURNOUT_*` env vars or CLI flags (ENV wins over `node.toml`).
+    pub env_overrides: Vec<String>,
+    /// Whether UI editing is permitted (`allow_ui_config_edit` is true AND `node.toml` is writable).
+    pub allow_ui_config_edit: bool,
+    /// Human-readable explanation when `allow_ui_config_edit` is false.
+    pub ui_edit_disabled_reason: Option<String>,
+    /// Saved `node.toml` values differ from what the running daemon booted with for restart-only fields.
+    pub restart_required: bool,
+}
+
+/// Update a node's `node.toml` either via full TOML replacement (`toml`) or structured field patches.
+/// Omitted / `None` fields are unchanged; for structured string fields, empty string (`""`) removes
+/// the key from `node.toml` (falling back to env/default); `cas_debounce_ms = 0` removes it too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct UpdateNodeConfigRequest {
+    /// Full replacement text for `node.toml`. Validated against known daemon options before saving.
+    /// When set, structured patch fields below are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_url: Option<String>,
+    /// `0` removes `cas_debounce_ms` from `node.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cas_debounce_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_chats: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_sandboxes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate_network: Option<bool>,
 }
 
 /// `PATCH /settings`: `None` fields are left unchanged.

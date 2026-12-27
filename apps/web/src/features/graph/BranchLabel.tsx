@@ -212,14 +212,14 @@ export const BranchLabel = memo(function BranchLabel({
         style={{ maxWidth: room }}
       >
         <div className="flex w-max max-w-full items-center" style={{ height: nameH }}>
-          <div className="flex h-full min-w-0 items-center gap-1.5 bg-bg px-1.5">
+          <div className="flex h-full min-w-0 items-center gap-1.5 rounded-md bg-bg px-1.5">
           <button
             type="button"
             aria-pressed={spine ? undefined : selected}
             aria-label={`Branch ${lane.branch}${over ? `, ${fate}` : ""}`}
             onClick={() => onSelect(l.index)}
             className={cx(
-              "flex min-w-0 shrink rounded text-xs leading-5 font-medium",
+              "flex min-w-0 shrink rounded-md text-xs leading-5 font-medium",
               isQuarantineBranch(lane.branch) ? "text-err" : lit || selected ? "text-fg" : over ? "text-faint" : "text-fg",
               selected && "[&_.truncate]:underline [&_.truncate]:decoration-2 [&_.truncate]:underline-offset-4",
             )}

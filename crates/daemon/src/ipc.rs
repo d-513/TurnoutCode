@@ -10,12 +10,12 @@
 //! | `ping`     | `{ pid, version, state_dir, socket }` (`version` = [`crate::BUILD`]) |
 //! | `status`   | [`IpcHandler::status`] JSON (node id, hub link, host)    |
 //! | `shutdown` | `null`; the daemon then stops (same as SIGTERM)          |
-//! | `get_settings` | [`LocalSettings`] (effective in-app Local Daemon settings) |
-//! | `update_settings` `{patch: LocalSettingsPatch}` | validated, saved to `<config_dir>/settings.json`, applied live where safe; returns [`LocalSettings`] |
+//! | `get_settings` | [`NodeConfigView`] (effective `node.toml` configuration & metadata) |
+//! | `update_settings` `{patch: UpdateNodeConfigRequest}` | validated, saved to `<config_dir>/node.toml`, applied live where safe; returns [`NodeConfigView`] |
 //! | `inspect_local_dir` `{path}` | [`LocalDirInfo`] (exists, git repo, name, branch, origin) |
 //! | `local` `{query: LocalQuery}` | what this computer has on disk and in its cache, read-only ([`crate::local_view`]) |
 
-use crate::config::{LocalSettings, LocalSettingsPatch, SettingsStore, normalize_user_path};
+use crate::config::{SettingsStore, normalize_user_path};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
+use turnout_protocol::api::{NodeConfigView, UpdateNodeConfigRequest};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -35,7 +36,7 @@ pub enum IpcRequest {
     GetSettings,
     UpdateSettings {
         #[serde(default)]
-        patch: LocalSettingsPatch,
+        patch: UpdateNodeConfigRequest,
     },
     InspectLocalDir {
         path: String,
@@ -363,7 +364,7 @@ async fn serve_conn(
                     let s = s.clone();
                     // Validation may create directories: keep blocking I/O off the reactor.
                     match tokio::task::spawn_blocking(move || s.update(&patch)).await? {
-                        Ok(v) => ok(serde_json::to_value::<LocalSettings>(v)?),
+                        Ok(v) => ok(serde_json::to_value::<NodeConfigView>(v)?),
                         Err(e) => err(format!("{e:#}")),
                     }
                 }
@@ -640,7 +641,7 @@ mod tests {
         let req: IpcRequest = serde_json::from_str(r#"{"op":"get_settings"}"#).unwrap();
         let got = request(&sock, &req).await.unwrap();
         assert!(got.ok, "{got:?}");
-        let s: LocalSettings = serde_json::from_value(got.result).unwrap();
+        let s: NodeConfigView = serde_json::from_value(got.result).unwrap();
         assert_eq!(s.node_name, "node-a");
         assert_eq!(s.worktree_root, None);
 
@@ -655,12 +656,12 @@ mod tests {
         assert_eq!(upd.result["worktree_root"], wt.display().to_string());
         assert_eq!(upd.result["node_name"], "node-b");
         assert_eq!(upd.result["restart_required"], true);
-        assert!(home.join("settings.json").exists());
+        assert!(home.join(crate::config::FILE).exists());
 
         let bad = request(
             &sock,
             &IpcRequest::UpdateSettings {
-                patch: LocalSettingsPatch {
+                patch: UpdateNodeConfigRequest {
                     code_root: Some("not/absolute".into()),
                     ..Default::default()
                 },

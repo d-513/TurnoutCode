@@ -4,7 +4,14 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHubLink } from "../../../api/hub";
-import { goToDefinition } from "./client";
+import {
+  goToDefinition,
+  lspCapabilities,
+  runFindReferences,
+  runGoToImplementation,
+  runGoToTypeDefinition,
+  runRenameSymbol,
+} from "./client";
 import { richCompletionSource, type Completions } from "./completion";
 import { follow, lspSlot } from "./extension";
 import { LspSession } from "./session";
@@ -19,7 +26,19 @@ function serve(sock: FakeSocket, root: string) {
     const reply = (result: unknown) => queueMicrotask(() => sock.say({ jsonrpc: "2.0", id: m.id, result }));
     switch (m.method) {
       case "initialize":
-        return reply({ capabilities: { textDocumentSync: 1, hoverProvider: true, definitionProvider: true, completionProvider: { resolveProvider: true } } });
+        return reply({
+          capabilities: {
+            textDocumentSync: 1,
+            hoverProvider: true,
+            definitionProvider: true,
+            typeDefinitionProvider: true,
+            implementationProvider: true,
+            referencesProvider: true,
+            renameProvider: true,
+            documentFormattingProvider: true,
+            completionProvider: { resolveProvider: true },
+          },
+        });
       case "textDocument/completion":
         return reply({
           isIncomplete: false,
@@ -44,6 +63,14 @@ function serve(sock: FakeSocket, root: string) {
         return reply({ contents: { kind: "markdown", value: "**fn** <img src=x onerror=alert(1)>" } });
       case "textDocument/definition":
         return reply([{ uri: `file://${root}/src/other.rs`, range: { start: { line: 4, character: 7 }, end: { line: 4, character: 9 } } }]);
+      case "textDocument/typeDefinition":
+        return reply([{ uri: `file://${root}/src/types.rs`, range: { start: { line: 1, character: 2 }, end: { line: 1, character: 6 } } }]);
+      case "textDocument/implementation":
+        return reply([{ uri: `file://${root}/src/impl.rs`, range: { start: { line: 2, character: 0 }, end: { line: 2, character: 4 } } }]);
+      case "textDocument/references":
+        return reply([
+          { uri: `file://${root}/src/main.rs`, range: { start: { line: 0, character: 3 }, end: { line: 0, character: 7 } } },
+        ]);
     }
   };
 }
@@ -125,6 +152,59 @@ describe("the editor with a language server", () => {
     expect(view.state.doc.line(2).text).toBe("  s.push_str");
     await until(() => view.state.doc.line(1).text === "use std::x;");
     expect(view.state.doc.line(3).text).toBe("  s.push_str");
+    view.destroy();
+    stop();
+  });
+
+  it("exposes capabilities, navigates type/impl, finds references, and guards rename when read-only", async () => {
+    const root = "/work/app";
+    const jumps: unknown[] = [];
+    const sessions = new LspSessions("p", "main", (path, at) => jumps.push([path, at]), (s) => new LspSession("p", "main", s, (u) => new FakeSocket(u) as unknown as WebSocket));
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({ parent, state: EditorState.create({ doc: "fn main() {}\n", extensions: [lspSlot.of([])] }) });
+    const stop = follow(view, sessions, "src/main.rs", false);
+    const sock = FakeSocket.all[0];
+    serve(sock, root);
+    sock.say({ turnout: "ready", server: "rust", command: "rust-analyzer", root });
+    await until(() => lspCapabilities(view).connected);
+
+    expect(lspCapabilities(view)).toEqual({
+      connected: true,
+      definition: true,
+      typeDefinition: true,
+      implementation: true,
+      references: true,
+      rename: true,
+      format: true,
+    });
+
+    view.dispatch({ selection: { anchor: 4 } });
+    expect(runGoToTypeDefinition(view)).toBe(true);
+    await until(() => jumps.length === 1);
+    expect(jumps[0]).toEqual(["src/types.rs", { line: 2, from: 2, to: 6 }]);
+
+    expect(runGoToImplementation(view)).toBe(true);
+    await until(() => jumps.length === 2);
+    expect(jumps[1]).toEqual(["src/impl.rs", { line: 3, from: 0, to: 4 }]);
+
+    expect(runFindReferences(view)).toBe(true);
+    await until(() => !!parent.querySelector(".cm-lsp-reference-panel"));
+    expect(parent.querySelector(".cm-lsp-reference-panel")?.textContent).toContain("main");
+
+    // Editable rename opens the rename panel; read-only view blocks rename.
+    expect(runRenameSymbol(view)).toBe(true);
+    expect(parent.querySelector(".cm-lsp-rename-panel")).not.toBeNull();
+
+    const roParent = document.createElement("div");
+    document.body.append(roParent);
+    const roView = new EditorView({ parent: roParent, state: EditorState.create({ doc: "fn main() {}\n", extensions: [lspSlot.of([]), EditorState.readOnly.of(true)] }) });
+    const stopRo = follow(roView, sessions, "src/main.rs", false);
+    roView.dispatch({ selection: { anchor: 4 } });
+    expect(runRenameSymbol(roView)).toBe(false);
+
+    roView.destroy();
+    stopRo();
     view.destroy();
     stop();
   });

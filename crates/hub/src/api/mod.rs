@@ -211,6 +211,10 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_STOP, post(nodes::stop))
         .route(routes::NODE_DRAIN, post(nodes::drain))
         .route(
+            routes::NODE_CONFIG,
+            get(nodes::get_config).patch(nodes::update_config),
+        )
+        .route(
             sb_routes::SANDBOX_BACKENDS,
             get(sandboxes::list).post(sandboxes::create),
         )

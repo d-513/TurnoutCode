@@ -45,6 +45,7 @@ import {
   type Computer,
 } from "./nodeTree";
 import { JoinTokenModal, ProvisionModal } from "./NodeModals";
+import { NodeConfigModal } from "./NodeConfigModal";
 import type { NodeRolesChoice } from "../../lib/join";
 import { BackendDialog, abilities } from "./BackendDialog";
 import { backendLabel, configSummary, statusWords } from "./backendForm";
@@ -62,6 +63,7 @@ type Page = {
   stopSandbox: (n: Node) => void;
   provision: (b: SandboxBackend) => void;
   edit: (b: SandboxBackend) => void;
+  configureNode: (n: Node) => void;
 };
 const PageCtx = createContext<Page | null>(null);
 const usePage = () => useContext(PageCtx)!;
@@ -100,6 +102,7 @@ export function NodesView() {
   const [provisionOn, setProvisionOn] = useState<SandboxBackend | null>(null);
   const [destroying, setDestroying] = useState<Node | null>(null);
   const [draining, setDraining] = useState<Node | null>(null);
+  const [configuringNode, setConfiguringNode] = useState<Node | null>(null);
 
   const reloadBackends = () =>
     loadSandboxBackends().then(setBackends, (e) => setError(errorMessage(e)));
@@ -158,6 +161,7 @@ export function NodesView() {
     stopSandbox: (n) => void stopSandbox(n),
     provision: setProvisionOn,
     edit: setEditing,
+    configureNode: setConfiguringNode,
   };
   const addComputer = () => setAdding({ chats: true, executors: true });
   const hubTitle = offline ? NEEDS_HUB : undefined;
@@ -330,6 +334,7 @@ export function NodesView() {
       {provisionOn ? <ProvisionModal backend={provisionOn} projects={projectList} onClose={() => setProvisionOn(null)} /> : null}
       {destroying ? <DestroyModal node={destroying} onClose={() => setDestroying(null)} /> : null}
       {draining ? <DrainModal node={draining} onClose={() => setDraining(null)} /> : null}
+      {configuringNode ? <NodeConfigModal node={configuringNode} onClose={() => setConfiguringNode(null)} /> : null}
     </PageCtx.Provider>
   );
 }
@@ -511,8 +516,16 @@ function Chats({ node }: { node: Node }) {
 }
 
 function NodeMenu({ node, sandbox }: { node: Node; sandbox?: boolean }) {
-  const { offline, drain, destroy, startSandbox, stopSandbox } = usePage();
+  const { offline, drain, destroy, startSandbox, stopSandbox, configureNode } = usePage();
   const items: MenuItem[] = [];
+  if (node.status === "online" || node.status === "draining") {
+    items.push({
+      label: "Configure node.toml…",
+      icon: <IconSettings size={14} />,
+      onSelect: () => configureNode(node),
+      disabled: offline,
+    });
+  }
   if (sandbox && node.provider_instance) {
     if (node.status === "offline") {
       items.push({ label: "Start sandbox", icon: <IconPlay size={14} />, onSelect: () => startSandbox(node), disabled: offline });

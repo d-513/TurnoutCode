@@ -120,6 +120,38 @@ Same options as the NixOS module; it installs into the user profile and writes `
 agent CLIs it finds. The Hub gives sandboxes the `turnoutd` that sits next to it; that one is built for NixOS, so a sandbox without
 Nix needs `TURNOUT_GUEST_DAEMON_DIR` pointed at a generic Linux build.
 
+## macOS (Homebrew Cask, Apple Silicon)
+
+Rolling Apple Silicon (`arm64`, macOS 13+) builds are packaged from `main` by `.github/workflows/macos-app.yml` as versioned GitHub Releases (`macos-<version>`) and pushed to a Homebrew tap repository (`<owner>/homebrew-tap` by default):
+
+```sh
+brew tap d-513/tap
+brew install --cask turnout-code
+```
+
+With declarative `nix-darwin`:
+
+```nix
+homebrew.taps = [ "d-513/tap" ];
+homebrew.casks = [ "d-513/tap/turnout-code" ];
+```
+
+What it installs and how collisions are avoided:
+- **`/Applications/Turnout Code.app`** bundles `turnout-desktop` (with the web UI embedded), `turnoutd`, and `turnout` together inside `Contents/MacOS/` from the same commit (`TURNOUT_COMMIT`), so the app, daemon, CLI, and Tart VM guest staging never drift out of sync.
+- **No dependency collisions:** CI builds against Apple's system SDK only and verifies via `otool -L` that only `/System/Library/` and `/usr/lib/` are linked. The Cask links `turnout` and `turnoutd` onto `PATH` and declares no Homebrew formula dependencies (your Nix/Homebrew toolchain, agent CLIs, and language servers stay untouched).
+- **GUI `PATH`:** launching `Turnout Code.app` from Finder/Spotlight/Dock hydrates `PATH` from your login shell (plus Nix, Homebrew, `~/.local/bin`, and `~/.cargo/bin`) so agent CLIs, `tart`, `podman`, and language servers are found automatically.
+- **Upgrades:** every `main` build produces a monotonically ordered version (`0.1.0-<YYYYMMDD>.<run>-<sha>`) with a verified SHA-256, so plain `brew upgrade` (no `--greedy`) picks up new builds cleanly. Older `macos-*` rolling releases beyond the latest 10 are pruned automatically.
+
+**One-time GitHub tap setup:**
+1. Create a public tap repository (default `<owner>/homebrew-tap`, or set repo variable `HOMEBREW_TAP_REPO`).
+2. Add a fine-grained PAT with **Contents: Read and write** on that tap repository as repository secret `HOMEBREW_TAP_TOKEN`.
+
+**Optional Apple Developer ID signing & notarization:** by default CI ad-hoc signs the bundle and the Cask clears `com.apple.quarantine` in `postflight`. To enable Developer ID signing + notarization (which omits the quarantine `postflight`), add repository secrets:
+- Signing: `APPLE_SIGNING_CERTIFICATE_P12` (base64 `.p12`), `APPLE_SIGNING_CERTIFICATE_PASSWORD`, and optionally `APPLE_SIGNING_IDENTITY`.
+- Notarization: either App Store Connect API key (`APPLE_NOTARY_KEY_P8` base64, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`) or Apple ID (`APPLE_NOTARY_APPLE_ID`, `APPLE_NOTARY_PASSWORD`, `APPLE_NOTARY_TEAM_ID`).
+
+**Local macOS bundle build:** `make macos-app` builds `dist/macos/Turnout Code.app` and `dist/macos/TurnoutCode-*.dmg` (inside a Nix shell on macOS where Nix's `libiconv` is linked, pass `MACOS_BUNDLE_ARGS=--allow-non-system-dylibs`).
+
 ## Container (podman or docker)
 
 ```

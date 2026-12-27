@@ -1,7 +1,7 @@
 //! `turnoutd` as a background service of the user: a systemd **user** unit on Linux, a LaunchAgent
 //! on macOS. Written by `turnoutd join`, removed by `turnoutd leave` (`join.rs`).
 //!
-//! The service runs `turnoutd run`. Everything it needs to find its Hub is in `settings.json` and
+//! The service runs `turnoutd run`. Everything it needs to find its Hub is in `node.toml` and
 //! `node.key` (see `join.rs`), so the unit carries only what a service doesn't get from the user's
 //! session: the program, the user's `PATH` (so the agent CLIs are found) and, for a dev setup,
 //! where its folders are.
@@ -94,11 +94,18 @@ impl Spec {
     }
 }
 
-/// The path that starts `exe` and keeps working after an update. From the Nix store, the same
-/// program on `PATH` that links to it (a profile link, where the store path changes with every
-/// build).
+/// Versioned package stores whose direct paths break across updates.
+fn is_ephemeral_store(path: &Path) -> bool {
+    path.starts_with("/nix/store")
+        || path.starts_with("/opt/homebrew/Caskroom")
+        || path.starts_with("/usr/local/Caskroom")
+}
+
+/// The path that starts `exe` and keeps working after an update. From the Nix store or a Homebrew
+/// Caskroom, the same program on `PATH` that links to it (a profile or Homebrew bin link, where
+/// the versioned store path changes with every build).
 pub fn stable_path(exe: &Path) -> PathBuf {
-    if !exe.starts_with("/nix/store") {
+    if !is_ephemeral_store(exe) {
         return exe.to_owned();
     }
     let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
@@ -107,7 +114,7 @@ pub fn stable_path(exe: &Path) -> PathBuf {
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .map(|d| d.join(&name))
-        .find(|c| !c.starts_with("/nix/store") && std::fs::canonicalize(c).is_ok_and(|r| r == real))
+        .find(|c| !is_ephemeral_store(c) && std::fs::canonicalize(c).is_ok_and(|r| r == real))
         .unwrap_or_else(|| exe.to_owned())
 }
 
@@ -621,6 +628,15 @@ pub mod tests {
             stable_path(Path::new("/nix/store/zzz-not-there/bin/turnoutd")),
             PathBuf::from("/nix/store/zzz-not-there/bin/turnoutd")
         );
+        assert!(is_ephemeral_store(Path::new(
+            "/nix/store/abc-turnout/bin/turnoutd"
+        )));
+        assert!(is_ephemeral_store(Path::new(
+            "/opt/homebrew/Caskroom/turnout-code/0.1.0/Turnout Code.app/Contents/MacOS/turnoutd"
+        )));
+        assert!(!is_ephemeral_store(Path::new(
+            "/Applications/Turnout Code.app/Contents/MacOS/turnoutd"
+        )));
     }
 
     #[test]

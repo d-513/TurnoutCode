@@ -116,13 +116,20 @@ pub async fn working(state: &AppState, p: ProjectId, branch: &str) -> ApiResult<
 
 /// Why `branch` can't be edited by hand now, for people.
 pub async fn locked(state: &AppState, p: ProjectId, branch: &str) -> ApiResult<Option<String>> {
-    if let Some(why) = working(state, p, branch).await? {
-        return Ok(Some(why));
+    if let Some(l) = db::leases::lock_on(&state.db, p, branch).await?
+        && let Some(b) = db::blocks::get(&state.db, l.block_id).await?
+        && b.branch != branch
+    {
+        return Ok(Some(format!(
+            "\"{}\", which is on {}, is using {branch} right now.",
+            b.title, b.branch
+        )));
     }
-    Ok(match holder(state, p, branch).await? {
-        Some(n) if !is_up(&n) => Some(offline(branch, &n)),
-        _ => None,
-    })
+    match holder(state, p, branch).await? {
+        Some(n) if !is_up(&n) => Ok(Some(offline(branch, &n))),
+        Some(_) => Ok(None),
+        None => working(state, p, branch).await,
+    }
 }
 
 pub fn offline(branch: &str, n: &Node) -> String {

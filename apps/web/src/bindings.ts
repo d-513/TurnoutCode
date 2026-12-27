@@ -1386,6 +1386,20 @@ export type DesktopState = {
 };
 
 /**
+ *  Structured availability of isolated virtual screens on a node (`Settings → This computer`
+ *  and remote node configuration).
+ */
+export type DesktopStatusInfo = {
+	available: boolean,
+	/**  `"sway"` or `"none"`. */
+	backend: string,
+	/**  Short one-line label for Settings. */
+	summary: string,
+	/**  Clear explanation of how it works here or what is needed. */
+	detail: string,
+};
+
+/**
  *  `POST /blocks/{id}/desktop/take`: take the screen over (`true`) or give it back. Answer:
  *  [`DesktopState`].
  */
@@ -1719,12 +1733,19 @@ export type HelperAgent = {
 };
 
 /**
- *  `GET /settings`: global Hub configuration + status. Mutable fields (`preview_domain`,
- *  `origin_poll_secs`, `default_branch`) are overridden via `PATCH /settings` (persisted in
- *  the Hub DB, table `hub_settings`); the rest is read-only. Never contains secrets.
+ *  `GET /settings`: global Hub configuration + status. Precedence is strictly
+ *  `built-in default < hub.toml < hub_settings DB (UI) < TURNOUT_* env < CLI flag`.
+ *  Fields listed in `env_overrides` are pinned by the environment or CLI and cannot be
+ *  superseded from the UI. Never contains secrets.
  */
 export type HubSettings = {
 	hub_data_dir: string,
+	/**  Path to `hub.toml` (read-only info). */
+	config_path?: string,
+	/**  Whether UI edits (`PATCH /settings`) are enabled (`allow_ui_config_edit`). */
+	allow_ui_config_edit?: boolean,
+	/**  Setting keys pinned by `TURNOUT_*` env vars or CLI flags (UI cannot override these). */
+	env_overrides?: string[],
 	/**  Web preview host suffix: `<branch>.<project>.<preview_domain>`. */
 	preview_domain: string,
 	/**  How often origins, pull requests and CI are checked (seconds, min 10). */
@@ -1740,8 +1761,8 @@ export type HubSettings = {
 	/**  Which agent, model and effort do the Hub's git work ([`crate::models::HelperAgent`]). */
 	helper_agent: HelperAgent,
 	/**
-	 *  Default HTTP(S) URL sandboxes connect to when joining the Hub (overrides
-	 *  `TURNOUT_HUB_GUEST_URL`; a backend's own `hub_url` still wins).
+	 *  Default HTTP(S) URL sandboxes connect to when joining the Hub (a backend's own `hub_url`
+	 *  still wins).
 	 */
 	hub_guest_url?: string | null,
 	/**
@@ -2093,6 +2114,54 @@ export type NodeCapabilities = {
 	built_in: BuiltInCapability[],
 	/**  The daemon's build (`turnout_daemon::BUILD`, version + commit), shown on the Nodes page. */
 	build?: string | null,
+};
+
+/**
+ *  Effective node daemon (`turnoutd`) configuration plus its `node.toml` content and lock metadata.
+ *  Used both by local desktop IPC (`get_local_settings` / `update_local_settings`) and by the Hub
+ *  API (`GET` / `PATCH /nodes/{node_id}/config`) for remote connected nodes.
+ */
+export type NodeConfigView = {
+	/**  Display name sent to the Hub (`node_name` or hostname). */
+	node_name: string,
+	/**  Absolute anchor-checkout root (`<code_root>/<repo>`). */
+	code_root: string,
+	/**  Absolute custom worktree root; `None` = sibling `<code_root>/<repo>-turnout/`. */
+	worktree_root?: string | null,
+	/**  Human-readable worktree path pattern, e.g. `/Users/me/code/<repo>-turnout/<branch>`. */
+	worktree_pattern: string,
+	hub_url?: string | null,
+	cas_debounce_ms: number,
+	/**  Configured browser for agents (`browser_path`); `None` = look on `PATH`. */
+	browser_path?: string | null,
+	/**  Detected browser binary (`None` = no browser tools on this node). */
+	browser?: string | null,
+	/**  Virtual screen availability on this node. */
+	desktop: DesktopStatusInfo,
+	/**  Runner role: chats run on this node. */
+	run_chats: boolean,
+	/**  Executor role: this node runs built-in sandboxes. */
+	host_sandboxes: boolean,
+	/**  Linux: chats that start from now on get a network of their own. */
+	isolate_network: boolean,
+	/**  Why `isolate_network` cannot be enabled here (`None` when available). */
+	isolate_network_unavailable?: string | null,
+	/**  Node identity, local database and blobs (read-only). */
+	state_dir: string,
+	/**  Path to `node.toml` (read-only). */
+	config_path: string,
+	/**  Current raw contents of `node.toml` (`""` if not created yet). */
+	toml: string,
+	/**  Option keys explicitly present in `node.toml` (lets UI show Reset actions). */
+	file_keys: string[],
+	/**  Option keys currently pinned by `TURNOUT_*` env vars or CLI flags (ENV wins over `node.toml`). */
+	env_overrides: string[],
+	/**  Whether UI editing is permitted (`allow_ui_config_edit` is true AND `node.toml` is writable). */
+	allow_ui_config_edit: boolean,
+	/**  Human-readable explanation when `allow_ui_config_edit` is false. */
+	ui_edit_disabled_reason?: string | null,
+	/**  Saved `node.toml` values differ from what the running daemon booted with for restart-only fields. */
+	restart_required: boolean,
 };
 
 /**  `nodes.id` */
@@ -2971,10 +3040,11 @@ export type StepInput = {
  *  * `plan`: read-only, may ask the user and wait; ends with a plan in the artifacts' `plans/`.
  *  * `build`: carries out a plan and ticks its points; never waits for the user.
  *  * `review`: judges the changes, changes nothing; answers with Turnout's `verdict` tool.
+ *  * `orchestrator`: delegates heavy work to subagents and returns quickly for user queries.
  *  * `reconcile`: finishes a merge of the Hub ([`crate::rpc::StartMerge`]); a chat with such a
  *    message stays on its branch and waits for the user after each turn.
  */
-export type StepKind = "plan" | "build" | "review" | "reconcile";
+export type StepKind = "plan" | "build" | "review" | "orchestrator" | "reconcile";
 
 /**
  *  What one of the agent's own subagents (an ACP child session) is doing, as it reports itself.
@@ -3276,6 +3346,29 @@ export type UpdateHubSettingsRequest = {
 	sandbox_git_email?: string | null,
 	/**  `0` = never auto-stop idle sandboxes. */
 	sandbox_idle_stop_mins?: number | null,
+};
+
+/**
+ *  Update a node's `node.toml` either via full TOML replacement (`toml`) or structured field patches.
+ *  Omitted / `None` fields are unchanged; for structured string fields, empty string (`""`) removes
+ *  the key from `node.toml` (falling back to env/default); `cas_debounce_ms = 0` removes it too.
+ */
+export type UpdateNodeConfigRequest = {
+	/**
+	 *  Full replacement text for `node.toml`. Validated against known daemon options before saving.
+	 *  When set, structured patch fields below are ignored.
+	 */
+	toml?: string | null,
+	node_name?: string | null,
+	code_root?: string | null,
+	worktree_root?: string | null,
+	hub_url?: string | null,
+	/**  `0` removes `cas_debounce_ms` from `node.toml`. */
+	cas_debounce_ms?: number | null,
+	browser_path?: string | null,
+	run_chats?: boolean | null,
+	host_sandboxes?: boolean | null,
+	isolate_network?: boolean | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */

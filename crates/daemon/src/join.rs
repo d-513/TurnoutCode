@@ -4,7 +4,7 @@
 //! * **join**: reaches the Hub (`GET /health`), connects once with the node's key and a one-time join
 //!   token (or one made with an API token) until the Hub says Welcome, then records what a later
 //!   `turnoutd run` needs and registers it as a background service ([`crate::service`]):
-//!   `hub_url` (and the name and roles, when given) in `<config_dir>/settings.json`, the node's
+//!   `hub_url` (and the name and roles, when given) in `<config_dir>/node.toml`, the node's
 //!   identity in `<state_dir>/node.key` and its id in `local_cache.db`. **No token and no API token is
 //!   ever stored**; after this the Hub knows the node by its key alone.
 //! * **status**: what is registered, what runs, which Hub, whether it is connected.
@@ -24,7 +24,7 @@ use turnout_protocol::{
 };
 
 use crate::attach;
-use crate::config::{DaemonConfig, SavedSettings};
+use crate::config::{DaemonConfig, read_node_toml, write_node_toml};
 use crate::executor;
 use crate::hub_client::{HubHandler, HubLink, SessionEnd, rpc_err};
 use crate::local_cache::LocalCache;
@@ -41,7 +41,7 @@ pub struct JoinOptions {
     pub api_token: Option<String>,
     /// The name the Hub shows (default: the host name).
     pub node_name: Option<String>,
-    /// Saved in `settings.json` when given.
+    /// Saved in `node.toml` when given.
     pub run_chats: Option<bool>,
     pub host_sandboxes: Option<bool>,
 }
@@ -216,19 +216,24 @@ pub async fn join(
     };
 
     // Joined: record where, and how, a later `turnoutd run` finds the Hub.
-    let mut saved = SavedSettings::load(&cfg.config_dir())?;
-    saved.hub_url = Some(hub_url.clone());
+    let config_path = cfg.config_path();
+    let mut table = read_node_toml(&config_path)?;
+    table.insert("hub_url".into(), toml::Value::String(hub_url.clone()));
     if let Some(n) = opts
         .node_name
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
-        saved.node_name = Some(n.to_owned());
+        table.insert("node_name".into(), toml::Value::String(n.to_owned()));
     }
-    saved.run_chats = opts.run_chats.or(saved.run_chats);
-    saved.host_sandboxes = opts.host_sandboxes.or(saved.host_sandboxes);
-    saved.save(&cfg.config_dir())?;
+    if let Some(rc) = opts.run_chats {
+        table.insert("run_chats".into(), toml::Value::Boolean(rc));
+    }
+    if let Some(hs) = opts.host_sandboxes {
+        table.insert("host_sandboxes".into(), toml::Value::Boolean(hs));
+    }
+    write_node_toml(&config_path, &table)?;
 
     let service = match service {
         None => ServiceStep::Skipped,
@@ -249,7 +254,7 @@ pub async fn join(
         name,
         node_id,
         connected,
-        settings_path: cfg.settings_path(),
+        settings_path: cfg.config_path(),
         key_path: cfg.node_key_path(),
         service,
     })
@@ -598,7 +603,7 @@ pub async fn status(cfg: &DaemonConfig, service: anyhow::Result<&Service<'_>>) -
         Err(e) => Err(format!("{e:#}")),
     };
     Status {
-        settings_path: cfg.settings_path(),
+        settings_path: cfg.config_path(),
         hub_url,
         hub,
         name,
@@ -674,13 +679,13 @@ pub async fn leave(
                  (quit the Turnout app, or stop what you started by hand), then `turnoutd leave --forget`"
             );
         }
-        let dir = cfg.config_dir();
-        let mut saved = SavedSettings::load(&dir)?;
-        saved.hub_url = None;
-        saved.node_name = None;
-        saved.run_chats = None;
-        saved.host_sandboxes = None;
-        saved.save(&dir)?;
+        let config_path = cfg.config_path();
+        let mut table = read_node_toml(&config_path)?;
+        table.remove("hub_url");
+        table.remove("node_name");
+        table.remove("run_chats");
+        table.remove("host_sandboxes");
+        write_node_toml(&config_path, &table)?;
         for f in [
             cfg.node_key_path(),
             cfg.local_cache_path(),
@@ -863,7 +868,7 @@ mod tests {
         );
         assert!(e.contains("browser"), "{e}");
         // Nothing was written.
-        assert!(!dir.path().join("settings.json").exists());
+        assert!(!dir.path().join(crate::config::FILE).exists());
         assert!(!dir.path().join("node.key").exists());
     }
 
@@ -871,27 +876,29 @@ mod tests {
     async fn leave_forget_drops_what_join_wrote_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let c = cfg(dir.path());
-        SavedSettings {
-            hub_url: Some("http://h".into()),
-            node_name: Some("box".into()),
-            run_chats: Some(false),
-            host_sandboxes: Some(false),
-            cas_debounce_ms: Some(500),
-            ..Default::default()
-        }
-        .save(&c.config_dir())
-        .unwrap();
+        let mut t = toml::Table::new();
+        t.insert("hub_url".into(), "http://h".into());
+        t.insert("node_name".into(), "box".into());
+        t.insert("run_chats".into(), false.into());
+        t.insert("host_sandboxes".into(), false.into());
+        t.insert("cas_debounce_ms".into(), 500.into());
+        write_node_toml(&c.config_path(), &t).unwrap();
         std::fs::write(c.node_key_path(), [0u8; 32]).unwrap();
         std::fs::write(c.local_cache_path(), b"x").unwrap();
 
         let left = leave(&c, true, None).await.unwrap();
         assert!(left.forgotten);
         assert_eq!(left.service, LeaveService::NoManager);
-        let saved = SavedSettings::load(&c.config_dir()).unwrap();
-        assert_eq!(saved.hub_url, None);
-        assert_eq!(saved.node_name, None);
-        assert_eq!(saved.run_chats, None);
-        assert_eq!(saved.cas_debounce_ms, Some(500));
+        let saved = read_node_toml(&c.config_path()).unwrap();
+        assert!(!saved.contains_key("hub_url"));
+        assert!(!saved.contains_key("node_name"));
+        assert!(!saved.contains_key("run_chats"));
+        assert_eq!(
+            saved
+                .get("cas_debounce_ms")
+                .and_then(toml::Value::as_integer),
+            Some(500)
+        );
         assert!(!c.node_key_path().exists());
         assert!(!c.local_cache_path().exists());
         assert!(left.render().contains("remove it under Nodes"));

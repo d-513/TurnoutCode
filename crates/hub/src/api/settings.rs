@@ -19,7 +19,7 @@ use axum::{
 };
 use turnout_protocol::{
     api::{HubSettings, UpdateHubSettingsRequest},
-    now_ms,
+    layered, now_ms,
 };
 
 /// Upper bound of the poll period (1 day).
@@ -38,12 +38,30 @@ pub async fn update(
     req: Result<Json<UpdateHubSettingsRequest>, JsonRejection>,
 ) -> ApiResult<Json<HubSettings>> {
     auth.require_admin()?;
+    if !state.config.allow_ui_config_edit {
+        return Err(ApiErr::Forbidden(
+            "Hub UI configuration editing is disabled (allow_ui_config_edit = false)".into(),
+        ));
+    }
     let req = body(req)?;
+    let current = settings::effective(&state).await?;
+    let check_unlocked = |key: &str| -> ApiResult<()> {
+        if state.config.is_env_locked(key) {
+            return Err(ApiErr::Conflict(format!(
+                "`{key}` is set by {} (environment/CLI) and cannot be overridden from the UI",
+                layered::env_name(key)
+            )));
+        }
+        Ok(())
+    };
     let mut writes: Vec<(&str, String)> = Vec::new();
     let mut deletes: Vec<&str> = Vec::new();
     if let Some(d) = req.preview_domain {
         let d = d.trim().trim_matches('.').to_ascii_lowercase();
         validate_domain(&d)?;
+        if d != current.preview_domain {
+            check_unlocked(PREVIEW_DOMAIN)?;
+        }
         writes.push((PREVIEW_DOMAIN, d));
     }
     if let Some(s) = req.origin_poll_secs {
@@ -52,11 +70,17 @@ pub async fn update(
                 "origin_poll_secs must be between {MIN_POLL_SECS} and {MAX_POLL_SECS}"
             )));
         }
+        if s != current.origin_poll_secs {
+            check_unlocked(ORIGIN_POLL_SECS)?;
+        }
         writes.push((ORIGIN_POLL_SECS, s.to_string()));
     }
     if let Some(b) = req.default_branch {
         let b = b.trim().to_owned();
         validate_branch(&b)?;
+        if b != current.default_branch {
+            check_unlocked(DEFAULT_BRANCH)?;
+        }
         writes.push((DEFAULT_BRANCH, b));
     }
     if let Some(l) = req.agent_limits {
@@ -66,19 +90,44 @@ pub async fn update(
                 turnout_protocol::agents::AgentLimits::MAX
             )));
         }
+        if l.max_depth != current.agent_limits.max_depth {
+            check_unlocked("agent_max_depth")?;
+        }
+        if l.max_running_per_chat != current.agent_limits.max_running_per_chat {
+            check_unlocked("agent_max_running_per_chat")?;
+        }
+        if l.max_per_family != current.agent_limits.max_per_family {
+            check_unlocked("agent_max_per_family")?;
+        }
+        if l.max_agent_turns != current.agent_limits.max_agent_turns {
+            check_unlocked("agent_max_agent_turns")?;
+        }
         let json = serde_json::to_string(&l).map_err(|e| ApiErr::Internal(e.into()))?;
         writes.push((AGENT_LIMITS, json));
     }
     if let Some(g) = req.helper_agent {
         let g = g.cleaned().map_err(ApiErr::BadRequest)?;
+        if g.harness != current.helper_agent.harness {
+            check_unlocked("helper_agent_harness")?;
+        }
+        if g.model != current.helper_agent.model {
+            check_unlocked("helper_agent_model")?;
+        }
+        if g.effort != current.helper_agent.effort {
+            check_unlocked("helper_agent_effort")?;
+        }
         let json = serde_json::to_string(&g).map_err(|e| ApiErr::Internal(e.into()))?;
         writes.push((HELPER_AGENT, json));
     }
     let new_mode = req.sync_mode;
     if let Some(m) = new_mode {
+        if m != current.sync_mode {
+            check_unlocked(SYNC_MODE)?;
+        }
         writes.push((SYNC_MODE, m.as_str().to_owned()));
     }
     if let Some(guest_url) = req.hub_guest_url {
+        check_unlocked(HUB_GUEST_URL)?;
         match guest_url.map(|u| u.trim().trim_end_matches('/').to_owned()) {
             Some(u) if !u.is_empty() => {
                 validate_guest_url(&u)?;
@@ -88,6 +137,7 @@ pub async fn update(
         }
     }
     if let Some(name) = req.sandbox_git_name {
+        check_unlocked(SANDBOX_GIT_NAME)?;
         match name.map(|s| s.trim().to_owned()) {
             Some(s) if !s.is_empty() => {
                 validate_git_field("sandbox_git_name", &s)?;
@@ -97,6 +147,7 @@ pub async fn update(
         }
     }
     if let Some(email) = req.sandbox_git_email {
+        check_unlocked(SANDBOX_GIT_EMAIL)?;
         match email.map(|s| s.trim().to_owned()) {
             Some(s) if !s.is_empty() => {
                 validate_git_field("sandbox_git_email", &s)?;
@@ -111,11 +162,10 @@ pub async fn update(
                 "sandbox_idle_stop_mins must be between 0 and {MAX_IDLE_STOP_MINS}"
             )));
         }
-        if mins == 0 {
-            deletes.push(SANDBOX_IDLE_STOP_MINS);
-        } else {
-            writes.push((SANDBOX_IDLE_STOP_MINS, mins.to_string()));
+        if mins != current.sandbox_idle_stop_mins {
+            check_unlocked(SANDBOX_IDLE_STOP_MINS)?;
         }
+        writes.push((SANDBOX_IDLE_STOP_MINS, mins.to_string()));
     }
     if !writes.is_empty() || !deletes.is_empty() {
         let now = now_ms();

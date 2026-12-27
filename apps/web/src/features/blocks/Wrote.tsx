@@ -1,12 +1,16 @@
 // A stop on the track: the agent wrote or deleted files of the artifacts. One file shows its title and first lines (or
-// the picture); several are a list. Pressing one opens it beside the chat.
+// the picture); several collapse into one quiet line that opens into a list. Pressing one opens it beside the chat.
 import { useEffect, useState } from "react";
 import type { ProjectId, SessionPayload } from "../../bindings";
+import { IconChevron } from "../../components/icons";
+import { cx } from "../../components/ui";
+import { CHEVRON } from "./ToolCall";
 import { findArtifact, look, useArtifacts, type Look } from "./artifactFiles";
 
 type Change = Extract<SessionPayload, { type: "artifact" }>;
 
 export function Wrote({ projectId, files, onOpen }: { projectId: ProjectId; files: Change[]; onOpen: (path: string) => void }) {
+  const [open, setOpen] = useState(false);
   const verb = files.every((f) => f.deleted) ? "Deleted" : files.some((f) => f.deleted) ? "Changed" : "Wrote";
   if (files.length === 1) {
     const [f] = files;
@@ -17,17 +21,38 @@ export function Wrote({ projectId, files, onOpen }: { projectId: ProjectId; file
       </>
     );
   }
+  const list = (
+    <ul className="mt-0.5 mb-0.5">
+      {files.map((f) => (
+        <li key={f.path} className="flex min-w-0 items-baseline gap-2">
+          <Name path={f.path} deleted={f.deleted} onOpen={onOpen} />
+          {f.deleted && verb !== "Deleted" ? <span className="shrink-0 text-xs text-faint">Deleted</span> : <Title projectId={projectId} path={f.path} />}
+        </li>
+      ))}
+    </ul>
+  );
+  if (files.length === 2) {
+    return (
+      <>
+        {verb} {files.length} files of the artifacts
+        {list}
+      </>
+    );
+  }
   return (
     <>
-      {verb} {files.length} files of the artifacts
-      <ul className="mb-0.5">
-        {files.map((f) => (
-          <li key={f.path} className="flex min-w-0 items-baseline gap-2">
-            <Name path={f.path} deleted={f.deleted} onOpen={onOpen} />
-            {f.deleted && verb !== "Deleted" ? <span className="shrink-0 text-xs text-faint">Deleted</span> : <Title projectId={projectId} path={f.path} />}
-          </li>
-        ))}
-      </ul>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="group/tool -mx-2 inline-flex h-7 max-w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 text-left text-[13px] text-muted hover:bg-fg/[0.045] hover:text-fg pointer-coarse:h-11"
+      >
+        <span className="min-w-0 truncate">
+          {verb} {files.length} files of the artifacts
+        </span>
+        <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
+      </button>
+      {open ? list : null}
     </>
   );
 }

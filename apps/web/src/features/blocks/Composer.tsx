@@ -15,9 +15,8 @@ import { IconStop, IconX } from "../../components/icons";
 import { changeDraft, chooseStep, typeDraft, useDraft } from "./drafts";
 import { StepPicker } from "./StepPicker";
 import { NextStep, StepLine } from "./StepLine";
-import { ACCESS, RunSettings } from "./RunSettings";
-import { CapabilitiesButton } from "./Capabilities";
-import type { CapabilityKey } from "../../lib/capabilities";
+import { ACCESS, RunSettings, type CapabilitiesConfig } from "./RunSettings";
+import { projectCapabilityDefaults, type CapabilityKey } from "../../lib/capabilities";
 import { NodePicker } from "./MoveControls";
 import { latestPlan, newestPlan, stepRequest, stepSends, type Chosen } from "../../lib/steps";
 import { useKnownArtifacts } from "../artifacts/data";
@@ -157,7 +156,9 @@ export function Composer({
   const placeholder = step
     ? step.kind === "plan"
       ? "What the plan is for"
-      : "Anything to add (optional)"
+      : step.kind === "orchestrator"
+        ? "What should be orchestrated"
+        : "Anything to add (optional)"
     : working && writing !== b.harness
       ? `Your next message goes to ${harnessLabel(b.harness)}`
       : b.status === "completed" || b.status === "failed" || b.status === "stopped"
@@ -238,32 +239,36 @@ export function Composer({
           <div className="flex items-center gap-1 px-2.5 pt-0.5 pb-2.5">
             {attach.menu}
             <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
-            <CapabilitiesButton
-              values={{ browser: b.use_browser ?? true, desktop: b.use_desktop ?? false }}
-              onChange={(key, enabled) => {
-                setCapBusy(key);
-                const req: UpdateBlockRequest = key === "browser" ? { use_browser: enabled } : { use_desktop: enabled };
-                const label =
-                  key === "browser"
-                    ? enabled
-                      ? "Enable headless browser"
-                      : "Disable headless browser"
-                    : enabled
-                      ? "Enable virtual screen"
-                      : "Disable virtual screen";
-                void updateBlock(b.id, req, label)
-                  .catch(() => {})
-                  .finally(() => setCapBusy(null));
-              }}
-              context={{ node, nodes }}
-              busy={capBusy}
-              disabled={offline}
-              scopeNote="For this chat; applies immediately"
-            />
             {/* Where it runs and how it works, together on the right; narrow, the node keeps only its icon. */}
             <div className="@container/run flex min-w-0 flex-1 items-center justify-end">
               <NodePicker block={b} node={node} />
-              <HowItWorks block={b} nodeId={node?.id ?? null} />
+              <HowItWorks
+                block={b}
+                nodeId={node?.id ?? null}
+                capabilities={{
+                  values: { browser: b.use_browser ?? true, desktop: b.use_desktop ?? false },
+                  defaults: projectCapabilityDefaults(project),
+                  onChange: (key, enabled) => {
+                    setCapBusy(key);
+                    const req: UpdateBlockRequest = key === "browser" ? { use_browser: enabled } : { use_desktop: enabled };
+                    const label =
+                      key === "browser"
+                        ? enabled
+                          ? "Enable headless browser"
+                          : "Disable headless browser"
+                        : enabled
+                          ? "Enable virtual screen"
+                          : "Disable virtual screen";
+                    void updateBlock(b.id, req, label)
+                      .catch(() => {})
+                      .finally(() => setCapBusy(null));
+                  },
+                  context: { node, nodes },
+                  busy: capBusy,
+                  disabled: offline,
+                  scopeNote: "For this chat; applies immediately",
+                }}
+              />
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <MicButton field={field} value={text} onValue={(v) => typeDraft(b.id, v)} />
@@ -319,8 +324,8 @@ export function Composer({
 
 const OFFLINE_SEND = "The Hub can't be reached, so nothing can be sent. What you write stays here until it is back.";
 
-/** Agent, model, effort and access. They can change at any time and count from the next message on. */
-function HowItWorks({ block: b, nodeId }: { block: Block; nodeId: string | null }) {
+/** Agent, model, effort, access and capabilities. They can change at any time and count from the next message on. */
+function HowItWorks({ block: b, nodeId, capabilities }: { block: Block; nodeId: string | null; capabilities: CapabilitiesConfig }) {
   const [busy, setBusy] = useState<"harness" | "model" | "effort" | "access" | null>(null);
   const change = async (what: "harness" | "model" | "effort" | "access", req: UpdateBlockRequest, label: string) => {
     setBusy(what);
@@ -340,6 +345,7 @@ function HowItWorks({ block: b, nodeId }: { block: Block; nodeId: string | null 
       accessOptions={ACCESS}
       usualAccess="auto"
       onAccess={(v) => void change("access", { permission_mode: v as PermissionMode }, "Change access")}
+      capabilities={capabilities}
       busy={busy}
     />
   );

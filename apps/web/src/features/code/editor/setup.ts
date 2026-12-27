@@ -22,6 +22,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { isMac } from "../../../lib/tauri";
+import { effectiveWrap, isProsePath } from "../layout";
 import { createFindPanel } from "./FindPanel";
 import { detectIndent, type Indent } from "./indent";
 import { languageName, loadLanguage } from "./language";
@@ -42,11 +43,8 @@ const isProse = Facet.define<boolean, boolean>(any);
 /** Break long lines instead of scrolling sideways. */
 export const wrapped: Extension = [EditorView.lineWrapping, wraps.of(true)];
 const LIST = /^\s*(?:[-*+]|\d+[.)])\s+/;
-const PROSE = /\.(md|mdx|markdown|txt|rst|adoc)$|(^|\/)(README|LICENSE|CHANGELOG|COPYING)$/i;
-const toggleWrap = (v: EditorView) => {
-  v.dispatch({ effects: wrapping.reconfigure(v.state.facet(wraps) ? [] : wrapped) });
-  return true;
-};
+export const setWrapping = (on: boolean) => wrapping.reconfigure(on ? wrapped : []);
+export const isWrapped = (state: EditorState) => state.facet(wraps);
 
 /** Where the cursor is, and the file's problems (a language server's diagnostics). */
 export type Cursor = { line: number; col: number; selected: number; cursors: number; errors: number; warnings: number };
@@ -157,7 +155,13 @@ function foldMarker(open: boolean) {
   return svg as unknown as HTMLElement;
 }
 
-export function baseSetup(touch: boolean, folding = true): Extension {
+export function baseSetup(touch: boolean, folding = true, onToggleWrap?: (next: boolean) => void): Extension {
+  const toggleWrap = (v: EditorView) => {
+    const next = !v.state.facet(wraps);
+    v.dispatch({ effects: setWrapping(next) });
+    onToggleWrap?.(next);
+    return true;
+  };
   return [
     lineNumbers(),
     folding ? [codeFolding({ placeholderText: "…" }), touch ? [] : foldGutter({ markerDOM: foldMarker })] : [],
@@ -208,11 +212,16 @@ const indentExtension = (i: Indent): Extension => [
 export type Fit = { indent: Indent; language: string };
 
 /** Effects that fit an editor to one file. If it `waits`, the grammar arrives through `late` (`null`: there is none after all). */
-export function fitTo(path: string, text: string, late: (effect: StateEffect<unknown> | null) => void): { fit: Fit; effects: StateEffect<unknown>[]; waits: boolean } {
+export function fitTo(path: string, text: string, late: (effect: StateEffect<unknown> | null) => void, wrap?: boolean): { fit: Fit; effects: StateEffect<unknown>[]; waits: boolean } {
   const indent = detectIndent(text) ?? { tabs: /(^|\/)(Makefile|.*\.(go|mk))$/.test(path), size: /\.(rs|py|c|h|cc|cpp|hpp|java|kt|cs|go|mk)$/.test(path) ? 4 : 2 };
   const { now, later } = loadLanguage(path);
   void later?.then((l) => late(l && language.reconfigure(l)));
-  return { fit: { indent, language: languageName(path) }, effects: [indentation.reconfigure([indentExtension(indent), isProse.of(PROSE.test(path))]), language.reconfigure(now ?? []), wrapping.reconfigure(PROSE.test(path) ? wrapped : [])], waits: !!later };
+  const prose = isProsePath(path);
+  return {
+    fit: { indent, language: languageName(path) },
+    effects: [indentation.reconfigure([indentExtension(indent), isProse.of(prose)]), language.reconfigure(now ?? []), setWrapping(effectiveWrap(wrap, path))],
+    waits: !!later,
+  };
 }
 
 /** `typing: false`: no keyboard on phones either, the file is only read. */

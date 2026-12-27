@@ -65,14 +65,14 @@ export const ChatSheet = memo(function ChatSheet({
       data-chat={c.index}
       data-testid="sheet"
       className={cx(
-        "group/sheet absolute z-10 bg-overlay outline -outline-offset-1",
-        // What still runs is open towards Now.
-        c.live ? "rounded-l-lg" : "rounded-lg",
-        focused ? "outline-2 -outline-offset-2 outline-fg" : waiting ? "outline-warn" : c.live ? "outline-line-strong hover:outline-faint" : "outline-line hover:outline-line-strong",
+        "group/sheet absolute z-10 bg-overlay shadow-sheet outline -outline-offset-1",
+        // What still runs is open towards Now, without a sharp corner.
+        c.live ? "rounded-l-lg rounded-r-[4px]" : "rounded-lg",
+        focused ? "outline-2 -outline-offset-2 outline-fg" : waiting ? "outline-warn/65" : c.live ? "outline-line-strong hover:outline-faint" : "outline-line hover:outline-line-strong",
         // A veil, not transparency: the rail underneath must not strike the title through.
-        dim && "after:pointer-events-none after:absolute after:inset-0 after:bg-bg/65",
+        dim && "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:bg-bg/65",
       )}
-      style={{ left: c.x, top: c.y - height / 2, width: w, height, background: waiting ? "color-mix(in oklab, var(--color-warn) 10%, var(--color-overlay))" : undefined }}
+      style={{ left: c.x, top: c.y - height / 2, width: w, height, background: waiting ? "color-mix(in oklab, var(--color-warn) 9%, var(--color-overlay))" : undefined }}
     >
       <a
         href={href({ name: "block", blockId: b.id, tab: "session" })}
@@ -112,7 +112,7 @@ export const ChatSheet = memo(function ChatSheet({
           data-peek="Settle: it moves out of the way, into Settled in the sidebar"
           tabIndex={-1}
           onClick={() => onSettle(b.id)}
-          className="absolute inset-y-0 right-0 grid w-7 place-items-center rounded-[inherit] text-faint opacity-0 group-hover/sheet:opacity-100 hover:text-fg [@media(hover:none)]:hidden"
+          className="absolute inset-y-0.5 right-0.5 grid w-6.5 place-items-center rounded-md text-faint opacity-0 group-hover/sheet:opacity-100 hover:bg-fg/[0.06] hover:text-fg [@media(hover:none)]:hidden"
         >
           <IconSettle size={13} />
         </button>
@@ -142,9 +142,9 @@ export function SettledChat({ chat: c, focused, onUnsettle }: { chat: ChatLayout
           data-peek="Settled. Bring it back among the chats"
           tabIndex={-1}
           onClick={() => onUnsettle(b.id)}
-          className="grid size-5 place-items-center rounded-sm bg-bg opacity-0 group-hover/settled:opacity-100 [@media(hover:none)]:hidden"
+          className="grid size-5 place-items-center rounded-md bg-bg opacity-0 group-hover/settled:opacity-100 [@media(hover:none)]:hidden"
         >
-          <span className={cx("grid size-5 place-items-center rounded-sm", settleTone(true))}>
+          <span className={cx("grid size-5 place-items-center rounded-md", settleTone(true))}>
             <IconSettle size={12} />
           </span>
         </button>

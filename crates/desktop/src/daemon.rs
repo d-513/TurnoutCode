@@ -416,10 +416,11 @@ impl DaemonState {
 // Local Daemon settings + local folder helpers (Tauri commands in `main.rs`)
 // ---------------------------------------------------------------------------------------
 
-use turnout_daemon::config::{DaemonConfig, LocalSettingsPatch, SettingsStore};
+use turnout_daemon::config::{DaemonConfig, SettingsStore};
 use turnout_daemon::ipc::{self, IpcRequest};
+use turnout_protocol::api::UpdateNodeConfigRequest;
 
-/// Desktop's view of the daemon config (env + `.env` + `settings.json`), used to find
+/// Desktop's view of the daemon config (`node.toml` < env + `.env`), used to find
 /// `daemon.sock` and as the fallback when no daemon answers.
 pub struct DesktopConfig(pub DaemonConfig);
 
@@ -440,7 +441,7 @@ async fn via_daemon(
     }
 }
 
-/// Effective settings from the running daemon, else straight from `settings.json`.
+/// Effective settings from the running daemon, else straight from `node.toml`.
 pub async fn get_local_settings(
     cfg: &DaemonConfig,
     socket: Option<&std::path::Path>,
@@ -455,12 +456,12 @@ pub async fn get_local_settings(
         .and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()))
 }
 
-/// Save via the running daemon (applies live), else write `settings.json` directly
+/// Save via the running daemon (applies live), else write `node.toml` directly
 /// (picked up when the daemon next starts).
 pub async fn update_local_settings(
     cfg: &DaemonConfig,
     socket: Option<&std::path::Path>,
-    patch: LocalSettingsPatch,
+    patch: UpdateNodeConfigRequest,
 ) -> Result<serde_json::Value, String> {
     let req = IpcRequest::UpdateSettings {
         patch: patch.clone(),
@@ -752,7 +753,7 @@ mod tests {
         let s = update_local_settings(
             &cfg,
             None,
-            LocalSettingsPatch {
+            UpdateNodeConfigRequest {
                 worktree_root: Some(wt.display().to_string()),
                 ..Default::default()
             },
@@ -766,7 +767,7 @@ mod tests {
             update_local_settings(
                 &cfg,
                 None,
-                LocalSettingsPatch {
+                UpdateNodeConfigRequest {
                     hub_url: Some("nope".into()),
                     ..Default::default()
                 }

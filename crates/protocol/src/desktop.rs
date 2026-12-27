@@ -41,3 +41,16 @@ pub struct DesktopTakeRequest {
     #[specta(type = Option<specta_typescript::Number>)]
     pub focus: Option<i64>,
 }
+
+/// Structured availability of isolated virtual screens on a node (`Settings → This computer`
+/// and remote node configuration).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct DesktopStatusInfo {
+    pub available: bool,
+    /// `"sway"` or `"none"`.
+    pub backend: String,
+    /// Short one-line label for Settings.
+    pub summary: String,
+    /// Clear explanation of how it works here or what is needed.
+    pub detail: String,
+}

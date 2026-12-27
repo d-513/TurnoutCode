@@ -90,8 +90,8 @@ export function BranchPanel({
   };
 
   return (
-    <section aria-label="All branches" onKeyDown={onKey} className="flex h-full min-h-0 flex-col bg-surface">
-      <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-2">
+    <section aria-label="All branches" onKeyDown={onKey} className="flex h-full min-h-0 flex-col bg-pane">
+      <header className="flex shrink-0 items-center gap-2 px-3.5 pt-3 pb-2">
         <h2 className="min-w-0 flex-1 truncate pl-1 text-sm font-medium text-fg">
           Branches <span className="ml-1 font-normal text-faint tabular-nums">{graph.lanes.length - archived}</span>
         </h2>
@@ -105,7 +105,7 @@ export function BranchPanel({
           <IconX size={14} />
         </IconButton>
       </header>
-      <div className="flex shrink-0 flex-col gap-2 border-b border-line px-3 pb-3">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-line-soft px-3.5 pb-3">
         <SearchInput aria-label="Search branches" placeholder="Name, commit or author" value={query} onValue={setQuery} />
         {scope ? (
           <div className="flex items-center gap-2 pl-1 text-xs text-muted">
@@ -202,11 +202,11 @@ function Row({
       role="listitem"
       aria-posinset={index + 1}
       aria-setsize={total}
-      style={style}
-      className={cx("group flex items-center gap-1 border-b border-line-soft pr-2 pl-3", selected ? "bg-fg/[0.06]" : "hover:bg-fg/[0.03]")}
+      style={{ ...style, left: 6, right: 6, top: Number(style.top) + 2, height: ROW - 4 }}
+      className={cx("group flex items-center gap-1 rounded-lg pr-2 pl-2.5", selected ? "bg-fg/[0.08]" : "hover:bg-fg/[0.045]")}
     >
       <div className="relative min-w-0 flex-1">
-        <button type="button" data-row={index} onClick={onShow} aria-label={`Show ${l.branch} on the timeline`} className="absolute inset-0 rounded-md" />
+        <button type="button" data-row={index} onClick={onShow} aria-label={`Show ${l.branch} on the timeline`} className="absolute inset-0 rounded-lg" />
         <div className="pointer-events-none relative px-1 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <BranchName name={l.branch} size={13} iconClassName={gone ? "text-ghost" : "text-faint"} className={cx("gap-2 text-xs", gone ? "text-muted" : "text-fg")} />

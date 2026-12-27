@@ -291,7 +291,7 @@ function DocumentView({ text, plan = false }: { text: string; plan?: boolean }) 
   );
 
   const reading = (
-    <div ref={doc} className={cx("mx-auto w-full max-w-[47rem]", compact ? "px-4 py-4" : "px-4 py-5 md:px-8 md:py-7")}>
+    <div ref={doc} className={cx("mx-auto w-full", e.editing && wide ? "max-w-none" : "max-w-6xl", compact ? "px-4 py-4" : "px-4 py-5 md:px-8 md:py-7")}>
       <ArtifactMarkdown text={body} onToggle={plan && !e.editing ? tick : undefined} />
     </div>
   );

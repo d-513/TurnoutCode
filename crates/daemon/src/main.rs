@@ -12,12 +12,7 @@ async fn main() -> ExitCode {
     turnout_daemon::runner::netns::helper_if_asked();
     // `.env` first (unless disabled by `TURNOUT_NO_DOTENV=1` in services): its variables are the
     // environment layer of every option.
-    let dotenv_path = if std::env::var("TURNOUT_NO_DOTENV").ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    }) {
+    let dotenv_path = if turnout_protocol::layered::env_switch("no_dotenv").unwrap_or(false) {
         None
     } else {
         dotenvy::dotenv().ok()

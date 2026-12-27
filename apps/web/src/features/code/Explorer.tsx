@@ -55,7 +55,7 @@ export function Explorer({
 }) {
   const id = useId();
   const touch = useTouch();
-  const rowHeight = touch ? 40 : 22;
+  const rowHeight = touch ? 40 : 26;
   const expanded = useStore(ws.store, (s) => s.expanded);
   const folders = useStore(ws.store, (s) => s.folders);
   const root = useMemo(() => buildTree(entries, editable ? folders : []), [entries, folders, editable]);
@@ -237,19 +237,19 @@ export function Explorer({
     const { depth } = r;
     const common = {
       "data-row": i,
-      style: { ...style, paddingLeft: 4 + depth * 8 },
+      style: { ...style, left: 6, right: 6, top: Number(style.top) + 1, height: rowHeight - 2, paddingLeft: 4 + depth * 10 },
       className: cx(
-        "flex cursor-pointer items-center gap-0.5 pr-3 text-sm select-none pointer-coarse:text-base",
-        !r.dir && r.path === selected ? "bg-fg/[0.1] text-fg" : "text-fg hover:bg-fg/[0.05]",
-        i === cursor && byKeyboard && !sticky && "group-focus/tree:outline group-focus/tree:outline-fg/70 group-focus/tree:-outline-offset-1",
-        i === cursor && !(r.path === selected) && "bg-fg/[0.05]",
+        "flex cursor-pointer items-center gap-0.5 rounded-md pr-2.5 text-sm select-none pointer-coarse:text-base",
+        !r.dir && r.path === selected ? "bg-fg/[0.085] font-medium text-fg" : "text-fg hover:bg-fg/[0.045]",
+        i === cursor && byKeyboard && !sticky && "group-focus/tree:outline group-focus/tree:outline-fg/55 group-focus/tree:-outline-offset-1",
+        i === cursor && !(r.path === selected) && "bg-fg/[0.045]",
       ),
     };
     const aria = sticky ? { "aria-hidden": true } : { id: `${id}-${i}`, role: "treeitem", "aria-level": depth + 1 };
     const guides = depth ? (
       <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0">
         {Array.from({ length: depth }, (_, d) => (
-          <i key={d} className="absolute inset-y-0 w-px bg-line group-hover/tree:bg-line-strong" style={{ left: 12 + d * 8 }} />
+          <i key={d} className="absolute inset-y-0 w-px bg-line-soft group-hover/tree:bg-line" style={{ left: 12 + d * 10 }} />
         ))}
       </span>
     ) : null;
@@ -336,7 +336,7 @@ export function Explorer({
           const made = {
             height: sticky.length * rowHeight,
             node: sticky.length ? (
-              <div className="relative border-b border-line bg-surface" style={{ height: sticky.length * rowHeight + 1 }}>
+              <div className="relative border-b border-line-soft bg-pane max-md:bg-bg" style={{ height: sticky.length * rowHeight + 1 }}>
                 {sticky.map((i, n) => row(rows[i], i, { position: "absolute", top: n * rowHeight, left: 0, right: 0, height: rowHeight }, true))}
               </div>
             ) : null,
@@ -353,7 +353,7 @@ export function Explorer({
             return (
               <NameInput
                 key="naming"
-                style={{ ...style, paddingLeft: 4 + depth * 8 + 16 + 22 }}
+                style={{ ...style, left: 6, right: 6, paddingLeft: 4 + depth * 10 + 16 + 22 }}
                 label={naming.what === "rename" ? "New name" : naming.what === "file" ? "File name" : "Folder name"}
                 initial={renaming ? baseName(renaming) : ""}
                 problem={(name) => nameProblem(joinPath(dir, name), entries, renaming)}
@@ -368,7 +368,7 @@ export function Explorer({
           return row(rowAt(i), inserted && i > at ? i - 1 : i, style);
         }}
       />
-      {truncated ? <p className="shrink-0 border-t border-line px-3 py-2 text-xs text-warn">Only the first {plural(entries.length, "file")} are listed.</p> : null}
+      {truncated ? <p className="shrink-0 border-t border-line-soft px-3 py-2 text-xs text-warn">Only the first {plural(entries.length, "file")} are listed.</p> : null}
       {menu ? <ContextMenu at={menu} label={menu.row?.name ?? "Files"} actions={actions(menu.row)} onClose={() => setMenu(null)} /> : null}
       {deleting ? <DeleteDialog row={deleting} entries={entries} onClose={() => setDeleting(null)} onDelete={() => save([{ op: "delete", path: deleting.path }])} /> : null}
       {discarding ? (
@@ -415,7 +415,7 @@ function NameInput({
     else onCancel();
   };
   return (
-    <div style={{ ...style, "--control-h": "20px" } as React.CSSProperties} className="z-20 flex items-center pr-2 pointer-coarse:[--control-h:34px]!">
+    <div style={{ ...style, "--control-h": "22px" } as React.CSSProperties} className="z-20 flex items-center pr-1 pointer-coarse:[--control-h:34px]!">
       <div className="relative w-full">
         <TextField
           ref={input}
@@ -435,10 +435,10 @@ function NameInput({
               finish(false);
             }
           }}
-          inputClassName="px-1!"
+          inputClassName="px-1.5!"
         />
         {why ? (
-          <p role="alert" className="absolute top-full right-0 left-0 z-10 mt-0.5 rounded-sm bg-overlay px-1.5 py-1 text-xs text-err shadow-pop">
+          <p role="alert" className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-overlay px-2 py-1 text-xs text-err shadow-pop">
             {why}
           </p>
         ) : null}

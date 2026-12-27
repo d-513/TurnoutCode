@@ -67,6 +67,7 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 Makefile, flake.nix          all commands; Linux dev shell for the desktop app and language servers for the Code page
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
+packaging/macos/            macOS `.app` + `.dmg` bundler (`bundle.sh`), Homebrew Cask renderer (`render-cask.sh`), Hardened Runtime `entitlements.plist`
 brand/                       logo source; `make icons` makes every icon from brand/mark.svg
 docs/                        V1_Blueprint (spec), CONFIG (every option), Install, History, plans: Applications, Dashboards, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
@@ -102,6 +103,7 @@ Always through `make` (`make help`).
 | `make db` / `db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!`) |
 | `make bindings` / `check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
 | `make build` / `build-desktop` | default members + web / release desktop app + `turnoutd` |
+| `make macos-app` | package macOS `Turnout Code.app` + `.dmg` into `dist/macos/` (`packaging/macos/bundle.sh`) |
 | `make app` | Hub + desktop app as a user runs it, no Vite (Linux: inside `nix develop`) |
 | `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
 | `make watch` | Vite (HMR) + Hub + desktop app, rebuilding and restarting Rust on change via `watchexec` (Linux: inside `nix develop`) |
@@ -123,6 +125,7 @@ Always through `make` (`make help`).
   `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
   `Containerfile` = multi-stage Hub image (non-root uid 10001, tini, `/var/lib/turnout`, healthcheck); `compose.yaml` runs it.
   CI: `.github/workflows/container.yml` builds it with podman (amd64 + arm64), smoke-tests `/health`, pushes `ghcr.io/<owner>/turnout-hub` from `main`.
+  **macOS app & Homebrew Cask:** `packaging/macos/bundle.sh` builds `Turnout Code.app` (`turnout-desktop` + sibling `turnoutd` + `turnout` CLI), verifies Apple-only dylibs via `otool -L`, signs (Developer ID + `entitlements.plist` when `APPLE_SIGNING_IDENTITY` is set, else ad-hoc), and creates a compressed `.dmg`. `.github/workflows/macos-app.yml` runs on `macos-15` (arm64), optionally notarizes + staples, publishes versioned rolling GitHub Releases (`macos-*`, keeping last 10), and pushes the rendered `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) to `HOMEBREW_TAP_REPO` (`<owner>/homebrew-tap`) when `HOMEBREW_TAP_TOKEN` is set. `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
 * Smoke test: `make dev-hub`, then `curl localhost:7878/api/v1/health` or `make cli ARGS=status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).
 * Tools come from the host (Nix). Missing one: `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` is not installed.
@@ -183,8 +186,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   Placement only considers `online` nodes owned by the project's user; `NodeStatus::Draining` = connected, no new placements.
 * **Router** (`api::router_with`): public `/health`, `/auth/methods`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/auth/oidc/start`, `/auth/oidc/callback`, `/guest/turnoutd`, `/artifacts/view/…`; everything else (incl. `/auth/logout`, `/auth/me`, `/auth/password`, `/auth/tokens`, `/users`, `/ws`, and the PTY/VNC/TCP/browser/LSP sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated per-user previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
-* `config.rs` = `HubConfig` (defaults < `hub.toml` < env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`); `settings.rs` = effective config + `hub_settings` overrides (`GET|PATCH /settings` → `HubSettings`: preview domain, poll, default
-  branch, `sync_mode`, `agent_limits`, `helper_agent`, `hub_guest_url`, `sandbox_git_name`, `sandbox_git_email`, `sandbox_idle_stop_mins`).
+* `config.rs` = `HubConfig` (strict defaults < `hub.toml` < UI `hub_settings` < `TURNOUT_*` env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`; `allow_ui_config_edit = false` locks `PATCH /settings`); `settings.rs` = effective global config (`GET|PATCH /settings` → `HubSettings`, all 10 global UI settings also supported in `hub.toml` & env).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
 * `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch) and optional `default_use_browser` (`true`) / `default_use_desktop` (`false`, opt-in; migration `0051_project_capabilities.sql`).
   `PATCH /projects/{id}` renames, changes origin, and updates default capabilities. Delete is refused while a chat runs; it doesn't delete folders on nodes.
@@ -197,7 +199,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   `turnoutd --host-sandboxes off` still works for guests). `main` loads `.env` before parsing; `run` reads `node.toml` (§8). A new verb or flag goes in `cli.rs` with its parse test.
 * **Adding a computer** (`daemon/src/join.rs`, `service.rs`; test `hub-tests/.../join_tests.rs`): `join` = `GET /health` → hold `daemon.lock`
   → connect once with the token (`run_session` with a handler that serves nothing) until `Welcome` (the node id lands in `local_cache.db`)
-  → write `hub_url` (+ `node_name`, `run_chats`, `host_sandboxes` when given) into `settings.json` → register the service. **A token is
+  → write `hub_url` (+ `node_name`, `run_chats`, `host_sandboxes` when given) into `node.toml` → register the service. **A token is
   never stored**; nothing is written when the Hub can't be reached or refuses. A running `turnoutd` on that state refuses a new token
   (no second link with one key). **The service** (`service.rs`): `~/.config/systemd/user/turnoutd.service` (`systemctl --user daemon-reload,
   enable, restart`) or `~/Library/LaunchAgents/dev.turnout.node.plist` (`launchctl bootstrap gui/<uid>`); runs `<stable_path(exe)> run` with the
@@ -215,15 +217,13 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   is direct from the first packet and works without internet; with the id only it starts through a relay. `transport_config()` raises
   bi-streams to `MAX_STREAMS` (1024) on both ends (every PTY, preview connection, forward, Git and blob transfer is one). `GET /nodes/links`
   → `NodeLink {path: direct|relay, rtt_ms}`. `TURNOUT_HUB_IROH_PORT` fixes the UDP port (v4 + v6).
-* **Roles**: `run_chats` / `host_sandboxes` (`--run-chats off`, `TURNOUT_RUN_CHATS=0`, `node.toml`, `settings.json`; settings win; sandboxes are
+* **Roles**: `run_chats` / `host_sandboxes` (`--run-chats off`, `TURNOUT_RUN_CHATS=0`, `node.toml`; env/CLI strictly wins; sandboxes are
   runner-only). Neither = route only. `pick_node` ignores a pin to a node without a runner.
-* **Paths** (`config.rs`, XDG everywhere): `config_dir()` (`node.toml`, `settings.json`), `state_dir()` (`node.key`, `local_cache.db`, `blobs/`,
+* **Paths** (`config.rs`, XDG everywhere): `config_dir()` (`node.toml`, `desktop.json`), `state_dir()` (`node.key`, `local_cache.db`, `blobs/`,
   `profiles/`, `browser/`, `daemon.lock`), `runtime_dir()` (`daemon.sock`). `TURNOUT_HOME` puts all three in one folder (dev, sandboxes),
   `TURNOUT_RUNTIME_DIR` moves the socket. Use these methods, never `cfg.home`. `daemon.lock` = one daemon per state dir; its holder
   writes `attach::LockInfo {pid, socket, build}` into it (a second daemon exits naming it), so a daemon on another socket is still found.
-* **Local settings** (`config.rs::{LocalSettings, SettingsStore}`, `<config_dir>/settings.json`): `node_name`, `code_root`,
-  `worktree_root`, `hub_url`, `cas_debounce_ms`, `browser_path`, `isolate_network`, `run_chats`, `host_sandboxes` (same names as the options). Folders, `browser_path`, `isolate_network` apply
-  live; the rest set `restart_required`. `LocalSettings.browser` = the browser found now.
+* **Node config** (`config.rs::SettingsStore`, `<config_dir>/node.toml`, `NodeConfigView` / `UpdateNodeConfigRequest`): one TOML config file per node, editable locally via IPC (`get_settings` / `update_settings`) and remotely via Hub API (`GET`/`PATCH /nodes/{id}/config` → `HubRequest::{GetNodeConfig, UpdateNodeConfig}`), both structured fields and raw `node.toml`. Strict `ENV > node.toml > default`; `allow_ui_config_edit = false` (or read-only `node.toml`) disables UI edits. Folders, `browser_path`, `isolate_network` apply live; the rest set `restart_required`. `NodeConfigView.browser` = the browser found now.
 * **IPC** (`ipc.rs`, `daemon.sock`): `ping` → `{pid, version, state_dir, socket}` (`version` = `turnout_daemon::BUILD`, version +
   commit from `daemon/build.rs`; Nix builds pass `TURNOUT_COMMIT`), `get_settings`, `update_settings {patch}` (empty string / `0` clears), `inspect_local_dir`, `get_project_folders`, `set_project_folder {project_id, path, seed_hub}`, `status`,
   `local {query}` (read-only view of this computer for offline: `local_view.rs::LocalQuery` = `overview`, `events`, `tree|file|diff`,
@@ -929,15 +929,14 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
 
 ## 8. Configuration
 
-**Every option, default and path: [`docs/CONFIG.md`](docs/CONFIG.md).** One rule everywhere, later wins: built-in default < config file
-(`hub.toml` / `node.toml`) < environment (`TURNOUT_*`, `.env`) < flag < saved in the app (`hub_settings`, `settings.json`, `desktop.json`).
-Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespace for Hub, node, desktop and CLI (`turnout_protocol::layered`).
+**Every option, default and path: [`docs/CONFIG.md`](docs/CONFIG.md).** Strict precedence everywhere, later wins: **built-in default < config file (`hub.toml` / `node.toml` / UI edits) < environment (`TURNOUT_*`, `.env`) < CLI flag (`--*`)**.
+Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespace for Hub, node, desktop and CLI (`turnout_protocol::layered`). Set `allow_ui_config_edit = false` (`TURNOUT_ALLOW_UI_CONFIG_EDIT=off`) on Hub or Node to disable UI edits.
 
 * **Where options are read**: Hub `hub/src/config.rs` (`HubConfig::load`), node `daemon/src/config.rs` (`DaemonConfig`, flags of `run`;
   `EXTRA` options without a flag via `config::var`), desktop `desktop/src/prefs.rs`, CLI `cli/src/args.rs`. Nowhere else reads `TURNOUT_*`
   for configuration. A config file's values become clap defaults (`layered::apply_file`); unknown keys are an error.
 * **A new option**: a field (or `EXTRA` name) whose env is `TURNOUT_<FIELD>` (`names_follow_the_rule` tests check it), a row in
-  `docs/CONFIG.md`, a line in `.env.example`, and a Nix option where worth setting at install (§4 Packaging).
+  `docs/CONFIG.md` and `site/src/pages/docs/configuration.astro`, a line in `.env.example`, and a Nix option where worth setting at install (§4 Packaging).
 * `.env` at the repo root (gitignored, `chmod 600`; quote values with spaces, or dotenvy silently drops that line and the rest): template
   `.env.example`, regenerate with `rm .env && make env`. Dev: Hub data in `.dev/hub`, node `TURNOUT_HOME=.dev/daemon`. `DATABASE_URL` is
   only sqlx's compile-time database (the Makefile sets it); the Hub reads `TURNOUT_DATABASE_URL`.

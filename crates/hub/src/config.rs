@@ -1,13 +1,19 @@
-//! Hub configuration: built-in default < `hub.toml` < `TURNOUT_*` (`.env` is loaded by `main`) <
-//! flags; Settings → Hub (`hub_settings`, see `settings.rs`) overrides a few on top. Each field's
-//! name is its file key; env and flag are derived from it (`turnout_protocol::layered`).
+//! Hub configuration: strict precedence **built-in default < `hub.toml` < UI (`hub_settings`) <
+//! `TURNOUT_*` env (`.env` loaded by `main`) < CLI flags**. Each field's name is its file key;
+//! env and flag are derived from it (`turnout_protocol::layered`).
 //! Keep in sync with `docs/CONFIG.md`, `.env.example` and `nix/hub-module.nix`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches};
-use turnout_protocol::layered;
+use turnout_protocol::{
+    agents::AgentLimits,
+    layered,
+    model::{Effort, HarnessKind},
+    models::HelperAgent,
+    sync::SyncMode,
+};
 
 /// File name of the Hub's config file in `$XDG_CONFIG_HOME/turnout`.
 pub const FILE: &str = "hub.toml";
@@ -157,7 +163,119 @@ pub struct HubConfig {
     /// for the Hub's own arch.
     #[arg(long, env = "TURNOUT_GUEST_DAEMON_DIR")]
     pub guest_daemon_dir: Option<PathBuf>,
+
+    /// Allow editing global Hub settings from the web/desktop UI (`PATCH /api/v1/settings`).
+    /// Set to `off` (`false`) in `hub.toml` or `TURNOUT_ALLOW_UI_CONFIG_EDIT=off` to make Hub
+    /// settings read-only from the UI.
+    #[arg(
+        long,
+        env = "TURNOUT_ALLOW_UI_CONFIG_EDIT",
+        value_parser = layered::parse_switch,
+        default_value = "on",
+        num_args = 0..=1,
+        default_missing_value = "on",
+        action = clap::ArgAction::Set
+    )]
+    pub allow_ui_config_edit: bool,
+
+    /// Default branch for new projects when neither the request nor origin specifies one.
+    #[arg(long, env = "TURNOUT_DEFAULT_BRANCH", default_value = "main")]
+    pub default_branch: String,
+
+    /// When nodes sync folders to the Hub (`automatic` or `manual`).
+    #[arg(
+        long,
+        env = "TURNOUT_SYNC_MODE",
+        default_value = "automatic",
+        value_parser = parse_sync_mode
+    )]
+    pub sync_mode: SyncMode,
+
+    /// Max subagent nesting depth (user chat = 0; 1..=10000).
+    #[arg(long, env = "TURNOUT_AGENT_MAX_DEPTH", default_value_t = 3)]
+    pub agent_max_depth: u32,
+
+    /// Max concurrent running subagents per parent chat (1..=10000).
+    #[arg(long, env = "TURNOUT_AGENT_MAX_RUNNING_PER_CHAT", default_value_t = 10)]
+    pub agent_max_running_per_chat: u32,
+
+    /// Max total non-stopped chats in one agent family (1..=10000).
+    #[arg(long, env = "TURNOUT_AGENT_MAX_PER_FAMILY", default_value_t = 40)]
+    pub agent_max_per_family: u32,
+
+    /// Max agent-initiated turns in a family before pausing for user Continue (1..=10000).
+    #[arg(long, env = "TURNOUT_AGENT_MAX_AGENT_TURNS", default_value_t = 200)]
+    pub agent_max_agent_turns: u32,
+
+    /// Agent harness used for small Hub helper jobs (commit messages, chat titles). Unset = automatic.
+    #[arg(long, env = "TURNOUT_HELPER_AGENT_HARNESS", value_parser = parse_harness)]
+    pub helper_agent_harness: Option<HarnessKind>,
+
+    /// Model ID used by the helper agent (only applies when `helper_agent_harness` is set).
+    #[arg(long, env = "TURNOUT_HELPER_AGENT_MODEL")]
+    pub helper_agent_model: Option<String>,
+
+    /// Effort level used by the helper agent (`low`, `medium`, `high`, `xhigh`, `max`).
+    #[arg(long, env = "TURNOUT_HELPER_AGENT_EFFORT", value_parser = parse_effort)]
+    pub helper_agent_effort: Option<Effort>,
+
+    /// Git `user.name` configured in newly provisioned sandboxes.
+    #[arg(long, env = "TURNOUT_SANDBOX_GIT_NAME")]
+    pub sandbox_git_name: Option<String>,
+
+    /// Git `user.email` configured in newly provisioned sandboxes.
+    #[arg(long, env = "TURNOUT_SANDBOX_GIT_EMAIL")]
+    pub sandbox_git_email: Option<String>,
+
+    /// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
+    #[arg(long, env = "TURNOUT_SANDBOX_IDLE_STOP_MINS", default_value_t = 0)]
+    pub sandbox_idle_stop_mins: u32,
+
+    /// Resolved path to `hub.toml` (not a CLI flag).
+    #[arg(skip)]
+    pub config_path: PathBuf,
+
+    /// Option names set by `TURNOUT_*` env vars or CLI flags (strictly supersede TOML & DB UI).
+    #[arg(skip)]
+    pub env_overrides: Vec<String>,
 }
+
+fn parse_sync_mode(s: &str) -> Result<SyncMode, String> {
+    s.trim().to_ascii_lowercase().parse()
+}
+
+fn parse_harness(s: &str) -> Result<HarnessKind, String> {
+    s.trim()
+        .to_ascii_lowercase()
+        .parse()
+        .map_err(|e: turnout_protocol::model::ParseEnumError| e.to_string())
+}
+
+fn parse_effort(s: &str) -> Result<Effort, String> {
+    s.trim()
+        .to_ascii_lowercase()
+        .parse()
+        .map_err(|e: turnout_protocol::model::ParseEnumError| e.to_string())
+}
+
+/// Hub option keys that correspond to fields shown in Settings → Hub.
+pub const UI_SETTING_KEYS: &[&str] = &[
+    "preview_domain",
+    "origin_poll_secs",
+    "default_branch",
+    "sync_mode",
+    "agent_max_depth",
+    "agent_max_running_per_chat",
+    "agent_max_per_family",
+    "agent_max_agent_turns",
+    "helper_agent_harness",
+    "helper_agent_model",
+    "helper_agent_effort",
+    "hub_guest_url",
+    "sandbox_git_name",
+    "sandbox_git_email",
+    "sandbox_idle_stop_mins",
+];
 
 fn default_data_dir() -> PathBuf {
     layered::data_home().join("hub")
@@ -181,7 +299,61 @@ impl HubConfig {
         let file = layered::read_file(&path, named.is_some()).map_err(bad)?;
         let cmd = layered::apply_file(Self::command(), &file, &[], &["hub_config"])
             .map_err(|e| bad(format!("{}: {e}", path.display())))?;
-        Self::from_arg_matches(&cmd.try_get_matches_from(args)?)
+        let matches = cmd.clone().try_get_matches_from(args)?;
+        let env_overrides = layered::env_overrides(&cmd, &matches, &[]);
+        let mut cfg = Self::from_arg_matches(&matches)?;
+        cfg.config_path = path;
+        cfg.env_overrides = env_overrides;
+        Ok(cfg)
+    }
+
+    /// True when `key` was supplied by a `TURNOUT_*` environment variable or CLI flag
+    /// (and therefore strictly supersedes `hub.toml` and UI / `hub_settings` DB edits).
+    pub fn is_env_locked(&self, key: &str) -> bool {
+        self.env_overrides.iter().any(|k| k == key)
+    }
+
+    /// Subset of [`Self::env_overrides`] that correspond to editable Hub UI settings.
+    pub fn ui_env_overrides(&self) -> Vec<String> {
+        self.env_overrides
+            .iter()
+            .filter(|k| UI_SETTING_KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// Subagent limits from `hub.toml` / env / defaults.
+    pub fn agent_limits(&self) -> AgentLimits {
+        let d = AgentLimits::default();
+        let clamp = |v: u32, fallback: u32| {
+            if (1..=AgentLimits::MAX).contains(&v) {
+                v
+            } else {
+                fallback
+            }
+        };
+        AgentLimits {
+            max_depth: clamp(self.agent_max_depth, d.max_depth),
+            max_running_per_chat: clamp(self.agent_max_running_per_chat, d.max_running_per_chat),
+            max_per_family: clamp(self.agent_max_per_family, d.max_per_family),
+            max_agent_turns: clamp(self.agent_max_agent_turns, d.max_agent_turns),
+        }
+    }
+
+    /// Helper agent choice from `hub.toml` / env / defaults.
+    pub fn helper_agent(&self) -> HelperAgent {
+        let model = self
+            .helper_agent_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|_| self.helper_agent_harness.is_some())
+            .map(str::to_owned);
+        HelperAgent {
+            harness: self.helper_agent_harness,
+            model,
+            effort: self.helper_agent_effort,
+        }
     }
 
     /// `database_url`, else `hub.db` in the data dir.
@@ -278,6 +450,21 @@ impl HubConfig {
             hub_iroh_advertise_addrs: vec![],
             hub_guest_url: None,
             guest_daemon_dir: None,
+            allow_ui_config_edit: true,
+            default_branch: "main".into(),
+            sync_mode: SyncMode::Automatic,
+            agent_max_depth: AgentLimits::default().max_depth,
+            agent_max_running_per_chat: AgentLimits::default().max_running_per_chat,
+            agent_max_per_family: AgentLimits::default().max_per_family,
+            agent_max_agent_turns: AgentLimits::default().max_agent_turns,
+            helper_agent_harness: None,
+            helper_agent_model: None,
+            helper_agent_effort: None,
+            sandbox_git_name: None,
+            sandbox_git_email: None,
+            sandbox_idle_stop_mins: 0,
+            config_path: layered::config_home().join(FILE),
+            env_overrides: vec![],
         }
     }
 }

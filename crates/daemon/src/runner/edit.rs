@@ -60,17 +60,22 @@ impl Runner {
                 .map_err(internal)?;
             return Err(none());
         }
-        if self.is_branch_busy(project_id, branch) {
-            return Err(rpc_err(codes::UNSUPPORTED, "a chat is working on it"));
+        if self.is_open(project_id, branch) {
+            return Err(rpc_err(
+                codes::UNSUPPORTED,
+                "a chat on another branch is using it",
+            ));
         }
         // The proxy's port changes on every daemon start.
         workspace::ensure_remote(&wt, &self.git_proxy.url(project_id))
             .await
             .map_err(internal)?;
         // In the middle of a rebase there is no branch, and conflicts may well be solved by hand.
+        // Don't force-checkout/switch branches underneath a running agent on this branch.
         if git::unfinished(&wt).await.is_none() {
             let on = match current_branch(&wt).await {
                 Some(b) if b == branch => Some(b),
+                other if self.is_branch_busy(project_id, branch) => other,
                 _ => workspace::return_to_branch(&wt, branch).await,
             };
             if on.as_deref() != Some(branch) {

@@ -1,0 +1,161 @@
+---
+import BaseLayout from "./BaseLayout.astro";
+
+interface NavItem {
+  href: string;
+  label: string;
+  summary: string;
+}
+
+interface Props {
+  title: string;
+  description?: string;
+  toc?: { id: string; label: string }[];
+}
+
+const { title, description, toc = [] } = Astro.props;
+const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
+
+const nav: NavItem[] = [
+  { href: "/docs", label: "Overview", summary: "Architecture & concepts" },
+  { href: "/docs/deployment", label: "Deployment", summary: "Hub, nodes & reverse proxy" },
+  { href: "/docs/capabilities", label: "Capabilities", summary: "Agents, sandboxes & tools" },
+  { href: "/docs/configuration", label: "Configuration", summary: "Precedence, paths & .turnout.toml" },
+];
+
+const currentIndex = nav.findIndex((n) => n.href === pathname);
+const prev = currentIndex > 0 ? nav[currentIndex - 1] : null;
+const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentIndex + 1] : null;
+---
+
+<BaseLayout title={`${title} — Turnout Code Docs`} description={description} currentPath={pathname}>
+  <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+    <div class="grid grid-cols-1 gap-8 py-8 lg:grid-cols-[224px_minmax(0,1fr)_184px] lg:gap-12 lg:py-12">
+      <!-- Docs Sidebar -->
+      <aside aria-label="Documentation navigation" class="lg:sticky lg:top-20 lg:self-start">
+        <div class="mb-3 flex items-center justify-between lg:block">
+          <span class="text-xs font-medium text-faint">Documentation</span>
+          <a href="/#signal-diagram" class="text-xs text-muted no-underline hover:text-fg lg:hidden">
+            Interactive diagram →
+          </a>
+        </div>
+        <nav class="flex flex-wrap gap-1 lg:flex-col lg:gap-0.5">
+          {nav.map((item) => {
+            const active = pathname === item.href;
+            return (
+              <a
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                class:list={[
+                  "flex flex-col rounded-lg px-3 py-2 no-underline",
+                  active
+                    ? "bg-surface text-fg font-medium"
+                    : "text-muted hover:bg-hover hover:text-fg",
+                ]}
+              >
+                <span class="text-[0.875rem] leading-5">{item.label}</span>
+                <span class="hidden text-xs text-faint lg:block">{item.summary}</span>
+              </a>
+            );
+          })}
+        </nav>
+
+        <div class="mt-6 hidden border-t border-line pt-4 lg:block">
+          <a
+            href="/#signal-diagram"
+            class="flex items-center justify-between rounded-lg px-3 py-2 text-[0.8125rem] text-muted no-underline hover:bg-hover hover:text-fg"
+          >
+            <span>Signal Diagram</span>
+            <span class="text-faint">↗</span>
+          </a>
+        </div>
+      </aside>
+
+      <!-- Main Doc Content -->
+      <article class="doc-prose min-w-0">
+        <slot />
+
+        {(prev || next) && (
+          <nav
+            aria-label="Adjacent documentation pages"
+            class="mt-14 grid grid-cols-1 gap-3 border-t border-line pt-6 sm:grid-cols-2"
+          >
+            {prev ? (
+              <a
+                href={prev.href}
+                class="flex flex-col rounded-lg border border-line bg-pane px-4 py-3 no-underline hover:border-line-strong hover:bg-surface"
+              >
+                <span class="text-xs text-faint">← Previous</span>
+                <span class="mt-0.5 text-sm font-medium text-fg">{prev.label}</span>
+              </a>
+            ) : (
+              <div />
+            )}
+            {next ? (
+              <a
+                href={next.href}
+                class="flex flex-col items-end rounded-lg border border-line bg-pane px-4 py-3 text-right no-underline hover:border-line-strong hover:bg-surface"
+              >
+                <span class="text-xs text-faint">Next →</span>
+                <span class="mt-0.5 text-sm font-medium text-fg">{next.label}</span>
+              </a>
+            ) : (
+              <div />
+            )}
+          </nav>
+        )}
+      </article>
+
+      <!-- On-page TOC -->
+      <aside class="hidden lg:block lg:sticky lg:top-20 lg:self-start" aria-label="On this page">
+        {toc.length > 0 && (
+          <div>
+            <div class="mb-2.5 text-xs font-medium text-faint">On this page</div>
+            <ul class="space-y-1.5 border-l border-line pl-3 text-[0.8125rem]">
+              {toc.map((item) => (
+                <li>
+                  <a
+                    href={`#${item.id}`}
+                    class="block text-muted no-underline hover:text-fg"
+                  >
+                    {item.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </aside>
+    </div>
+  </div>
+
+  <script is:inline>
+    (() => {
+      document.querySelectorAll(".doc-prose pre").forEach((pre) => {
+        if (pre.parentElement?.classList.contains("code-block-wrap")) return;
+        const wrap = document.createElement("div");
+        wrap.className = "code-block-wrap";
+        pre.parentNode?.insertBefore(wrap, pre);
+        wrap.appendChild(pre);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "code-copy-btn";
+        btn.textContent = "Copy";
+        btn.addEventListener("click", async () => {
+          const text = pre.textContent ?? "";
+          try {
+            await navigator.clipboard.writeText(text.trim());
+            btn.textContent = "Copied";
+            setTimeout(() => {
+              btn.textContent = "Copy";
+            }, 1400);
+          } catch {
+            btn.textContent = "Failed";
+          }
+        });
+        wrap.appendChild(btn);
+      });
+    })();
+  </script>
+</BaseLayout>

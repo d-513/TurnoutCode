@@ -23,7 +23,7 @@ export function EndMark({ kind, className }: { kind: "check" | "cross"; classNam
       ? `M${at(1.5)} ${at(5.5)}L${at(4.5)} ${at(8.5)}L${at(9.5)} ${at(3.5)}`
       : `M${at(2.5)} ${at(2.5)}L${at(9.5)} ${at(9.5)}M${at(9.5)} ${at(2.5)}L${at(2.5)} ${at(9.5)}`;
   return (
-    <svg aria-hidden width={12} height={12} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={w} className={cx("shrink-0", className)}>
+    <svg aria-hidden width={12} height={12} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" className={cx("shrink-0", className)}>
       <path d={d} />
     </svg>
   );
@@ -44,7 +44,7 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
     status === "running" ? (
       <Spinner size={12} className="text-fg" />
     ) : status === "needs_approval" ? (
-      <span className="size-2 bg-warn" />
+      <span className="size-2 rounded-[2.5px] bg-warn" />
     ) : status === "failed" ? (
       <EndMark kind="cross" className="text-err" />
     ) : (
@@ -62,12 +62,18 @@ export function StatusMark({ status, label = true, className }: { status: BlockS
   );
 }
 
-/** Mark + plain label, no chip — for dense rows. Answered has no word, so it keeps its grey dot. */
+/** Mark + plain label — soft tinted pill for loud states with a word, clean inline for quiet states. */
 export function StatusDot({ status, showLabel }: { status: BlockStatus; showLabel?: boolean }) {
   const loud = status === "needs_approval" || status === "failed";
   const word = showLabel ? statusWord(status) : null;
+  const pill =
+    word && status === "needs_approval"
+      ? "rounded-full bg-warn/10 px-2 py-0.5 font-medium"
+      : word && status === "failed"
+        ? "rounded-full bg-err/10 px-2 py-0.5 font-medium"
+        : "";
   return (
-    <span className={cx("inline-flex items-center gap-1.5 text-xs", loud ? toneText(STATUS_TONE[status]) : "text-muted")}>
+    <span className={cx("inline-flex items-center gap-1.5 text-xs", loud ? toneText(STATUS_TONE[status]) : "text-muted", pill)}>
       {word && !marked(status) ? null : <StatusMark status={status} label={!word} />}
       {word}
     </span>

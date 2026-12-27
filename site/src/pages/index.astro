@@ -1,0 +1,289 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import SignalDiagram from "../components/SignalDiagram.astro";
+import TimelineDemo from "../components/TimelineDemo.astro";
+
+const jobs = [
+  {
+    title: "Supervise parallel chats",
+    body: "See every branch on one transit-style timeline: what is working, what is done, and what waits for your answer in amber.",
+  },
+  {
+    title: "Work closely in one chat",
+    body: "Read folded tool calls and real diffs, edit with full LSP completions, open branch terminals, and run project commands.",
+  },
+  {
+    title: "Check in from the phone",
+    body: "The Hub serves an installable mobile PWA. Approve commands, send follow-ups, or kick off a new chat away from your desk.",
+  },
+  {
+    title: "Move and reconcile work",
+    body: "Switch node, sandbox, or coding agent mid-turn with zero manual copying. Conflicts never clobber—reconcile them with an agent.",
+  },
+];
+
+const capabilities = [
+  {
+    area: "Coding Agents (ACP)",
+    summary: "Claude Code, Codex, Antigravity, OpenCode, Kimi Code, Copilot, Grok Build, Qwen Code",
+    detail: "Driven natively over Agent Client Protocol with cross-harness handoffs and encrypted profiles.",
+  },
+  {
+    area: "Two-Layer Sync",
+    summary: "Bare Git mirrors + BLAKE3 CAS dirty vault",
+    detail: "Commits push to the Hub's turnout remote; uncommitted edits sync as deduplicated manifests. origin stays untouched until you push.",
+  },
+  {
+    area: "Sandboxes",
+    summary: "Incus, Podman/Docker, Firecracker, Apple Silicon Tart",
+    detail: "Project-scoped built-in and connected backends with Full access by default, RAM-only credentials, and Hub-enforced push fences.",
+  },
+  {
+    area: "Browser & Screen",
+    summary: "Headless Chromium (CDP) + opt-in Linux Sway desktop",
+    detail: "Accessibility-diff snapshots keep token use low; watch live beside the chat and take over input on demand.",
+  },
+  {
+    area: "Code & Code Graph",
+    summary: "15 language servers + native Rust tree-sitter & SCIP graph",
+    detail: "Live LSP completions, hover docs, and diagnostics over WebSocket, plus opt-in base+diff impact analysis across branches.",
+  },
+  {
+    area: "Offline & Security",
+    summary: "Desktop Smart Attach, lease_epoch fencing, multi-user + OIDC",
+    detail: "Offline laptops stay usable against local_cache.db; force-unlocked branches quarantine safely on reconnect.",
+  },
+];
+---
+
+<BaseLayout
+  title="Turnout Code — Self-hosted control plane for coding agents"
+  description="Keep chats, uncommitted files, and branches in your own Hub. Switch computers, sandboxes, coding agents, or devices mid-turn without losing state."
+>
+  <!-- HERO -->
+  <section class="relative pt-14 pb-16 sm:pt-24 sm:pb-24">
+    <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+      <div class="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-end">
+        <div>
+          <h1 class="max-w-3xl text-4xl font-semibold tracking-[-0.03em] text-fg sm:text-5xl lg:text-[3.5rem] lg:leading-[1.06]">
+            Work outlives the machine.
+          </h1>
+          <p class="mt-5 max-w-2xl text-lg leading-relaxed text-muted sm:text-[1.1875rem]">
+            Turnout Code is a self-hosted control plane for coding agents. Chats, uncommitted changes, and branches live in your Hub—so you can switch computers, sandboxes, agents, or devices mid-turn without losing state.
+          </p>
+
+          <div class="mt-8 flex flex-wrap items-center gap-3">
+            <a href="/docs/deployment" class="btn-primary !h-10 !px-5">
+              Deploy the Hub
+            </a>
+            <a href="#signal-diagram" class="btn-secondary !h-10 !px-5">
+              Explore Signal Diagram
+            </a>
+            <a href="/docs" class="btn-quiet !h-10 !px-3">
+              Read documentation →
+            </a>
+          </div>
+        </div>
+
+        <!-- Compact Signal Legend / Key (no fake metrics, purely real Turnout grammar) -->
+        <div class="rounded-xl border border-line bg-pane p-4 text-[0.8125rem]">
+          <div class="mb-3 font-medium text-fg">Signal grammar</div>
+          <div class="space-y-2.5 border-t border-line pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2.5 text-fg">
+                <span class="shunt-bar text-fg" aria-hidden="true"></span>
+                Working
+              </span>
+              <span class="font-mono text-xs text-faint">Active ACP turn</span>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2.5 text-fg">
+                <span class="inline-block h-2.5 w-2.5 rounded-[2px]" style="background: var(--warn);"></span>
+                Needs you
+              </span>
+              <span class="font-mono text-xs text-faint">Approval or dirty</span>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2.5 text-fg">
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="var(--err)" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
+                </svg>
+                Failed
+              </span>
+              <span class="font-mono text-xs text-faint">Error or exit ≠ 0</span>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2.5 text-muted">
+                <span class="inline-block h-1.5 w-1.5 rounded-full bg-faint ml-0.5"></span>
+                Answered
+              </span>
+              <span class="font-mono text-xs text-faint">Waiting quietly</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Technical spec strip divided by 1px hairlines -->
+      <div class="mt-14 grid grid-cols-2 gap-x-8 gap-y-5 border-t border-line pt-6 sm:grid-cols-4">
+        <div>
+          <div class="text-xs text-faint">Control plane</div>
+          <div class="mt-1 font-mono text-[0.8125rem] text-fg">Rust · axum · SQLite</div>
+        </div>
+        <div>
+          <div class="text-xs text-faint">Node transport</div>
+          <div class="mt-1 font-mono text-[0.8125rem] text-fg">iroh QUIC (outbound)</div>
+        </div>
+        <div>
+          <div class="text-xs text-faint">State sync</div>
+          <div class="mt-1 font-mono text-[0.8125rem] text-fg">Bare Git + BLAKE3 CAS</div>
+        </div>
+        <div>
+          <div class="text-xs text-faint">Clients</div>
+          <div class="mt-1 font-mono text-[0.8125rem] text-fg">Tauri v2 · PWA · CLI</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- INTERACTIVE SIGNAL DIAGRAM -->
+  <SignalDiagram />
+
+  <!-- INTERACTIVE BRANCH TIMELINE & PLACES -->
+  <TimelineDemo />
+
+  <!-- FOUR JOBS -->
+  <section class="border-t border-line py-16 sm:py-24">
+    <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+      <div class="grid grid-cols-1 gap-10 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <div>
+          <h2 class="text-2xl font-semibold tracking-[-0.02em] text-fg">
+            Four jobs, none traded away
+          </h2>
+          <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted">
+            Built for developers who self-host and run several coding agents across laptops, servers, and sandboxes.
+          </p>
+        </div>
+
+        <div class="divide-y divide-line border-t border-b border-line">
+          {jobs.map((job) => (
+            <div class="grid grid-cols-1 gap-2 py-5 sm:grid-cols-[220px_minmax(0,1fr)] sm:gap-6">
+              <h3 class="text-[0.9375rem] font-semibold text-fg">{job.title}</h3>
+              <p class="text-[0.9375rem] leading-relaxed text-muted">{job.body}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CAPABILITIES MATRIX -->
+  <section class="border-t border-line bg-pane py-16 sm:py-24">
+    <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+      <div class="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div class="max-w-xl">
+          <h2 class="text-2xl font-semibold tracking-[-0.02em] text-fg">
+            Capabilities built for real repositories
+          </h2>
+          <p class="mt-2 text-[0.9375rem] text-muted">
+            Native Git worktrees, real language servers, isolated sandboxes, and zero cloud lock-in.
+          </p>
+        </div>
+        <a href="/docs/capabilities" class="btn-secondary self-start sm:self-auto">
+          Full capabilities guide →
+        </a>
+      </div>
+
+      <div class="divide-y divide-line border-t border-b border-line bg-bg rounded-xl border px-4 sm:px-6">
+        {capabilities.map((cap) => (
+          <div class="grid grid-cols-1 gap-2 py-4 sm:grid-cols-[190px_minmax(0,1fr)_minmax(0,1.25fr)] sm:items-baseline sm:gap-6">
+            <div class="text-sm font-semibold text-fg">{cap.area}</div>
+            <div class="font-mono text-xs text-fg">{cap.summary}</div>
+            <div class="text-[0.875rem] text-muted">{cap.detail}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- QUICK DEPLOY PREVIEW -->
+  <section class="border-t border-line py-16 sm:py-24">
+    <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+      <div class="grid grid-cols-1 gap-10 lg:grid-cols-[340px_minmax(0,1fr)] lg:items-start">
+        <div>
+          <h2 class="text-2xl font-semibold tracking-[-0.02em] text-fg">
+            Self-host in minutes
+          </h2>
+          <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted">
+            Run one Hub via NixOS or Podman/Docker, then join any Linux or macOS machine with a single outbound command. No releases—everything builds cleanly from source.
+          </p>
+          <div class="mt-6 flex flex-wrap gap-3">
+            <a href="/docs/deployment" class="btn-primary">
+              Deployment docs
+            </a>
+            <a href="/docs/configuration" class="btn-secondary">
+              Configuration
+            </a>
+          </div>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-line bg-pane">
+          <div class="flex items-center justify-between border-b border-line px-3 py-2">
+            <div class="place-track" role="tablist" aria-label="Deployment methods" id="deploy-tabs">
+              <button type="button" role="tab" aria-selected="true" class="place-seg" data-deploy="nixos">
+                NixOS Hub
+              </button>
+              <button type="button" role="tab" aria-selected="false" class="place-seg" data-deploy="container">
+                Podman / Docker
+              </button>
+              <button type="button" role="tab" aria-selected="false" class="place-seg" data-deploy="join">
+                Join a node
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-bg p-4 sm:p-5">
+            <pre data-deploy-panel="nixos" class="m-0 overflow-x-auto font-code text-xs leading-6 text-fg"><code>imports = [ inputs.turnout.nixosModules.hub ];
+
+services.turnout-hub = &#123;
+  enable = true;
+  listenAddress = "127.0.0.1";   # behind a TLS reverse proxy
+  port = 7878;
+  irohPort = 7879;               # UDP: nodes dial this directly
+  firewallInterfaces = [ "tailscale0" "incusbr0" ];
+  previewDomain = "turnout.example.com";
+  environmentFile = "/run/secrets/turnout-hub.env";
+&#125;;</code></pre>
+
+            <pre data-deploy-panel="container" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code>make container   # builds localhost/turnout-hub:latest
+
+podman run -d --name turnout-hub --env-file hub.env \
+  -p 127.0.0.1:7878:7878 -p 7879:7879/udp \
+  -v turnout-data:/var/lib/turnout \
+  localhost/turnout-hub:latest
+
+curl http://127.0.0.1:7878/api/v1/health</code></pre>
+
+            <pre data-deploy-panel="join" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code># Register this Linux or macOS machine as a background user service
+turnoutd join https://turnout.example.com --join-token &lt;token&gt;
+
+turnoutd status          # registered? running? connected?
+turnoutd leave --forget  # remove service and local node identity</code></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<script>
+  const deployBtns = document.querySelectorAll<HTMLButtonElement>("#deploy-tabs [data-deploy]");
+  const deployPanels = document.querySelectorAll<HTMLElement>("[data-deploy-panel]");
+
+  deployBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.deploy;
+      deployBtns.forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+      deployPanels.forEach((p) => p.classList.toggle("hidden", p.dataset.deployPanel !== target));
+    });
+  });
+</script>

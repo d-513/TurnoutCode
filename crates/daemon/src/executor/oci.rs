@@ -6,7 +6,7 @@
 //! | Var | Meaning |
 //! |---|---|
 //! | `TURNOUT_OCI_RUNTIME` | `podman`, `docker`, a path to either, or `off` (default: `podman`, else `docker` on `$PATH`) |
-//! | `TURNOUT_OCI_IMAGE` | image for new sandboxes (default [`DEFAULT_IMAGE`], Debian 13); a request's `template` replaces it |
+//! | `TURNOUT_OCI_IMAGE` | image for new sandboxes (default [`DEFAULT_IMAGE`], Fedora bootc); a request's `template` replaces it |
 //! | `TURNOUT_OCI_CPUS` / `TURNOUT_OCI_MEM_MIB` | limits per container (default 2 / 4096) |
 //! | `TURNOUT_OCI_NETWORK` | a network of the runtime to attach to (default: the runtime's own per-container network; `host` is refused) |
 //!

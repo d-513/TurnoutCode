@@ -429,14 +429,13 @@ async fn adopt(
     if !repos.is_ancestor(p, have, sha).await? {
         return Ok(Some("the Hub's copy has other commits"));
     }
-    if db::leases::get(&state.db, p, branch)
+    let holder = db::leases::get(&state.db, p, branch)
         .await?
-        .and_then(|l| l.holder_node_id)
-        .is_some_and(|h| h != node)
-    {
+        .and_then(|l| l.holder_node_id);
+    if holder.is_some_and(|h| h != node) {
         return Ok(Some("the branch is checked out on another node"));
     }
-    if db::edits::on(&state.db, p, branch).await?.is_some() {
+    if holder != Some(node) && db::edits::on(&state.db, p, branch).await?.is_some() {
         return Ok(Some("you are editing that branch by hand"));
     }
     repos.advance_branch(p, branch, have, sha).await?;

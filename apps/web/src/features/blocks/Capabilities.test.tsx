@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { CapabilitiesButton } from "./Capabilities";
+import { ACCESS, RunSettings } from "./RunSettings";
 import { node } from "../../test/fixtures";
 
 afterEach(cleanup);
 
-describe("CapabilitiesButton", () => {
-  it("opens the popover, toggles capabilities, shows availability notes, and resets to project defaults", async () => {
+describe("Capabilities inside RunSettings", () => {
+  it("stows capabilities inside the agent selector, toggles them, shows availability notes, and resets to project defaults", async () => {
     const onChange = vi.fn();
     const onReset = vi.fn();
     const macNode = node({
@@ -19,20 +19,34 @@ describe("CapabilitiesButton", () => {
       },
     });
     render(
-      <CapabilitiesButton
-        values={{ browser: true, desktop: true }}
-        defaults={{ browser: true, desktop: false }}
-        onChange={onChange}
-        onReset={onReset}
-        context={{ node: macNode }}
-        scopeNote="Defaults from api"
+      <RunSettings
+        harness="claude_code"
+        onHarness={vi.fn()}
+        effort={null}
+        onEffort={vi.fn()}
+        access="auto"
+        usualAccess="auto"
+        accessOptions={ACCESS}
+        onAccess={vi.fn()}
+        models={[]}
+        capabilities={{
+          values: { browser: true, desktop: true },
+          defaults: { browser: true, desktop: false },
+          onChange,
+          onReset,
+          context: { node: macNode },
+          scopeNote: "Defaults from api",
+        }}
       />,
     );
 
-    const trigger = screen.getByRole("button", { name: "Capabilities: Browser, Screen" });
+    // No separate lingering Capabilities button in the bar; differences surface on the agent button.
+    expect(screen.queryByRole("button", { name: /^Capabilities:/ })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Agent and how it works: Claude Code, Browser, Screen" });
     await userEvent.click(trigger);
 
-    const dialog = screen.getByRole("dialog", { name: "Agent capabilities" });
+    const dialog = screen.getByRole("dialog", { name: "Agent and how it works" });
+    expect(within(dialog).getByText("Capabilities")).toBeTruthy();
     expect(within(dialog).getByText("Defaults from api")).toBeTruthy();
     expect(within(dialog).getByText("Unavailable here")).toBeTruthy();
     expect(within(dialog).getByText(/Tart VM/)).toBeTruthy();

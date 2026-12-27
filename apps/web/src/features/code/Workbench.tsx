@@ -12,8 +12,8 @@ import { PageHeader } from "../../components/Layout";
 import { replaceHash } from "../../lib/history";
 import { useBranchSync } from "../../components/SyncNote";
 import { unsyncedPaths } from "../../lib/sync";
-import { Button, cx, EmptyState, IconButton, Modal } from "../../components/ui";
-import { IconArrowDown, IconArrowUp, IconBack, IconSearch } from "../../components/icons";
+import { Button, cx, EmptyState, IconButton, Kbd, Modal, Tooltip } from "../../components/ui";
+import { IconArrowDown, IconArrowUp, IconBack, IconChevron, IconSearch, IconSidebar } from "../../components/icons";
 import { activeTab, docId, docPath, isDirty, type Doc } from "./buffers";
 import { ChangesPage, discardChange } from "./Changes";
 import { CommitPane } from "./CommitPane";
@@ -253,7 +253,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
         type="button"
         onClick={showChanges}
         title={`Show what isn't committed, and commit it (${keys("Ctrl+Shift+G")})`}
-        className="h-6 min-w-0 truncate rounded-sm px-1.5 text-xs text-warn hover:bg-fg/[0.07] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-9"
+        className="h-6 min-w-0 truncate rounded-md px-2 text-xs font-medium text-warn hover:bg-fg/[0.05] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-9"
       >
         {unfinished ? `${unfinished.kind === "cherry_pick" ? "Cherry-pick" : unfinished.kind[0].toUpperCase() + unfinished.kind.slice(1)} unfinished` : plural(uncommitted, "change")}
       </button>
@@ -276,6 +276,11 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
         <IconButton label="Collapse folders" title="Collapse folders" tooltip={false} size="xs" onClick={() => ws.set({ expanded: new Set() })}>
           <IconCollapse />
         </IconButton>
+        {!phone ? (
+          <IconButton label="Hide explorer" title={`Hide explorer (${keys("Mod+B")})`} tooltip={false} size="xs" onClick={() => setLayout({ side: false })}>
+            <IconSidebar size={14} />
+          </IconButton>
+        ) : null}
       </PanelHeader>
       {shown.error && !shown.data ? (
         <LoadError title="Couldn't load the files" error={shown.error} onRetry={reload} />
@@ -380,15 +385,24 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
       <PageHeader
         title="Code"
         actions={
-          <button
-            type="button"
-            onClick={() => setQuick("")}
-            className="flex h-7 items-center gap-2 rounded-md px-2 text-sm text-faint outline outline-line-strong -outline-offset-1 hover:bg-fg/[0.04] hover:text-fg max-md:hidden md:w-56"
-          >
-            <IconSearch size={13} />
-            <span className="flex-1 text-left">Go to file</span>
-            <kbd className="font-sans text-xs">{keys("Mod+P")}</kbd>
-          </button>
+          <>
+            {!layout.side ? (
+              <Tooltip content="Show explorer" shortcut={keys("Mod+B")} side="bottom" className="max-md:hidden">
+                <IconButton label="Show explorer" tooltip={false} size="sm" onClick={() => setLayout({ side: true })}>
+                  <IconSidebar size={15} />
+                </IconButton>
+              </Tooltip>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setQuick("")}
+              className="flex h-7 items-center gap-2 rounded-lg bg-fg/[0.045] px-2.5 text-sm text-faint hover:bg-fg/[0.08] hover:text-fg max-md:hidden md:w-56"
+            >
+              <IconSearch size={13} />
+              <span className="flex-1 text-left">Go to file</span>
+              <kbd className="font-sans text-xs">{keys("Mod+P")}</kbd>
+            </button>
+          </>
         }
       />
       <div className="flex min-h-0 flex-1">
@@ -396,7 +410,7 @@ export function Workbench({ project, branch, branches, loc }: { project: Project
           <aside
             aria-label="Explorer"
             style={phone ? undefined : { width: layout.width, maxWidth: "45%" }}
-            className={cx("group/panel relative flex min-h-0 shrink-0 flex-col bg-surface max-md:w-full max-md:bg-bg md:border-r md:border-line", !layout.side && "md:hidden")}
+            className={cx("group/panel relative flex min-h-0 shrink-0 flex-col bg-pane max-md:w-full max-md:bg-bg md:border-r md:border-line-soft", !layout.side && "md:hidden")}
           >
             {phone ? <PhoneTop place={place} onQuick={() => setQuick("")} /> : null}
             {side}
@@ -507,7 +521,7 @@ function Resizer() {
         e.preventDefault();
         to(width + d);
       }}
-      className={cx("absolute inset-y-0 -right-1 z-20 w-[7px] cursor-col-resize after:absolute after:inset-y-0 after:left-[2px] after:w-[2px] hover:after:bg-fg/25 hover:after:delay-200 focus-visible:shadow-none focus-visible:after:bg-fg", dragging && "after:bg-fg/60!")}
+      className={cx("absolute inset-y-0 -right-1 z-20 w-[7px] cursor-col-resize after:absolute after:inset-y-2 after:left-[2px] after:w-[2px] after:rounded-full hover:after:bg-fg/25 hover:after:delay-200 focus-visible:shadow-none focus-visible:after:bg-fg", dragging && "after:bg-fg/60!")}
     />
   );
 }
@@ -515,16 +529,16 @@ function Resizer() {
 function Crumbs({ path, onFolder }: { path: string; onFolder: (dir: string) => void }) {
   const parts = path.split("/");
   return (
-    <nav aria-label="Path" className="flex h-[22px] shrink-0 items-center overflow-hidden pl-4 text-xs whitespace-nowrap text-faint max-md:hidden">
+    <nav aria-label="Path" className="flex h-7 shrink-0 items-center overflow-hidden px-3 text-xs whitespace-nowrap text-faint max-md:hidden">
       {parts.map((p, i) => {
         const last = i === parts.length - 1;
         return (
           <span key={i} className={cx("flex items-center", last ? "shrink-0" : "min-w-0")}>
-            {i ? <span aria-hidden className="px-1 text-ghost">/</span> : null}
+            {i ? <IconChevron size={11} className="mx-0.5 shrink-0 text-ghost" /> : null}
             {last ? (
-              <span className="text-muted">{p}</span>
+              <span className="px-1 font-medium text-muted">{p}</span>
             ) : (
-              <button type="button" className="truncate hover:text-fg focus-visible:shadow-[0_0_0_1px_var(--color-fg)]" onClick={() => onFolder(parts.slice(0, i + 1).join("/"))}>
+              <button type="button" className="truncate rounded-md px-1 py-0.5 hover:bg-fg/[0.045] hover:text-fg focus-visible:shadow-[0_0_0_1px_var(--color-fg)]" onClick={() => onFolder(parts.slice(0, i + 1).join("/"))}>
                 {p}
               </button>
             )}
@@ -546,12 +560,12 @@ function Welcome({ tip }: { tip?: CodeTree }) {
   if (!tip.entries.length) return <EmptyState className="p-6" title="No files yet" description="Make one with “New file” in the explorer, or let a chat start." />;
   return (
     <div className="flex flex-1 items-center justify-center p-8 select-none">
-      <dl className="grid grid-cols-[auto_auto] gap-x-6 gap-y-2 text-sm text-faint">
+      <dl className="grid grid-cols-[auto_auto] items-center gap-x-5 gap-y-2.5 text-sm text-faint">
         {HINTS.map(([what, k]) => (
           <div key={what} className="contents">
             <dt className="text-right">{what}</dt>
             <dd>
-              <kbd className="font-sans text-muted">{keys(k)}</kbd>
+              <Kbd>{keys(k)}</Kbd>
             </dd>
           </div>
         ))}
@@ -564,7 +578,7 @@ function Welcome({ tip }: { tip?: CodeTree }) {
 
 function PhoneTop({ place, onQuick }: { place: Place; onQuick: () => void }) {
   return (
-    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-2">
+    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line-soft px-2">
       <VersionPicker {...place} className="min-w-0 shrink!" />
       <IconButton label="Go to file" tooltip={false} className="ml-auto" onClick={onQuick}>
         <IconSearch size={17} />
@@ -596,18 +610,19 @@ function PhoneFile({
 }) {
   const path = docPath(doc);
   const editing = useEditingState(ws);
+  const session = useStore(ws.store, (s) => s.session);
   const saving = useStore(ws.store, (s) => s.saving);
   const dirty = useStore(ws.store, (s) => !!path && isDirty(s.buffers[path]));
   const { name, hint } = tabTitle({ id: "", doc, preview: false, used: 0 });
   const local = doc.kind === "diff" || (doc.kind === "file" && doc.ref === "local");
   // Keeps the keyboard open while its keys are used.
   const key = (label: string, c: EditorCommand, text: string) => (
-    <button type="button" aria-label={label} onPointerDown={(e) => e.preventDefault()} onClick={() => commands.current?.(c)} className="flex h-10 min-w-10 items-center justify-center rounded-md px-2 text-sm text-muted active:bg-fg/[0.08]">
+    <button type="button" aria-label={label} onPointerDown={(e) => e.preventDefault()} onClick={() => commands.current?.(c)} className="flex h-10 min-w-10 items-center justify-center rounded-lg px-2 text-sm text-muted active:bg-fg/[0.08]">
       {text}
     </button>
   );
   return (
-    <div className="shrink-0 border-b border-line">
+    <div className="shrink-0 border-b border-line-soft">
       <div className="flex h-12 items-center gap-1 pr-2 pl-1">
         <IconButton label="Back to the list" tooltip={false} onClick={onBack}>
           <IconBack size={17} />
@@ -615,7 +630,7 @@ function PhoneFile({
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-fg">{name}</p>
           <p className={cx("truncate text-xs", editing?.tone === "err" ? "text-err" : editing?.tone === "warn" ? "text-warn" : "text-faint")}>
-            {editing ? (editing.tone ? editing.text : saving ? "Saving…" : dirty ? "Not saved yet" : "Saved. Chats on this branch wait") : hint || (path ? dirName(path) : "")}
+            {editing ? (editing.tone ? editing.text : saving ? "Saving…" : dirty ? "Not saved yet" : session?.node_name ? `Saved. Editing on ${session.node_name}` : "Saved. Chats on this branch wait") : hint || (path ? dirName(path) : "")}
           </p>
         </div>
         {typing || editing?.holding ? (
@@ -631,7 +646,7 @@ function PhoneFile({
         ) : null}
       </div>
       {typing ? (
-        <div className="flex h-11 items-center gap-0.5 border-t border-line px-1">
+        <div className="flex h-11 items-center gap-0.5 border-t border-line-soft px-1">
           {key("Undo", "undo", "Undo")}
           {key("Redo", "redo", "Redo")}
           {key("Indent", "indent", "Indent")}

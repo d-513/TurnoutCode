@@ -32,7 +32,7 @@ export const Patch = memo(function Patch({ patch, path = "" }: { patch: string; 
     <div className="code-text" data-testid="patch">
       {rows.map((r, i) =>
         r.kind === "hunk" ? (
-          <div key={i} className={cx("truncate bg-fg/[0.04] px-3 font-sans text-xs/[24px] tracking-normal text-faint", i > 0 && "mt-1")}>
+          <div key={i} className={cx("truncate bg-fg/[0.035] px-3.5 font-sans text-xs/[26px] tracking-normal text-faint", i > 0 && "mt-1")}>
             {hunkLabel(r.text)}
           </div>
         ) : (
@@ -93,7 +93,7 @@ export function PatchList({ diff, children, onOpen }: { diff: CodeDiff; children
           ) : null}
         </span>
       </div>
-      <ul className="border-b border-line">
+      <ul className="border-b border-line-soft">
         {diff.files.map((f, i) => (
           <FileSection key={f.path} file={f} open={isOpen(i)} onOpen={onOpen && (() => onOpen(f))} onToggle={() => setToggled((t) => ({ ...t, [f.path]: !isOpen(i) }))} />
         ))}
@@ -108,8 +108,8 @@ function FileSection({ file: f, open, onOpen, onToggle }: { file: FileDiff; open
   const large = !reason && f.added + f.deleted > LARGE;
   const at = f.path.lastIndexOf("/") + 1;
   return (
-    <li className="border-t border-line">
-      <div className={cx("group/file sticky top-0 z-10 flex h-7 items-center gap-1 bg-surface pr-2 hover:bg-hover pointer-coarse:h-11", open && "shadow-[0_1px_0_var(--color-line)]")}>
+    <li className="border-t border-line-soft">
+      <div className={cx("group/file sticky top-0 z-10 flex h-9 items-center gap-1 bg-pane pr-2.5 hover:bg-hover pointer-coarse:h-11", open && "border-b border-line-soft")}>
         <button
           type="button"
           aria-expanded={open}

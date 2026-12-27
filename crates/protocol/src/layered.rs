@@ -1,14 +1,15 @@
 //! How Turnout's own options are named and layered (`docs/CONFIG.md`), shared by the Hub, the
 //! node, the desktop app and the CLI.
 //!
-//! One rule everywhere, later wins: **built-in default < config file < environment < command-line
-//! flag < what the app saved** (the Hub's `hub_settings` table, the node's `settings.json`, the
-//! desktop's `desktop.json`). An option has one snake_case name `x`: the file key is `x`, the
-//! environment variable `TURNOUT_X`, the flag `--x` with `-` for `_`.
+//! One strict rule everywhere, later wins: **built-in default < config file (TOML / UI-saved) <
+//! environment variable (`TURNOUT_*`) < command-line flag (`--*`)**. An option has one snake_case
+//! name `x`: the file key is `x`, the environment variable `TURNOUT_X`, the flag `--x` with `-`
+//! for `_`.
 //!
 //! The config file's values become the defaults of the clap arguments ([`apply_file`]), so clap's
-//! own order (flag > env > default) gives the rest.
+//! own order (flag > env > default) enforces the hierarchy automatically.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Prefix of every environment variable Turnout reads for itself.
@@ -127,7 +128,7 @@ pub fn apply_file(
     Ok(cmd)
 }
 
-fn is_extra(extra: &[&str], key: &str) -> bool {
+pub fn is_extra(extra: &[&str], key: &str) -> bool {
     extra.iter().any(|e| {
         if e.ends_with('_') {
             key.starts_with(e) && key.len() > e.len()
@@ -135,6 +136,55 @@ fn is_extra(extra: &[&str], key: &str) -> bool {
             *e == key
         }
     })
+}
+
+/// Option names currently overridden by an environment variable or command-line flag (including
+/// any `TURNOUT_*` variables matching `extra`). Sorted and deduplicated.
+pub fn env_overrides(
+    cmd: &clap::Command,
+    matches: &clap::ArgMatches,
+    extra: &[&str],
+) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for a in cmd.get_arguments() {
+        let id = a.get_id().as_str();
+        if matches!(
+            matches.value_source(id),
+            Some(clap::parser::ValueSource::EnvVariable | clap::parser::ValueSource::CommandLine)
+        ) {
+            out.insert(id.to_owned());
+        }
+    }
+    if !extra.is_empty() {
+        for (k, v) in std::env::vars() {
+            if v.trim().is_empty() {
+                continue;
+            }
+            if let Some(rest) = k.strip_prefix(ENV_PREFIX) {
+                let name = rest.to_ascii_lowercase();
+                if is_extra(extra, &name) {
+                    out.insert(name);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// True when `TURNOUT_<NAME>` is set in the environment to a non-empty value.
+pub fn env_is_set(name: &str) -> bool {
+    std::env::var(env_name(name))
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Parse a boolean switch from `TURNOUT_<NAME>` using [`parse_switch`]. Returns `None` when
+/// unset, empty, or invalid.
+pub fn env_switch(name: &str) -> Option<bool> {
+    std::env::var(env_name(name))
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| parse_switch(&v).ok())
 }
 
 /// The id of the config file's argument, read before the real parse (env or flag only).
@@ -178,6 +228,10 @@ pub struct Lookup {
 impl Lookup {
     pub fn new(file: toml::Table) -> Self {
         Self { file }
+    }
+
+    pub fn table(&self) -> &toml::Table {
+        &self.file
     }
 
     /// Option `name`: a non-empty `TURNOUT_<NAME>`, else the file's value.

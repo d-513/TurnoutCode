@@ -55,7 +55,7 @@ export function Peek({ layout: l, what, by, view, now }: { layout: TimelineLayou
         data-testid="peek"
         key={`${what.kind} ${what.kind === "text" ? what.text : what.kind === "chat" ? what.chat : what.kind === "commit" ? what.mark : what.merge}`}
         className={cx(
-          "absolute left-0 flex w-max max-w-full animate-fade-in flex-col gap-0.5 rounded-md bg-overlay px-2.5 py-1.5 text-xs leading-snug text-fg shadow-pop",
+          "absolute left-0 flex w-max max-w-full animate-fade-in flex-col gap-0.5 rounded-xl bg-overlay px-3 py-2 text-xs leading-snug text-fg shadow-pop",
           sheet ? "[animation-delay:450ms]" : "[animation-delay:90ms]",
           p.above ? "bottom-0" : "top-0",
         )}

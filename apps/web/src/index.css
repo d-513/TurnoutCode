@@ -23,6 +23,7 @@
   --font-code: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   --color-bg: oklch(0.992 0.003 85);
+  --color-pane: oklch(0.975 0.004 82);
   --color-surface: oklch(0.955 0.005 80);
   --color-raised: oklch(0.946 0.006 80);
   --color-composer: oklch(1 0 0);
@@ -93,8 +94,9 @@
   --radius-xl: 14px;
   --radius-2xl: 18px;
 
-  /* Elevation: soft ambient depth for the inset canvas, composer, and floating layers. */
+  /* Elevation: soft ambient depth for the inset canvas, sheets, composer, and floating layers. */
   --shadow-canvas: 0 0 0 1px oklch(0.22 0.008 70 / 0.07), 0 1px 3px oklch(0.22 0.008 70 / 0.04);
+  --shadow-sheet: 0 1px 3px oklch(0.22 0.008 70 / 0.06), 0 1px 1px oklch(0.22 0.008 70 / 0.03);
   --shadow-composer: 0 0 0 1px oklch(0.22 0.008 70 / 0.09), 0 4px 16px -4px oklch(0.22 0.008 70 / 0.08), 0 1px 2px oklch(0.22 0.008 70 / 0.04);
   --shadow-composer-focus: 0 0 0 1px oklch(0.22 0.008 70 / 0.22), 0 8px 24px -6px oklch(0.22 0.008 70 / 0.12);
   --shadow-pop: 0 0 0 1px oklch(0.22 0.008 70 / 0.08), 0 10px 28px -6px oklch(0.22 0.008 70 / 0.14), 0 2px 6px -1px oklch(0.22 0.008 70 / 0.06);
@@ -210,6 +212,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --color-bg: oklch(0.172 0.004 70);
+    --color-pane: oklch(0.188 0.0045 70);
     --color-surface: oklch(0.208 0.005 70);
     --color-raised: oklch(0.232 0.006 70);
     --color-composer: oklch(0.228 0.006 70);
@@ -240,6 +243,7 @@
     --color-err: oklch(0.72 0.16 26);
 
     --shadow-canvas: 0 0 0 1px oklch(0.94 0.005 80 / 0.065), inset 0 1px 0 oklch(0.94 0.005 80 / 0.03);
+    --shadow-sheet: 0 1px 3px oklch(0.04 0 0 / 0.32), 0 1px 1px oklch(0.04 0 0 / 0.2);
     --shadow-composer: 0 0 0 1px oklch(0.94 0.005 80 / 0.09), inset 0 1px 0 oklch(0.94 0.005 80 / 0.05), 0 8px 28px -8px oklch(0.05 0 0 / 0.65);
     --shadow-composer-focus: 0 0 0 1px oklch(0.94 0.005 80 / 0.18), inset 0 1px 0 oklch(0.94 0.005 80 / 0.07), 0 12px 32px -8px oklch(0.05 0 0 / 0.78);
     --shadow-pop: 0 0 0 1px oklch(0.94 0.005 80 / 0.1), inset 0 1px 0 oklch(0.94 0.005 80 / 0.04), 0 12px 32px -6px oklch(0.04 0 0 / 0.68);

@@ -1,0 +1,85 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+
+const toc = [
+  { id: "model", label: "Core model" },
+  { id: "topology", label: "Topology" },
+  { id: "hierarchy", label: "UI hierarchy" },
+  { id: "next-steps", label: "Where to go next" },
+];
+---
+
+<DocsLayout
+  title="Overview"
+  description="Turnout Code architecture, core primitives, and how Hub, Nodes, and Clients fit together."
+  toc={toc}
+>
+  <h1>Turnout Code</h1>
+  <p class="doc-lead">
+    A self-hosted control plane for coding agents that keeps <strong>state</strong> (chats, diffs, uncommitted files, branches, PRs) apart from <strong>compute</strong> (laptops, servers, containers, VMs).
+  </p>
+
+  <h2 id="model">Core model</h2>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Binary</th>
+          <th>Responsibility</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Hub</strong></td>
+          <td><code>turnout-hub</code></td>
+          <td>SQLite state, bare Git mirrors, BLAKE3 dirty-file vault, branch-lease scheduler, HTTP/WS API, previews, connected sandbox APIs, and web UI.</td>
+        </tr>
+        <tr>
+          <td><strong>Node</strong></td>
+          <td><code>turnoutd</code></td>
+          <td>Runs on any Linux/macOS computer or sandbox. Dials <strong>outbound</strong> to the Hub over <code>iroh</code> QUIC (zero open node ports). Composable roles: <em>runner</em> (workspaces, ACP agents, terminals, ports), <em>executor</em> (built-in sandboxes), and/or <em>route</em> (forwards Hub to private Incus/Docker APIs).</td>
+        </tr>
+        <tr>
+          <td><strong>Desktop</strong></td>
+          <td><code>turnout-desktop</code></td>
+          <td>Tauri v2 app bundling the web UI and embedding <code>turnoutd</code> via Smart Attach. Works offline against local folders and <code>local_cache.db</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Web / PWA &amp; CLI</strong></td>
+          <td><code>/</code> · <code>turnout</code></td>
+          <td>Served by the Hub at <code>/</code> (installable mobile PWA). The CLI manages status, ports, TCP forwards, artifacts, and Code Graph queries.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="topology">Topology</h2>
+  <pre><code>Desktop (Tauri v2) ─┐                                        ┌─ turnoutd (laptop: runner + executor)
+Mobile PWA ─────────┼─ HTTP/JSON + WS ─▶ Hub ◀─ iroh QUIC ───┼─ turnoutd (LAN box / route to Incus)
+Browser / CLI ──────┘    /api/v1         (axum, SQLite,      └─ turnoutd (sandbox guest: runner only)
+                                          bare Git, BLAKE3)</code></pre>
+
+  <ul>
+    <li><strong>One node per branch at a time.</strong> Multiple chats on the same node share the branch worktree; moving a branch to another node flushes Git + CAS, transfers the lease, and hydrates the target.</li>
+    <li><strong>Two-layer sync.</strong> Commits push to the Hub's bare Git mirror (<code>turnout</code> remote); dirty/untracked files sync as BLAKE3 manifests. <code>origin</code> is never mutated until you push.</li>
+    <li><strong>Multi-user isolation.</strong> Strict per-user scoping across projects, nodes, sandboxes, credentials, previews, and WebSocket events. No cross-user sharing in V1.</li>
+    <li><strong>No versioned releases.</strong> Hub, daemon, desktop, and web UI are always updated together from <code>main</code> (via Nix flake or the CI container image).</li>
+  </ul>
+
+  <h2 id="hierarchy">UI hierarchy</h2>
+  <p>
+    Every project is organized as <code>project › branch › place</code>:
+  </p>
+  <ul>
+    <li><strong>Project places:</strong> <code>Timeline</code> (parallel branches &amp; chats), <code>Artifacts</code> (synced non-Git files &amp; plans), <code>Dashboards</code> (agent-built pages), and opt-in <code>Code Graph</code>.</li>
+    <li><strong>Branch places:</strong> <code>Chat</code> (ACP conversation &amp; diffs), <code>Code</code> (editor with live LSPs), <code>Terminal</code> (branch PTY shells), and <code>App</code> (<code>.turnout.toml</code> services &amp; tasks).</li>
+  </ul>
+
+  <h2 id="next-steps">Where to go next</h2>
+  <ul>
+    <li><a href="/docs/deployment">Deployment</a> — install the Hub (NixOS or container), configure TLS/OIDC, and join nodes.</li>
+    <li><a href="/docs/capabilities">Capabilities</a> — agents, sandboxes, sync, browser/desktop tools, LSPs, Code Graph, and security boundaries.</li>
+    <li><a href="/docs/configuration">Configuration</a> — precedence rules, default XDG paths, <code>.turnout.toml</code>, and key options.</li>
+  </ul>
+</DocsLayout>

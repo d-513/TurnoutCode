@@ -14,6 +14,7 @@ import { Picker } from "../../components/Popover";
 import { IconArrowDown, IconArrowUp } from "../../components/icons";
 import { activeTab, dirtyPaths, isDirty } from "./buffers";
 import { keys } from "./keys";
+import { effectiveWrap, setLayout, useCodeLayout } from "./layout";
 import { hasBundledChecks } from "./lsp/bundled";
 import { lspFile } from "./lsp/servers";
 import type { SessionState } from "./lsp/session";
@@ -22,8 +23,8 @@ import { describeServer } from "./lsp/status";
 import { plural, sentence } from "./parts";
 import type { Workspace } from "./workspace";
 
-const ITEM = "flex h-full shrink-0 items-center gap-1 px-2 whitespace-nowrap";
-const BUTTON = cx(ITEM, "hover:bg-fg/[0.07] hover:text-fg focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] disabled:opacity-60");
+const ITEM = "flex h-6 shrink-0 items-center gap-1 rounded-md px-2 whitespace-nowrap";
+const BUTTON = cx(ITEM, "hover:bg-fg/[0.055] hover:text-fg focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] disabled:opacity-60");
 
 export type Place = {
   project: Project;
@@ -89,7 +90,7 @@ export function useSync({ project, branch, version, tip, onSynced }: Place) {
   return { busy, sync, text, tone, label: local ? "Sync now: bring this branch's work from the node to the Hub" : `Fetch from ${project.origin_url}` };
 }
 
-export type EditingState = { text: string; tone?: "warn" | "err"; holding: boolean; dirty: boolean };
+export type EditingState = { text: string; tone?: "warn" | "err"; holding: boolean; dirty: boolean; node?: string };
 
 /** Where the user's edits are, in one sentence. */
 export function useEditingState(ws: Workspace): EditingState | null {
@@ -103,8 +104,8 @@ export function useEditingState(ws: Workspace): EditingState | null {
   if (phase === "refused" && dirty) return { text: `${plural(dirty, "file")} not saved, the branch is in use`, tone: "warn", holding, dirty: true };
   if (phase === "opening") return { text: "Starting to edit…", holding, dirty: dirty > 0 };
   if (holding) {
-    const where = session?.node_name ? `Editing on ${session.node_name}` : "Editing";
-    return { text: `${where}. Chats on this branch wait`, holding, dirty: dirty > 0 || saving };
+    const node = session?.node_name ?? undefined;
+    return { text: node ? `Editing on ${node}` : "Editing. Chats on this branch wait", holding, dirty: dirty > 0 || saving, node };
   }
   return dirty ? { text: `${plural(dirty, "file")} not saved`, tone: "warn", holding, dirty: true } : null;
 }
@@ -126,17 +127,19 @@ export function StatusBar({ ws, onDone, onLine, onProblems, ...place }: Place & 
   const { tip } = place;
   const tab = useStore(ws.store, activeTab);
   const { cursor, indent, language } = useStore(ws.status, (s) => s);
+  const { wrap } = useCodeLayout();
   const saving = useStore(ws.store, (s) => s.saving);
   const sync = useSync(place);
   const editing = useEditingState(ws);
   const doc = tab?.doc;
   const path = doc && (doc.kind === "file" || doc.kind === "diff") ? doc.path : null;
+  const wrapped = path ? effectiveWrap(wrap, path) : false;
   const unsaved = useStore(ws.store, (s) => !!path && isDirty(s.buffers[path]));
   const server = useLanguageServer(ws, doc?.kind === "file" && doc.ref === "local" ? doc.path : null);
 
   return (
-    <footer aria-label="Status" className="flex h-6 shrink-0 items-stretch border-t border-line bg-surface text-xs text-muted max-md:hidden">
-      <VersionPicker {...place} className="h-full! rounded-none! text-xs! hover:bg-fg/[0.07]!" />
+    <footer aria-label="Status" className="flex h-8 shrink-0 items-center gap-0.5 border-t border-line-soft bg-pane px-2 text-xs text-muted max-md:hidden">
+      <VersionPicker {...place} className="h-6! rounded-md! text-xs! hover:bg-fg/[0.055]!" />
       {tip?.has_origin && (tip.ahead || tip.behind) ? (
         <span className={cx(ITEM, "text-faint")} title={[tip.ahead && `${plural(tip.ahead, "commit")} not on origin`, tip.behind && `${plural(tip.behind, "commit")} behind origin`].filter(Boolean).join(", ")}>
           {tip.ahead ? (
@@ -167,7 +170,12 @@ export function StatusBar({ ws, onDone, onLine, onProblems, ...place }: Place & 
             {editing.text}
           </span>
           {editing.holding ? (
-            <button type="button" className={cx(BUTTON, "font-medium underline decoration-ghost underline-offset-2")} title="Save and let chats have the branch" onClick={onDone}>
+            <button
+              type="button"
+              className={cx(BUTTON, "font-medium underline decoration-ghost underline-offset-2")}
+              title={editing.node ? "Save and finish editing" : "Save and let chats have the branch"}
+              onClick={onDone}
+            >
               Done
             </button>
           ) : null}
@@ -195,6 +203,15 @@ export function StatusBar({ ws, onDone, onLine, onProblems, ...place }: Place & 
             {cursor.cursors > 1 ? `, ${cursor.cursors} cursors` : cursor.selected ? `, ${cursor.selected} selected` : ""}
           </button>
           {indent ? <span className={cx(ITEM, "max-lg:hidden")}>{indent.tabs ? `Tabs: ${indent.size}` : `Spaces: ${indent.size}`}</span> : null}
+          <button
+            type="button"
+            className={cx(BUTTON, "max-lg:hidden")}
+            title={`Toggle word wrap (${keys("Alt+Z")})`}
+            onClick={() => setLayout({ wrap: !wrapped })}
+            data-testid="word-wrap"
+          >
+            {wrapped ? "Wrap" : "No wrap"}
+          </button>
           <span className={ITEM}>{language}</span>
           {server ? (
             server.retry ? (

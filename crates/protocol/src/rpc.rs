@@ -841,6 +841,12 @@ pub enum HubRequest {
         check: String,
         credential: Delivered,
     },
+    /// Read the node's effective configuration and `node.toml` ([`DaemonResponse::NodeConfig`]).
+    GetNodeConfig,
+    /// Update the node's `node.toml` from the Hub UI ([`DaemonResponse::NodeConfig`]).
+    UpdateNodeConfig {
+        req: Json<crate::api::UpdateNodeConfigRequest>,
+    },
 }
 
 /// Remove the folder of a branch, if there is one, and everything the node remembers about it.
@@ -915,6 +921,7 @@ pub enum DaemonResponse {
         ok: bool,
         output: String,
     },
+    NodeConfig(Json<crate::api::NodeConfigView>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

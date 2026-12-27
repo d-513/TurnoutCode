@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AT_END, hold, intendUp, jump, keep, NEAR, resized, scrolled, showJump, start, type Follow, type Metrics } from "./follow";
+import { AT_END, hold, intendDown, intendUp, jump, keep, NEAR, resized, scrolled, showJump, start, type Follow, type Metrics } from "./follow";
 
 /** A view 500 high over content `height` high, scrolled to `top`. */
 const m = (top: number, height = 2000, client = 500): Metrics => ({ top, height, client });
@@ -56,6 +56,17 @@ describe("following the end", () => {
   it("follows again when everything fits", () => {
     const away: Follow = { ...atEnd(), following: false, top: 0 };
     expect(resized(away, m(0, 400), false).next.following).toBe(true);
+  });
+
+  it("re-anchors on downward intent when already at or near the end", () => {
+    const detachedAtEnd: Follow = { ...atEnd(), following: false, unseen: true };
+    const reanchored = intendDown(detachedAtEnd, end());
+    expect(reanchored.following).toBe(true);
+    expect(reanchored.unseen).toBe(false);
+    // Near the end also re-anchors; far away or while held does not.
+    expect(intendDown(detachedAtEnd, m(1500 - NEAR)).following).toBe(true);
+    expect(intendDown(detachedAtEnd, m(1000)).following).toBe(false);
+    expect(intendDown({ ...detachedAtEnd, held: true }, end()).following).toBe(false);
   });
 });
 

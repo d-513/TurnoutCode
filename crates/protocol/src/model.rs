@@ -85,9 +85,10 @@ string_enum!(
     /// * `plan`: read-only, may ask the user and wait; ends with a plan in the artifacts' `plans/`.
     /// * `build`: carries out a plan and ticks its points; never waits for the user.
     /// * `review`: judges the changes, changes nothing; answers with Turnout's `verdict` tool.
+    /// * `orchestrator`: delegates heavy work to subagents and returns quickly for user queries.
     /// * `reconcile`: finishes a merge of the Hub ([`crate::rpc::StartMerge`]); a chat with such a
     ///   message stays on its branch and waits for the user after each turn.
-    StepKind { Plan = "plan", Build = "build", Review = "review", Reconcile = "reconcile" }
+    StepKind { Plan = "plan", Build = "build", Review = "review", Orchestrator = "orchestrator", Reconcile = "reconcile" }
 );
 
 /// What a step the user chose works from ([`SessionPayload::StepBrief`]). The Hub turns step and

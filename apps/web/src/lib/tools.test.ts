@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemOf } from "./timeline";
-import { ansi, commandOutput, describeTool, diffLines, editRows, foldable, readContent, shortPath, summarize, toolEdits } from "./tools";
+import { ansi, commandOutput, describeTool, diffLines, editRows, foldable, groupStats, readContent, shortPath, summarize, toolEdits } from "./tools";
 
 let n = 0;
 function tool(title: string, raw: Record<string, unknown>, status = "completed"): ItemOf<"tool"> {
@@ -78,12 +78,60 @@ describe("runs of tool calls", () => {
     expect(summarize(items)).toBe("Read 2 files, ran 1 command, searched once, used 1 tool");
   });
 
-  it("fold only finished, fine calls that are not file changes or notes", () => {
+  it("distinguishes writes, edits, deletes and moves, and deduplicates file paths", () => {
+    expect(
+      summarize([
+        tool("Write src/a.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.ts", oldText: null, newText: "a\n" }] }),
+        tool("Write src/b.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/b.ts", oldText: null, newText: "b\n" }] }),
+        tool("Write src/c.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/c.ts", oldText: null, newText: "c\n" }] }),
+      ]),
+    ).toBe("Wrote 3 files");
+
+    expect(
+      summarize([
+        tool("apply_patch", {
+          kind: "edit",
+          content: [
+            { type: "diff", path: "/p/src/a.ts", oldText: "1", newText: "2" },
+            { type: "diff", path: "/p/src/b.ts", oldText: "1", newText: "2" },
+          ],
+        }),
+        tool("Edit src/b.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/b.ts", oldText: "2", newText: "3" }] }),
+        tool("Edit src/c.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/c.ts", oldText: "1", newText: "2" }] }),
+      ]),
+    ).toBe("Edited 3 files");
+
+    expect(
+      summarize([
+        tool("Read a.ts", { kind: "read" }),
+        tool("Read b.ts", { kind: "read" }),
+        tool("Edit a.ts", { kind: "edit", content: [{ type: "diff", path: "/p/a.ts", oldText: "1", newText: "2" }] }),
+        tool("Delete old.ts", { kind: "delete" }),
+        tool("Move x.ts", { kind: "move" }),
+      ]),
+    ).toBe("Read 2 files, edited 1 file, deleted 1 file, moved 1 file");
+  });
+
+  it("totals added and deleted lines across a group", () => {
+    const items = [
+      tool("Edit a.ts", { kind: "edit", content: [{ type: "diff", path: "/p/a.ts", oldText: "a\nb\n", newText: "a\nB\nc\n" }] }),
+      tool("Write b.ts", { kind: "edit", content: [{ type: "diff", path: "/p/b.ts", oldText: null, newText: "x\ny\n" }] }),
+      tool("Read c.ts", { kind: "read" }),
+    ];
+    expect(groupStats(items)).toEqual({ added: 4, deleted: 1 });
+  });
+
+  it("folds finished successful calls including edits, but never failures, active calls, or notes", () => {
     expect(foldable(tool("Read a", { kind: "read" }))).toBe(true);
+    expect(foldable(tool("Edit a", { kind: "edit" }))).toBe(true);
+    expect(foldable(tool("Edit a", { kind: "edit", content: [{ type: "diff", path: "/p/a", oldText: "1", newText: "2" }] }))).toBe(true);
+    expect(foldable(tool("Delete a", { kind: "delete" }))).toBe(true);
+    expect(foldable(tool("Move a", { kind: "move" }))).toBe(true);
     expect(foldable(tool("Read a", { kind: "read" }, "in_progress"))).toBe(false);
+    expect(foldable(tool("Edit a", { kind: "edit" }, "pending"))).toBe(false);
+    expect(foldable(tool("sleep 10", { kind: "execute" }, "background"))).toBe(false);
     expect(foldable(tool("Read a", { kind: "read" }, "failed"))).toBe(false);
     expect(foldable(tool("make", { kind: "execute", exitCode: 2 }))).toBe(false);
-    expect(foldable(tool("Edit a", { kind: "edit" }))).toBe(false);
     expect(foldable(tool("Setup", { turnout: "setup" }))).toBe(false);
   });
 });

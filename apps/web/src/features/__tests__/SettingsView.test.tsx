@@ -39,11 +39,30 @@ const local = (o: Partial<LocalSettings> = {}): LocalSettings => ({
   isolate_network: false,
   isolate_network_unavailable: null,
   state_dir: "/Users/me/.local/state/turnout",
-  settings_path: "/Users/me/.config/turnout/settings.json",
-  saved: {},
+  config_path: "/Users/me/.config/turnout/node.toml",
+  toml: "",
+  file_keys: [],
+  env_overrides: [],
+  allow_ui_config_edit: true,
+  ui_edit_disabled_reason: null,
   restart_required: false,
   ...o,
 });
+
+const applyLocalPatch = (patch: LocalSettingsPatch, extra: Partial<LocalSettings> = {}): LocalSettings =>
+  local({
+    ...(patch.node_name ? { node_name: patch.node_name } : {}),
+    ...(patch.code_root ? { code_root: patch.code_root } : {}),
+    ...(patch.worktree_root !== undefined ? { worktree_root: patch.worktree_root || null } : {}),
+    ...(patch.hub_url !== undefined ? { hub_url: patch.hub_url || null } : {}),
+    ...(patch.cas_debounce_ms != null ? { cas_debounce_ms: patch.cas_debounce_ms } : {}),
+    ...(patch.browser_path !== undefined ? { browser_path: patch.browser_path || null } : {}),
+    ...(patch.run_chats != null ? { run_chats: patch.run_chats } : {}),
+    ...(patch.host_sandboxes != null ? { host_sandboxes: patch.host_sandboxes } : {}),
+    ...(patch.isolate_network != null ? { isolate_network: patch.isolate_network } : {}),
+    ...(patch.toml != null ? { toml: patch.toml } : {}),
+    ...extra,
+  });
 
 describe("SettingsView — This computer", () => {
   it("loads, edits and saves local settings over Tauri IPC and shows the restart banner", async () => {
@@ -52,7 +71,10 @@ describe("SettingsView — This computer", () => {
       if (cmd === "get_local_settings") return current;
       if (cmd === "update_local_settings") {
         const patch = args?.patch as LocalSettingsPatch;
-        current = local({ ...patch, saved: patch, restart_required: "node_name" in patch, worktree_root: patch.worktree_root || null });
+        current = applyLocalPatch(patch, {
+          file_keys: Object.keys(patch),
+          restart_required: "node_name" in patch,
+        });
         return current;
       }
       throw new Error(`unexpected ${cmd}`);
@@ -84,7 +106,7 @@ describe("SettingsView — This computer", () => {
       if (args) {
         const p = args.patch as LocalSettingsPatch;
         const path = p.browser_path || null;
-        current = local({ browser_path: path, browser: path, saved: p });
+        current = local({ browser_path: path, browser: path, file_keys: path ? ["browser_path"] : [] });
       }
       return current;
     });
@@ -100,12 +122,12 @@ describe("SettingsView — This computer", () => {
   });
 
   it("resetting one local field keeps other unsaved edits", async () => {
-    let current = local({ node_name: "studio", saved: { node_name: "studio" } });
+    let current = local({ node_name: "studio", file_keys: ["node_name"] });
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_local_settings") return current;
       if (cmd === "update_local_settings") {
         const patch = args?.patch as LocalSettingsPatch;
-        if (patch.node_name === "") current = local({ node_name: "laptop", saved: {} });
+        if (patch.node_name === "") current = local({ node_name: "laptop", file_keys: [] });
         return current;
       }
       throw new Error(`unexpected ${cmd}`);
@@ -129,7 +151,7 @@ describe("SettingsView — This computer", () => {
 
   it("switches the two roles separately; both may be off", async () => {
     const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>
-      args ? local({ ...(args.patch as LocalSettingsPatch), restart_required: true }) : local(),
+      args ? applyLocalPatch(args.patch as LocalSettingsPatch, { restart_required: true }) : local(),
     );
     (window as Win).__TAURI_INTERNALS__ = { invoke };
     render(<SettingsView tab="local" />);
@@ -141,6 +163,45 @@ describe("SettingsView — This computer", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save local settings" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { run_chats: false } }));
     expect(await screen.findByText(/take effect after restarting the daemon/)).toBeTruthy();
+  });
+
+  it("edits raw node.toml, locks env-overridden fields, and honors allow_ui_config_edit = false", async () => {
+    let current = local({
+      toml: 'oci_cpus = 2\n',
+      file_keys: ["oci_cpus"],
+      env_overrides: ["node_name"],
+    });
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_local_settings") return current;
+      if (cmd === "update_local_settings") {
+        const patch = args?.patch as LocalSettingsPatch;
+        current = local({ ...current, toml: patch.toml ?? current.toml });
+        return current;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    (window as Win).__TAURI_INTERNALS__ = { invoke };
+    const { unmount } = render(<SettingsView tab="local" />);
+    const name = (await screen.findByLabelText("Node name")) as HTMLInputElement;
+    expect(name.disabled).toBe(true);
+    expect(screen.getByText(/Pinned by TURNOUT_NODE_NAME/)).toBeTruthy();
+
+    const editor = screen.getByLabelText("node.toml") as HTMLTextAreaElement;
+    await userEvent.clear(editor);
+    await userEvent.type(editor, "oci_cpus = 4");
+    await userEvent.click(screen.getByRole("button", { name: "Save node.toml" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_local_settings", { patch: { toml: "oci_cpus = 4" } }));
+    unmount();
+
+    // When allow_ui_config_edit is false, fields and raw editor are disabled.
+    (window as Win).__TAURI_INTERNALS__ = {
+      invoke: vi.fn(async () =>
+        local({ allow_ui_config_edit: false, ui_edit_disabled_reason: "Disabled by TURNOUT_ALLOW_UI_CONFIG_EDIT=off" }),
+      ),
+    };
+    render(<SettingsView tab="local" />);
+    expect(await screen.findByText("Disabled by TURNOUT_ALLOW_UI_CONFIG_EDIT=off")).toBeTruthy();
+    expect((screen.getByLabelText("node.toml") as HTMLTextAreaElement).disabled).toBe(true);
   });
 });
 
@@ -222,7 +283,9 @@ describe("SettingsView — the node and the app", () => {
 
 describe("SettingsView — a network of its own for each chat", () => {
   it("turns it on for chats that start after the change", async () => {
-    const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) => (args ? local(args.patch as LocalSettingsPatch) : local()));
+    const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>
+      args ? applyLocalPatch(args.patch as LocalSettingsPatch) : local(),
+    );
     (window as Win).__TAURI_INTERNALS__ = { invoke };
     render(<SettingsView tab="local" />);
     const net = (await screen.findByRole("switch", { name: "A network of its own for each chat" })) as HTMLButtonElement;
@@ -247,6 +310,9 @@ describe("SettingsView — a network of its own for each chat", () => {
 describe("SettingsView — Hub", () => {
   const hub: HubSettings = {
     hub_data_dir: "/var/lib/turnout",
+    config_path: "/etc/turnout/hub.toml",
+    allow_ui_config_edit: true,
+    env_overrides: [],
     preview_domain: "preview.localhost",
     origin_poll_secs: 60,
     default_branch: "main",
@@ -485,6 +551,9 @@ describe("SettingsView — Hub", () => {
 describe("SettingsView — search", () => {
   const hub: HubSettings = {
     hub_data_dir: "/var/lib/turnout",
+    config_path: "/etc/turnout/hub.toml",
+    allow_ui_config_edit: true,
+    env_overrides: [],
     preview_domain: "preview.localhost",
     origin_poll_secs: 60,
     default_branch: "main",

@@ -4,6 +4,8 @@ description: Ink on paper, and the reverse. Colour is information.
 colors:
   bg: "oklch(0.992 0.003 85)"
   bg-dark: "oklch(0.172 0.004 70)"
+  pane: "oklch(0.975 0.004 82)"
+  pane-dark: "oklch(0.188 0.0045 70)"
   surface: "oklch(0.955 0.005 80)"
   surface-dark: "oklch(0.208 0.005 70)"
   raised: "oklch(0.946 0.006 80)"
@@ -154,6 +156,7 @@ Warm near-neutral stone and charcoal greys (hue 70–85), and colour only where 
 
 ### Neutral
 - **Canvas** (`bg`): the inset workspace canvas on desktop (warm ivory paper in light mode, deep velvet charcoal in dark mode) and the page on phones.
+- **Pane** (`pane`): gentle tonal step inside the inset canvas for Explorer, Branches panel, tab bars, status bars and diff headers.
 - **Shell / Surface** (`surface`): the outer frame (sidebar, top bar), phone navigation, code blocks and tool output.
 - **Raised** (`raised`): what the user wrote in a chat.
 - **Composer** (`composer`): the elevated message bar card.
@@ -210,6 +213,7 @@ Calm and layered. Depth comes from warm neutral tonal steps, the inset canvas fr
 
 **Shadow Vocabulary**
 - **Canvas** (`--shadow-canvas`): subtle rim and lift around the inset workspace canvas on desktop.
+- **Sheet** (`--shadow-sheet`): gentle lift on timeline chat sheets, branch tips and active Code tabs.
 - **Composer** (`--shadow-composer`, `--shadow-composer-focus`): the elevated floating message bar.
 - **Pop** (`--shadow-pop`): menus, tooltips, toasts, the message bar on the timeline.
 - **Modal** (`--shadow-modal`): dialogs.
@@ -244,10 +248,10 @@ Stroke icons from `components/icons.tsx` (24px grid, 1.6 stroke, `currentColor`,
 
 **The Run Panel Exception.** The Application page is a run panel like a dev tool's (VS Code's Run and Debug, Docker Desktop), used by glancing down a list of commands, so there icons carry meaning words would only slow down: Start, Stop and Run again are buttons with an icon and a word (play, stop square), Restart and Remove are icon-only, each command shows its kind (service: a window with a pulse; task: an arrow to a stop), ports show a globe (a page) or a plug (anything else), the node picker a server, the output pane a terminal. It is the user's call (2026-12-19). The Nodes page follows it for the kind of each row, since it lists mixed things: a computer (a monitor), a sandbox (a closed box), a built-in type (a chip for Firecracker microVMs, a ribbed container for containers), a connected server (a server), a route (two ends through a box); grey line icons from `components/icons.tsx`, never filled, tinted or boxed. 
 
-**The Code Page Exception.** The Code page is a lighter VS Code, and people find files and names in it by their VS Code look (the user's call, 2026-12-19). So there, and only there with the artifact lists that share its file tree: every file and folder carries its coloured file-type icon (Material Icon Theme, MIT, bundled, `features/code/FileIcon.tsx`); completions carry VS Code's codicons for what they are (method, field, class, struct, keyword, …), purple for functions, blue for values, orange for types (`--symbol-*` tokens), the rest grey; problems are wavy lines under the code, red for errors and amber for warnings, and the status bar counts them in words ("2 errors, 1 warning"). These colours are the code's, like syntax colours: they never mean "needs you".
+**The Code Page Exception.** The Code page is a lighter VS Code, and people find files and names in it by their editor cues (the user's call, 2026-12-19). So there, and only there with the artifact lists that share its file tree: every file carries its soft stroke file-type icon (Catppuccin Icons Latte/Mocha, MIT, bundled, `features/code/FileIcon.tsx`) paired with quiet monochrome folder outlines; completions carry VS Code's codicons for what they are (method, field, class, struct, keyword, …), purple for functions, blue for values, orange for types (`--symbol-*` tokens), the rest grey; problems are wavy lines under the code, red for errors and amber for warnings, and the status bar counts them in words ("2 errors, 1 warning"). These colours are the code's, like syntax colours: they never mean "needs you".
 
 ### Code
-A lighter VS Code in Turnout's tokens and fonts. Explorer rows and tabs get a faint fill on hover; the open file a stronger one. While a language server answers, the editor completes as you type (Ctrl+Space asks, Tab or Enter takes, Esc closes): one row per name with its kind icon, the matched part in bold, what it is on the right in grey; the chosen one's signature and documentation stand in a pane beside the list. Hover cards and signature help are overlay panels with 12px corners: the signature in the code font, a 1px line, then the documentation; the parameter being written is bold and underlined. F12 or Ctrl-click goes to a definition, F8 to the next problem, Ctrl+Shift+M lists them under the editor. The status bar says in words what serves the file ("rust-analyzer", "No language server", "Language server unavailable"), never a dot.
+A calmer, Turnout-native code workspace that keeps the familiar VS Code cues people read at a glance (file icons, codicons, wavy diagnostics) inside Turnout's warm tokens, fonts and cushioned geometry. Explorer, tab strip, status bar and diff headers sit on the quiet `pane` tone divided by soft hairlines (`line-soft`); Explorer rows are inset with `8px` corners and hover/selected fills; open tabs are soft `10px` segments with the active file lifted onto `bg` with `--shadow-sheet` rather than boxed grid hairlines; Find floats as a `14px` overlay card inset from the top-right. While a language server answers, the editor completes as you type (Ctrl+Space asks, Tab or Enter takes, Esc closes): one row per name with its kind icon, the matched part in bold, what it is on the right in grey; the chosen one's signature and documentation stand in a pane beside the list. Hover cards and signature help are overlay panels with 14px corners: the signature in the code font, a soft 1px line, then the documentation; the parameter being written is bold and underlined. F12 or Ctrl-click goes to a definition, F8 to the next problem, Ctrl+Shift+M lists them under the editor. The status bar says in words what serves the file ("rust-analyzer", "No language server", "Language server unavailable"), never a dot.
 
 ### Run panel (Application)
 One section per branch: branch icon and name, "default", what runs in words ("2 running, 1 failed", only the failed part red), and on the right "Runs on" with the node picker. Then one line per command: chevron, kind icon, name in mono with its description, the state in a column of its own, actions on the right. The state reads like a chat's: the moving bar and "Running for 1h 2m" (counts up), "Starting for 4s", the red cross and "Failed, exit 1 5m ago", the green check and "Done" for a task that passed (the only check, as for CI), the grey dot and "Stopped", "Ended" or "Not running". Under the name, the page it serves as "Open :20010" with its title, other ports by number and process. A line opens into a pane that reads like a terminal: margin ground, 8px corners, the command line on top with a copy button, JetBrains Mono, lines that report a failure in red, following the end with a "Latest" button when scrolled up. A branch without commands teaches: what a service and a task are, the `.turnout.toml` snippet with a Copy button, and "Ask an agent to add them". On a phone the state goes under the name and the actions stay beside it.

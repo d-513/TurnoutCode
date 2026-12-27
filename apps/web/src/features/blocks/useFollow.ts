@@ -8,7 +8,7 @@
 //   runs on, has none, and two anchors chosen differently would undo each other. We keep our own: the deepest element at
 //   the view's top edge, and where it was.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { hold, intendUp, jump, keep, resized, scrolled, showJump, start, UP_KEYS, type Follow, type Metrics } from "../../lib/follow";
+import { DOWN_KEYS, hold, intendDown, intendUp, jump, keep, resized, scrolled, showJump, start, UP_KEYS, type Follow, type Metrics } from "../../lib/follow";
 
 type Anchor = { el: Element; at: number };
 
@@ -19,8 +19,14 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
   const [jumpShown, setJump] = useState(false);
 
   const metrics = (el: HTMLElement): Metrics => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
-  const write = (el: HTMLElement, to: number | null) => {
-    if (to !== null) el.scrollTop = to;
+  /** Write `to` (if any) and read back the browser's actual clamped `scrollTop` so fractional-DPR clamping never looks
+   *  like a user scroll up, and a no-op write never leaves a stale `wrote` behind. */
+  const apply = (el: HTMLElement, r: { next: Follow; to: number | null }): Follow => {
+    if (r.to === null) return r.next;
+    const before = el.scrollTop;
+    el.scrollTop = r.to;
+    const actual = el.scrollTop;
+    return { ...r.next, top: actual, wrote: Math.abs(actual - before) > 0.01 ? actual : null };
   };
   /** What is read now: the deepest element under the view's top edge (a paragraph rather than the whole reply). */
   const mark = (el: HTMLElement) => {
@@ -39,13 +45,27 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     setJump(showJump(next, metrics(el)));
   };
 
-  // A new chat starts at its end.
+  // A new chat starts at its end. Also re-snap on the first animation frame in case container queries,
+  // fonts, Composer autosize, or async panels settle after the synchronous mount layout pass.
   useLayoutEffect(() => {
     const el = view.current;
     if (!el) return;
     anchor.current = null;
-    el.scrollTop = el.scrollHeight;
-    update(el, { ...start(), top: el.scrollTop, wrote: el.scrollTop });
+    height.current = el.scrollHeight;
+    update(el, apply(el, { next: start(), to: el.scrollHeight }));
+    let raf = 0;
+    if (typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(() => {
+        if (!s.current.following || s.current.held) return;
+        const m = metrics(el);
+        height.current = m.height;
+        const r = resized(s.current, m, true);
+        if (r.to !== null) update(el, apply(el, r));
+      });
+    }
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [key]);
 
   useEffect(() => {
@@ -54,23 +74,25 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     if (!el || !inner) return;
     height.current = el.scrollHeight;
 
+    const release = () => {
+      if (s.current.held) update(el, hold(s.current, false, metrics(el)));
+    };
+
     const onResize = () => {
       const m = metrics(el);
       const grew = m.height > height.current + 0.5;
       height.current = m.height;
       if (s.current.following) {
         const r = resized(s.current, m, grew);
-        write(el, r.to);
-        update(el, r.next);
+        update(el, apply(el, r));
         return;
       }
       const a = anchor.current;
       const after = a && a.el.isConnected ? a.el.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
       const k = keep(s.current, m, a?.at ?? null, after);
-      write(el, k.to);
-      const r = resized(k.next, metrics(el), grew);
-      write(el, r.to);
-      update(el, r.next);
+      const afterKeep = apply(el, k);
+      const r = resized(afterKeep, metrics(el), grew);
+      update(el, apply(el, r));
       mark(el);
     };
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
@@ -82,31 +104,49 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       mark(el);
     };
     const up = () => {
+      release();
       update(el, intendUp(s.current, metrics(el)));
       mark(el);
     };
+    const down = () => {
+      release();
+      const next = intendDown(s.current, metrics(el));
+      if (next !== s.current) {
+        update(el, next);
+        mark(el);
+      }
+    };
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0 && !innerScroll(e.target, el, -1)) up();
+      else if (e.deltaY > 0 && !innerScroll(e.target, el, 1)) down();
     };
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       if (UP_KEYS.has(e.key) || (e.key === " " && e.shiftKey)) up();
+      else if (DOWN_KEYS.has(e.key) || (e.key === " " && !e.shiftKey)) down();
     };
     let touchY: number | null = null;
-    const onTouchStart = (e: TouchEvent) => (touchY = e.touches[0]?.clientY ?? null);
+    const onTouchStart = (e: TouchEvent) => {
+      release();
+      touchY = e.touches[0]?.clientY ?? null;
+    };
     const onTouchMove = (e: TouchEvent) => {
       const y = e.touches[0]?.clientY;
       if (y === undefined || touchY === null) return;
       // The finger pulls the page down: the view goes up.
       if (y > touchY + 2 && !innerScroll(e.target, el, -1)) up();
+      else if (y < touchY - 2 && !innerScroll(e.target, el, 1)) down();
       touchY = y;
     };
-    // The scrollbar is part of the scroller and outside its client box.
+    // The scrollbar is part of the scroller and outside its client box. Native scrollbars often swallow `pointerup`
+    // when dragged, so we also release on `mouseup`, `blur`, and any `pointermove` with the primary button no longer
+    // pressed — otherwise `held` stays true forever and manually scrolling back to the bottom never re-anchors.
     const onPointerDown = (e: PointerEvent) => {
       if (e.target === el && e.offsetX >= el.clientWidth) update(el, hold(s.current, true, metrics(el)));
+      else release();
     };
-    const onPointerUp = () => {
-      if (s.current.held) update(el, hold(s.current, false, metrics(el)));
+    const onPointerMove = (e: PointerEvent) => {
+      if (s.current.held && (e.buttons & 1) === 0) release();
     };
     // Opening a tool call (anything with `aria-expanded`) at the end must not scroll it away: what was pressed stays put.
     const onOpen = (e: Event) => {
@@ -119,6 +159,26 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       anchor.current = { el: t, at };
     };
 
+    const snapIfFollowing = () => {
+      if (!s.current.following || s.current.held) return;
+      const m = metrics(el);
+      height.current = m.height;
+      const r = resized(s.current, m, true);
+      if (r.to !== null) update(el, apply(el, r));
+    };
+    let visRaf = 0;
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      snapIfFollowing();
+      if (typeof requestAnimationFrame === "function") {
+        if (visRaf) cancelAnimationFrame(visRaf);
+        visRaf = requestAnimationFrame(() => {
+          visRaf = 0;
+          snapIfFollowing();
+        });
+      }
+    };
+
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("keydown", onKey);
@@ -126,9 +186,14 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     el.addEventListener("touchmove", onTouchMove, { passive: true });
     el.addEventListener("pointerdown", onPointerDown);
     inner.addEventListener("click", onOpen, { capture: true });
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("mouseup", release);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      if (visRaf) cancelAnimationFrame(visRaf);
       ro?.disconnect();
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel);
@@ -137,8 +202,12 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("pointerdown", onPointerDown);
       inner.removeEventListener("click", onOpen, { capture: true });
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("mouseup", release);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -146,9 +215,8 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
   const toEnd = useCallback(() => {
     const el = view.current;
     if (!el) return;
-    const j = jump(s.current, metrics(el));
-    write(el, j.to);
-    update(el, j.next);
+    anchor.current = null;
+    update(el, apply(el, jump(s.current, metrics(el))));
   }, []);
 
   /** To an element (a pinned message), its top a little below the view's, no longer following. */
@@ -158,9 +226,8 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
     const m = metrics(el);
     const to = Math.max(0, Math.min(m.height - m.client, m.top + target.getBoundingClientRect().top - el.getBoundingClientRect().top - margin));
-    s.current = { ...s.current, following: false, wrote: to, top: to };
-    el.scrollTop = to;
-    update(el, s.current);
+    const next = apply(el, { next: { ...s.current, following: false, wrote: to, top: to }, to });
+    update(el, next);
     mark(el);
   }, []);
 

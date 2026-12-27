@@ -1,6 +1,6 @@
 # Options and the systemd user service for the node daemon (`turnoutd`), shared by the NixOS desktop module and
 # the home-manager module. Every option maps to a TURNOUT_* variable (docs/CONFIG.md); `settings` becomes a
-# node.toml below them. What the app saves (settings.json, Settings -> This computer) wins over both.
+# node.toml below them. Strict precedence: built-in defaults < node.toml < TURNOUT_* env vars < CLI flags.
 { lib, pkgs, self }:
 let
   inherit (lib) mkOption mkEnableOption types;
@@ -27,6 +27,9 @@ let
       TURNOUT_LSP_PATH = languageServerPath cfg;
     }
     // screenVariables cfg
+    // lib.optionalAttrs (!cfg.allowUiConfigEdit) {
+      TURNOUT_ALLOW_UI_CONFIG_EDIT = "0";
+    }
     // lib.optionalAttrs (cfg.settings != { }) {
       TURNOUT_NODE_CONFIG = "${(pkgs.formats.toml { }).generate "node.toml" cfg.settings}";
     };
@@ -88,7 +91,7 @@ in
         default = null;
         example = "~/code";
         description = ''
-          TURNOUT_CODE_ROOT: where project folders live. `settings.json` (Settings -> This computer) wins over this.
+          TURNOUT_CODE_ROOT: where project folders live. Pins the option above `node.toml`.
           `~` and `%h` mean the home folder.
         '';
       };
@@ -109,6 +112,15 @@ in
         type = types.bool;
         default = true;
         description = "TURNOUT_HOST_SANDBOXES: run built-in sandboxes here (Firecracker microVMs, Podman/Docker containers).";
+      };
+
+      allowUiConfigEdit = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          TURNOUT_ALLOW_UI_CONFIG_EDIT: allow editing `node.toml` from the desktop/web UI (local IPC and Hub RPC).
+          Set to `false` to make this node's config read-only from the UI.
+        '';
       };
 
       oci = {

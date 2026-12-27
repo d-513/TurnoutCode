@@ -2,8 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Merged into the app's Info.plist by Tauri. Dictation in the message bars asks for the microphone. -->
+	<!-- Merged into the app's Info.plist by Tauri / packaging/macos/bundle.sh. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Turnout Code listens while you dictate a message.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Turnout Code connects to your Hub and local sandbox nodes on the network.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Turnout Code uses Finder dialogs to pick project folders.</string>
 </dict>
 </plist>

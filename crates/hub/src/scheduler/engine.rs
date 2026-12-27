@@ -207,11 +207,15 @@ impl Scheduler {
         }
         let key = (b.project_id, b.branch.clone());
         let transferring = self.transfers.lock().unwrap().contains(&key);
-        // Opened by a chat on another branch, or the user is editing it: wait, also on the same node.
+        // Opened by a chat on another branch, or edited on the Hub with no node folder yet.
+        // An edit session on a node counts in `active_count`, so chats on that same node can run
+        // alongside it while chats on other nodes wait.
+        let hub_edit = lease.holder_node_id.is_none()
+            && db::edits::on(db, b.project_id, &b.branch).await?.is_some();
         let opened = db::leases::lock_on(db, b.project_id, &b.branch)
             .await?
             .is_some_and(|l| l.block_id != b.id)
-            || db::edits::on(db, b.project_id, &b.branch).await?.is_some();
+            || hub_edit;
         let free = match lease.holder_node_id {
             _ if opened => false,
             None => true,

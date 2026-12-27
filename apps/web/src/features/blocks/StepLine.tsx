@@ -42,6 +42,8 @@ export function StepLine({
       <span className="pr-0.5 font-medium text-fg">{STEP_LABEL[step.kind]}</span>
       {step.kind === "plan" ? (
         <span className="min-w-0 truncate">asks what it needs, then writes a plan in plans/</span>
+      ) : step.kind === "orchestrator" ? (
+        <span className="min-w-0 truncate">delegates heavy work to subagents and returns quickly</span>
       ) : step.kind === "fix" ? (
         <>
           <span>{n === 1 ? "the problem the review found" : `the ${n} problems the review found`}, decisions in</span>

@@ -7,12 +7,12 @@ const agent = (...names: string[]): AgentCommand[] => names.map((name) => ({ nam
 describe("the list", () => {
   it("is Turnout's, then the agent's", () => {
     const names = commandList("chat", agent("compact", "init")).map((c) => `${c.source}:${c.name}`);
-    expect(names).toEqual(["turnout:clear", "turnout:plan", "turnout:build", "turnout:review", "turnout:stop", "turnout:agent", "turnout:effort", "agent:compact", "agent:init"]);
+    expect(names).toEqual(["turnout:clear", "turnout:plan", "turnout:build", "turnout:review", "turnout:orchestrator", "turnout:stop", "turnout:agent", "turnout:effort", "agent:compact", "agent:init"]);
   });
 
   it("has no clear or stop in a chat that does not exist yet", () => {
     const names = commandList("new", []).map((c) => c.name);
-    expect(names).toEqual(["plan", "build", "review", "agent", "effort"]);
+    expect(names).toEqual(["plan", "build", "review", "orchestrator", "agent", "effort"]);
   });
 
   it("lets Turnout's names win, except effort", () => {

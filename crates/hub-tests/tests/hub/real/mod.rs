@@ -43,10 +43,15 @@ pub struct Hub {
 }
 
 pub async fn hub() -> Hub {
+    hub_with(|_| {}).await
+}
+
+pub async fn hub_with(customize: impl FnOnce(&mut HubConfig)) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = endpoint(vec![ALPN.to_vec()]).await;
     let mut config = HubConfig::for_test(dir.path().to_path_buf());
     config.api_token = Some(TOKEN.into());
+    customize(&mut config);
     let db = db::test_pool().await;
     turnout_hub::auth::ensure_bootstrap_admin(&db, &config)
         .await
@@ -162,7 +167,7 @@ impl Node {
         }
         let before = hub.state.nodes.online_nodes().await.len();
         self.link_stop.cancel();
-        for _ in 0..200 {
+        for _ in 0..600 {
             if self.session.is_finished() && hub.state.nodes.online_nodes().await.len() < before {
                 return;
             }
@@ -244,10 +249,12 @@ async fn node_with(
 ) -> Node {
     let home = hub.dir.path().join(name).join("home");
     let mut cfg = DaemonConfig::for_home(&home);
+    cfg.node_name = Some(name.into());
     cfg.code_root = hub.dir.path().join(name).join("code");
     cfg.cas_debounce_ms = 50;
     cfg.isolate_network = net_helper.is_some();
     tokio::fs::create_dir_all(&home).await.unwrap();
+    let settings = Arc::new(turnout_daemon::config::SettingsStore::new(&cfg, true));
     let cache = LocalCache::open(&cfg.local_cache_path()).await.unwrap();
     for start in turnout_protocol::ports::starts().take(first_block) {
         cache.hold_port_block(BlockId::new(), start).await.unwrap();
@@ -308,6 +315,7 @@ async fn node_with(
         name: name.into(),
         capabilities,
         host: turnout_daemon::capabilities::host_info(),
+        settings,
     });
     let mut node = Node {
         link_stop: stop.child_token(),

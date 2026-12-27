@@ -43,8 +43,8 @@ export type PaneProps = {
 
 export function Bar({ tone, children, actions }: { tone?: "warn"; children: ReactNode; actions?: ReactNode }) {
   return (
-    <div role="status" className={cx("flex min-h-7 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-0.5 text-xs", tone === "warn" ? "bg-warn/10 text-fg" : "bg-surface text-muted")}>
-      <p className="min-w-0 py-1">{children}</p>
+    <div role="status" className={cx("flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-soft px-4 py-1 text-xs", tone === "warn" ? "bg-warn/10 text-fg" : "bg-pane text-muted")}>
+      <p className="min-w-0 py-0.5">{children}</p>
       {actions ? <span className="ml-auto flex shrink-0 items-center gap-1">{actions}</span> : null}
     </div>
   );
@@ -218,7 +218,7 @@ function LocalFile(p: PaneProps & { doc: FileDoc }) {
       <Suspense fallback={<Waiting busy />}>
         {buffer.theirs && comparing && !gone ? (
           <>
-            <div className="flex h-6 shrink-0 items-center border-b border-line text-xs text-faint max-md:hidden">
+            <div className="flex h-7 shrink-0 items-center border-b border-line-soft bg-pane text-xs text-faint max-md:hidden">
               <span className="w-1/2 px-4">Theirs</span>
               <span className="w-1/2 px-4">Mine</span>
             </div>

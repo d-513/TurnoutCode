@@ -61,7 +61,7 @@ export function Rails({
         const x = lineAt(t.x, 1, r);
         return t.x ? <line key={t.from} x1={x} x2={x} y1={0} y2="100%" stroke="var(--color-line-soft)" {...hair} /> : null;
       })}
-      <line x1={lineAt(nowX, 1, r)} x2={lineAt(nowX, 1, r)} y1={0} y2="100%" stroke="var(--color-fg)" strokeOpacity={0.16} {...hair} />
+      <line x1={lineAt(nowX, 1, r)} x2={lineAt(nowX, 1, r)} y1={0} y2="100%" stroke="var(--color-fg)" strokeOpacity={0.12} {...hair} />
 
       {/* Twigs: branches without a line of their own, at the time of their last commit */}
       {layout.marks.map((m) =>
@@ -115,7 +115,7 @@ export function Rails({
         return (
           <g key={`${g.merge.base}-${g.merge.commit}-${g.from}-${i}`} data-testid="merge-edge" opacity={dim ? 0.25 : on ? 1 : 0.85}>
             <path d={between(g.x, g.fromY, g.toX, g.toY, layout.bend, w, r)} fill="none" stroke={lit === g.from ? laneColor(from) : color} strokeWidth={far ? strokeWidth(1, r) : strokeWidth(w, r)} strokeOpacity={far ? 0.5 : 1} />
-            <rect x={snap(g.toX - stop / 2, r)} y={snap(lineAt(g.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
+            <rect x={snap(g.toX - stop / 2, r)} y={snap(lineAt(g.toY, w, r) - stop / 2, r)} width={stop} height={stop} rx={1.5} fill={color} />
           </g>
         );
       })}
@@ -131,7 +131,7 @@ export function Rails({
         return (
           <g key={`${m.sha}-${m.from}`} data-testid="commit-merge" opacity={dim ? 0.25 : lit === m.from || lit === m.to ? 1 : 0.85}>
             <path d={between(m.fromX, m.fromY, m.toX, m.toY, layout.bend, w, r)} fill="none" stroke={lit === m.from ? laneColor(from) : color} strokeWidth={strokeWidth(w, r)} />
-            <rect x={snap(m.toX - stop / 2, r)} y={snap(lineAt(m.toY, w, r) - stop / 2, r)} width={stop} height={stop} fill={color} />
+            <rect x={snap(m.toX - stop / 2, r)} y={snap(lineAt(m.toY, w, r) - stop / 2, r)} width={stop} height={stop} rx={1.5} fill={color} />
           </g>
         );
       })}
@@ -184,13 +184,17 @@ function railShape(layout: TimelineLayout, l: LaneLayout, r: number) {
   const h = Math.min(10, chatH);
   const settledStroke = strokeWidth(chatH >= 20 ? 1.5 : 1, r);
   /** A rectangle with its edges between screen pixels, at least one pixel wide and high. `inset`: half of its
-   *  outline, which is then drawn on whole pixels too. */
+   *  outline, which is then drawn on whole pixels too. Softly rounded when large enough to read. */
   const box = (x: number, cy: number, w: number, bh: number, inset = 0) => {
-    const left = snap(x, r);
-    const top = snap(Y(cy) - bh / 2, r);
-    const wide = Math.max(1 / r, snap(x + w, r) - left) - 2 * inset;
+    const left = snap(x, r) + inset;
+    const top = snap(Y(cy) - bh / 2, r) + inset;
+    const wide = Math.max(1 / r, snap(x + w, r) - snap(x, r)) - 2 * inset;
     const high = Math.max(1 / r, snap(bh, r)) - 2 * inset;
-    return `M${left + inset},${top + inset}h${wide}v${high}h${-wide}z`;
+    const rad = wide >= 3 && high >= 3 ? Math.min(2.5, wide / 2, high / 2) : 0;
+    if (!rad) return `M${left},${top}h${wide}v${high}h${-wide}z`;
+    const iw = wide - 2 * rad;
+    const ih = high - 2 * rad;
+    return `M${left + rad},${top}h${iw}a${rad},${rad} 0 0 1 ${rad},${rad}v${ih}a${rad},${rad} 0 0 1 ${-rad},${rad}h${-iw}a${rad},${rad} 0 0 1 ${-rad},${-rad}v${-ih}a${rad},${rad} 0 0 1 ${rad},${-rad}z`;
   };
   for (const i of l.chats) {
     const c = layout.chats[i];
@@ -266,7 +270,7 @@ const Rail = memo(function Rail(p: ReturnType<typeof railShape> & { lit: boolean
       {p.loops ? <path data-testid="loops" d={p.loops} {...line} /> : null}
       {open ? <line x1={nowX} x2={nowX + TIP_X} y1={y} y2={y} {...line} {...(dirty ? loose : {})} /> : null}
       {dirty ? <line data-testid="uncommitted-tip" x1={p.loose} x2={p.looseTo} y1={y} y2={y} {...line} {...loose} /> : null}
-      {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} {...line} /> : null}
+      {p.state === "idle" ? <line x1={p.toX} x2={p.toX} y1={y - stop / 2 - 1} y2={y + stop / 2 + 1} strokeLinecap="round" {...line} /> : null}
       {/* Chats too small for a sheet, and settled ones. Solid: worth opening. Hollow: settled. */}
       {p.settled ? <path d={p.settled} fill="var(--color-bg)" stroke={color} strokeWidth={p.settledStroke} /> : null}
       {p.plain ? <path data-testid="chat-marks" d={p.plain} fill={color} {...edge} /> : null}

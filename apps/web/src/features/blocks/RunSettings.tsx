@@ -11,6 +11,25 @@ import { Picker, Popover, type PickerOption } from "../../components/Popover";
 import { IconChevronDown, IconServer } from "../../components/icons";
 import { Spinner, cx } from "../../components/ui";
 import { EFFORTS, EFFORT_LABEL, HARNESSES, harnessLabel } from "../../lib/format";
+import {
+  capabilitiesButtonLabel,
+  capabilitiesDiffer,
+  type CapabilityContext,
+  type CapabilityKey,
+  type CapabilityValues,
+} from "../../lib/capabilities";
+import { CapabilityList } from "./Capabilities";
+
+export type CapabilitiesConfig = {
+  values: CapabilityValues;
+  onChange: (key: CapabilityKey, enabled: boolean) => void;
+  defaults?: CapabilityValues;
+  onReset?: () => void;
+  context?: CapabilityContext;
+  busy?: CapabilityKey | null;
+  disabled?: boolean;
+  scopeNote?: string;
+};
 
 export type AccessChoice = { value: string; label: string; hint: string };
 
@@ -60,12 +79,14 @@ export function runSummary(o: {
   usualAccess?: string;
   accessOptions: AccessChoice[];
   node?: string | null;
+  capabilities?: string | null;
 }): { agent: string; facts: string } {
   const facts = [
     o.model?.trim() || null,
     o.effort ? EFFORT_LABEL[o.effort] : null,
     o.access && o.access !== (o.usualAccess ?? "") ? o.accessOptions.find((a) => a.value === o.access)?.label : null,
     o.node,
+    o.capabilities,
   ].filter(Boolean);
   return { agent: harnessLabel(o.harness), facts: facts.join(", ") };
 }
@@ -85,6 +106,7 @@ export function RunSettings({
   usualAccess,
   onAccess,
   node,
+  capabilities,
   busy,
   disabled,
 }: {
@@ -109,6 +131,8 @@ export function RunSettings({
   onAccess: (v: string) => void;
   /** Only where the chat has not started: where it runs. `named` says so on the button when it is not the usual place. */
   node?: { value?: string; options?: PickerOption<string>[]; onChange?: (v: string) => void; control?: ReactNode; named?: string | null };
+  /** Infrequently changed per-chat capabilities stowed inside the agent panel. */
+  capabilities?: CapabilitiesConfig;
   busy?: "harness" | "model" | "effort" | "access" | null;
   disabled?: boolean;
 }) {
@@ -119,11 +143,16 @@ export function RunSettings({
     if (!model) return null;
     return models.find((m) => m.id === model)?.name ?? model;
   }, [model, models]);
-  const { agent, facts } = runSummary({ harness, model: modelLabel, effort, access, usualAccess, accessOptions, node: node?.named });
+  const capSummary =
+    capabilities && capabilities.defaults && capabilitiesDiffer(capabilities.values, capabilities.defaults)
+      ? capabilitiesButtonLabel(capabilities.values)
+      : null;
+  const { agent, facts } = runSummary({ harness, model: modelLabel, effort, access, usualAccess, accessOptions, node: node?.named, capabilities: capSummary });
   // Effort has its own picker right beside the button, so the button doesn't say it again.
   const efforts = EFFORTS[harness];
   const own = efforts.length > 0;
-  const rest = own ? runSummary({ harness, model: modelLabel, access, usualAccess, accessOptions, node: node?.named }).facts : facts;
+  const rest = own ? runSummary({ harness, model: modelLabel, access, usualAccess, accessOptions, node: node?.named, capabilities: capSummary }).facts : facts;
+  const panelBusy = (busy && busy !== "effort") || !!capabilities?.busy;
   return (
     // Takes the room the other controls leave and says the facts only if they fit.
     <div className="@container flex min-w-0 flex-1 items-center justify-end gap-0.5">
@@ -172,7 +201,7 @@ export function RunSettings({
             </span>
           ) : null}
         </span>
-        {busy && busy !== "effort" ? <Spinner className="text-faint" /> : <IconChevronDown size={12} className="shrink-0 text-faint" />}
+        {panelBusy ? <Spinner className="text-faint" /> : <IconChevronDown size={12} className="shrink-0 text-faint" />}
       </button>
       {open ? (
         <Popover anchor={anchor} align="end" onClose={() => setOpen(false)} className="w-88 max-w-[calc(100vw-1rem)]">
@@ -187,6 +216,7 @@ export function RunSettings({
             accessOptions={accessOptions}
             onAccess={onAccess}
             node={node}
+            capabilities={capabilities}
             busy={busy}
             disabled={disabled}
           />
@@ -207,11 +237,12 @@ function Panel({
   accessOptions,
   onAccess,
   node,
+  capabilities,
   busy,
   disabled,
 }: Pick<
   Parameters<typeof RunSettings>[0],
-  "harness" | "onHarness" | "agentNote" | "model" | "onModel" | "access" | "accessOptions" | "onAccess" | "node" | "busy" | "disabled"
+  "harness" | "onHarness" | "agentNote" | "model" | "onModel" | "access" | "accessOptions" | "onAccess" | "node" | "capabilities" | "busy" | "disabled"
 > & {
   models: AgentModel[];
 }) {
@@ -300,6 +331,33 @@ function Panel({
               onChange={node.onChange ?? (() => {})}
             />
           )}
+        </div>
+      ) : null}
+      {capabilities ? (
+        <div className="border-t border-line-soft pt-2.5">
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-muted">Capabilities</p>
+              {capabilities.scopeNote ? <p className="text-xs text-faint">{capabilities.scopeNote}</p> : null}
+            </div>
+            {capabilities.defaults && capabilities.onReset && capabilitiesDiffer(capabilities.values, capabilities.defaults) ? (
+              <button
+                type="button"
+                onClick={capabilities.onReset}
+                className="shrink-0 text-xs text-muted underline-offset-2 hover:text-fg hover:underline"
+              >
+                Use project defaults
+              </button>
+            ) : null}
+          </div>
+          <CapabilityList
+            values={capabilities.values}
+            onChange={capabilities.onChange}
+            context={capabilities.context}
+            busy={capabilities.busy}
+            disabled={disabled || capabilities.disabled}
+            compact
+          />
         </div>
       ) : null}
     </div>

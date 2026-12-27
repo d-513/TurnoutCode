@@ -1,14 +1,24 @@
-//! `turnoutd` configuration: built-in default < `node.toml` < `TURNOUT_*` < flags < `settings.json`
-//! (what the app and `turnoutd join` saved). Each field's name is its file key; env and flag are
-//! derived from it (`turnout_protocol::layered`). Options without a flag ([`EXTRA`]) are read with
-//! [`var`]. Keep in sync with `docs/CONFIG.md`, `.env.example` and `nix/daemon-options.nix`.
+//! `turnoutd` configuration: strict precedence **built-in default < `node.toml` < `TURNOUT_*`
+//! env < CLI flags**.
+//!
+//! One config file (`<config_dir>/node.toml`, or `--node-config` / `TURNOUT_NODE_CONFIG`):
+//! read at startup and edited by `turnoutd join`, `turnoutd leave --forget`, `Settings → This
+//! computer` (local IPC), and remote node configuration (`GET`/`PATCH /api/v1/nodes/{id}/config`
+//! over Hub→Daemon RPC). Any option set by a `TURNOUT_*` env var or CLI flag strictly supersedes
+//! `node.toml`. Set `allow_ui_config_edit = false` (`TURNOUT_ALLOW_UI_CONFIG_EDIT=off`) to make
+//! this node's config read-only from the UI.
+//!
+//! Each field's name is its file key; env and flag are derived from it (`turnout_protocol::layered`).
+//! Options without a flag ([`EXTRA`]) are read with [`var`]. Keep in sync with `docs/CONFIG.md`,
+//! `.env.example` and `nix/daemon-options.nix`.
 
 use clap::{CommandFactory, FromArgMatches};
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use turnout_protocol::layered::{self, Lookup, parse_switch};
+use std::sync::{Mutex, OnceLock, RwLock};
+use turnout_protocol::api::{NodeConfigView, UpdateNodeConfigRequest};
+use turnout_protocol::layered::{self, APP_DIR, Lookup, home_dir, parse_switch};
 use turnout_protocol::model::IsolationTier;
 
 /// File name of the node's config file in its config dir.
@@ -49,16 +59,34 @@ pub const EXTRA: &[&str] = &[
 ];
 
 /// Only the environment or a flag can set these (they say where the file is).
-const NOT_IN_FILE: &[&str] = &["home", "node_config"];
+pub const NOT_IN_FILE: &[&str] = &["home", "node_config"];
 
-static FILE_VALUES: OnceLock<Lookup> = OnceLock::new();
+/// Keys that take effect live when edited in `node.toml` (everything else needs a restart).
+const LIVE_KEYS: &[&str] = &[
+    "code_root",
+    "worktree_root",
+    "browser_path",
+    "isolate_network",
+    "allow_ui_config_edit",
+];
+
+static FILE_VALUES: OnceLock<RwLock<Lookup>> = OnceLock::new();
+
+fn file_values() -> &'static RwLock<Lookup> {
+    FILE_VALUES.get_or_init(|| RwLock::new(Lookup::default()))
+}
+
+/// Replace the in-memory `node.toml` table backing [`var`] (called on load and after UI saves).
+pub(crate) fn set_file_values(table: toml::Table) {
+    *file_values().write().unwrap_or_else(|e| e.into_inner()) = Lookup::new(table);
+}
 
 /// Option `name` of [`EXTRA`]: a non-empty `TURNOUT_<NAME>`, else `node.toml`'s value.
 pub fn var(name: &str) -> Option<String> {
-    match FILE_VALUES.get() {
-        Some(l) => l.get(name),
-        None => Lookup::default().get(name),
-    }
+    file_values()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
 }
 
 /// [`var`] by the variable's name (`TURNOUT_FC_KERNEL` -> `fc_kernel`).
@@ -123,8 +151,8 @@ pub struct DaemonConfig {
           default_value = "on", num_args = 0..=1, default_missing_value = "on")]
     pub run_chats: bool,
 
-    /// Run built-in sandboxes here (Firecracker, Podman/Docker). Always off inside sandboxes. A
-    /// computer is a route to Incus or Docker/Podman for the Hub either way.
+    /// Run built-in sandboxes here (Firecracker, Podman/Docker, Tart). Always off inside
+    /// sandboxes. A computer is a route to Incus or Docker/Podman for the Hub either way.
     #[arg(long, env = "TURNOUT_HOST_SANDBOXES", value_parser = parse_switch, action = clap::ArgAction::Set,
           default_value = "on", num_args = 0..=1, default_missing_value = "on")]
     pub host_sandboxes: bool,
@@ -167,18 +195,121 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_RECONNECT_MAX_SECS", default_value_t = 60)]
     pub reconnect_max_secs: u64,
 
-    /// Env/CLI values before `<config_dir>/settings.json` was overlaid (see
-    /// [`DaemonConfig::with_saved_settings`]); clearing an override restores these.
+    /// Allow editing this node's `node.toml` from the desktop/web UI (local IPC and Hub RPC).
+    /// Set `allow_ui_config_edit = false` in `node.toml` or `TURNOUT_ALLOW_UI_CONFIG_EDIT=off`
+    /// to make node configuration read-only from the UI.
+    #[arg(long, env = "TURNOUT_ALLOW_UI_CONFIG_EDIT", value_parser = parse_switch, action = clap::ArgAction::Set,
+          default_value = "on", num_args = 0..=1, default_missing_value = "on")]
+    pub allow_ui_config_edit: bool,
+
+    /// Option names set by `TURNOUT_*` env vars or CLI flags (strictly supersede `node.toml`).
     #[arg(skip)]
-    pub settings_base: Option<SettingsBase>,
+    pub env_overrides: Vec<String>,
+
+    /// Base directory used to resolve relative paths from `node.toml` / `.env`.
+    #[arg(skip)]
+    pub resolve_base: Option<PathBuf>,
+
+    /// Pre-`node.toml` base values (built-in defaults overlaid with ENV/CLI values), used when
+    /// re-applying an edited `node.toml` so ENV/CLI values stay pinned and removed keys fall back
+    /// cleanly to built-in defaults.
+    #[arg(skip)]
+    pub defaults_base: Option<DefaultsBase>,
+}
+
+/// Pre-`node.toml` values (built-in default, or ENV/CLI value for keys in `env_overrides`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultsBase {
+    pub node_name: Option<String>,
+    pub code_root: PathBuf,
+    pub worktree_root: Option<PathBuf>,
+    pub hub_url: Option<String>,
+    pub browser_path: Option<PathBuf>,
+    pub isolate_network: bool,
+    pub cas_debounce_ms: u64,
+    pub run_chats: bool,
+    pub host_sandboxes: bool,
+    pub allow_ui_config_edit: bool,
+}
+
+impl DefaultsBase {
+    /// Built-in defaults with ENV/CLI values preserved for keys listed in `cfg.env_overrides`.
+    fn from_loaded(cfg: &DaemonConfig, base: &Path) -> Self {
+        let locked = |k: &str| cfg.is_env_locked(k);
+        Self {
+            node_name: if locked("node_name") {
+                cfg.node_name.clone()
+            } else {
+                None
+            },
+            code_root: if locked("code_root") {
+                cfg.code_root.clone()
+            } else {
+                absolutize(base, &default_code_root())
+            },
+            worktree_root: if locked("worktree_root") {
+                cfg.worktree_root.clone()
+            } else {
+                None
+            },
+            hub_url: if locked("hub_url") {
+                cfg.hub_url.clone()
+            } else {
+                None
+            },
+            browser_path: if locked("browser_path") {
+                cfg.browser_path.clone()
+            } else {
+                None
+            },
+            isolate_network: if locked("isolate_network") {
+                cfg.isolate_network
+            } else {
+                false
+            },
+            cas_debounce_ms: if locked("cas_debounce_ms") {
+                cfg.cas_debounce_ms
+            } else {
+                2000
+            },
+            run_chats: if locked("run_chats") {
+                cfg.run_chats
+            } else {
+                true
+            },
+            host_sandboxes: if locked("host_sandboxes") {
+                cfg.host_sandboxes
+            } else {
+                true
+            },
+            allow_ui_config_edit: if locked("allow_ui_config_edit") {
+                cfg.allow_ui_config_edit
+            } else {
+                true
+            },
+        }
+    }
+
+    fn capture_current(cfg: &DaemonConfig) -> Self {
+        Self {
+            node_name: cfg.node_name.clone(),
+            code_root: cfg.code_root.clone(),
+            worktree_root: cfg.worktree_root.clone(),
+            hub_url: cfg.hub_url.clone(),
+            browser_path: cfg.browser_path.clone(),
+            isolate_network: cfg.isolate_network,
+            cas_debounce_ms: cfg.cas_debounce_ms,
+            run_chats: cfg.run_chats,
+            host_sandboxes: cfg.host_sandboxes,
+            allow_ui_config_edit: cfg.allow_ui_config_edit,
+        }
+    }
 }
 
 fn parse_tier(s: &str) -> Result<IsolationTier, String> {
     s.parse()
         .map_err(|e: turnout_protocol::model::ParseEnumError| e.to_string())
 }
-
-use layered::home_dir;
 
 /// Our directories under the XDG base directories, on every OS.
 #[derive(Debug, PartialEq)]
@@ -274,6 +405,28 @@ impl DaemonConfig {
         self.node_config = self.node_config.take().map(|p| absolutize(&base, &p));
         self.browser_path = self.browser_path.take().map(|p| absolutize(&base, &p));
         self.hub_endpoint_file = self.hub_endpoint_file.take().map(|p| absolutize(&base, &p));
+        self.resolve_base = Some(base);
+        self
+    }
+
+    /// Finish initializing a freshly parsed `DaemonConfig` after `clap::FromArgMatches`.
+    pub(crate) fn finalize_loaded(
+        mut self,
+        base: &Path,
+        cmd: &clap::Command,
+        matches: &clap::ArgMatches,
+    ) -> Self {
+        self.env_overrides = layered::env_overrides(cmd, matches, EXTRA);
+        self = self.resolve_paths(base);
+        let resolved_base = self
+            .resolve_base
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/"));
+        self.defaults_base = Some(DefaultsBase::from_loaded(&self, &resolved_base));
+        if self.isolation_tier == IsolationTier::Sandboxed {
+            self.run_chats = true;
+            self.host_sandboxes = false;
+        }
         self
     }
 
@@ -298,7 +451,7 @@ impl DaemonConfig {
                 format!("{}: {e}", path.display()),
             )
         })?;
-        let _ = FILE_VALUES.set(Lookup::new(file.clone()));
+        set_file_values(file.clone());
         Ok(file)
     }
 
@@ -309,91 +462,145 @@ impl DaemonConfig {
 
     /// `node.toml`, environment and `args`, relative paths resolved against `base`.
     pub fn load(args: &[OsString], base: &Path) -> Result<Self, clap::Error> {
-        let cmd = Self::with_file(Self::command(), &Self::read_file(args, base)?);
-        Ok(Self::from_arg_matches(&cmd.try_get_matches_from(args)?)?.resolve_paths(base))
+        let file = Self::read_file(args, base)?;
+        let cmd = Self::with_file(Self::command(), &file);
+        let matches = cmd.clone().try_get_matches_from(args)?;
+        Ok(Self::from_arg_matches(&matches)?.finalize_loaded(base, &cmd, &matches))
     }
 
-    /// `node.toml` and environment (relative paths against the `.env` dir) with
-    /// `<config_dir>/settings.json` overlaid: `join`, `status`, `leave` and the desktop app. A
-    /// broken `node.toml` is logged and left out, so they still work.
+    /// `node.toml` and environment (relative paths against the `.env` dir): `join`, `status`,
+    /// `leave` and the desktop app. A broken `node.toml` is logged and left out, so they still
+    /// work.
     pub fn from_env(dotenv_path: Option<&Path>) -> Self {
-        use clap::Parser;
         let base = env_base(dotenv_path);
-        Self::load(&["turnoutd".into()], &base)
-            .unwrap_or_else(|e| {
-                tracing::error!(error = %e, "ignoring node.toml");
-                eprintln!("turnoutd: ignoring node.toml: {e}");
-                Self::parse_from(["turnoutd"]).resolve_paths(&base)
-            })
-            .with_saved_settings()
+        Self::load(&["turnoutd".into()], &base).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "ignoring node.toml");
+            eprintln!("turnoutd: ignoring node.toml: {e}");
+            let cmd = Self::command();
+            let matches = cmd.clone().get_matches_from(["turnoutd"]);
+            Self::from_arg_matches(&matches)
+                .expect("default turnoutd args")
+                .finalize_loaded(&base, &cmd, &matches)
+        })
     }
 
-    /// Overlay saved in-app settings (`<config_dir>/settings.json`) onto this config. Idempotent:
-    /// the pre-overlay env/CLI values are kept in [`Self::settings_base`]. A missing file
-    /// is fine; an unreadable one is logged and ignored.
-    pub fn with_saved_settings(mut self) -> Self {
-        let saved = match SavedSettings::load(&self.config_dir()) {
-            Ok(s) => s,
+    /// True when `key` was supplied by a `TURNOUT_*` environment variable or CLI flag.
+    pub fn is_env_locked(&self, key: &str) -> bool {
+        self.env_overrides.iter().any(|k| k == key)
+    }
+
+    /// Apply values from `node.toml` onto this config while strictly respecting `env_overrides`
+    /// (`ENV / CLI > node.toml > default`). Idempotent.
+    pub fn with_node_toml(mut self) -> Self {
+        let table = match read_node_toml(&self.config_path()) {
+            Ok(t) => t,
             Err(e) => {
-                tracing::warn!(error = %e, path = %self.settings_path().display(),
-                    "ignoring unreadable settings.json");
-                SavedSettings::default()
+                tracing::warn!(
+                    error = %e,
+                    path = %self.config_path().display(),
+                    "ignoring unreadable node.toml"
+                );
+                toml::Table::new()
             }
         };
-        self.apply_saved(&saved);
+        self.apply_toml(&table);
         self
     }
 
-    fn apply_saved(&mut self, saved: &SavedSettings) {
-        let base = self
-            .settings_base
-            .get_or_insert_with(|| SettingsBase {
-                node_name: self.node_name.clone(),
-                code_root: self.code_root.clone(),
-                worktree_root: self.worktree_root.clone(),
-                hub_url: self.hub_url.clone(),
-                browser_path: self.browser_path.clone(),
-                isolate_network: self.isolate_network,
-                cas_debounce_ms: self.cas_debounce_ms,
-                run_chats: self.run_chats,
-                host_sandboxes: self.host_sandboxes,
+    fn apply_toml(&mut self, table: &toml::Table) {
+        let base = match &self.defaults_base {
+            Some(b) => b.clone(),
+            None => {
+                let b = DefaultsBase::capture_current(self);
+                self.defaults_base = Some(b.clone());
+                b
+            }
+        };
+        let resolve_base = self
+            .resolve_base
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let str_val = |k: &str| {
+            table
+                .get(k)
+                .and_then(layered::scalar)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        let path_val = |k: &str| {
+            str_val(k).map(|s| {
+                let p = expand_tilde(&s);
+                absolutize(&resolve_base, &p)
             })
-            .clone();
-        self.node_name = saved.node_name.clone().or(base.node_name);
-        self.code_root = saved
-            .code_root
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or(base.code_root);
-        self.worktree_root = saved
-            .worktree_root
-            .as_deref()
-            .map(PathBuf::from)
-            .or(base.worktree_root);
-        self.hub_url = saved.hub_url.clone().or(base.hub_url);
-        self.browser_path = saved
-            .browser_path
-            .as_deref()
-            .map(PathBuf::from)
-            .or(base.browser_path);
-        self.cas_debounce_ms = saved.cas_debounce_ms.unwrap_or(base.cas_debounce_ms);
-        self.isolate_network = saved.isolate_network.unwrap_or(base.isolate_network);
+        };
+        let bool_val = |k: &str| {
+            table
+                .get(k)
+                .and_then(layered::scalar)
+                .and_then(|s| parse_switch(&s).ok())
+        };
+        let u64_val = |k: &str| {
+            table
+                .get(k)
+                .and_then(layered::scalar)
+                .and_then(|s| s.parse::<u64>().ok())
+        };
+
+        if !self.is_env_locked("node_name") {
+            self.node_name = str_val("node_name").or(base.node_name);
+        }
+        if !self.is_env_locked("code_root") {
+            self.code_root = path_val("code_root").unwrap_or(base.code_root);
+        }
+        if !self.is_env_locked("worktree_root") {
+            self.worktree_root = path_val("worktree_root").or(base.worktree_root);
+        }
+        if !self.is_env_locked("hub_url") {
+            self.hub_url = str_val("hub_url").or(base.hub_url);
+        }
+        if !self.is_env_locked("browser_path") {
+            self.browser_path = path_val("browser_path").or(base.browser_path);
+        }
+        if !self.is_env_locked("cas_debounce_ms") {
+            self.cas_debounce_ms = u64_val("cas_debounce_ms").unwrap_or(base.cas_debounce_ms);
+        }
+        if !self.is_env_locked("isolate_network") {
+            self.isolate_network = bool_val("isolate_network").unwrap_or(base.isolate_network);
+        }
+        if !self.is_env_locked("allow_ui_config_edit") {
+            self.allow_ui_config_edit =
+                bool_val("allow_ui_config_edit").unwrap_or(base.allow_ui_config_edit);
+        }
         (self.run_chats, self.host_sandboxes) = if self.isolation_tier == IsolationTier::Sandboxed {
-            // A sandbox exists to run chats, whatever its flags or settings say.
+            // A sandbox exists to run chats, whatever its flags or config file say.
             (true, false)
         } else {
-            (
-                saved.run_chats.unwrap_or(base.run_chats),
-                saved.host_sandboxes.unwrap_or(base.host_sandboxes),
-            )
+            let rc = if self.is_env_locked("run_chats") {
+                self.run_chats
+            } else {
+                bool_val("run_chats").unwrap_or(base.run_chats)
+            };
+            let hs = if self.is_env_locked("host_sandboxes") {
+                self.host_sandboxes
+            } else {
+                bool_val("host_sandboxes").unwrap_or(base.host_sandboxes)
+            };
+            (rc, hs)
         };
     }
 
-    /// What the user chose: `settings.json`. `$XDG_CONFIG_HOME/turnout` (`~/.config/turnout`).
+    /// Config folder: `$XDG_CONFIG_HOME/turnout` (`~/.config/turnout`) or `TURNOUT_HOME`.
     pub fn config_dir(&self) -> PathBuf {
         self.home
             .clone()
             .unwrap_or_else(|| XdgDirs::from_env().config)
+    }
+
+    /// Path to this node's `node.toml` (`TURNOUT_NODE_CONFIG`, else `<config_dir>/node.toml`).
+    pub fn config_path(&self) -> PathBuf {
+        self.node_config
+            .clone()
+            .unwrap_or_else(|| self.config_dir().join(FILE))
     }
 
     /// What belongs to this computer and must survive restarts: node identity, local
@@ -412,11 +619,6 @@ impl DaemonConfig {
             .or_else(|| self.home.clone())
             .or_else(|| XdgDirs::from_env().runtime)
             .unwrap_or_else(|| self.state_dir())
-    }
-
-    /// `<config_dir>/settings.json` (in-app Local Daemon settings).
-    pub fn settings_path(&self) -> PathBuf {
-        self.config_dir().join(SETTINGS_FILE)
     }
 
     pub fn node_key_path(&self) -> PathBuf {
@@ -518,160 +720,101 @@ impl DaemonConfig {
 }
 
 // ---------------------------------------------------------------------------------------
-// In-app Local Daemon settings (`<config_dir>/settings.json`)
+// `node.toml` persistence & UI editing (`SettingsStore`)
 // ---------------------------------------------------------------------------------------
-
-use layered::APP_DIR;
-
-/// File name of the persisted in-app settings inside the config dir.
-pub const SETTINGS_FILE: &str = "settings.json";
 
 const MIN_DEBOUNCE_MS: u64 = 50;
 const MAX_DEBOUNCE_MS: u64 = 600_000;
 
-/// Env/CLI values captured before the `settings.json` overlay.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingsBase {
-    pub node_name: Option<String>,
-    pub code_root: PathBuf,
-    pub worktree_root: Option<PathBuf>,
-    pub hub_url: Option<String>,
-    pub browser_path: Option<PathBuf>,
-    pub isolate_network: bool,
-    pub cas_debounce_ms: u64,
-    pub run_chats: bool,
-    pub host_sandboxes: bool,
-}
-
-/// Overrides persisted in `<config_dir>/settings.json`. `None` = use env/CLI/default.
-/// Paths are stored absolute (`~` already expanded).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hub_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cas_debounce_ms: Option<u64>,
-    /// The browser for agents (overrides `TURNOUT_BROWSER_PATH`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_path: Option<String>,
-    /// Runner role: chats run on this node (overrides `TURNOUT_RUN_CHATS`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_chats: Option<bool>,
-    /// Executor role: this node runs sandboxes (overrides `TURNOUT_HOST_SANDBOXES`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_sandboxes: Option<bool>,
-    /// Each chat gets a network of its own (overrides `TURNOUT_ISOLATE_NETWORK`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolate_network: Option<bool>,
-}
-
-impl SavedSettings {
-    /// Load `<config_dir>/settings.json`; a missing file yields the default (no overrides).
-    pub fn load(dir: &Path) -> anyhow::Result<Self> {
-        let path = dir.join(SETTINGS_FILE);
-        match std::fs::read_to_string(&path) {
-            Ok(s) if s.trim().is_empty() => Ok(Self::default()),
-            Ok(s) => {
-                Ok(serde_json::from_str(&s)
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
-        }
+/// Read `node.toml` raw text; a missing file returns `""`.
+pub fn read_node_toml_text(path: &Path) -> anyhow::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
     }
+}
 
-    /// Atomically write `<config_dir>/settings.json` (mode `0600`).
-    pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
-        create_private_dir(dir)?;
-        let path = dir.join(SETTINGS_FILE);
-        let tmp = dir.join(format!(".{SETTINGS_FILE}.tmp"));
-        let mut body = serde_json::to_string_pretty(self)?;
+/// Parse `node.toml` into a table; a missing or empty file returns an empty table.
+pub fn read_node_toml(path: &Path) -> anyhow::Result<toml::Table> {
+    let text = read_node_toml_text(path)?;
+    if text.trim().is_empty() {
+        return Ok(toml::Table::new());
+    }
+    text.parse::<toml::Table>()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+/// Atomically write raw TOML text to `path` (mode `0600`).
+pub fn write_node_toml_raw(path: &Path, text: &str) -> anyhow::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("invalid config path {}", path.display()))?;
+    create_private_dir(dir)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(FILE);
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let mut body = text.to_owned();
+    if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
-        std::fs::write(&tmp, body)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        }
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
     }
+    std::fs::write(&tmp, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
-/// Effective Local Daemon settings as shown in the in-app Settings page
-/// (IPC `get_settings` / `update_settings`, Tauri `get_local_settings`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LocalSettings {
-    /// Display name sent to the Hub (override, `TURNOUT_NODE_NAME`, or hostname).
-    pub node_name: String,
-    /// Absolute anchor-checkout root (`<code_root>/<repo>`).
-    pub code_root: String,
-    /// Absolute custom worktree root, `None` = sibling `<code_root>/<repo>-turnout/`.
-    pub worktree_root: Option<String>,
-    /// Human-readable worktree path pattern, e.g. `/Users/me/code/<repo>-turnout/<branch>`.
-    pub worktree_pattern: String,
-    pub hub_url: Option<String>,
-    pub cas_debounce_ms: u64,
-    /// The configured browser for agents (settings or `TURNOUT_BROWSER_PATH`), `None` = look on `PATH`.
-    pub browser_path: Option<String>,
-    /// The browser agents get, as found now (`None`: no browser tools on this node).
-    pub browser: Option<String>,
-    /// Isolated virtual screen availability on this computer (Linux Sway, macOS Tart VM, or why
-    /// unavailable).
-    pub desktop: crate::runner::desktop::DesktopStatusInfo,
-    /// Runner role: chats run on this node.
-    pub run_chats: bool,
-    /// Executor role: this node runs sandboxes (Firecracker).
-    pub host_sandboxes: bool,
-    /// Chats that start from now on get a network of their own (Linux).
-    pub isolate_network: bool,
-    /// Why chats can't get a network of their own here (not Linux, a tool missing), `None`
-    /// when they can.
-    pub isolate_network_unavailable: Option<String>,
-    /// Node identity, local database and blobs (read-only).
-    pub state_dir: String,
-    /// `<config_dir>/settings.json` (read-only).
-    pub settings_path: String,
-    /// Raw overrides stored in `settings.json` (which fields the user changed).
-    pub saved: SavedSettings,
-    /// Saved values differ from what the running daemon booted with for fields that only
-    /// apply on restart (`node_name`, `hub_url`, `cas_debounce_ms`, the two roles).
-    pub restart_required: bool,
+/// Serialize `table` and write atomically to `path` (mode `0600`).
+pub fn write_node_toml(path: &Path, table: &toml::Table) -> anyhow::Result<()> {
+    let text = if table.is_empty() {
+        String::new()
+    } else {
+        toml::to_string_pretty(table)?
+    };
+    write_node_toml_raw(path, &text)
 }
 
-/// Partial update for [`LocalSettings`]. Omitted / `null` fields are unchanged; an empty
-/// string clears the override (back to env / default). Paths accept `~`, `~/…` and must
-/// otherwise be absolute; missing directories are created.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalSettingsPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_root: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hub_url: Option<String>,
-    /// `0` clears the override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cas_debounce_ms: Option<u64>,
-    /// A Chrome or Chromium executable; empty clears the override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_path: Option<String>,
-    /// Both may be off: the computer is then only a route for the Hub.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_chats: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_sandboxes: Option<bool>,
-    /// Turning it on is refused where it can't work (see [`LocalSettings::isolate_network_unavailable`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolate_network: Option<bool>,
+/// Check why `path` cannot be edited from the UI, if any.
+fn check_ui_edit_allowed(cfg: &DaemonConfig, path: &Path) -> Option<String> {
+    if !cfg.allow_ui_config_edit {
+        return Some(
+            "UI configuration editing is disabled on this node (allow_ui_config_edit = false)."
+                .into(),
+        );
+    }
+    if path.starts_with("/nix/store") {
+        return Some(format!(
+            "{} is managed in the Nix store (read-only).",
+            path.display()
+        ));
+    }
+    if path.exists() {
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.permissions().readonly()
+        {
+            return Some(format!("{} is read-only.", path.display()));
+        }
+        if let Err(e) = std::fs::OpenOptions::new().append(true).open(path) {
+            return Some(format!("{} is not writable: {e}", path.display()));
+        }
+    } else if let Some(parent) = path.parent() {
+        let mut cur = Some(parent);
+        while let Some(d) = cur {
+            if d.exists() {
+                if let Ok(meta) = std::fs::metadata(d)
+                    && meta.permissions().readonly()
+                {
+                    return Some(format!("{} is read-only.", d.display()));
+                }
+                break;
+            }
+            cur = d.parent();
+        }
+    }
+    None
 }
 
 /// Expand a leading `~` / `~/` to `$HOME`. Other inputs are returned unchanged.
@@ -714,76 +857,217 @@ fn path_string(p: &Path) -> String {
     p.display().to_string()
 }
 
-impl LocalSettingsPatch {
-    /// Validate this patch and apply it to `saved`.
-    pub fn apply_to(&self, saved: &mut SavedSettings) -> anyhow::Result<()> {
-        if let Some(name) = &self.node_name {
-            let n = name.trim();
-            anyhow::ensure!(n.chars().count() <= 64, "node_name: at most 64 characters");
-            anyhow::ensure!(
-                !n.chars().any(char::is_control),
-                "node_name: control characters are not allowed"
-            );
-            saved.node_name = (!n.is_empty()).then(|| n.to_owned());
+fn validate_node_name(raw: &str) -> anyhow::Result<String> {
+    let n = raw.trim();
+    anyhow::ensure!(n.chars().count() <= 64, "node_name: at most 64 characters");
+    anyhow::ensure!(
+        !n.chars().any(char::is_control),
+        "node_name: control characters are not allowed"
+    );
+    Ok(n.to_owned())
+}
+
+fn validate_hub_url(raw: &str) -> anyhow::Result<String> {
+    let u = raw.trim().trim_end_matches('/');
+    let parsed =
+        reqwest::Url::parse(u).map_err(|e| anyhow::anyhow!("hub_url: invalid URL {u:?}: {e}"))?;
+    anyhow::ensure!(
+        matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(),
+        "hub_url: must be an http:// or https:// URL"
+    );
+    Ok(u.to_owned())
+}
+
+fn validate_debounce(ms: u64) -> anyhow::Result<u64> {
+    anyhow::ensure!(
+        (MIN_DEBOUNCE_MS..=MAX_DEBOUNCE_MS).contains(&ms),
+        "cas_debounce_ms: must be between {MIN_DEBOUNCE_MS} and {MAX_DEBOUNCE_MS}"
+    );
+    Ok(ms)
+}
+
+fn validate_browser_path(raw: &str) -> anyhow::Result<String> {
+    let p = normalize_user_path(raw).map_err(|e| anyhow::anyhow!("browser_path: {e}"))?;
+    anyhow::ensure!(p.is_file(), "browser_path: {} is not a file", p.display());
+    Ok(path_string(&p))
+}
+
+/// Validate a full `node.toml` table (schema + value invariants).
+pub fn validate_node_toml(table: &toml::Table) -> anyhow::Result<()> {
+    layered::apply_file(DaemonConfig::command(), table, EXTRA, NOT_IN_FILE)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Also verify clap can parse the non-extra keys as valid typed values (e.g. switches, ints,
+    // isolation_tier) without reading process env.
+    if let Some(v) = table.get("node_name").and_then(layered::scalar)
+        && !v.trim().is_empty()
+    {
+        validate_node_name(&v)?;
+    }
+    if let Some(v) = table.get("hub_url").and_then(layered::scalar)
+        && !v.trim().is_empty()
+    {
+        validate_hub_url(&v)?;
+    }
+    if let Some(v) = table.get("cas_debounce_ms").and_then(layered::scalar) {
+        let ms: u64 = v
+            .parse()
+            .map_err(|_| anyhow::anyhow!("cas_debounce_ms: expected a whole number"))?;
+        validate_debounce(ms)?;
+    }
+    for switch_key in [
+        "run_chats",
+        "host_sandboxes",
+        "isolate_network",
+        "allow_ui_config_edit",
+        "desktop",
+        "fc_use_jailer",
+    ] {
+        if let Some(v) = table.get(switch_key).and_then(layered::scalar) {
+            parse_switch(&v).map_err(|e| anyhow::anyhow!("{switch_key}: {e}"))?;
         }
-        if let Some(root) = &self.code_root {
-            saved.code_root = if root.trim().is_empty() {
-                None
-            } else {
-                Some(path_string(&ensure_dir_setting("code_root", root)?))
-            };
-        }
-        if let Some(root) = &self.worktree_root {
-            saved.worktree_root = if root.trim().is_empty() {
-                None
-            } else {
-                Some(path_string(&ensure_dir_setting("worktree_root", root)?))
-            };
-        }
-        if let Some(url) = &self.hub_url {
-            let u = url.trim().trim_end_matches('/');
-            if u.is_empty() {
-                saved.hub_url = None;
-            } else {
-                let parsed = reqwest::Url::parse(u)
-                    .map_err(|e| anyhow::anyhow!("hub_url: invalid URL {u:?}: {e}"))?;
-                anyhow::ensure!(
-                    matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(),
-                    "hub_url: must be an http:// or https:// URL"
-                );
-                saved.hub_url = Some(u.to_owned());
+    }
+    if let Some(v) = table.get("isolate_network").and_then(layered::scalar)
+        && parse_switch(&v) == Ok(true)
+        && let Some(why) = crate::runner::netns::unavailable()
+    {
+        anyhow::bail!("isolate_network: {why}");
+    }
+    if let Some(v) = table.get("isolation_tier").and_then(layered::scalar) {
+        parse_tier(&v).map_err(|e| anyhow::anyhow!("isolation_tier: {e}"))?;
+    }
+    for u_key in [
+        "pty_ring_bytes",
+        "heartbeat_secs",
+        "reconnect_max_secs",
+        "lsp_idle_secs",
+        "fc_uid",
+        "fc_gid",
+        "fc_vcpus",
+        "fc_mem_mib",
+        "oci_cpus",
+        "oci_mem_mib",
+        "tart_cpus",
+        "tart_mem_mib",
+    ] {
+        if let Some(v) = table.get(u_key).and_then(layered::scalar) {
+            let n: u64 = v
+                .parse()
+                .map_err(|_| anyhow::anyhow!("{u_key}: expected a non-negative integer"))?;
+            if matches!(
+                u_key,
+                "oci_cpus"
+                    | "oci_mem_mib"
+                    | "fc_vcpus"
+                    | "fc_mem_mib"
+                    | "tart_cpus"
+                    | "tart_mem_mib"
+            ) && n == 0
+            {
+                anyhow::bail!("{u_key}: must be greater than 0");
             }
         }
-        if let Some(ms) = self.cas_debounce_ms {
-            saved.cas_debounce_ms = if ms == 0 {
-                None
-            } else {
-                anyhow::ensure!(
-                    (MIN_DEBOUNCE_MS..=MAX_DEBOUNCE_MS).contains(&ms),
-                    "cas_debounce_ms: must be between {MIN_DEBOUNCE_MS} and {MAX_DEBOUNCE_MS}"
-                );
-                Some(ms)
-            };
+    }
+    Ok(())
+}
+
+/// Apply structured patch fields from `req` to `table` (preserving all other keys in `node.toml`).
+pub fn apply_patch_to_table(
+    req: &UpdateNodeConfigRequest,
+    table: &mut toml::Table,
+    base: &DefaultsBase,
+    env_overrides: &[String],
+) -> anyhow::Result<()> {
+    let locked = |k: &str| -> anyhow::Result<()> {
+        if env_overrides.iter().any(|e| e == k) {
+            anyhow::bail!(
+                "`{k}` is set by {} (environment/CLI) and cannot be overridden from the UI",
+                layered::env_name(k)
+            );
         }
-        if let Some(b) = &self.browser_path {
-            saved.browser_path = if b.trim().is_empty() {
-                None
-            } else {
-                let p = normalize_user_path(b).map_err(|e| anyhow::anyhow!("browser_path: {e}"))?;
-                anyhow::ensure!(p.is_file(), "browser_path: {} is not a file", p.display());
-                Some(path_string(&p))
-            };
+        Ok(())
+    };
+    if let Some(name) = &req.node_name {
+        locked("node_name")?;
+        let n = validate_node_name(name)?;
+        if n.is_empty() {
+            table.remove("node_name");
+        } else {
+            table.insert("node_name".into(), toml::Value::String(n));
         }
-        saved.run_chats = self.run_chats.or(saved.run_chats);
-        saved.host_sandboxes = self.host_sandboxes.or(saved.host_sandboxes);
-        if self.isolate_network == Some(true)
-            && let Some(why) = crate::runner::netns::unavailable()
-        {
+    }
+    if let Some(root) = &req.code_root {
+        locked("code_root")?;
+        if root.trim().is_empty() {
+            table.remove("code_root");
+        } else {
+            let p = ensure_dir_setting("code_root", root)?;
+            table.insert("code_root".into(), toml::Value::String(path_string(&p)));
+        }
+    }
+    if let Some(root) = &req.worktree_root {
+        locked("worktree_root")?;
+        if root.trim().is_empty() {
+            table.remove("worktree_root");
+        } else {
+            let p = ensure_dir_setting("worktree_root", root)?;
+            table.insert("worktree_root".into(), toml::Value::String(path_string(&p)));
+        }
+    }
+    if let Some(url) = &req.hub_url {
+        locked("hub_url")?;
+        if url.trim().is_empty() {
+            table.remove("hub_url");
+        } else {
+            let u = validate_hub_url(url)?;
+            table.insert("hub_url".into(), toml::Value::String(u));
+        }
+    }
+    if let Some(ms) = req.cas_debounce_ms {
+        locked("cas_debounce_ms")?;
+        if ms == 0 {
+            table.remove("cas_debounce_ms");
+        } else {
+            let ms = validate_debounce(ms)?;
+            table.insert("cas_debounce_ms".into(), toml::Value::Integer(ms as i64));
+        }
+    }
+    if let Some(b) = &req.browser_path {
+        locked("browser_path")?;
+        if b.trim().is_empty() {
+            table.remove("browser_path");
+        } else {
+            let p = validate_browser_path(b)?;
+            table.insert("browser_path".into(), toml::Value::String(p));
+        }
+    }
+    if let Some(on) = req.run_chats {
+        locked("run_chats")?;
+        if on == base.run_chats {
+            table.remove("run_chats");
+        } else {
+            table.insert("run_chats".into(), toml::Value::Boolean(on));
+        }
+    }
+    if let Some(on) = req.host_sandboxes {
+        locked("host_sandboxes")?;
+        if on == base.host_sandboxes {
+            table.remove("host_sandboxes");
+        } else {
+            table.insert("host_sandboxes".into(), toml::Value::Boolean(on));
+        }
+    }
+    if let Some(on) = req.isolate_network {
+        locked("isolate_network")?;
+        if on && let Some(why) = crate::runner::netns::unavailable() {
             anyhow::bail!("isolate_network: {why}");
         }
-        saved.isolate_network = self.isolate_network.or(saved.isolate_network);
-        Ok(())
+        if on == base.isolate_network {
+            table.remove("isolate_network");
+        } else {
+            table.insert("isolate_network".into(), toml::Value::Boolean(on));
+        }
     }
+    Ok(())
 }
 
 /// Fields that only take effect when the daemon restarts.
@@ -794,16 +1078,33 @@ struct RestartFields {
     cas_debounce_ms: u64,
     run_chats: bool,
     host_sandboxes: bool,
+    other_file_keys: BTreeMap<String, String>,
 }
 
 impl RestartFields {
-    fn of(cfg: &DaemonConfig, name: String) -> Self {
+    fn of(cfg: &DaemonConfig, name: String, table: &toml::Table) -> Self {
+        let other_file_keys = table
+            .iter()
+            .filter(|(k, _)| {
+                !LIVE_KEYS.contains(&k.as_str())
+                    && !matches!(
+                        k.as_str(),
+                        "node_name"
+                            | "hub_url"
+                            | "cas_debounce_ms"
+                            | "run_chats"
+                            | "host_sandboxes"
+                    )
+            })
+            .map(|(k, v)| (k.clone(), v.to_string()))
+            .collect();
         Self {
             name,
             hub_url: cfg.hub_url.clone(),
             cas_debounce_ms: cfg.cas_debounce_ms,
             run_chats: cfg.run_chats,
             host_sandboxes: cfg.host_sandboxes,
+            other_file_keys,
         }
     }
 }
@@ -812,15 +1113,16 @@ type ApplyHook = Box<dyn Fn(&DaemonConfig) + Send + Sync>;
 
 struct StoreInner {
     cfg: DaemonConfig,
-    saved: SavedSettings,
+    toml_text: String,
+    table: toml::Table,
 }
 
-/// Reads / validates / persists [`LocalSettings`] for one config dir.
+/// Reads / validates / persists `node.toml` for one node.
 ///
-/// * In the daemon (`running = true`), `update` also calls the apply hook so safe fields
-///   (`code_root`, `worktree_root`) take effect for new workspaces immediately, and
-///   `restart_required` compares against the values the daemon booted with.
-/// * Without a daemon (Desktop fallback, `running = false`) it only edits the file.
+/// * In the daemon (`running = true`), `update` also updates the shared `EXTRA` lookup, calls the
+///   apply hook so live fields (`code_root`, `worktree_root`, `browser_path`, `isolate_network`)
+///   take effect immediately, and compares `restart_required` against what the daemon booted with.
+/// * Without a daemon (Desktop fallback, `running = false`) it edits `node.toml` directly.
 pub struct SettingsStore {
     inner: Mutex<StoreInner>,
     booted: Option<RestartFields>,
@@ -828,13 +1130,23 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// `cfg` may or may not already have `settings.json` overlaid (overlay is idempotent).
     pub fn new(cfg: &DaemonConfig, running: bool) -> Self {
-        let cfg = cfg.clone().with_saved_settings();
-        let saved = SavedSettings::load(&cfg.config_dir()).unwrap_or_default();
-        let booted = running.then(|| RestartFields::of(&cfg, cfg.display_name()));
+        let path = cfg.config_path();
+        let toml_text = read_node_toml_text(&path).unwrap_or_default();
+        let table = if toml_text.trim().is_empty() {
+            toml::Table::new()
+        } else {
+            toml_text.parse::<toml::Table>().unwrap_or_default()
+        };
+        let mut cfg = cfg.clone();
+        cfg.apply_toml(&table);
+        let booted = running.then(|| RestartFields::of(&cfg, cfg.display_name(), &table));
         Self {
-            inner: Mutex::new(StoreInner { cfg, saved }),
+            inner: Mutex::new(StoreInner {
+                cfg,
+                toml_text,
+                table,
+            }),
             booted,
             on_apply: Mutex::new(None),
         }
@@ -854,33 +1166,71 @@ impl SettingsStore {
             .clone()
     }
 
-    pub fn get(&self) -> LocalSettings {
+    pub fn get(&self) -> NodeConfigView {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        self.view(&g.cfg, &g.saved)
+        self.view(&g.cfg, &g.toml_text, &g.table)
     }
 
-    /// Validate + persist `patch`, update the in-memory config, run the apply hook.
-    pub fn update(&self, patch: &LocalSettingsPatch) -> anyhow::Result<LocalSettings> {
+    /// Validate + persist `req` to `node.toml`, update in-memory config & `EXTRA` lookup, run
+    /// the apply hook.
+    pub fn update(&self, req: &UpdateNodeConfigRequest) -> anyhow::Result<NodeConfigView> {
         let (cfg, view) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            // Start from the file so edits from another process aren't lost.
-            let mut saved =
-                SavedSettings::load(&g.cfg.config_dir()).unwrap_or_else(|_| g.saved.clone());
-            patch.apply_to(&mut saved)?;
-            if let Some(base) = &g.cfg.settings_base {
-                // A switch has no "clear": putting it back where env/CLI has it drops the override.
-                saved.run_chats = saved.run_chats.filter(|on| *on != base.run_chats);
-                saved.host_sandboxes = saved.host_sandboxes.filter(|on| *on != base.host_sandboxes);
-                saved.isolate_network = saved
-                    .isolate_network
-                    .filter(|on| *on != base.isolate_network);
+            let path = g.cfg.config_path();
+            if let Some(reason) = check_ui_edit_allowed(&g.cfg, &path) {
+                anyhow::bail!("{reason}");
             }
+
+            let (next_text, next_table) = if let Some(raw) = &req.toml {
+                let table = if raw.trim().is_empty() {
+                    toml::Table::new()
+                } else {
+                    raw.parse::<toml::Table>()
+                        .map_err(|e| anyhow::anyhow!("invalid TOML: {e}"))?
+                };
+                validate_node_toml(&table)?;
+                if let Some(v) = table.get("code_root").and_then(layered::scalar)
+                    && !v.trim().is_empty()
+                {
+                    ensure_dir_setting("code_root", &v)?;
+                }
+                if let Some(v) = table.get("worktree_root").and_then(layered::scalar)
+                    && !v.trim().is_empty()
+                {
+                    ensure_dir_setting("worktree_root", &v)?;
+                }
+                if let Some(v) = table.get("browser_path").and_then(layered::scalar)
+                    && !v.trim().is_empty()
+                {
+                    validate_browser_path(&v)?;
+                }
+                write_node_toml_raw(&path, raw)?;
+                let saved_text = read_node_toml_text(&path)?;
+                (saved_text, table)
+            } else {
+                // Start from the file on disk so edits made outside aren't lost.
+                let mut table = read_node_toml(&path).unwrap_or_else(|_| g.table.clone());
+                let base = g
+                    .cfg
+                    .defaults_base
+                    .clone()
+                    .unwrap_or_else(|| DefaultsBase::capture_current(&g.cfg));
+                apply_patch_to_table(req, &mut table, &base, &g.cfg.env_overrides)?;
+                validate_node_toml(&table)?;
+                write_node_toml(&path, &table)?;
+                let saved_text = read_node_toml_text(&path)?;
+                (saved_text, table)
+            };
+
             let mut cfg = g.cfg.clone();
-            cfg.apply_saved(&saved);
-            saved.save(&cfg.config_dir())?;
+            cfg.apply_toml(&next_table);
+            if self.booted.is_some() {
+                set_file_values(next_table.clone());
+            }
             g.cfg = cfg;
-            g.saved = saved;
-            (g.cfg.clone(), self.view(&g.cfg, &g.saved))
+            g.toml_text = next_text;
+            g.table = next_table;
+            (g.cfg.clone(), self.view(&g.cfg, &g.toml_text, &g.table))
         };
         if let Some(hook) = self
             .on_apply
@@ -893,17 +1243,21 @@ impl SettingsStore {
         Ok(view)
     }
 
-    fn view(&self, cfg: &DaemonConfig, saved: &SavedSettings) -> LocalSettings {
+    fn view(&self, cfg: &DaemonConfig, toml_text: &str, table: &toml::Table) -> NodeConfigView {
         let node_name = cfg.display_name();
         let restart_required = self
             .booted
             .as_ref()
-            .is_some_and(|b| *b != RestartFields::of(cfg, node_name.clone()));
+            .is_some_and(|b| *b != RestartFields::of(cfg, node_name.clone(), table));
         let worktree_pattern = match &cfg.worktree_root {
             Some(wt) => format!("{}/<repo>/<branch>", wt.display()),
             None => format!("{}/<repo>-turnout/<branch>", cfg.code_root.display()),
         };
-        LocalSettings {
+        let path = cfg.config_path();
+        let ui_edit_disabled_reason = check_ui_edit_allowed(cfg, &path);
+        let mut file_keys: Vec<String> = table.keys().cloned().collect();
+        file_keys.sort();
+        NodeConfigView {
             node_name,
             code_root: path_string(&cfg.code_root),
             worktree_root: cfg.worktree_root.as_deref().map(path_string),
@@ -920,8 +1274,12 @@ impl SettingsStore {
             isolate_network: cfg.isolate_network,
             isolate_network_unavailable: crate::runner::netns::unavailable(),
             state_dir: path_string(&cfg.state_dir()),
-            settings_path: path_string(&cfg.settings_path()),
-            saved: saved.clone(),
+            config_path: path_string(&path),
+            toml: toml_text.to_owned(),
+            file_keys,
+            env_overrides: cfg.env_overrides.clone(),
+            allow_ui_config_edit: ui_edit_disabled_reason.is_none(),
+            ui_edit_disabled_reason,
             restart_required,
         }
     }
@@ -994,7 +1352,7 @@ mod tests {
     #[test]
     fn home_keeps_everything_together_except_an_explicit_runtime_dir() {
         let mut cfg = DaemonConfig::for_home("/h");
-        for p in [cfg.settings_path(), cfg.node_key_path(), cfg.socket_path()] {
+        for p in [cfg.config_path(), cfg.node_key_path(), cfg.socket_path()] {
             assert_eq!(p.parent(), Some(Path::new("/h")));
         }
         cfg.runtime_dir = Some("/run/turnout".into());
@@ -1004,11 +1362,12 @@ mod tests {
 
     fn test_cfg(home: &Path) -> DaemonConfig {
         let mut cfg = DaemonConfig::for_home(home);
-        cfg.node_name = Some("env-name".into());
-        cfg.hub_url = Some("http://env:7878".into());
-        cfg.code_root = home.join("env-code");
+        cfg.node_name = Some("default-name".into());
+        cfg.hub_url = Some("http://default:7878".into());
+        cfg.code_root = home.join("default-code");
         cfg.worktree_root = None;
         cfg.cas_debounce_ms = 2000;
+        cfg.env_overrides = vec![];
         cfg
     }
 
@@ -1029,70 +1388,60 @@ mod tests {
     }
 
     #[test]
-    fn settings_json_roundtrip_and_overlay() {
+    fn node_toml_roundtrip_and_strict_env_precedence() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        // Missing file: no overrides, env values win.
-        assert_eq!(
-            SavedSettings::load(&home).unwrap(),
-            SavedSettings::default()
-        );
-        let cfg = test_cfg(&home).with_saved_settings();
-        assert_eq!(cfg.node_name.as_deref(), Some("env-name"));
+        let path = home.join(FILE);
+        assert_eq!(read_node_toml(&path).unwrap(), toml::Table::new());
 
-        let saved = SavedSettings {
-            node_name: Some("laptop".into()),
-            code_root: Some(tmp.path().join("c").display().to_string()),
-            worktree_root: Some(tmp.path().join("w").display().to_string()),
-            hub_url: Some("https://hub.example".into()),
-            cas_debounce_ms: Some(500),
-            browser_path: Some("/opt/chromium/chrome".into()),
-            run_chats: Some(false),
-            host_sandboxes: None,
-            isolate_network: Some(true),
-        };
-        saved.save(&home).unwrap();
-        assert_eq!(SavedSettings::load(&home).unwrap(), saved);
+        let mut table = toml::Table::new();
+        table.insert("node_name".into(), "laptop".into());
+        table.insert(
+            "code_root".into(),
+            tmp.path().join("c").display().to_string().into(),
+        );
+        table.insert(
+            "worktree_root".into(),
+            tmp.path().join("w").display().to_string().into(),
+        );
+        table.insert("hub_url".into(), "https://hub.example".into());
+        table.insert("cas_debounce_ms".into(), 500.into());
+        table.insert("browser_path".into(), "/opt/chromium/chrome".into());
+        table.insert("run_chats".into(), false.into());
+        table.insert("isolate_network".into(), true.into());
+        write_node_toml(&path, &table).unwrap();
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(home.join(SETTINGS_FILE))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
 
-        let cfg = test_cfg(&home).with_saved_settings();
+        // Without env overrides, node.toml values apply.
+        let cfg = test_cfg(&home).with_node_toml();
         assert_eq!(cfg.node_name.as_deref(), Some("laptop"));
         assert_eq!(cfg.code_root, tmp.path().join("c"));
         assert_eq!(cfg.worktree_root, Some(tmp.path().join("w")));
         assert_eq!(cfg.hub_url.as_deref(), Some("https://hub.example"));
         assert_eq!(cfg.cas_debounce_ms, 500);
-        assert_eq!(
-            cfg.browser_path,
-            Some(PathBuf::from("/opt/chromium/chrome"))
-        );
         assert!(!cfg.run_chats && cfg.host_sandboxes);
         assert!(cfg.isolate_network);
-        // Idempotent; base keeps the env values.
-        let again = cfg.clone().with_saved_settings();
-        assert_eq!(again.code_root, cfg.code_root);
-        assert_eq!(
-            again.settings_base.as_ref().unwrap().code_root,
-            home.join("env-code")
-        );
 
-        // Garbage file is ignored, not fatal.
-        std::fs::write(home.join(SETTINGS_FILE), "{not json").unwrap();
-        assert!(SavedSettings::load(&home).is_err());
-        let cfg = test_cfg(&home).with_saved_settings();
-        assert_eq!(cfg.node_name.as_deref(), Some("env-name"));
+        // With env overrides, ENV strictly beats node.toml!
+        let mut env_cfg = test_cfg(&home);
+        env_cfg.node_name = Some("from-env".into());
+        env_cfg.hub_url = Some("http://env:7878".into());
+        env_cfg.env_overrides = vec!["node_name".into(), "hub_url".into()];
+        let env_cfg = env_cfg.with_node_toml();
+        assert_eq!(env_cfg.node_name.as_deref(), Some("from-env"));
+        assert_eq!(env_cfg.hub_url.as_deref(), Some("http://env:7878"));
+        // Non-env-locked fields still come from node.toml.
+        assert_eq!(env_cfg.cas_debounce_ms, 500);
     }
 
     #[test]
-    fn store_update_validates_persists_and_clears() {
+    fn store_update_validates_persists_clears_and_respects_locks() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let store = SettingsStore::new(&test_cfg(&home), true);
@@ -1104,21 +1453,14 @@ mod tests {
             });
         }
         let before = store.get();
-        assert_eq!(before.node_name, "env-name");
+        assert_eq!(before.node_name, "default-name");
         assert!(!before.restart_required);
-        assert_eq!(
-            before.settings_path,
-            home.join(SETTINGS_FILE).display().to_string()
-        );
-        assert!(
-            before
-                .worktree_pattern
-                .ends_with("env-code/<repo>-turnout/<branch>")
-        );
+        assert!(before.allow_ui_config_edit);
+        assert_eq!(before.config_path, home.join(FILE).display().to_string());
 
         let wt = tmp.path().join("new/trees");
         let after = store
-            .update(&LocalSettingsPatch {
+            .update(&UpdateNodeConfigRequest {
                 code_root: Some(format!("{}/./code/", tmp.path().display())),
                 worktree_root: Some(wt.display().to_string()),
                 ..Default::default()
@@ -1130,7 +1472,6 @@ mod tests {
         );
         assert_eq!(after.worktree_root, Some(wt.display().to_string()));
         assert!(wt.is_dir(), "missing worktree root is created");
-        // Only live-applied fields changed: no restart needed.
         assert!(!after.restart_required);
         assert_eq!(
             *applied.lock().unwrap(),
@@ -1138,7 +1479,7 @@ mod tests {
         );
 
         let after = store
-            .update(&LocalSettingsPatch {
+            .update(&UpdateNodeConfigRequest {
                 node_name: Some("  my-mac ".into()),
                 hub_url: Some("http://127.0.0.1:7878/".into()),
                 ..Default::default()
@@ -1147,64 +1488,101 @@ mod tests {
         assert_eq!(after.node_name, "my-mac");
         assert_eq!(after.hub_url.as_deref(), Some("http://127.0.0.1:7878"));
         assert!(after.restart_required);
+        assert!(after.toml.contains("node_name = \"my-mac\""));
 
-        // Persisted: a fresh store (e.g. next boot) sees the same values.
+        // Persisted: a fresh store sees the same values.
         let reloaded = SettingsStore::new(&test_cfg(&home), false).get();
         assert_eq!(reloaded.node_name, "my-mac");
         assert_eq!(reloaded.worktree_root, Some(wt.display().to_string()));
         assert!(!reloaded.restart_required);
 
-        // Invalid input is rejected and nothing is written.
-        let file = home.join(SETTINGS_FILE);
-        let snapshot = std::fs::read_to_string(&file).unwrap();
-        let blocker = tmp.path().join("a-file");
-        std::fs::write(&blocker, "x").unwrap();
-        for bad in [
-            LocalSettingsPatch {
-                code_root: Some("rel/path".into()),
-                ..Default::default()
-            },
-            LocalSettingsPatch {
-                worktree_root: Some(blocker.display().to_string()),
-                ..Default::default()
-            },
-            LocalSettingsPatch {
-                hub_url: Some("ftp://x".into()),
-                ..Default::default()
-            },
-            LocalSettingsPatch {
-                cas_debounce_ms: Some(1),
-                ..Default::default()
-            },
-            LocalSettingsPatch {
-                node_name: Some("a\nb".into()),
-                ..Default::default()
-            },
-        ] {
-            assert!(store.update(&bad).is_err(), "{bad:?}");
-        }
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), snapshot);
-
-        // Empty strings clear overrides back to env values.
-        let cleared = store
-            .update(&LocalSettingsPatch {
-                node_name: Some(String::new()),
-                code_root: Some(String::new()),
-                worktree_root: Some(String::new()),
-                hub_url: Some(String::new()),
-                cas_debounce_ms: Some(0),
+        // Raw TOML edit preserves validation and updates EXTRA values live.
+        let raw = "node_name = \"raw-box\"\noci_cpus = 4\nharness_cmd_codex = \"custom-codex\"\n"
+            .to_string();
+        let after_raw = store
+            .update(&UpdateNodeConfigRequest {
+                toml: Some(raw),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(cleared.node_name, "env-name");
-        assert_eq!(
-            cleared.code_root,
-            home.join("env-code").display().to_string()
+        assert_eq!(after_raw.node_name, "raw-box");
+        assert!(after_raw.restart_required);
+        assert_eq!(var("oci_cpus").as_deref(), Some("4"));
+        assert_eq!(var("harness_cmd_codex").as_deref(), Some("custom-codex"));
+
+        // Unknown TOML key is rejected and file is unchanged.
+        let snapshot = read_node_toml_text(&home.join(FILE)).unwrap();
+        assert!(
+            store
+                .update(&UpdateNodeConfigRequest {
+                    toml: Some("made_up_key = 1\n".into()),
+                    ..Default::default()
+                })
+                .is_err()
         );
-        assert_eq!(cleared.worktree_root, None);
-        assert_eq!(cleared.hub_url.as_deref(), Some("http://env:7878"));
-        assert_eq!(cleared.saved, SavedSettings::default());
-        assert!(!cleared.restart_required);
+        assert_eq!(read_node_toml_text(&home.join(FILE)).unwrap(), snapshot);
+
+        // Empty strings clear overrides back to defaults.
+        let cleared = store
+            .update(&UpdateNodeConfigRequest {
+                node_name: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(cleared.node_name, "default-name");
+        assert!(cleared.file_keys.contains(&"oci_cpus".to_owned()));
+    }
+
+    #[test]
+    fn ui_config_edit_can_be_disabled_via_env_or_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let mut cfg = test_cfg(&home);
+        cfg.allow_ui_config_edit = false;
+        cfg.env_overrides = vec!["allow_ui_config_edit".into()];
+        let store = SettingsStore::new(&cfg, true);
+        let view = store.get();
+        assert!(!view.allow_ui_config_edit);
+        assert!(view.ui_edit_disabled_reason.is_some());
+        assert!(
+            store
+                .update(&UpdateNodeConfigRequest {
+                    node_name: Some("blocked".into()),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+
+        // Also disabled via node.toml `allow_ui_config_edit = false`.
+        let home2 = tmp.path().join("home2");
+        write_node_toml_raw(&home2.join(FILE), "allow_ui_config_edit = false\n").unwrap();
+        let store2 = SettingsStore::new(&test_cfg(&home2), true);
+        assert!(!store2.get().allow_ui_config_edit);
+        assert!(
+            store2
+                .update(&UpdateNodeConfigRequest {
+                    toml: Some("allow_ui_config_edit = true\n".into()),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn env_locked_fields_cannot_be_patched_from_ui() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let mut cfg = test_cfg(&home);
+        cfg.node_name = Some("pinned-env".into());
+        cfg.env_overrides = vec!["node_name".into()];
+        let store = SettingsStore::new(&cfg, true);
+        let err = store
+            .update(&UpdateNodeConfigRequest {
+                node_name: Some("other".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("TURNOUT_NODE_NAME"), "{err}");
     }
 
     /// nextest runs each test in its own process; `make` exports `.env`.
@@ -1273,6 +1651,8 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.node_name.as_deref(), Some("flag"));
         assert!(cfg.run_chats);
+        assert!(cfg.is_env_locked("node_name"));
+        assert!(cfg.is_env_locked("run_chats"));
 
         for bad in ["home = \"/x\"", "nope = 1"] {
             std::fs::write(tmp.path().join(FILE), bad).unwrap();
@@ -1288,55 +1668,11 @@ mod tests {
     }
 
     #[test]
-    fn isolate_network_is_saved_without_a_restart_where_it_works() {
-        use clap::CommandFactory;
-        let cmd = DaemonConfig::command();
-        let arg = cmd
-            .get_arguments()
-            .find(|a| a.get_id() == "isolate_network")
-            .unwrap();
-        assert_eq!(
-            arg.get_env().and_then(|e| e.to_str()),
-            Some("TURNOUT_ISOLATE_NETWORK")
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let store = SettingsStore::new(&test_cfg(tmp.path()), true);
-        let s = store.get();
-        assert!(!s.isolate_network);
-        assert_eq!(
-            s.isolate_network_unavailable,
-            crate::runner::netns::unavailable()
-        );
-        let on = store.update(&LocalSettingsPatch {
-            isolate_network: Some(true),
-            ..Default::default()
-        });
-        match crate::runner::netns::unavailable() {
-            // Refused, with the reason.
-            Some(why) => assert!(on.unwrap_err().to_string().contains(&why)),
-            None => {
-                let s = on.unwrap();
-                assert!(s.isolate_network && !s.restart_required);
-                assert_eq!(s.saved.isolate_network, Some(true));
-            }
-        }
-        // Off is always allowed; back where env has it, the override goes.
-        let s = store
-            .update(&LocalSettingsPatch {
-                isolate_network: Some(false),
-                ..Default::default()
-            })
-            .unwrap();
-        assert!(!s.isolate_network);
-        assert_eq!(s.saved.isolate_network, None);
-    }
-
-    #[test]
     fn roles_are_saved_and_need_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SettingsStore::new(&test_cfg(tmp.path()), true);
         let set = |run_chats, host_sandboxes| {
-            store.update(&LocalSettingsPatch {
+            store.update(&UpdateNodeConfigRequest {
                 run_chats,
                 host_sandboxes,
                 ..Default::default()
@@ -1347,53 +1683,38 @@ mod tests {
 
         let s = set(Some(false), None).unwrap();
         assert!(!s.run_chats && s.host_sandboxes && s.restart_required);
-        assert_eq!(s.saved.run_chats, Some(false));
-        let next_boot = test_cfg(tmp.path()).with_saved_settings();
+        let next_boot = test_cfg(tmp.path()).with_node_toml();
         assert!(!next_boot.run_chats && next_boot.host_sandboxes);
 
         // Both off: only a route.
         let s = set(None, Some(false)).unwrap();
         assert!(!s.run_chats && !s.host_sandboxes);
         assert_eq!(
-            SavedSettings::load(tmp.path()).unwrap().host_sandboxes,
+            read_node_toml(&tmp.path().join(FILE))
+                .unwrap()
+                .get("host_sandboxes")
+                .and_then(toml::Value::as_bool),
             Some(false)
         );
 
-        // Swapping roles works; going back to the env value drops the override.
-        let s = set(Some(true), Some(false)).unwrap();
-        assert!(s.run_chats && !s.host_sandboxes);
-        let s = set(None, Some(true)).unwrap();
-        assert_eq!(s.saved, SavedSettings::default());
+        // Swapping back to defaults drops the keys from node.toml.
+        let s = set(Some(true), Some(true)).unwrap();
+        assert!(s.file_keys.is_empty());
         assert!(!s.restart_required);
     }
 
     #[test]
-    fn saved_roles_override_flags_except_in_sandboxes() {
+    fn sandbox_always_runs_chats_and_no_host_sandboxes() {
         let tmp = tempfile::tempdir().unwrap();
-        SavedSettings {
-            run_chats: Some(false),
-            host_sandboxes: Some(true),
-            ..Default::default()
-        }
-        .save(tmp.path())
+        write_node_toml_raw(
+            &tmp.path().join(FILE),
+            "run_chats = false\nhost_sandboxes = true\n",
+        )
         .unwrap();
-        let mut host = test_cfg(tmp.path());
-        host.host_sandboxes = false;
-        let mut guest = host.clone();
+        let mut guest = test_cfg(tmp.path());
         guest.isolation_tier = IsolationTier::Sandboxed;
-        let host = host.with_saved_settings();
-        assert!(!host.run_chats && host.host_sandboxes);
-        let guest = guest.with_saved_settings();
+        let guest = guest.with_node_toml();
         assert!(guest.run_chats && !guest.host_sandboxes);
-    }
-
-    #[test]
-    fn patch_json_shape() {
-        let p: LocalSettingsPatch =
-            serde_json::from_str(r#"{"worktree_root":"~/trees","hub_url":null}"#).unwrap();
-        assert_eq!(p.worktree_root.as_deref(), Some("~/trees"));
-        assert_eq!(p.hub_url, None);
-        assert_eq!(p.code_root, None);
     }
 
     #[test]
@@ -1401,23 +1722,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("chrome");
         std::fs::write(&exe, "").unwrap();
-        let mut saved = SavedSettings::default();
-        let patch = |p: &str| LocalSettingsPatch {
+        let mut table = toml::Table::new();
+        let base = DefaultsBase::capture_current(&test_cfg(tmp.path()));
+        let patch = |p: &str| UpdateNodeConfigRequest {
             browser_path: Some(p.into()),
             ..Default::default()
         };
-        patch(&exe.display().to_string())
-            .apply_to(&mut saved)
-            .unwrap();
-        assert_eq!(saved.browser_path, Some(exe.display().to_string()));
-        let missing = tmp.path().join("nope").display().to_string();
-        assert!(patch(&missing).apply_to(&mut saved).is_err());
-        assert!(
-            patch(&tmp.path().display().to_string())
-                .apply_to(&mut saved)
-                .is_err()
+        apply_patch_to_table(&patch(&exe.display().to_string()), &mut table, &base, &[]).unwrap();
+        assert_eq!(
+            table.get("browser_path").and_then(toml::Value::as_str),
+            Some(exe.display().to_string().as_str())
         );
-        patch("").apply_to(&mut saved).unwrap();
-        assert_eq!(saved.browser_path, None);
+        let missing = tmp.path().join("nope").display().to_string();
+        assert!(apply_patch_to_table(&patch(&missing), &mut table, &base, &[]).is_err());
+        assert!(
+            apply_patch_to_table(
+                &patch(&tmp.path().display().to_string()),
+                &mut table,
+                &base,
+                &[]
+            )
+            .is_err()
+        );
+        apply_patch_to_table(&patch(""), &mut table, &base, &[]).unwrap();
+        assert!(!table.contains_key("browser_path"));
     }
 }

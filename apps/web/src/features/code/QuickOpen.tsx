@@ -38,7 +38,7 @@ export function QuickOpen({
   const lineOnly = raw.startsWith(":");
   const id = useId();
   const touch = useTouch();
-  const rowHeight = touch ? 44 : 26;
+  const rowHeight = touch ? 44 : 32;
   const before = useRef(document.activeElement as HTMLElement | null);
   const matches = useMemo(
     () => (lineOnly ? [] : searchFiles(entries.filter((e) => e.change !== "deleted"), q, recent.filter((p) => p !== current))),
@@ -85,7 +85,7 @@ export function QuickOpen({
         aria-label="Go to file"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDownCapture={onKey}
-        className="pt-safe absolute top-1 left-1/2 w-[min(38rem,calc(100vw-16px))] -translate-x-1/2 rounded-xl bg-overlay p-1.5 shadow-modal"
+        className="pt-safe absolute top-3 left-1/2 w-[min(38rem,calc(100vw-16px))] -translate-x-1/2 rounded-2xl bg-overlay p-2 shadow-modal"
       >
         <SearchInput
           autoFocus
@@ -128,7 +128,7 @@ export function QuickOpen({
                     style={style}
                     onMouseMove={() => setCursor(i)}
                     onClick={() => pick(i)}
-                    className={cx("flex cursor-pointer items-center gap-1.5 rounded-sm px-2 text-sm", i === cursor && "bg-fg/[0.09]")}
+                    className={cx("flex cursor-pointer items-center gap-2 rounded-lg px-2.5 text-sm", i === cursor && "bg-fg/[0.06]")}
                   >
                     <FileIcon path={path} />
                     <span className={cx("max-w-full shrink-0 truncate", change && change !== "env" ? toneText(CHANGE[change].tone) : hits.length ? "text-muted" : "text-fg")}>{letters(base, path.length)}</span>

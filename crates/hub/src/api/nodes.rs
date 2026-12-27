@@ -14,11 +14,12 @@ use axum::{
 };
 use std::{collections::HashSet, sync::Arc};
 use turnout_protocol::{
-    api::{CreateJoinTokenRequest, JoinTokenResponse},
+    api::{CreateJoinTokenRequest, JoinTokenResponse, NodeConfigView, UpdateNodeConfigRequest},
     ids::NodeId,
     link::NodeLink,
     model::{Node, NodeStatus},
     now_ms,
+    rpc::{DaemonResponse, HubRequest, Json as RpcJson},
 };
 
 pub async fn list(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<Vec<Node>>> {
@@ -129,4 +130,37 @@ pub async fn drain(
         .await?
         .ok_or_else(|| ApiErr::NotFound(format!("node {id}")))?;
     Ok(Json(node))
+}
+
+/// Read a connected node's effective configuration and `node.toml` over Hub→Daemon RPC.
+pub async fn get_config(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<NodeConfigView>> {
+    let node = require_owned_node(&state, &auth, &id).await?;
+    match sched.ask_node(node.id, HubRequest::GetNodeConfig).await? {
+        DaemonResponse::NodeConfig(RpcJson(cfg)) => Ok(Json(cfg)),
+        _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
+    }
+}
+
+/// Update a connected node's `node.toml` (structured patch or raw TOML) over Hub→Daemon RPC.
+pub async fn update_config(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    req: Result<Json<UpdateNodeConfigRequest>, JsonRejection>,
+) -> ApiResult<Json<NodeConfigView>> {
+    let node = require_owned_node(&state, &auth, &id).await?;
+    let req = body(req)?;
+    match sched
+        .ask_node(node.id, HubRequest::UpdateNodeConfig { req: RpcJson(req) })
+        .await?
+    {
+        DaemonResponse::NodeConfig(RpcJson(cfg)) => Ok(Json(cfg)),
+        _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
+    }
 }

@@ -27,7 +27,7 @@ Look at it, or take it off:
   turnoutd status
   turnoutd leave
 
-`join` saves the Hub's address in settings.json, keeps this computer's identity in node.key and
+`join` saves the Hub's address in node.toml, keeps this computer's identity in node.key and
 registers turnoutd as a background service of your user (a systemd user unit, a LaunchAgent on
 macOS). The Turnout desktop app attaches to that service. With no verb, `turnoutd` is `turnoutd run`.";
 
@@ -136,11 +136,15 @@ where
         let file = DaemonConfig::read_file(&run_args, base)?;
         cli = cli.mut_subcommand("run", |run| DaemonConfig::with_file(run, &file));
     }
-    let mut cli = Cli::from_arg_matches(&cli.try_get_matches_from(args)?)?;
-    if let Command::Run(cfg) = &mut cli.command {
-        **cfg = (**cfg).clone().resolve_paths(base);
+    let matches = cli.clone().try_get_matches_from(args)?;
+    let mut parsed = Cli::from_arg_matches(&matches)?;
+    if let Command::Run(cfg) = &mut parsed.command
+        && let Some(run_cmd) = cli.find_subcommand("run")
+        && let Some((_, run_matches)) = matches.subcommand()
+    {
+        **cfg = (**cfg).clone().finalize_loaded(base, run_cmd, run_matches);
     }
-    Ok(cli)
+    Ok(parsed)
 }
 
 #[cfg(test)]

@@ -193,11 +193,12 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
 
   // Each branch remembers where you were in it; Settings and Nodes remember where you came from.
   const at = href(route);
+  const away = route.name === "settings" || route.name === "nodes" || route.name === "project-settings";
   useEffect(() => {
     if (!projectId) return;
     updateMemory(projectId, (m) => remember(m, parseRoute(at), branch));
-    setLastInside(location.hash || at);
-  }, [projectId, at, branch]);
+    if (!away) setLastInside(location.hash || at);
+  }, [projectId, at, branch, away]);
   // A deleted branch or chat is forgotten (once the project's graph says what there is).
   const graph = useApp((s) => (projectId ? s.graphs[projectId] : undefined));
   const chats = useProjectChats(projectId);
@@ -253,7 +254,6 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
   // Close the phone's tree on navigation.
   useEffect(() => setDrawer(false), [at]);
   const { left, right, leftWidth } = useWindowButtons();
-  const away = route.name === "settings" || route.name === "nodes";
 
   return (
     // Fixed to what can be seen (above an iPhone's keyboard), clear of a notch on the side. Only `main` and the
@@ -316,7 +316,7 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
 
         <div className="flex min-h-0 flex-1 flex-col desk:pr-2 desk:pb-2">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg desk:rounded-[16px] desk:shadow-canvas">
-            {!phone && projectId ? (
+            {!phone && projectId && !away ? (
               <PlaceRow projectId={projectId} branch={branch} place={place} paneRef={setPaneEl} />
             ) : !phone && away ? (
               <div data-chrome className="flex h-10 shrink-0 items-center border-b border-line-soft px-3.5 empty:hidden in-data-[cramped]:hidden">
@@ -419,7 +419,13 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
           </div>
         ) : project ? (
           <div role="group" aria-label={project.name} className={cx("flex min-h-0 flex-1 flex-col pt-1", collapsed ? "px-2" : "px-2.5")}>
-            <ProjectSwitcher project={project} projects={projects} collapsed={collapsed} onPick={onClose} />
+            <ProjectSwitcher
+              project={project}
+              projects={projects}
+              collapsed={collapsed}
+              settingsActive={route.name === "project-settings" && route.projectId === project.id}
+              onPick={onClose}
+            />
             <div className="scrollbar-none -mx-1 -mt-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1 pt-1 pb-3">
               {/* Keyed: what is folded belongs to one project. */}
               <ProjectContents key={project.id} route={route} project={project} branch={branch} collapsed={collapsed} onClose={onClose} />
@@ -461,8 +467,21 @@ function useProjectsWaiting(): Set<string> {
   return useMemo(() => new Set(waiting.map((b) => b.project_id)), [waiting]);
 }
 
-/** The project's logo and name; opens a menu of all projects (those with a chat that needs you say so) and the list. */
-function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Project; projects: Project[]; collapsed: boolean; onPick?: () => void }) {
+/** The project's logo and name; opens a menu of all projects (those with a chat that needs you say so) and the list,
+ * with a quiet settings trigger right beside it for per-project options. */
+function ProjectSwitcher({
+  project,
+  projects,
+  collapsed,
+  settingsActive,
+  onPick,
+}: {
+  project: Project;
+  projects: Project[];
+  collapsed: boolean;
+  settingsActive: boolean;
+  onPick?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -480,35 +499,54 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
     els[(i + (e.key === "ArrowDown" ? 1 : -1) + els.length) % els.length]?.focus();
   };
   const item = "flex h-9 items-center gap-2 rounded-lg px-2 text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none pointer-coarse:h-11";
+  const settingsHref = href({ name: "project-settings", projectId: project.id });
 
   return (
     <>
-      <button
-        ref={anchor}
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`Switch project (current: ${project.name})${elsewhere ? ", another project needs you" : ""}`}
-        title={collapsed ? project.name : undefined}
-        onClick={() => setOpen((o) => !o)}
-        className={cx(
-          "relative mb-1.5 flex h-9 w-full shrink-0 items-center gap-2 rounded-lg hover:bg-fg/[0.05] pointer-coarse:h-11",
-          collapsed ? "justify-center" : "pr-2 pl-2",
-          open && "bg-fg/[0.06]",
-        )}
-      >
-        <ProjectLogo name={project.name} size={22} />
-        {collapsed ? (
-          elsewhere ? <span className="absolute top-1 right-1 size-2 bg-warn" /> : null
-        ) : (
-          <>
-            <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-fg">{project.name}</span>
-            {/* Another project has a chat that needs you: the mark rolls up to here. */}
-            {elsewhere ? <StatusMark status="needs_approval" label={false} /> : null}
-            <IconChevronUpDown size={14} className="shrink-0 text-faint" />
-          </>
-        )}
-      </button>
+      <div className={cx("mb-1.5 flex shrink-0 items-center", collapsed ? "justify-center" : "gap-1")}>
+        <button
+          ref={anchor}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={`Switch project (current: ${project.name})${elsewhere ? ", another project needs you" : ""}`}
+          title={collapsed ? project.name : undefined}
+          onClick={() => setOpen((o) => !o)}
+          className={cx(
+            "relative flex h-9 min-w-0 items-center gap-2 rounded-lg hover:bg-fg/[0.05] pointer-coarse:h-11",
+            collapsed ? "w-full justify-center" : "flex-1 pr-2 pl-2",
+            open && "bg-fg/[0.06]",
+          )}
+        >
+          <ProjectLogo name={project.name} size={22} />
+          {collapsed ? (
+            elsewhere ? <span className="absolute top-1 right-1 size-2 rounded-[2.5px] bg-warn" /> : null
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-fg">{project.name}</span>
+              {/* Another project has a chat that needs you: the mark rolls up to here. */}
+              {elsewhere ? <StatusMark status="needs_approval" label={false} /> : null}
+              <IconChevronUpDown size={14} className="shrink-0 text-faint" />
+            </>
+          )}
+        </button>
+        {!collapsed ? (
+          <Tooltip content="Project settings" side="bottom" className="shrink-0">
+            <a
+              href={settingsHref}
+              aria-label={`Project settings for ${project.name}`}
+              aria-current={settingsActive ? "page" : undefined}
+              onClick={onPick}
+              className={cx(
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-lg pointer-coarse:size-11",
+                settingsActive ? "bg-fg/[0.08] text-fg" : "text-faint hover:bg-fg/[0.05] hover:text-fg",
+              )}
+            >
+              <IconSettings size={15} />
+            </a>
+          </Tooltip>
+        ) : null}
+      </div>
       {open ? (
         <Popover anchor={anchor} onClose={() => setOpen(false)} className="w-[240px]">
           <div ref={menu} role="menu" aria-label="Projects" onKeyDown={onKey}>
@@ -531,6 +569,18 @@ function ProjectSwitcher({ project, projects, collapsed, onPick }: { project: Pr
               </a>
             ))}
             <div className="my-1 border-t border-line" />
+            <a
+              role="menuitem"
+              href={settingsHref}
+              onClick={() => {
+                setOpen(false);
+                onPick?.();
+              }}
+              className={item}
+            >
+              <IconSettings size={15} className="mx-0.5 text-faint" />
+              <span className="min-w-0 flex-1 truncate">Project settings</span>
+            </a>
             <a
               role="menuitem"
               href="#/projects"
@@ -625,9 +675,6 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         <NavItem to={href({ name: "dashboards", projectId })} active={here === "dashboards"} collapsed={collapsed} icon={<PlaceIcon place="dashboards" size={16} />} title={page("Dashboards")} onClick={onClose}>
           Dashboards
         </NavItem>
-        <NavItem to={href({ name: "codegraph", projectId })} active={here === "codegraph"} collapsed={collapsed} icon={<PlaceIcon place="codegraph" size={16} />} title={page("Code Graph")} onClick={onClose}>
-          Code Graph
-        </NavItem>
         <NavItem
           to={href({ name: "new-chat", projectId, ...(branch && inProject ? { branch } : {}) })}
           active={here === "new-chat"}
@@ -643,7 +690,7 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         </NavItem>
       </div>
 
-      <section className="mt-4" aria-label="Branches">
+      <section className={cx("mt-4", collapsed && "mt-2 border-t border-line-soft pt-2")} aria-label="Branches">
         {!collapsed ? <h2 className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Branches</h2> : null}
         {!graphLoaded && !chats.length ? (
           !collapsed ? (
@@ -653,7 +700,7 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
             </div>
           ) : null
         ) : (
-          <div className={cx("flex flex-col", collapsed ? "gap-2" : "gap-0.5")}>{tree.branches.map(branchRow)}</div>
+          <div className={cx("flex flex-col", collapsed ? "gap-1" : "gap-0.5")}>{tree.branches.map(branchRow)}</div>
         )}
 
         {tree.archived.length && !collapsed ? (
@@ -676,6 +723,32 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
 }
 
 const ts = (b: Block) => b.updated_at || b.created_at;
+
+/** Two-character lowercase mono monogram for a branch in the 56px collapsed rail. */
+function branchMonogram(branch: string): string {
+  const leaf = branch.split("/").filter(Boolean).pop() ?? branch;
+  const parts = leaf.split(/[-_.\s]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toLowerCase();
+  return leaf.slice(0, 2).toLowerCase() || "?";
+}
+
+/** Rich multi-line tooltip for a branch in the collapsed rail: name, state, and active chats. */
+function branchTooltip(n: BranchNode): string {
+  const facts: string[] = [];
+  if (n.needs) facts.push("Needs you");
+  else if (n.working) facts.push("Working");
+  const dirty = n.lane?.dirty?.files ?? 0;
+  if (dirty > 0) facts.push(`${dirty} uncommitted`);
+  const head = facts.length ? `${n.branch} — ${facts.join(", ")}` : n.branch;
+  if (!n.chats.length) return `${head}\nNo active chats`;
+  const lines = n.chats.slice(0, 4).map((b) => {
+    const t = b.title || "Untitled chat";
+    const s = b.status === "needs_approval" ? " (Needs you)" : b.status === "running" ? " (Working)" : b.status === "failed" ? " (Failed)" : "";
+    return `• ${t}${s}`;
+  });
+  if (n.chats.length > 4) lines.push(`+${n.chats.length - 4} more`);
+  return `${head}\n${lines.join("\n")}`;
+}
 
 /** One branch: its name (goes to where you were on it), a fold, and when unfolded its chats and "N settled". */
 function BranchRow({
@@ -738,8 +811,41 @@ function BranchRow({
   };
 
   if (collapsed) {
-    // The narrow sidebar: the chats' marks, branch by branch.
-    return n.chats.length ? <ul className="flex flex-col gap-px border-t border-line pt-2 first:border-t-0 first:pt-0">{n.chats.map((b) => rows(b, false))}</ul> : null;
+    // The narrow 56px rail: one compact branch entry per branch (monogram + status pip + rich tooltip),
+    // taking you directly back to where you were on that branch.
+    const branchHere = active || (!!currentBlock && n.listed.has(currentBlock));
+    const hasFailed = n.chats.some((b) => b.status === "failed");
+    const state = n.needs
+      ? "Needs you"
+      : n.working
+        ? "Working"
+        : hasFailed
+          ? "Failed"
+          : n.chats.length
+            ? `${n.chats.length} ${n.chats.length === 1 ? "chat" : "chats"}`
+            : undefined;
+    return (
+      <a
+        href={to}
+        onClick={onOpen}
+        aria-current={branchHere ? "page" : undefined}
+        aria-label={state ? `${n.branch}, ${state}` : n.branch}
+        title={branchTooltip(n)}
+        className={cx(
+          "relative flex h-8.5 w-full items-center justify-center rounded-lg font-mono text-xs font-medium pointer-coarse:h-11",
+          branchHere ? "bg-fg/[0.085] text-fg" : n.needs || n.working ? "text-fg hover:bg-fg/[0.045]" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+        )}
+      >
+        <span aria-hidden>{branchMonogram(n.branch)}</span>
+        {n.needs ? (
+          <span aria-hidden className="absolute top-1 right-1 size-2 rounded-[2.5px] bg-warn" />
+        ) : n.working ? (
+          <span aria-hidden className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-fg" />
+        ) : hasFailed ? (
+          <span aria-hidden className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-err" />
+        ) : null}
+      </a>
+    );
   }
 
   const rollup = !open && (n.needs || n.working);
@@ -1077,6 +1183,8 @@ function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; pr
       if (full) items.push(<span key="full" aria-current="page" className="shrink-0 px-1 font-medium text-fg">{route.tab === "screen" ? "Screen" : "Browser"}</span>);
     } else if (route.name === "new-chat") {
       items.push(<span key="new" aria-current="page" className="shrink-0 px-1 font-medium text-fg">New chat</span>);
+    } else if (route.name === "project-settings") {
+      items.push(<span key="settings" aria-current="page" className="shrink-0 px-1 font-medium text-fg">Settings</span>);
     }
   }
 
@@ -1106,7 +1214,16 @@ function PhoneTitle({ route, project, branch, place }: { route: Route; project: 
       </div>
     );
   }
-  const name = route.name === "nodes" ? "Nodes" : route.name === "settings" ? "Settings" : route.name === "projects" || !place ? (route.name === "new-chat" ? "New chat" : "Projects") : placeLabel(place);
+  const name =
+    route.name === "nodes"
+      ? "Nodes"
+      : route.name === "settings" || route.name === "project-settings"
+        ? "Settings"
+        : route.name === "projects" || !place
+          ? route.name === "new-chat"
+            ? "New chat"
+            : "Projects"
+          : placeLabel(place);
   return (
     <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-fg">
       {project && route.name !== "nodes" && route.name !== "settings" ? <ProjectLogo name={project.name} size={18} /> : null}
@@ -1188,9 +1305,9 @@ function NeedsYou({ waiting, current }: { waiting: Block[]; current?: string }) 
           aria-expanded={open}
           aria-label={`${n} chat${n === 1 ? " needs" : "s need"} you`}
           onClick={() => setOpen((o) => !o)}
-          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-fg tabular-nums hover:bg-fg/[0.05] pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-fg/[0.06]")}
+          className={cx("relative flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-warn/10 px-2.5 text-sm font-medium text-warn tabular-nums hover:bg-warn/15 pointer-coarse:h-10 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1", open && "bg-warn/15")}
         >
-          <span className="size-2 bg-warn" />
+          <span className="size-2 rounded-[2.5px] bg-warn" />
           {n}
         </button>
       </Tooltip>
@@ -1254,7 +1371,7 @@ function BottomNav({ projectId, branch, place, waiting, onTree, tree }: { projec
       <button type="button" onClick={onTree} aria-expanded={tree} className={tabCls(tree)}>
         {tabIcon(tree, <IconProjects size={19} />)}
         {waiting ? (
-          <span role="img" aria-label={`${waiting} need${waiting === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-sm bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
+          <span role="img" aria-label={`${waiting} need${waiting === 1 ? "s" : ""} you`} className="absolute top-1.5 left-1/2 ml-2.5 grid h-4 min-w-4 place-items-center rounded-full bg-warn px-1 text-2xs leading-none font-semibold text-bg short:static short:order-last short:ml-0">
             {waiting}
           </span>
         ) : null}

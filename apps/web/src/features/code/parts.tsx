@@ -183,9 +183,9 @@ export const usePhone = () => useMedia("(width < 48rem)");
 /** Title of a side panel; its buttons show while the panel is in use. */
 export function PanelHeader({ title, aside, children }: { title: ReactNode; /** Always shown. */ aside?: ReactNode; children?: ReactNode }) {
   return (
-    <div className={cx("flex h-[35px] shrink-0 items-center gap-1 pr-1.5 pl-3", children ? "max-md:h-11" : "max-md:h-2.5 max-md:[&>h2]:sr-only")}>
+    <div className={cx("flex h-10 shrink-0 items-center gap-1 border-b border-line-soft pr-2 pl-3.5", children ? "max-md:h-11" : "max-md:h-2.5 max-md:border-b-0 max-md:[&>h2]:sr-only")}>
       <h2 className="min-w-16 flex-1 truncate text-xs font-semibold tracking-normal text-fg">{title}</h2>
-      {children ? <div className="flex shrink-0 items-center opacity-0 group-focus-within/panel:opacity-100 group-hover/panel:opacity-100 pointer-coarse:opacity-100">{children}</div> : null}
+      {children ? <div className="flex shrink-0 items-center opacity-60 group-focus-within/panel:opacity-100 group-hover/panel:opacity-100 pointer-coarse:opacity-100">{children}</div> : null}
       {aside}
     </div>
   );
@@ -219,7 +219,7 @@ export function ContextMenu({ at, label, actions, onClose }: { at: { x: number; 
         <div ref={menu} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKey} onContextMenu={(e) => e.preventDefault()} className="outline-none focus-visible:shadow-none">
           {actions.map((a, i) =>
             a === "separator" ? (
-              <div key={i} className="my-1 h-px bg-line" />
+              <div key={i} className="my-1 border-t border-line-soft" />
             ) : (
               <button
                 key={i}
@@ -231,8 +231,8 @@ export function ContextMenu({ at, label, actions, onClose }: { at: { x: number; 
                   a.onSelect();
                 }}
                 className={cx(
-                  "flex h-7 w-full items-center gap-6 rounded-sm px-2 text-left text-sm outline-none focus-visible:shadow-none disabled:text-faint pointer-coarse:h-11",
-                  a.danger ? "text-err hover:bg-err/10 focus-visible:bg-err/10" : "text-fg hover:bg-fg/[0.07] focus-visible:bg-fg/[0.07]",
+                  "flex h-8 w-full items-center gap-6 rounded-lg px-2.5 text-left text-sm outline-none focus-visible:shadow-none disabled:text-faint pointer-coarse:h-11",
+                  a.danger ? "text-err hover:bg-err/10 focus-visible:bg-err/10" : "text-fg hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]",
                 )}
               >
                 <span className="flex-1 truncate">{a.label}</span>

@@ -1,0 +1,266 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+
+const toc = [
+  { id: "precedence", label: "Precedence & UI editing" },
+  { id: "paths", label: "Default paths" },
+  { id: "repo-config", label: ".turnout.toml (per repo)" },
+  { id: "hub-options", label: "Hub options" },
+  { id: "node-options", label: "Node daemon options" },
+  { id: "desktop-cli", label: "Desktop, CLI & env switches" },
+];
+---
+
+<DocsLayout
+  title="Configuration"
+  description="Complete global configuration reference: strict ENV > TOML > defaults hierarchy, UI editing & lock-down, XDG paths, .turnout.toml, and every Hub, Node, Desktop, and CLI option."
+  toc={toc}
+>
+  <h1>Configuration</h1>
+  <p class="doc-lead">
+    One option name across TOML, environment variables, and CLI flags, with a single strict hierarchy everywhere: <strong>ENV &gt; TOML &gt; defaults</strong>. Host config <code>TURNOUT_*</code> variables are stripped before spawning child processes; only explicit per-chat runtime vars (<code>PORT</code>, <code>TURNOUT_PORT_OFFSET</code>, <code>TURNOUT_CREDENTIALS</code>, <code>TURNOUT_ARTIFACTS</code>, <code>TURNOUT_DASHBOARDS</code>) are injected.
+  </p>
+
+  <h2 id="precedence">Precedence &amp; UI editing</h2>
+  <p>Later layers strictly win — environment variables always supersede TOML files and UI edits:</p>
+  <pre><code>built-in default  &lt;  config file (TOML / UI edits)  &lt;  env var (TURNOUT_*)  &lt;  CLI flag (--*)</code></pre>
+  <ul>
+    <li><strong>Consistent naming:</strong> option <code>foo_bar</code> maps to <code>foo_bar</code> in <code>hub.toml</code> / <code>node.toml</code>, <code>TURNOUT_FOO_BAR</code> in env (and <code>.env</code>), and <code>--foo-bar</code> as a CLI flag.</li>
+    <li><strong>Boolean switches:</strong> accept <code>on</code> / <code>true</code> / <code>yes</code> / <code>1</code> and <code>off</code> / <code>false</code> / <code>no</code> / <code>0</code> (case-insensitive).</li>
+    <li><strong>Hub (<code>turnout-hub</code>):</strong> <code>default &lt; hub.toml &lt; Settings → Hub (DB) &lt; TURNOUT_* env &lt; CLI flag</code>. Every global Hub setting can be set via env or <code>hub.toml</code>. Fields pinned by env are shown as read-only in the UI.</li>
+    <li><strong>Node daemon (<code>turnoutd</code>):</strong> uses a single config file, <code>node.toml</code>. Edit it locally in <strong>Settings → This computer</strong> or remotely for any online node in <strong>Nodes → Configure node.toml…</strong> (over Hub→Daemon RPC). Both structured controls and a validated raw <code>node.toml</code> editor are available; env-pinned options stay locked.</li>
+    <li><strong>Disable UI editing:</strong> set <code>allow_ui_config_edit = false</code> (or <code>TURNOUT_ALLOW_UI_CONFIG_EDIT=off</code>) on the Hub and/or any Node daemon to make its UI configuration strictly read-only (ideal for declarative NixOS or container deployments). Read-only <code>node.toml</code> files (such as Nix store paths) are also automatically treated as read-only.</li>
+    <li><strong>Project-level settings:</strong> stay in the Hub database per project, alongside each repository's <code>.turnout.toml</code>.</li>
+    <li><strong>Strict validation:</strong> unknown keys in <code>hub.toml</code> or <code>node.toml</code> are rejected at startup and before saving from the UI.</li>
+  </ul>
+
+  <h2 id="paths">Default paths (XDG)</h2>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Default path</th>
+          <th>Override</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Hub config</td>
+          <td><code>$XDG_CONFIG_HOME/turnout/hub.toml</code> (<code>/etc/turnout/hub.toml</code> in container)</td>
+          <td><code>hub_config</code></td>
+        </tr>
+        <tr>
+          <td>Hub data</td>
+          <td><code>$XDG_DATA_HOME/turnout/hub</code> (<code>/var/lib/turnout</code> in services)</td>
+          <td><code>hub_data_dir</code></td>
+        </tr>
+        <tr>
+          <td>Node config</td>
+          <td><code>$XDG_CONFIG_HOME/turnout/node.toml</code> (and <code>desktop.json</code> for app UI prefs)</td>
+          <td><code>home</code>, <code>node_config</code></td>
+        </tr>
+        <tr>
+          <td>Node state</td>
+          <td><code>$XDG_STATE_HOME/turnout/</code> (<code>node.key</code>, <code>local_cache.db</code>, <code>blobs/</code>, <code>browser/</code>)</td>
+          <td><code>home</code></td>
+        </tr>
+        <tr>
+          <td>Node socket</td>
+          <td><code>$XDG_RUNTIME_DIR/turnout/daemon.sock</code> (else state dir)</td>
+          <td><code>runtime_dir</code>, <code>home</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="repo-config">Repository config (<code>.turnout.toml</code>)</h2>
+  <p>Place at the root of any Git repository to configure cold-start setup, checks, env files, commit style, capabilities, Code Graph, and runnable commands:</p>
+  <pre><code>setup_cmd = "pnpm install --frozen-lockfile"
+check_cmd = "cargo nextest run"
+include_ignored = [".env.local", ".env.test"]
+
+[env]
+flake = "."                       # or packages = ["nodejs", "ripgrep"]
+
+[commit]
+style = "conventional"            # or custom prompt = "..."
+
+[capabilities]
+browser = true
+desktop = false
+
+[codegraph]
+enabled = false
+scip_enabled = false
+exclude = ["dist/**"]
+
+[[commands]]
+name = "api"
+run = "cargo run --bin api -- --port $PORT"
+kind = "service"                  # "service" (long-running) or "task" (one-shot)
+# port = 5173                     # only for tools that ignore $PORT and bind a fixed port</code></pre>
+
+  <h2 id="hub-options">Hub options (<code>turnout-hub</code>)</h2>
+  <p>All options below work in <code>hub.toml</code>, as <code>TURNOUT_*</code> env vars, and as <code>--*</code> CLI flags (except <code>hub_config</code>, which is env/flag only). Options marked <strong>UI</strong> are also editable in <strong>Settings → Hub</strong> unless pinned by env or locked with <code>allow_ui_config_edit = false</code>.</p>
+
+  <h3>Core, networking &amp; global behavior</h3>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Default</th>
+          <th>UI</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>hub_config</code></td><td>XDG / <code>/etc/turnout/hub.toml</code></td><td>—</td><td>Config file path (env/flag only; must exist if explicitly set).</td></tr>
+        <tr><td><code>hub_http_addr</code></td><td><code>127.0.0.1:7878</code></td><td></td><td>HTTP/WS listen address (API, web UI, previews).</td></tr>
+        <tr><td><code>hub_data_dir</code></td><td>XDG / <code>/var/lib/turnout</code></td><td></td><td>Hub data directory (SQLite DB, bare repos, vault, keys).</td></tr>
+        <tr><td><code>database_url</code></td><td><code>sqlite:&lt;hub_data_dir&gt;/hub.db</code></td><td></td><td>SQLite connection URL.</td></tr>
+        <tr><td><code>web_dist</code></td><td>none</td><td></td><td>Built web UI directory served at <code>/</code>.</td></tr>
+        <tr><td><code>cors_origins</code></td><td>none</td><td></td><td>Extra allowed browser CORS origins (list / comma-separated); desktop origins always allowed.</td></tr>
+        <tr><td><code>hub_iroh_port</code></td><td><code>0</code> (random)</td><td></td><td>Fixed UDP port for direct node QUIC links (recommended: <code>7879</code>).</td></tr>
+        <tr><td><code>hub_iroh_advertise_addrs</code></td><td>none</td><td></td><td>Extra <code>IP:port</code> UDP addresses advertised in <code>/health</code> for NATted containers.</td></tr>
+        <tr><td><code>guest_daemon_dir</code></td><td>beside Hub</td><td></td><td>Directory of generic Linux <code>turnoutd-&lt;arch&gt;</code> binaries for non-Nix sandboxes.</td></tr>
+        <tr><td><code>allow_ui_config_edit</code></td><td><code>on</code></td><td></td><td>Allow editing Settings → Hub from the UI (<code>off</code> makes it read-only).</td></tr>
+        <tr><td><code>preview_domain</code></td><td><code>localhost</code></td><td>yes</td><td>Domain for authenticated <code>&lt;port&gt;-&lt;branch&gt;.&lt;project&gt;.&lt;domain&gt;</code> previews.</td></tr>
+        <tr><td><code>origin_poll_secs</code></td><td><code>45</code></td><td>yes</td><td>Interval (≥ 10s) for polling Git hosts, PRs, and CI checks.</td></tr>
+        <tr><td><code>default_branch</code></td><td><code>main</code></td><td>yes</td><td>Fallback default branch for new projects without a detectable default.</td></tr>
+        <tr><td><code>sync_mode</code></td><td><code>automatic</code></td><td>yes</td><td><code>automatic</code> or <code>manual</code> node-to-Hub folder sync.</td></tr>
+        <tr><td><code>agent_max_depth</code></td><td><code>3</code></td><td>yes</td><td>Max subagent nesting depth (<code>1..=10000</code>).</td></tr>
+        <tr><td><code>agent_max_running_per_chat</code></td><td><code>10</code></td><td>yes</td><td>Max concurrent running subagents per parent chat (<code>1..=10000</code>).</td></tr>
+        <tr><td><code>agent_max_per_family</code></td><td><code>40</code></td><td>yes</td><td>Max total non-stopped chats in one agent family (<code>1..=10000</code>).</td></tr>
+        <tr><td><code>agent_max_agent_turns</code></td><td><code>200</code></td><td>yes</td><td>Max agent-initiated turns in a family before pausing for Continue (<code>1..=10000</code>).</td></tr>
+        <tr><td><code>helper_agent_harness</code></td><td>auto</td><td>yes</td><td>Agent for commit messages &amp; chat titles (<code>claude_code</code>, <code>codex</code>, <code>antigravity</code>, <code>opencode</code>, <code>kimi</code>, <code>copilot</code>, <code>grok</code>, <code>qwen</code>).</td></tr>
+        <tr><td><code>helper_agent_model</code></td><td>quickest</td><td>yes</td><td>Model ID for helper agent (when <code>helper_agent_harness</code> is set).</td></tr>
+        <tr><td><code>helper_agent_effort</code></td><td>lowest</td><td>yes</td><td>Effort level for helper agent (<code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, <code>max</code>).</td></tr>
+        <tr><td><code>hub_guest_url</code></td><td>derived</td><td>yes</td><td>HTTP(S) URL sandboxes use to reach the Hub and fetch <code>turnoutd</code>.</td></tr>
+        <tr><td><code>sandbox_git_name</code></td><td>none</td><td>yes</td><td>Git <code>user.name</code> configured inside newly provisioned sandboxes.</td></tr>
+        <tr><td><code>sandbox_git_email</code></td><td>none</td><td>yes</td><td>Git <code>user.email</code> configured inside newly provisioned sandboxes.</td></tr>
+        <tr><td><code>sandbox_idle_stop_mins</code></td><td><code>0</code></td><td>yes</td><td>Auto-stop idle sandboxes after N minutes (<code>0</code> = disabled, max <code>10080</code>).</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Authentication, secrets &amp; OIDC</h3>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Default</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>secret_key</code></td><td>required</td><td>32-byte hex key sealing all stored credentials, tokens, and SSH keys.</td></tr>
+        <tr><td><code>admin_user</code></td><td><code>admin</code></td><td>Bootstrap administrator username.</td></tr>
+        <tr><td><code>admin_password</code></td><td>none</td><td>Bootstrap administrator password (hashed with Argon2id in DB).</td></tr>
+        <tr><td><code>api_token</code></td><td>none</td><td>Static bearer token authenticating as the bootstrap admin (CLI, scripts, auto-enroll).</td></tr>
+        <tr><td><code>github_token</code></td><td>none</td><td>Fallback <code>github.com</code> token for admin users (Settings → Hub → Git hosts stores per-user tokens encrypted).</td></tr>
+        <tr><td><code>oidc_issuer</code></td><td>none</td><td>OIDC issuer URL (enables Authorization Code + PKCE S256 sign-in).</td></tr>
+        <tr><td><code>oidc_client_id</code></td><td>none</td><td>OIDC client ID (required when <code>oidc_issuer</code> is set).</td></tr>
+        <tr><td><code>oidc_client_secret</code></td><td>none</td><td>OIDC client secret (optional for public PKCE clients).</td></tr>
+        <tr><td><code>oidc_redirect_url</code></td><td>derived</td><td>Explicit OIDC callback URL (defaults to <code>&lt;proto&gt;://&lt;host&gt;/api/v1/auth/oidc/callback</code>).</td></tr>
+        <tr><td><code>oidc_scopes</code></td><td><code>openid profile email</code></td><td>Space-separated OIDC scopes requested.</td></tr>
+        <tr><td><code>oidc_provider_name</code></td><td><code>SSO</code></td><td>Display label for the OIDC button on the sign-in screen.</td></tr>
+        <tr><td><code>oidc_auto_provision</code></td><td><code>on</code></td><td>Automatically create Turnout accounts on first OIDC sign-in (<code>off</code> = pre-existing/linked only).</td></tr>
+        <tr><td><code>oidc_admin_emails</code></td><td>none</td><td>Verified emails promoted to <code>admin</code> (TOML list / comma-separated env).</td></tr>
+        <tr><td><code>oidc_admin_groups</code></td><td>none</td><td>OIDC <code>groups</code> claim values promoted to <code>admin</code>.</td></tr>
+        <tr><td><code>oidc_allowed_emails</code></td><td>none</td><td>Optional allowlist of verified emails permitted to sign in.</td></tr>
+        <tr><td><code>oidc_allowed_domains</code></td><td>none</td><td>Optional allowlist of verified email domains permitted to sign in.</td></tr>
+        <tr><td><code>oidc_allowed_groups</code></td><td>none</td><td>Optional allowlist of OIDC groups permitted to sign in.</td></tr>
+        <tr><td><code>disable_password_login</code></td><td><code>off</code></td><td>Disable username/password login (refused at startup if OIDC is not configured).</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="node-options">Node daemon options (<code>turnoutd</code>)</h2>
+  <p>All options below (except <code>home</code> and <code>node_config</code>) can live in <code>node.toml</code> and be edited from the UI locally or remotely, with <code>TURNOUT_*</code> env vars and CLI flags strictly winning over <code>node.toml</code>.</p>
+
+  <h3>Core, roles &amp; workspaces</h3>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Default</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>home</code></td><td>XDG</td><td>Single folder for config, state, and socket (env/flag only).</td></tr>
+        <tr><td><code>node_config</code></td><td><code>&lt;config dir&gt;/node.toml</code></td><td>Explicit <code>node.toml</code> path (env/flag only; must exist).</td></tr>
+        <tr><td><code>runtime_dir</code></td><td>XDG runtime / state</td><td>Directory holding <code>daemon.sock</code>.</td></tr>
+        <tr><td><code>hub_url</code></td><td>none</td><td>Hub HTTP(S) address (discovers iroh ID via <code>/health</code> and supports auto-enroll).</td></tr>
+        <tr><td><code>hub_endpoint_id</code> / <code>hub_endpoint_file</code></td><td>from <code>hub_url</code></td><td>Explicit Hub iroh EndpointId or file containing it (<code>hub.addrs</code> beside it).</td></tr>
+        <tr><td><code>hub_ca_cert</code></td><td>none</td><td>Extra PEM CA bundle trusted when dialing <code>hub_url</code> over HTTPS (no CLI flag).</td></tr>
+        <tr><td><code>join_token</code> / <code>api_token</code></td><td>none</td><td>One-time join token or Hub API token for first-time enrollment (never persisted).</td></tr>
+        <tr><td><code>node_name</code></td><td>hostname</td><td>Display name shown on the Nodes page.</td></tr>
+        <tr><td><code>isolation_tier</code></td><td><code>host</code></td><td><code>host</code> or <code>sandboxed</code> (inside sandboxes).</td></tr>
+        <tr><td><code>run_chats</code> / <code>host_sandboxes</code></td><td><code>on</code> / <code>on</code></td><td>Enable runner (chats/terminals) and built-in sandbox executor roles.</td></tr>
+        <tr><td><code>code_root</code> / <code>worktree_root</code></td><td><code>~/code</code> / sibling</td><td>Anchor repository root and per-branch worktree location (applies live).</td></tr>
+        <tr><td><code>browser_path</code></td><td>auto on <code>PATH</code></td><td>Chrome/Chromium/chrome-headless-shell path for <code>browser_*</code> tools (applies live).</td></tr>
+        <tr><td><code>isolate_network</code></td><td><code>off</code></td><td>Linux per-chat user+network namespace via <code>bwrap</code> + <code>pasta</code> (applies live).</td></tr>
+        <tr><td><code>cas_debounce_ms</code></td><td><code>2000</code></td><td>Debounce in ms for filesystem-triggered CAS snapshots (<code>50..=600000</code>).</td></tr>
+        <tr><td><code>pty_ring_bytes</code></td><td><code>65536</code></td><td>Terminal scrollback ring buffer replayed on re-attach.</td></tr>
+        <tr><td><code>heartbeat_secs</code> / <code>reconnect_max_secs</code></td><td><code>15</code> / <code>60</code></td><td>Control-channel heartbeat and max exponential reconnect backoff.</td></tr>
+        <tr><td><code>allow_ui_config_edit</code></td><td><code>on</code></td><td>Allow editing <code>node.toml</code> via local IPC and remote Hub UI (<code>off</code> = read-only in UI).</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Agents, LSPs, screens &amp; built-in sandboxes (<code>node.toml</code> or <code>TURNOUT_*</code>, no CLI flag)</h3>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Default</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>harness_cmd_&lt;kind&gt;</code></td><td>built-in</td><td>Override an agent's ACP command (e.g. <code>harness_cmd_codex</code>, <code>harness_cmd_claude_code</code>).</td></tr>
+        <tr><td><code>lsp_cmd_&lt;kind&gt;</code></td><td>built-in table</td><td>Override a language server command (e.g. <code>lsp_cmd_rust</code>, <code>lsp_cmd_typescript</code>).</td></tr>
+        <tr><td><code>lsp_path</code> / <code>lsp_idle_secs</code></td><td>none / <code>600</code></td><td>Shipped language server folders (after repo Nix env &amp; <code>PATH</code>) and idle timeout.</td></tr>
+        <tr><td><code>desktop</code> / <code>desktop_tools</code></td><td><code>on</code> / none</td><td>Disable Linux virtual screens (<code>desktop = false</code>) or point to <code>sway</code>/<code>wayvnc</code> tools dir.</td></tr>
+        <tr><td><code>oci_runtime</code> / <code>oci_image</code></td><td>Podman/Docker / <code>localhost/turnout-sandbox:latest</code></td><td>Built-in OCI runtime (<code>podman</code>, <code>docker</code>, path, or <code>off</code>) and Fedora bootc base image.</td></tr>
+        <tr><td><code>oci_cpus</code> / <code>oci_mem_mib</code> / <code>oci_network</code></td><td><code>2</code> / <code>4096</code> / isolated</td><td>OCI container resource limits and optional runtime network (<code>host</code> refused).</td></tr>
+        <tr><td><code>fc_kernel</code> / <code>fc_rootfs</code></td><td>none</td><td>Firecracker uncompressed guest kernel and ext4 rootfs template (both required).</td></tr>
+        <tr><td><code>fc_bin</code> / <code>fc_jailer</code> / <code>fc_use_jailer</code></td><td><code>firecracker</code> / <code>jailer</code> / <code>off</code></td><td>Firecracker binaries and optional Jailer isolation (requires root).</td></tr>
+        <tr><td><code>fc_uid</code> / <code>fc_gid</code> / <code>fc_chroot_base</code></td><td><code>10000</code> / <code>10000</code> / <code>/var/lib/turnout/jailer</code></td><td>Firecracker Jailer UID/GID and chroot directory.</td></tr>
+        <tr><td><code>fc_vcpus</code> / <code>fc_mem_mib</code></td><td><code>2</code> / <code>2048</code></td><td>Default Firecracker microVM size.</td></tr>
+        <tr><td><code>tart_bin</code> / <code>tart_image</code></td><td><code>tart</code> / Sequoia</td><td>Apple Silicon Tart CLI binary and default base VM image.</td></tr>
+        <tr><td><code>tart_cpus</code> / <code>tart_mem_mib</code></td><td><code>4</code> / <code>4096</code></td><td>Default Tart macOS VM CPU and RAM limits.</td></tr>
+        <tr><td><code>tart_ssh_user</code> / <code>tart_ssh_password</code> / <code>tart_ssh_key</code></td><td><code>admin</code> / <code>admin</code> / none</td><td>Guest SSH bootstrap credentials (setting <code>tart_ssh_key</code> disables password auth).</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="desktop-cli">Desktop app, CLI &amp; process switches</h2>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Option / Env var</th>
+          <th>Default</th>
+          <th>Purpose</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Desktop</td><td><code>TURNOUT_DESKTOP_NODE</code></td><td><code>auto</code></td><td><code>auto</code> (attach or embed), <code>external</code> (service only), or <code>off</code> (viewer only). Env strictly beats <code>desktop.json</code>.</td></tr>
+        <tr><td>Desktop</td><td><code>TURNOUT_DESKTOP_URL</code></td><td>none</td><td>Load UI from Vite dev server instead of bundled dist (env only).</td></tr>
+        <tr><td>Desktop</td><td><code>TURNOUT_NO_SHELL_PATH</code></td><td><code>off</code></td><td>macOS: skip login-shell <code>PATH</code> hydration on GUI launch (env only).</td></tr>
+        <tr><td>CLI</td><td><code>hub_url</code> / <code>api_token</code></td><td><code>http://127.0.0.1:7878</code> / none</td><td>Hub URL and bearer token for <code>turnout</code> CLI (env &amp; flags only).</td></tr>
+        <tr><td>All</td><td><code>TURNOUT_NO_DOTENV</code></td><td><code>off</code></td><td>Skip loading <code>.env</code> files (automatically set in NixOS services and Hub container).</td></tr>
+        <tr><td>Hub</td><td><code>TURNOUT_ALLOW_INSECURE_KEY</code></td><td><code>off</code></td><td>Allow all-zero placeholder <code>TURNOUT_SECRET_KEY</code> in throwaway local dev.</td></tr>
+        <tr><td>All</td><td><code>RUST_LOG</code></td><td><code>info</code></td><td>Standard <code>tracing</code> log filter.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</DocsLayout>

@@ -20,6 +20,9 @@ hub.env
 *.sqlite3
 # sqlx offline query cache IS committed (.sqlx/), do not ignore it.
 
+# --- Local packaging outputs ---
+/dist/
+
 # --- Rust / Cargo ---
 /target/
 **/target/

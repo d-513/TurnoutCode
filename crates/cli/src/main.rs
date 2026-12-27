@@ -34,7 +34,9 @@ use turnout_protocol::questions::{Answer, AnswerAction};
 
 #[tokio::main]
 async fn main() {
-    let _ = dotenvy::dotenv();
+    if !turnout_protocol::layered::env_switch("no_dotenv").unwrap_or(false) {
+        let _ = dotenvy::dotenv();
+    }
     let cli = Cli::parse();
     if let Err(e) = run(cli).await {
         eprintln!("error: {e:#}");

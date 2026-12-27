@@ -1,27 +1,71 @@
-// File icons of the Material Icon Theme (PKief, MIT; https://github.com/material-extensions/vscode-material-icon-theme).
-// `virtual:file-icons` is its manifest made small: icon → names, the way VS Code reads it, plus the
-// file names and extensions of VS Code's own languages that the theme names by language only. The
-// SVGs are served one by one from `file-icons/`, so a page only loads the icons it shows.
-import { createReadStream, readFileSync } from "node:fs";
+// File icons from Catppuccin Icons (MIT; https://github.com/catppuccin/vscode-icons).
+// `virtual:file-icons` is its file-matching manifest made small: icon → names, the way VS Code
+// reads it, plus the extensions of VS Code's built-in languages. One unflavored SVG per file type
+// is tinted into Latte (`light/`) and Mocha (`dark/`) on demand in dev and emitted at build time,
+// so a page only loads the icons it shows. Folders are rendered inline in monochrome (`FileIcon.tsx`).
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
 const ID = "virtual:file-icons";
-const DIR = fileURLToPath(new URL("./node_modules/material-icon-theme/", import.meta.url));
+const BUNDLE_PATH = fileURLToPath(new URL("./assets/catppuccin-icons.json", import.meta.url));
+const LICENSE_PATH = fileURLToPath(new URL("./assets/catppuccin-icons-LICENSE", import.meta.url));
 
 type Names = Record<string, string>;
-type Manifest = {
+type Bundle = {
+  version: string;
   file: string;
-  folder: string;
-  folderExpanded: string;
-  iconDefinitions: Record<string, { iconPath: string }>;
   fileNames: Names;
   fileExtensions: Names;
-  folderNames: Names;
-  folderNamesExpanded: Names;
   languageIds: Names;
-  light: { fileNames?: Names; fileExtensions?: Names; folderNames?: Names; folderNamesExpanded?: Names; languageIds?: Names };
+  icons: Record<string, string>;
 };
+
+const PALETTES: Record<"light" | "dark", Record<string, string>> = {
+  // Catppuccin Latte (light)
+  light: {
+    text: "#4c4f69",
+    overlay1: "#8c8fa1",
+    rosewater: "#dc8a78",
+    flamingo: "#dd7878",
+    pink: "#ea76cb",
+    mauve: "#8839ef",
+    red: "#d20f39",
+    maroon: "#e64553",
+    peach: "#fe640b",
+    yellow: "#df8e1d",
+    green: "#40a02b",
+    teal: "#179299",
+    sky: "#04a5e5",
+    sapphire: "#209fb5",
+    blue: "#1e66f5",
+    lavender: "#7287fd",
+  },
+  // Catppuccin Mocha (dark)
+  dark: {
+    text: "#cdd6f4",
+    overlay1: "#7f849c",
+    rosewater: "#f5e0dc",
+    flamingo: "#f2cdcd",
+    pink: "#f5c2e7",
+    mauve: "#cba6f7",
+    red: "#f38ba8",
+    maroon: "#eba0ac",
+    peach: "#fab387",
+    yellow: "#f9e2af",
+    green: "#a6e3a1",
+    teal: "#94e2d5",
+    sky: "#89dceb",
+    sapphire: "#74c7ec",
+    blue: "#89b4fa",
+    lavender: "#b4befe",
+  },
+};
+
+function tint(svg: string, flavor: "light" | "dark"): string {
+  const palette = PALETTES[flavor];
+  return svg.replace(/var\(--vscode-ctp-([a-z0-9-]+)\)/g, (m, token: string) => palette[token] ?? m);
+}
 
 /** VS Code's built-in languages: extensions, and whole file names after `/`. */
 const LANGUAGES: Record<string, string> = {
@@ -90,50 +134,30 @@ function byIcon(names: Names): Record<string, string> {
 }
 
 function compact() {
-  const m = JSON.parse(readFileSync(`${DIR}dist/material-icons.json`, "utf8")) as Manifest;
-  const named = (icon: string) => !!m.iconDefinitions[icon];
-  // What a language stands for, where the theme has no entry of its own.
-  const fileNames: Names = { ...m.fileNames };
-  const fileExtensions: Names = { ...m.fileExtensions };
-  const lightNames: Names = { ...m.light.fileNames };
-  const lightExtensions: Names = { ...m.light.fileExtensions };
-  const add = (into: Names, light: Names, language: string, key: string) => {
-    const icon = m.languageIds[language];
-    if (!icon || key in into) return;
+  const b = JSON.parse(readFileSync(BUNDLE_PATH, "utf8")) as Bundle;
+  const fileNames: Names = { ...b.fileNames };
+  const fileExtensions: Names = { ...b.fileExtensions };
+  const add = (into: Names, language: string, key: string) => {
+    const icon = b.languageIds[language];
+    if (!icon || !(icon in b.icons) || key in into) return;
     into[key] = icon;
-    const lightIcon = m.light.languageIds?.[language];
-    if (lightIcon) light[key] = lightIcon;
   };
   for (const [language, list] of Object.entries(LANGUAGES)) {
     for (const item of list.split(" ")) {
-      if (item.startsWith("/")) add(fileNames, lightNames, language, item.slice(1));
-      else add(fileExtensions, lightExtensions, language, item);
+      if (item.startsWith("/")) add(fileNames, language, item.slice(1));
+      else add(fileExtensions, language, item);
     }
   }
-  // An open folder is its icon with `-open`: checked, so that a new version of the theme can't break it quietly.
-  for (const [name, icon] of Object.entries(m.folderNamesExpanded)) {
-    if (icon !== `${m.folderNames[name]}-open`) throw new Error(`file icons: open "${name}" is ${icon}, not ${m.folderNames[name]}-open`);
+  const used = new Set([b.file]);
+  for (const map of [fileNames, fileExtensions]) {
+    for (const icon of Object.values(map)) if (icon in b.icons) used.add(icon);
   }
-  const files = new Set([m.file, m.folder, m.folderExpanded]);
-  for (const names of [fileNames, fileExtensions, m.folderNames, m.folderNamesExpanded, lightNames, lightExtensions, m.light.folderNames ?? {}, m.light.folderNamesExpanded ?? {}]) {
-    for (const icon of Object.values(names)) if (named(icon)) files.add(icon);
-  }
-  const clones = [...files].filter((icon) => m.iconDefinitions[icon].iconPath.endsWith(".clone.svg"));
   const theme = {
-    file: m.file,
-    folder: m.folder,
+    file: b.file,
     fileNames: byIcon(fileNames),
     fileExtensions: byIcon(fileExtensions),
-    folderNames: byIcon(m.folderNames),
-    light: {
-      fileNames: byIcon(lightNames),
-      fileExtensions: byIcon(lightExtensions),
-      folderNames: byIcon(m.light.folderNames ?? {}),
-      folderNamesExpanded: byIcon(m.light.folderNamesExpanded ?? {}),
-    },
-    clones,
   };
-  return { theme, files: [...files].map((icon) => m.iconDefinitions[icon].iconPath.replace(/^.*\//, "")) };
+  return { theme, icons: b.icons, used: [...used].sort() };
 }
 
 export function fileIcons(): Plugin {
@@ -152,18 +176,28 @@ export function fileIcons(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use(`${base}file-icons/`, (req, res, next) => {
-        const file = decodeURIComponent((req.url ?? "").replace(/^\//, "").replace(/\?.*$/, ""));
-        if (!/^[\w.+-]+\.svg$/.test(file)) return next();
+        const clean = decodeURIComponent((req.url ?? "").replace(/^\//, "").replace(/\?.*$/, ""));
+        const m = /^(light|dark)\/([\w.+-]+)\.svg$/.exec(clean);
+        if (!m) return next();
+        const svg = get().icons[m[2]];
+        if (!svg) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
         res.setHeader("Content-Type", "image/svg+xml");
         res.setHeader("Cache-Control", "max-age=86400");
-        createReadStream(`${DIR}icons/${file}`)
-          .on("error", () => ((res.statusCode = 404), res.end()))
-          .pipe(res);
+        res.end(tint(svg, m[1] as "light" | "dark"));
       });
     },
     generateBundle() {
-      for (const file of get().files) this.emitFile({ type: "asset", fileName: `file-icons/${file}`, source: readFileSync(`${DIR}icons/${file}`) });
-      this.emitFile({ type: "asset", fileName: "file-icons/LICENSE", source: readFileSync(`${DIR}LICENSE`) });
+      const { icons, used } = get();
+      for (const name of used) {
+        const svg = icons[name];
+        this.emitFile({ type: "asset", fileName: `file-icons/light/${name}.svg`, source: tint(svg, "light") });
+        this.emitFile({ type: "asset", fileName: `file-icons/dark/${name}.svg`, source: tint(svg, "dark") });
+      }
+      this.emitFile({ type: "asset", fileName: "file-icons/LICENSE", source: readFileSync(LICENSE_PATH) });
     },
   };
 }

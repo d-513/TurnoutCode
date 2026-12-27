@@ -312,6 +312,22 @@ export function usePaletteItems(route: Route): PaletteItem[] {
       out.push({ id: `project:${p.id}`, kind: "project", title: p.name, href: projectPlaceHref(p.id, "timeline"), keywords: p.repo ?? undefined });
       for (const { place, label } of PROJECT_PLACES)
         out.push({ id: `place:${p.id}:${place}`, kind: "place", place, title: label, detail: p.name, href: projectPlaceHref(p.id, place) });
+      out.push({
+        id: `project-settings:${p.id}`,
+        kind: "setting",
+        title: "Project settings",
+        detail: p.name,
+        keywords: "rename origin folder capabilities",
+        href: href({ name: "project-settings", projectId: p.id }),
+      });
+      out.push({
+        id: `project-settings:${p.id}:codegraph`,
+        kind: "setting",
+        title: "Code Graph",
+        detail: `${p.name} › Settings`,
+        keywords: "symbols index scip callers",
+        href: href({ name: "project-settings", projectId: p.id, tab: "codegraph" }),
+      });
     }
 
     // The current project's branches and their places.

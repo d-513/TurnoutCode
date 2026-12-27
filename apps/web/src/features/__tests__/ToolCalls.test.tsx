@@ -51,20 +51,37 @@ describe("tool calls in a chat", () => {
     expect(screen.getByText("cargo check")).toBeTruthy();
   });
 
-  it("keep file changes and failures as lines of their own", async () => {
+  it("folds mixed read/edit/write bursts into one summary while keeping failures visible and open", async () => {
     chat([
       call("t1", "Read src/a.rs", { kind: "read" }),
-      call("t2", "Edit src/a.rs", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.rs", oldText: "a", newText: "b" }] }),
+      call("t2", "Edit src/a.rs", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.rs", oldText: "a", newText: "b\nc" }] }),
       call("t3", "Read src/c.rs", { kind: "read" }),
       call("t4", "make", { kind: "execute", exitCode: 2, rawOutput: "\x1b[31merror\x1b[0m: no rule" }, "failed"),
     ]);
-    expect(await screen.findByRole("button", { name: /Edited src\/a.rs/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Read 2 files/ })).toBeNull();
-    // A failure is open, its output coloured as the terminal had it.
+    const group = await screen.findByRole("button", { name: /Read 2 files, edited 1 file/ });
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(within(group).getByText("+2")).toBeTruthy();
+    expect(within(group).getByText("−1")).toBeTruthy();
+    // Expanding the group reveals the individual edit call and its diff.
+    await userEvent.click(group);
+    expect(screen.getByRole("button", { name: /Edited src\/a.rs/ })).toBeTruthy();
+    // A failure is never folded into the group and stays open, its output coloured as the terminal had it.
     const failed = screen.getByRole("button", { name: /Ran make/ });
     expect(failed.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("error").className).toContain("text-err");
     expect(screen.getByText("Exit code 2")).toBeTruthy();
+  });
+
+  it("collapses consecutive file writes and keeps active calls separate", async () => {
+    chat([
+      call("t1", "Write src/a.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/a.ts", oldText: null, newText: "a\n" }] }),
+      call("t2", "Write src/b.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/b.ts", oldText: null, newText: "b\n" }] }),
+      call("t3", "Write src/c.ts", { kind: "edit", content: [{ type: "diff", path: "/p/src/c.ts", oldText: null, newText: "c\n" }] }),
+      call("t4", "Edit src/d.ts", { kind: "edit" }, "in_progress"),
+    ]);
+    const group = await screen.findByRole("button", { name: /Wrote 3 files/ });
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: /Edited src\/d.ts/ })).toBeTruthy();
   });
 });
 

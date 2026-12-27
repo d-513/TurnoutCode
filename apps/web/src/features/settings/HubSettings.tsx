@@ -152,10 +152,12 @@ function useModels(harness: HarnessKind | ""): AgentModels | null {
   return found;
 }
 
+const envVar = (key: string) => `TURNOUT_${key.toUpperCase()}`;
+
 function HubGlobalSettings() {
   const version = useApp((s) => s.hubVersion);
   const currentUser = useApp((s) => s.currentUser);
-  const readOnly = !!currentUser && currentUser.role !== "admin";
+  const notAdmin = !!currentUser && currentUser.role !== "admin";
   const offline = useHubLink().state === "offline";
   const [hub, setHub] = useState<HubSettings | null>(null);
   const [draft, setDraft] = useState<Draft>({
@@ -203,6 +205,21 @@ function HubGlobalSettings() {
       <LoadingGroup />
     );
   }
+
+  const uiDisabled = hub.allow_ui_config_edit === false;
+  const readOnly = notAdmin || uiDisabled;
+  const envSet = new Set(hub.env_overrides ?? []);
+  const envLocked = (key: string) => envSet.has(key);
+  const fieldDisabled = (key: string) => readOnly || envLocked(key);
+  const envHint = (key: string, base: React.ReactNode) =>
+    envLocked(key) ? (
+      <>
+        {base}{" "}
+        <span className="font-mono text-fg">Pinned by {envVar(key)} (env/CLI wins).</span>
+      </>
+    ) : (
+      base
+    );
 
   const poll = draft.origin_poll_secs;
   const pollBad = poll === null || !Number.isInteger(poll) || poll < 10;
@@ -273,7 +290,12 @@ function HubGlobalSettings() {
 
   return (
     <>
-      {readOnly ? <Notice tone="muted">Hub-wide settings can only be changed by an administrator.</Notice> : null}
+      {notAdmin ? <Notice tone="muted">Hub-wide settings can only be changed by an administrator.</Notice> : null}
+      {uiDisabled ? (
+        <Notice tone="muted">
+          Hub UI configuration editing is disabled (allow_ui_config_edit = false). Edit <span className="font-mono">{hub.config_path || "hub.toml"}</span> or <span className="font-mono">TURNOUT_*</span> environment variables instead.
+        </Notice>
+      ) : null}
       <form
         noValidate
         onSubmit={(e) => {
@@ -289,14 +311,16 @@ function HubGlobalSettings() {
           <Setting id="hub.helper_agent.harness">
             <FieldRow
               label="Agent"
-              hint={
+              hint={envHint(
+                "helper_agent_harness",
                 agent
                   ? `A computer that doesn't have ${harnessLabel(agent)} uses the automatic choice.`
-                  : "Automatic: the agent of the branch's latest chat, else the first one the computer has."
-              }
+                  : "Automatic: the agent of the branch's latest chat, else the first one the computer has.",
+              )}
             >
               <Select<HarnessKind | "">
                 label="Agent for small jobs"
+                disabled={fieldDisabled("helper_agent_harness")}
                 value={draft.helper_harness}
                 onChange={(helper_harness) => setDraft((d) => ({ ...d, helper_harness, helper_model: helper_harness === d.helper_harness ? d.helper_model : "" }))}
                 options={HELPER_AGENTS}
@@ -304,11 +328,11 @@ function HubGlobalSettings() {
             </FieldRow>
           </Setting>
           <Setting id="hub.helper_agent.model">
-            <FieldRow label="Model" hint={modelHint}>
+            <FieldRow label="Model" hint={envHint("helper_agent_model", modelHint)}>
               <TextField
                 mono
                 aria-label="Model for small jobs"
-                disabled={!agent}
+                disabled={!agent || fieldDisabled("helper_agent_model")}
                 placeholder={agent ? "Quickest the agent offers" : "Automatic"}
                 value={draft.helper_model}
                 suggestions={suggestions}
@@ -318,10 +342,10 @@ function HubGlobalSettings() {
             </FieldRow>
           </Setting>
           <Setting id="hub.helper_agent.effort">
-            <FieldRow label="Effort" hint={effortHint}>
+            <FieldRow label="Effort" hint={envHint("helper_agent_effort", effortHint)}>
               <Select<Effort | "">
                 label="Effort for small jobs"
-                disabled={!!agent && !EFFORTS[agent].length}
+                disabled={(!!agent && !EFFORTS[agent].length) || fieldDisabled("helper_agent_effort")}
                 value={draft.helper_effort}
                 onChange={(helper_effort) => setDraft((d) => ({ ...d, helper_effort }))}
                 options={helperEffortOptions(agent, draft.helper_effort)}
@@ -335,35 +359,41 @@ function HubGlobalSettings() {
           title="Subagent limits"
           description="An agent can start other chats, on its branch or another one. The Hub holds them to these limits and tells the agent which one it hit."
         >
-          {LIMITS.map((l) => (
-            <Setting key={l.key} id={`hub.limits.${l.key}`}>
-              <FieldRow label={l.label} hint={l.hint} error={!validLimit(draft.limits[l.key]) ? `A whole number from 1 to ${MAX_LIMIT}` : null}>
-                <NumberInput
-                  label={l.label.toLowerCase()}
-                  className="sm:max-w-44"
-                  unit={l.unit}
-                  min={1}
-                  max={MAX_LIMIT}
-                  value={draft.limits[l.key]}
-                  onValue={(v) => setDraft((d) => ({ ...d, limits: { ...d.limits, [l.key]: v } }))}
-                />
-              </FieldRow>
-            </Setting>
-          ))}
+          {LIMITS.map((l) => {
+            const envKey = `agent_${l.key}`;
+            return (
+              <Setting key={l.key} id={`hub.limits.${l.key}`}>
+                <FieldRow label={l.label} hint={envHint(envKey, l.hint)} error={!validLimit(draft.limits[l.key]) ? `A whole number from 1 to ${MAX_LIMIT}` : null}>
+                  <NumberInput
+                    label={l.label.toLowerCase()}
+                    className="sm:max-w-44"
+                    unit={l.unit}
+                    min={1}
+                    max={MAX_LIMIT}
+                    disabled={fieldDisabled(envKey)}
+                    value={draft.limits[l.key]}
+                    onValue={(v) => setDraft((d) => ({ ...d, limits: { ...d.limits, [l.key]: v } }))}
+                  />
+                </FieldRow>
+              </Setting>
+            );
+          })}
         </Group>
 
         <Group id="hub.sync_group" title="Sync" description="Nodes keep their folders and the Hub in step. Pushing to origin is always yours to do.">
           <Setting id="hub.sync">
             <FieldRow
               label="Sync"
-              hint={
+              hint={envHint(
+                "sync_mode",
                 draft.sync_mode === "manual"
                   ? "Work stays on the node until you press Sync on a branch. What isn't synced is marked. Turnout still syncs when it must: moving a chat, merging, committing, editing, checks, or opening the Code page."
-                  : "Every change reaches the Hub a moment after it is made, so any device sees it and you can move a chat at any time."
-              }
+                  : "Every change reaches the Hub a moment after it is made, so any device sees it and you can move a chat at any time.",
+              )}
             >
               <Select<SyncMode>
                 label="Sync"
+                disabled={fieldDisabled("sync_mode")}
                 value={draft.sync_mode}
                 onChange={(sync_mode) => setDraft((d) => ({ ...d, sync_mode }))}
                 options={[
@@ -380,11 +410,15 @@ function HubGlobalSettings() {
             <FieldRow
               wide
               label="Hub URL for sandboxes"
-              hint="HTTP(S) address as VMs and containers see it (e.g. http://10.169.184.1:7878 for local Incus, or your LAN/Tailscale URL). Leave blank to use TURNOUT_HUB_GUEST_URL or the Hub listen address."
+              hint={envHint(
+                "hub_guest_url",
+                "HTTP(S) address as VMs and containers see it (e.g. http://10.169.184.1:7878 for local Incus, or your LAN/Tailscale URL). Leave blank to use hub.toml or the Hub listen address.",
+              )}
               error={guestUrlBad ? "Must start with http:// or https://" : null}
             >
               <TextField
                 mono
+                disabled={fieldDisabled("hub_guest_url")}
                 placeholder="http://10.169.184.1:7878"
                 value={draft.hub_guest_url}
                 onValue={(hub_guest_url) => setDraft((d) => ({ ...d, hub_guest_url }))}
@@ -394,9 +428,13 @@ function HubGlobalSettings() {
           <Setting id="hub.sandbox_git_name">
             <FieldRow
               label="Sandbox Git name"
-              hint="Author name configured for commits made inside newly created sandboxes. Leave blank to use the Hub host's Git config."
+              hint={envHint(
+                "sandbox_git_name",
+                "Author name configured for commits made inside newly created sandboxes. Leave blank to use the Hub host's Git config.",
+              )}
             >
               <TextField
+                disabled={fieldDisabled("sandbox_git_name")}
                 placeholder="Turnout"
                 maxLength={200}
                 value={draft.sandbox_git_name}
@@ -407,10 +445,14 @@ function HubGlobalSettings() {
           <Setting id="hub.sandbox_git_email">
             <FieldRow
               label="Sandbox Git email"
-              hint="Author email configured for commits made inside newly created sandboxes."
+              hint={envHint(
+                "sandbox_git_email",
+                "Author email configured for commits made inside newly created sandboxes.",
+              )}
             >
               <TextField
                 mono
+                disabled={fieldDisabled("sandbox_git_email")}
                 placeholder="you@example.com"
                 maxLength={200}
                 value={draft.sandbox_git_email}
@@ -421,7 +463,10 @@ function HubGlobalSettings() {
           <Setting id="hub.sandbox_idle_stop">
             <FieldRow
               label="Stop idle sandboxes"
-              hint="Automatically stop online VMs and containers after this many minutes with no active chats, terminals, or apps. Set to 0 to never auto-stop."
+              hint={envHint(
+                "sandbox_idle_stop_mins",
+                "Automatically stop online VMs and containers after this many minutes with no active chats, terminals, or apps. Set to 0 to never auto-stop.",
+              )}
               error={idleStopBad ? "A whole number from 0 to 10080 minutes (7 days)" : null}
             >
               <NumberInput
@@ -431,6 +476,7 @@ function HubGlobalSettings() {
                 min={0}
                 max={10_080}
                 step={15}
+                disabled={fieldDisabled("sandbox_idle_stop_mins")}
                 value={draft.sandbox_idle_stop_mins}
                 onValue={(sandbox_idle_stop_mins) => setDraft((d) => ({ ...d, sandbox_idle_stop_mins }))}
               />
@@ -442,28 +488,30 @@ function HubGlobalSettings() {
           <Setting id="hub.preview_domain">
             <FieldRow
               label="Preview domain"
-              hint={
+              hint={envHint(
+                "preview_domain",
                 <>
                   Previews open at <span className="font-mono">&lt;branch&gt;.&lt;project&gt;.{draft.preview_domain || "…"}</span>
-                </>
-              }
+                </>,
+              )}
             >
-              <TextField mono value={draft.preview_domain} onValue={(preview_domain) => setDraft((d) => ({ ...d, preview_domain }))} />
+              <TextField mono disabled={fieldDisabled("preview_domain")} value={draft.preview_domain} onValue={(preview_domain) => setDraft((d) => ({ ...d, preview_domain }))} />
             </FieldRow>
           </Setting>
           <Setting id="hub.default_branch">
-            <FieldRow label="Default branch" hint="For new projects without a detectable default.">
-              <TextField mono value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
+            <FieldRow label="Default branch" hint={envHint("default_branch", "For new projects without a detectable default.")}>
+              <TextField mono disabled={fieldDisabled("default_branch")} value={draft.default_branch} onValue={(default_branch) => setDraft((d) => ({ ...d, default_branch }))} />
             </FieldRow>
           </Setting>
           <Setting id="hub.poll">
-            <FieldRow label="Origin poll interval" hint="How often origins, pull requests and CI are checked." error={pollBad ? "At least 10 whole seconds" : null}>
+            <FieldRow label="Origin poll interval" hint={envHint("origin_poll_secs", "How often origins, pull requests and CI are checked.")} error={pollBad ? "At least 10 whole seconds" : null}>
               <NumberInput
                 label="poll interval"
                 className="sm:max-w-44"
                 unit="seconds"
                 min={10}
                 step={10}
+                disabled={fieldDisabled("origin_poll_secs")}
                 value={draft.origin_poll_secs}
                 onValue={(origin_poll_secs) => setDraft((d) => ({ ...d, origin_poll_secs }))}
               />
@@ -490,6 +538,7 @@ function HubGlobalSettings() {
       <Group id="hub.status" title="This Hub">
         <InfoRow label="Version" value={version ?? "unknown"} />
         <InfoRow label="Data folder" value={hub.hub_data_dir} />
+        {hub.config_path ? <InfoRow label="Config file" value={hub.config_path} copy={hub.config_path} /> : null}
         <InfoRow label="Endpoint ID" value={hub.endpoint_id} copy={hub.endpoint_id} />
       </Group>
     </>

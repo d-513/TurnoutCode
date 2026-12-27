@@ -27,7 +27,7 @@ function RepoImage({ where, path, alt }: { where: Where; path: string; alt?: str
   const text = file.data?.text;
   // The Hub sends text, not bytes: a picture that isn't text is named, not shown.
   if (typeof text !== "string") return <span className="text-faint">{alt || path}</span>;
-  return <img src={svgUrl(text)} alt={alt ?? path} className="inline-block max-w-full rounded-md border border-line bg-surface align-top" />;
+  return <img src={svgUrl(text)} alt={alt ?? path} className="inline-block max-w-full rounded-lg border border-line-soft bg-pane align-top" />;
 }
 
 function Preview({
@@ -153,7 +153,7 @@ export function MarkdownFrame({
   }, []);
   return (
     <>
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 pointer-coarse:h-auto pointer-coarse:py-1">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line-soft bg-pane px-3 pointer-coarse:h-auto pointer-coarse:py-1">
         <Segmented
           label="View"
           value={shown}
@@ -175,7 +175,7 @@ export function MarkdownFrame({
       </div>
       <div className="flex min-h-0 flex-1">
         {shown !== "preview" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col">{source}</div> : null}
-        <div className={cx("min-h-0 min-w-0 flex-1 overflow-auto bg-bg", shown === "source" && "hidden", shown === "both" && "border-l border-line")}>
+        <div className={cx("min-h-0 min-w-0 flex-1 overflow-auto bg-bg", shown === "source" && "hidden", shown === "both" && "border-l border-line-soft")}>
           {shown !== "source" ? <Preview text={text} path={path} where={where} known={known} open={open} /> : null}
         </div>
       </div>

@@ -10,8 +10,8 @@
 //!
 //! | Module         | Owner | Responsibility                                               |
 //! |----------------|-------|--------------------------------------------------------------|
-//! | `config`       | W4    | `DaemonConfig` (clap + env), paths (XDG), in-app            |
-//! |                |       | `LocalSettings` (`settings.json` overlay, `SettingsStore`) |
+//! | `config`       | W4    | `DaemonConfig` (clap + env + `node.toml`), XDG paths,       |
+//! |                |       | `SettingsStore` (`node.toml` live updates & UI lock)         |
 //! | `enroll`       | W4    | Hub discovery (`/health`) + auto-enroll join-token minting   |
 //! | `identity`     | W4    | `node.key` iroh identity (shared with Desktop)               |
 //! | `local_cache`  | W4    | `local_cache.db` (sqlx, `migrations/daemon`)                 |
@@ -65,8 +65,8 @@ pub const LOCK_FILE: &str = "daemon.lock";
 /// PTY) -> hub client reconnect loop.
 pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Result<()> {
     use std::sync::Arc;
-    // In-app settings (`settings.json`) override env/CLI values.
-    let cfg = cfg.with_saved_settings();
+    // Apply `node.toml` below any ENV/CLI overrides (strict ENV > TOML > defaults).
+    let cfg = cfg.with_node_toml();
     let _lock = lock_state(
         &cfg.state_dir(),
         &attach::LockInfo {
@@ -92,7 +92,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
     let name = cfg.display_name();
     tracing::info!(
         state = %cfg.state_dir().display(),
-        settings = %cfg.settings_path().display(),
+        config = %cfg.config_path().display(),
         socket = %cfg.socket_path().display(),
         %endpoint_id,
         runner = cfg.run_chats,
@@ -137,6 +137,7 @@ pub async fn run(cfg: DaemonConfig, shutdown: CancellationToken) -> anyhow::Resu
         name: name.clone(),
         capabilities: capabilities.clone(),
         host,
+        settings,
     });
 
     let ipc_task = tokio::spawn(ipc_server.serve(node.clone(), cfg.state_dir(), shutdown.clone()));
@@ -230,12 +231,12 @@ mod tests {
         assert_eq!(st.result["hub_online"], false);
         assert!(st.result["runner"]["git_proxy"].is_string());
 
-        // In-app settings over the socket: worktree root applies live, persists to disk.
+        // In-app settings over the socket: worktree root applies live, persists to node.toml.
         let wt = home.path().join("trees");
         let upd = ipc::request(
             &cfg.socket_path(),
             &ipc::IpcRequest::UpdateSettings {
-                patch: config::LocalSettingsPatch {
+                patch: turnout_protocol::api::UpdateNodeConfigRequest {
                     worktree_root: Some(wt.display().to_string()),
                     ..Default::default()
                 },
@@ -251,7 +252,7 @@ mod tests {
         assert_eq!(got.result["worktree_root"], wt.display().to_string());
         assert_eq!(
             DaemonConfig::for_home(home.path())
-                .with_saved_settings()
+                .with_node_toml()
                 .worktree_root,
             Some(wt)
         );

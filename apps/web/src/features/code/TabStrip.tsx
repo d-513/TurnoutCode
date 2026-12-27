@@ -42,7 +42,7 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
   if (!tabs.length) return null;
 
   return (
-    <div className="code-strip flex h-[35px] shrink-0 bg-surface max-md:hidden">
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line-soft bg-pane px-2 max-md:hidden">
       <div
         ref={strip}
         role="tablist"
@@ -52,7 +52,7 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
         onWheel={(e) => {
           if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
         }}
-        className="scrollbar-none flex min-w-0 flex-1 overflow-x-auto"
+        className="scrollbar-none flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
       >
         {tabs.map((t, i) => {
           const on = t.id === active;
@@ -64,7 +64,11 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
             <div
               key={t.id}
               data-tab={t.id}
-              className={cx("code-tab group/tab relative flex shrink-0 items-center", on ? "is-on bg-bg text-fg" : "text-muted hover:bg-fg/[0.04] hover:text-fg", drag && drag.over === i && drag.id !== t.id && "bg-fg/[0.08]")}
+              className={cx(
+                "group/tab relative flex h-7 shrink-0 items-center rounded-lg",
+                on ? "bg-bg font-medium text-fg shadow-sheet outline -outline-offset-1 outline-line" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+                drag && drag.over === i && drag.id !== t.id && "bg-fg/[0.08] outline -outline-offset-1 outline-line-strong",
+              )}
               onMouseDown={(e) => {
                 // Middle click closes; without this it would start scrolling.
                 if (e.button === 1) e.preventDefault();
@@ -108,11 +112,11 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
                   choose(next.id);
                   (strip.current?.querySelectorAll('[role="tab"]')[(i + step + tabs.length) % tabs.length] as HTMLElement | undefined)?.focus();
                 }}
-                className="flex h-full max-w-60 items-center gap-1.5 pr-7 pl-2.5 text-sm outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)]"
+                className="flex h-full max-w-60 items-center gap-1.5 rounded-lg pr-7 pl-2.5 text-sm outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)]"
               >
                 {path ? <FileIcon path={path} /> : null}
                 <span className={cx("truncate", t.preview && "italic")}>{name}</span>
-                {where ? <span className="shrink-0 truncate text-xs text-faint">{where}</span> : null}
+                {where ? <span className="shrink-0 truncate text-xs font-normal text-faint">{where}</span> : null}
               </button>
               <button
                 type="button"
@@ -121,18 +125,18 @@ export function TabStrip({ ws, onClose, actions }: { ws: Workspace; onClose: (id
                 title={`Close (${keys("Alt+W")})`}
                 onClick={() => onClose([t.id])}
                 className={cx(
-                  "group/x absolute right-1.5 flex size-5 items-center justify-center rounded-sm text-faint hover:bg-fg/[0.1] hover:text-fg",
+                  "group/x absolute right-1 flex size-5 items-center justify-center rounded-md text-faint hover:bg-fg/[0.08] hover:text-fg",
                   !on && !dirty && "opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100",
                 )}
               >
-                {dirty ? <span aria-hidden className="size-2 bg-fg group-hover/x:hidden" /> : null}
-                <IconX size={14} className={cx(dirty && "hidden group-hover/x:block")} />
+                {dirty ? <span aria-hidden className="size-1.5 rounded-full bg-fg/75 group-hover/x:hidden" /> : null}
+                <IconX size={13} className={cx(dirty && "hidden group-hover/x:block")} />
               </button>
             </div>
           );
         })}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-0.5 px-1.5">{actions}</div> : null}
+      {actions ? <div className="flex shrink-0 items-center gap-0.5 pl-1">{actions}</div> : null}
       {menu ? (
         <ContextMenu
           at={menu}

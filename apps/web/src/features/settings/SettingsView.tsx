@@ -2,7 +2,7 @@
 //  * Agents: dotfiles, MCP servers, variables and instructions per agent (`AgentSettings`).
 //  * Credentials: logins for agents and their tools (`CredentialsSettings`).
 //  * Voice: the Hub's cloud transcription and this device's choice (`features/voice/VoiceSettings`).
-//  * This computer: the desktop app's node and settings, and the local node's `settings.json` (`LocalSettings`).
+//  * This computer: the desktop app's node and settings, and the local node's `node.toml` (`LocalSettings`).
 //  * Hub: global settings, the agent for small jobs, Git hosts and the SSH key for Git (`HubSettings`).
 // The search (`searchIndex.ts`) lists every setting with its words. A result opens its section and scrolls to the
 // setting (`data-setting`), which stays tinted until the next jump.

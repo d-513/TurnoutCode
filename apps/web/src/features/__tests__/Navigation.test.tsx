@@ -59,24 +59,34 @@ describe("navigation: project › branch › place", () => {
     expect(crumbs().getByRole("button", { name: "Branch: feat/x" })).toBeTruthy();
   });
 
-  it("has the branch's four places, always, and the project's four at project level", () => {
+  it("has the branch's four places, always, and the project's three at project level", () => {
     const { go } = mount({ name: "code", projectId: "p1", branch: "feat/x" });
     const row = () => within(screen.getByRole("navigation", { name: /^Places of/ }));
     expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Chat", "Code", "Terminal", "App"]);
     expect(row().getByRole("link", { name: "Code" }).getAttribute("aria-current")).toBe("page");
     expect(row().getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("#/blocks/c-b");
     go({ name: "artifacts", projectId: "p1" });
-    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Dashboards", "Code Graph"]);
+    expect(row().getAllByRole("link").map((l) => l.textContent)).toEqual(["Timeline", "Artifacts", "Dashboards"]);
     expect(row().getByRole("link", { name: "Dashboards" }).getAttribute("href")).toBe("#/projects/p1/dashboards");
-    expect(row().getByRole("link", { name: "Code Graph" }).getAttribute("href")).toBe("#/projects/p1/codegraph");
     fireEvent.keyDown(window, { key: "3", ctrlKey: true });
     expect(location.hash).toBe("#/projects/p1/dashboards");
-    fireEvent.keyDown(window, { key: "4", ctrlKey: true });
-    expect(location.hash).toBe("#/projects/p1/codegraph");
     go({ name: "dashboards", projectId: "p1", dashboard: "fan-out" });
     expect(crumbs().getByText("Dashboards").getAttribute("aria-current")).toBe("page");
     expect(within(document.querySelector("aside")!).getByRole("link", { name: "Dashboards" }).getAttribute("aria-current")).toBe("page");
     expect(getMemory("p1").dashboard).toBe("fan-out");
+  });
+
+  it("offers per-project settings beside the project switcher and returns to where you were", () => {
+    location.hash = "#/projects/p1/code?branch=feat%2Fx";
+    const { go } = mount({ name: "code", projectId: "p1", branch: "feat/x" });
+    const side = within(document.querySelector("aside")!);
+    const gear = side.getByRole("link", { name: "Project settings for api" });
+    expect(gear.getAttribute("href")).toBe("#/projects/p1/settings");
+    go({ name: "project-settings", projectId: "p1" });
+    expect(gear.getAttribute("aria-current")).toBe("page");
+    expect(crumbs().getByText("Settings").getAttribute("aria-current")).toBe("page");
+    const back = screen.getByRole("link", { name: /Back to\s*api › feat\/x › Code/ });
+    expect(back.getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fx");
   });
 
   it("switching branch keeps the place, and the file you had there", async () => {
@@ -131,5 +141,26 @@ describe("navigation: project › branch › place", () => {
     const bottom = within(screen.getByRole("navigation", { name: "Places" }));
     expect(bottom.getByRole("button", { name: /Tree/ })).toBeTruthy();
     expect(bottom.getAllByRole("link").map((l) => l.textContent)).toEqual(["Chat", "Code", "Terminal", "App"]);
+  });
+
+  it("shows meaningful branch entries with monograms and rich tooltips when the sidebar is collapsed", async () => {
+    localStorage.removeItem("turnout.sidebar.collapsed");
+    mount({ name: "code", projectId: "p1", branch: "feat/x" });
+    const aside = document.querySelector("aside")!;
+    await userEvent.click(within(aside).getByRole("button", { name: "Collapse sidebar" }));
+
+    const branches = within(within(aside).getByRole("region", { name: "Branches" }));
+    const mainLink = branches.getByRole("link", { name: /main/ });
+    const featLink = branches.getByRole("link", { name: /feat\/x/ });
+
+    expect(mainLink.textContent).toBe("ma");
+    expect(featLink.textContent).toBe("x");
+    expect(featLink.getAttribute("aria-current")).toBe("page");
+    expect(mainLink.getAttribute("title")).toContain("main");
+    expect(mainLink.getAttribute("title")).toContain("Fix flaky test");
+    expect(featLink.getAttribute("title")).toContain("feat/x");
+    expect(featLink.getAttribute("title")).toContain("Add JWT");
+
+    localStorage.removeItem("turnout.sidebar.collapsed");
   });
 });

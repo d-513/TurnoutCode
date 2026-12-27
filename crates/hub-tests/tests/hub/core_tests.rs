@@ -878,6 +878,9 @@ async fn settings_get_and_patch() {
         s,
         json!({
             "hub_data_dir": h.state.config.hub_data_dir.display().to_string(),
+            "config_path": h.state.config.config_path.display().to_string(),
+            "allow_ui_config_edit": true,
+            "env_overrides": [],
             "preview_domain": "turnout.local",
             "origin_poll_secs": 45,
             "default_branch": "main",
@@ -5806,20 +5809,22 @@ async fn editing_holds_the_branch_like_a_chat() {
         branch: "feat/x",
     };
 
-    // Not while a chat works there, or waits for an answer.
+    // Allowed while a chat works or waits for approval on the branch's online holder node.
     let chat = h.new_block(p, "feat/x", Some(n1)).await;
-    let (st, e) = ed.try_open().await;
-    assert_eq!(st, 409, "{e}");
-    assert!(e["message"].as_str().unwrap().contains(&chat.title), "{e}");
     let t = ed.tree().await;
-    assert!(t["locked"].as_str().unwrap().contains(&chat.title));
+    assert_eq!(t["locked"], Value::Null, "{t}");
+    let (st, s1) = ed.try_open().await;
+    assert_eq!(st, 200, "{s1}");
+    ed.close(s1["id"].as_str().unwrap()).await;
     h.status(n1, chat.id, BlockStatus::NeedsApproval).await;
-    let (st, e) = ed.try_open().await;
-    assert_eq!(st, 409);
-    assert!(e["message"].as_str().unwrap().contains("your answer"));
+    let t = ed.tree().await;
+    assert_eq!(t["locked"], Value::Null, "{t}");
+    let (st, s2) = ed.try_open().await;
+    assert_eq!(st, 200, "{s2}");
+    ed.close(s2["id"].as_str().unwrap()).await;
     h.status(n1, chat.id, BlockStatus::Running).await;
     h.status(n1, chat.id, BlockStatus::Completed).await;
-    // Nor while one that is elsewhere has it open.
+    // Still refused while a chat on another branch has it open (cross-branch lock).
     let other = h.new_block(p, "main", Some(n1)).await;
     ask_open(&h, n1, other.id, "feat/x", None).await.unwrap();
     let (st, e) = ed.try_open().await;
@@ -5845,12 +5850,11 @@ async fn editing_holds_the_branch_like_a_chat() {
     assert_eq!(main["editing"], Value::Null);
     assert_eq!(ed.open().await, id, "another window");
 
-    // Chats wait, wherever they are for, agents are told to, and the Hub doesn't merge.
+    // Same-node chat starts immediately alongside the editor; another node waits.
     let here = h.new_block(p, "feat/x", Some(n1)).await;
     let there = h.new_block(p, "feat/x", Some(n2)).await;
-    for b in [&here, &there] {
-        assert_eq!(h.block(b.id).await.status, BlockStatus::QueuedForLease);
-    }
+    assert_eq!(h.block(here.id).await.status, BlockStatus::Running);
+    assert_eq!(h.block(there.id).await.status, BlockStatus::QueuedForLease);
     let e = ask_switch(&h, n1, other.id, "feat/x", None)
         .await
         .unwrap_err();
@@ -5864,7 +5868,10 @@ async fn editing_holds_the_branch_like_a_chat() {
         let (st, _) = s.post(&format!("/projects/{p}/branches/merge"), req).await;
         assert_eq!(st, 409);
     }
-    // A chat may go to another node, but the branch doesn't follow it yet.
+    // Once the same-node chat finishes, the edit session alone still holds the branch on n1:
+    // another node still waits and moving a chat doesn't flush n1 yet.
+    h.status(n1, here.id, BlockStatus::Completed).await;
+    assert_eq!(h.block(there.id).await.status, BlockStatus::QueuedForLease);
     h.mock.take();
     h.sched.move_chat(chat.id, to_node(n2)).await.unwrap();
     assert!(
@@ -5889,9 +5896,9 @@ async fn editing_holds_the_branch_like_a_chat() {
     let bad = json!([{"op": "delete", "path": "../x"}]);
     assert_eq!(ed.save(&id, bad).await.0, 400);
 
-    // Done: whoever waited starts.
+    // Done: whoever waited on the other node starts.
     ed.close(&id).await;
-    h.until_status(here.id, BlockStatus::Running).await;
+    h.until_status(there.id, BlockStatus::Running).await;
     assert_eq!(ed.save(&id, w).await.0, 404);
     ed.close(&id).await;
 }
@@ -7519,21 +7526,22 @@ async fn going_back_over_another_agent_and_a_move() {
     );
 }
 
-/// Also what is said anew waits until the user is done with the files.
+/// Also what is said anew waits until the user is done with the files on another node.
 #[tokio::test]
 async fn going_back_waits_for_editing_by_hand() {
     let h = harness().await;
     let s = h.serve().await;
-    let n = h.runner("laptop").await;
+    let (n1, n2) = (h.runner("laptop").await, h.runner("server").await);
     let (p, _) = repo_project(&h).await;
-    let b = h.new_block(p, "feat/x", Some(n)).await.id;
-    h.status(n, b, BlockStatus::Completed).await;
+    let b = h.new_block(p, "feat/x", Some(n1)).await.id;
+    h.status(n1, b, BlockStatus::Completed).await;
     let ed = Editor {
         s: &s,
         p,
         branch: "feat/x",
     };
     let id = ed.open().await;
+    h.sched.move_chat(b, to_node(n2)).await.unwrap();
     h.mock.take();
     let said = h.turn(b).await.unwrap();
     let r = h.sched.rewind(b, back(said, Some("2"))).await.unwrap();
@@ -7541,7 +7549,7 @@ async fn going_back_waits_for_editing_by_hand() {
     assert!(h.mock.starts().is_empty());
     ed.close(&id).await;
     assert_eq!(texts(&h.next_start().await), ["2"]);
-    assert_eq!(h.story(b).await, ["2"]);
+    assert_eq!(h.story(b).await, ["moved", "2"]);
 }
 
 #[tokio::test]

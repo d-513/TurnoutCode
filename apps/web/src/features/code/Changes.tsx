@@ -90,12 +90,12 @@ export function ChangesPage({
         style={{ "--control-h": touch ? "40px" : "28px" } as CSSProperties}
       />
       {conflicts.length ? (
-        <section aria-label="Conflicts" className="border-t border-line pb-2 [&>ul]:max-w-3xl">
+        <section aria-label="Conflicts" className="border-t border-line-soft pb-2 [&>ul]:max-w-3xl">
           <h2 className="flex h-9 items-center px-4 text-xs font-semibold text-fg">Conflicts</h2>
-          <ul>
+          <ul className="flex flex-col gap-0.5 px-2">
             {conflicts.map((path) => (
               <li key={path}>
-                <button type="button" title={path} onClick={() => onOpen(path, "file")} className="flex h-7 w-full items-center gap-1.5 px-4 text-left text-sm hover:bg-fg/[0.05] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-11">
+                <button type="button" title={path} onClick={() => onOpen(path, "file")} className="flex h-8 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-sm hover:bg-fg/[0.045] focus-visible:shadow-[inset_0_0_0_1px_var(--color-fg)] pointer-coarse:h-11">
                   <FileIcon path={path} />
                   <span className="shrink-0 text-warn">{baseName(path)}</span>
                   <span className="min-w-0 flex-1 truncate text-xs text-faint">{dirName(path)}</span>
@@ -108,7 +108,7 @@ export function ChangesPage({
       ) : null}
       {diff.data ? (
         diff.data.files.length ? (
-          <div className="border-t border-line">
+          <div className="border-t border-line-soft">
             <PatchList diff={diff.data} onOpen={(f) => onOpen(f.path, "diff")} />
           </div>
         ) : null

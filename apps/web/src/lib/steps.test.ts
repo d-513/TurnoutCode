@@ -15,7 +15,7 @@ function chat(...turns: [SessionPayload, ...SessionPayload[]][]) {
     }),
   );
 }
-const say = (step: "plan" | "build" | "review" | null, text = ""): SessionPayload => ({ type: "user_prompt", text, attachments: [], step });
+const say = (step: "plan" | "build" | "review" | "orchestrator" | null, text = ""): SessionPayload => ({ type: "user_prompt", text, attachments: [], step });
 const brief = (o: Partial<StepInput> = {}): SessionPayload => ({ type: "step_brief", input: input(o), brief: "…" });
 const wrote = (path: string, deleted = false): SessionPayload => ({ type: "artifact", path, deleted });
 
@@ -23,6 +23,7 @@ describe("steps", () => {
   it("are chosen by typing their name; the rest is the message", () => {
     expect(typedStep("/plan the login")).toEqual({ step: "plan", rest: "the login" });
     expect(typedStep("/review ")).toEqual({ step: "review", rest: "" });
+    expect(typedStep("/orchestrator split the work")).toEqual({ step: "orchestrator", rest: "split the work" });
     expect(typedStep("/build")).toBeNull();
     expect(typedStep("/builder x")).toBeNull();
     expect(typedStep("a /plan x")).toBeNull();
@@ -35,12 +36,17 @@ describe("steps", () => {
     expect(stepRequest({ kind: "fix", plan: "plans/a.md", problems: ["x"] }, null)).toEqual({ step: "build", step_input: input({ plan: "plans/a.md", problems: ["x"] }) });
     // A plan is written, not worked from.
     expect(stepRequest({ kind: "plan" }, "plans/a.md").step_input.plan).toBeNull();
+    // Orchestrator takes a plan only when explicitly chosen.
+    expect(stepRequest({ kind: "orchestrator" }, "plans/a.md")).toEqual({ step: "orchestrator", step_input: input() });
+    expect(stepRequest({ kind: "orchestrator", plan: "plans/a.md" }, null)).toEqual({ step: "orchestrator", step_input: input({ plan: "plans/a.md" }) });
   });
 
-  it("may be sent without a word, except Plan where there is nothing to plan from", () => {
+  it("may be sent without a word, except Plan and Orchestrator where there is nothing to work from", () => {
     expect(stepSends({ kind: "build" }, false)).toBe(true);
     expect(stepSends({ kind: "plan" }, false)).toBe(false);
     expect(stepSends({ kind: "plan" }, true)).toBe(true);
+    expect(stepSends({ kind: "orchestrator" }, false)).toBe(false);
+    expect(stepSends({ kind: "orchestrator" }, true)).toBe(true);
     expect(stepSends(null, true)).toBe(false);
   });
 
@@ -84,6 +90,8 @@ describe("steps", () => {
     const after = chat([say("plan", "x"), brief(), wrote("plans/x.md")], [say(null, "thanks")]);
     expect(stepOutcomes(after, false)[0].latest).toBe(false);
     expect(nextMove(stepOutcomes(after, false))).toBeNull();
+    const orch = chat([say("orchestrator", "coordinate"), brief(), { type: "agent_msg", text: "Spawned workers.", harness: "claude_code" }]);
+    expect(stepOutcomes(orch, false)).toEqual([]);
   });
 
   it("read a Fix from its problems", () => {

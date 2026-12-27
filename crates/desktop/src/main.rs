@@ -17,7 +17,7 @@
 //!   `update_app_settings({ patch })` → [`prefs::AppSettings`].
 //! * Local Daemon settings + local folders (Settings page / "add existing project"):
 //!   `get_local_settings`, `update_local_settings({ patch })` (daemon IPC, else
-//!   `settings.json` directly), `inspect_local_dir({ path })`,
+//!   `node.toml` directly), `inspect_local_dir({ path })`,
 //!   `pick_folder({ title? })` (macOS `osascript`, Linux desktop portal; `null` = cancelled).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -27,8 +27,10 @@ mod connect;
 mod daemon;
 mod dashboards;
 mod links;
+mod menu;
 mod prefs;
 mod scale;
+mod shell_env;
 mod single;
 mod titlebar;
 
@@ -41,7 +43,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use turnout_daemon::config::LocalSettingsPatch;
+use turnout_protocol::api::UpdateNodeConfigRequest;
 
 const MAIN_WINDOW: &str = "main";
 const TRAY_ID: &str = "turnout-tray";
@@ -58,7 +60,7 @@ fn daemon_status(state: tauri::State<'_, DaemonState>) -> DaemonStatusView {
     state.view()
 }
 
-/// Effective Local Daemon settings (`LocalSettings` JSON).
+/// Effective Local Daemon settings (`NodeConfigView` JSON).
 #[tauri::command]
 async fn get_local_settings(
     cfg: tauri::State<'_, DesktopConfig>,
@@ -67,12 +69,12 @@ async fn get_local_settings(
     daemon::get_local_settings(&cfg.0, state.socket().as_deref()).await
 }
 
-/// Validate + save a `LocalSettingsPatch`; returns the updated `LocalSettings` JSON.
+/// Validate + save an `UpdateNodeConfigRequest` to `node.toml`; returns `NodeConfigView` JSON.
 #[tauri::command]
 async fn update_local_settings(
     cfg: tauri::State<'_, DesktopConfig>,
     state: tauri::State<'_, DaemonState>,
-    patch: LocalSettingsPatch,
+    patch: UpdateNodeConfigRequest,
 ) -> Result<serde_json::Value, String> {
     daemon::update_local_settings(&cfg.0, state.socket().as_deref(), patch).await
 }
@@ -227,16 +229,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 fn main() {
     // Started as a chat network's helper (`turnout_daemon::runner::netns`)?
     turnout_daemon::runner::netns::helper_if_asked();
-    // Same as turnoutd/hub/cli: `.env` (cwd or a parent) so `cargo run -p turnout-desktop`
-    // gets TURNOUT_HOME / TURNOUT_HUB_* / TURNOUT_API_TOKEN without going through `make`.
-    let dotenv_path = dotenvy::dotenv().ok();
+    // macOS GUI launches inherit `/usr/bin:/bin:/usr/sbin:/sbin`; hydrate from the login shell
+    // before loading config or starting any threads.
+    shell_env::hydrate_macos_path();
+    // Same as turnoutd/hub/cli: `.env` (cwd or a parent) unless `TURNOUT_NO_DOTENV=1`.
+    let dotenv_path = if turnout_protocol::layered::env_switch("no_dotenv").unwrap_or(false) {
+        None
+    } else {
+        dotenvy::dotenv().ok()
+    };
     turnout_daemon::child_env::init(dotenv_path.as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    // node.toml < env (+ `.env`) < in-app overrides from `settings.json`.
+    // Strict precedence: built-in defaults < node.toml < env (+ `.env`).
     let daemon_cfg = turnout_daemon::config::DaemonConfig::from_env(dotenv_path.as_deref());
     let prefs = Prefs::load(&daemon_cfg.config_dir());
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -320,6 +328,7 @@ fn main() {
                 tracing::error!(error = %e, "TURNOUT_DESKTOP_URL: showing the bundled UI instead");
             }
             build_tray(app.handle())?;
+            menu::install(app.handle())?;
             let shower = app.handle().clone();
             first.serve(move || show_main(&shower, None));
             #[cfg(unix)]
@@ -339,6 +348,7 @@ fn main() {
             });
             Ok(())
         })
+        .on_menu_event(menu::handle_event)
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == MAIN_WINDOW

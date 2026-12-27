@@ -2,64 +2,13 @@
 // mirror the Rust structs/commands in `crates/desktop`. Zero npm deps: we call Tauri's injected
 // `window.__TAURI_INTERNALS__.invoke` directly. In a plain browser `isTauri()` is false and the
 // calls reject with a clear error.
+import type { DesktopStatusInfo, NodeConfigView, UpdateNodeConfigRequest } from "../bindings";
 
-/** Fields explicitly saved in `settings.json` in the config folder (absent = default / env). */
-export type LocalSettingsSaved = Partial<{
-  node_name: string;
-  code_root: string;
-  worktree_root: string;
-  hub_url: string;
-  cas_debounce_ms: number;
-  browser_path: string;
-  run_chats: boolean;
-  host_sandboxes: boolean;
-  isolate_network: boolean;
-}>;
-
-/** Isolated virtual screen availability on this computer (`crates/daemon/src/runner/desktop/`). */
-export type DesktopStatusInfo = {
-  available: boolean;
-  backend: "sway" | "none" | string;
-  summary: string;
-  detail: string;
-};
-
-/** Effective local node (daemon) settings plus where they are stored. */
-export type LocalSettings = {
-  node_name: string;
-  code_root: string;
-  /** `null` = default: sibling `<code_root>/<repo>-turnout/` per repository. */
-  worktree_root: string | null;
-  /** Human-readable preview of where a branch worktree lands, e.g. `<code_root>/<repo>-turnout/<branch>`. */
-  worktree_pattern: string;
-  hub_url: string | null;
-  cas_debounce_ms: number;
-  /** The browser set for agents' `browser_*` tools; `null` = look on PATH. */
-  browser_path: string | null;
-  /** The browser agents get, as found now; `null` = none (no browser tools on this computer). */
-  browser: string | null;
-  /** Virtual screen backend availability on this computer (Linux Sway, macOS Tart VM, or why unavailable). */
-  desktop?: DesktopStatusInfo;
-  /** Roles of this computer. Both may be off: it is then only a route the Hub reaches Incus or Docker/Podman through. */
-  run_chats: boolean;
-  host_sandboxes: boolean;
-  /** Linux: chats that start from now on get a network of their own (own loopback, ports forwarded). */
-  isolate_network: boolean;
-  /** Why that can't be turned on here (not Linux, bwrap / pasta / nsenter missing); `null` = it can. */
-  isolate_network_unavailable: string | null;
-  /** Node identity, local database, blobs. */
-  state_dir: string;
-  settings_path: string;
-  saved: LocalSettingsSaved;
-  /** True when saved values differ from what the running daemon was started with. */
-  restart_required: boolean;
-};
-
-/**
- * Patch for `update_local_settings`. Omitted fields are unchanged; an empty string (or `0` for
- * `cas_debounce_ms`) clears the override back to env / default. Paths accept `~` and must be absolute.
- */
-export type LocalSettingsPatch = LocalSettingsSaved;
+export type { DesktopStatusInfo };
+/** Effective local node (daemon) configuration (`node.toml`, env overrides, lock state). */
+export type LocalSettings = NodeConfigView;
+/** Structured patch or full `toml` replacement for `node.toml`. */
+export type LocalSettingsPatch = UpdateNodeConfigRequest;
 
 export type LocalDirInfo = {
   path: string;
@@ -158,6 +107,8 @@ export type NodeMode = "auto" | "external" | "off";
 export type AppSettings = {
   /** Applies the next time the app starts (`restart_required`). */
   node: NodeMode;
+  /** True when `node` is pinned by `TURNOUT_DESKTOP_NODE` (env beats `desktop.json`). */
+  node_from_env?: boolean;
   /** Live. Off: closing the window quits the app. */
   close_to_tray: boolean;
   /** Started at login, stay in the tray. */

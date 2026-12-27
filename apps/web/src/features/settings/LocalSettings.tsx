@@ -1,11 +1,12 @@
 // Settings → This computer (`#/settings/local`, desktop app): which node the app uses and the app's own settings
-// (`AppAndNode`), then the local node's `settings.json`; both over the desktop app's IPC (`lib/tauri.ts`). A plain
-// browser explains where they live.
+// (`AppAndNode`), then the local node's `node.toml` (structured controls + raw TOML editor); both over the desktop
+// app's IPC (`lib/tauri.ts`). Strict precedence: ENV / CLI > `node.toml` > defaults. A plain browser explains where
+// they live and links to the Nodes page for remote node configuration.
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { relocateHub } from "../../api/hub";
 import { Button, EmptyState, ErrorLine } from "../../components/ui";
-import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextField } from "../../components/form";
+import { FieldRow, FormActions, NumberInput, PathInput, Select, SwitchRow, TextArea, TextField } from "../../components/form";
 import {
   getAppSettings,
   getDaemonStatus,
@@ -24,6 +25,8 @@ import {
 } from "../../lib/tauri";
 import { notify } from "../../store/app";
 import { Group, InfoRow, LoadingGroup, Notice } from "./parts";
+
+const envVar = (key: string) => `TURNOUT_${key.toUpperCase()}`;
 
 const NODE_MODES: { value: NodeMode; label: string }[] = [
   { value: "auto", label: "Use the background service if it runs, else run the node in this app" },
@@ -102,7 +105,17 @@ export function AppAndNode() {
       {status?.warnings.map((w) => (
         <Notice key={w}>{w}</Notice>
       ))}
-      <Group id="local.node" title="Node on this computer" description={<>The program that runs chats here and keeps this computer's folders in sync with the Hub. <span className="font-mono text-fg">turnoutd join &lt;hub-url&gt;</span> in a terminal adds it as a background service that runs without this app; the app then uses it.</>}>
+      <Group
+        id="local.node"
+        title="Node on this computer"
+        description={
+          <>
+            The program that runs chats here and keeps this computer's folders in sync with the Hub.{" "}
+            <span className="font-mono text-fg">turnoutd join &lt;hub-url&gt;</span> in a terminal adds it as a background service that runs without
+            this app; the app then uses it.
+          </>
+        }
+      >
         {status ? (
           <>
             <InfoRow label="Node" value={nodeLine(status)} mono={false} />
@@ -125,9 +138,24 @@ export function AppAndNode() {
 
       {app ? (
         <Group id="local.app" title="This app" description={<>Stored in <span className="font-mono text-fg">{app.settings_path}</span>.</>}>
-          <FieldRow wide label="Run the node" hint="Applies the next time the app starts.">
+          <FieldRow
+            wide
+            label="Run the node"
+            hint={
+              app.node_from_env
+                ? "Pinned by TURNOUT_DESKTOP_NODE (environment variable wins over desktop.json)."
+                : "Applies the next time the app starts."
+            }
+          >
             {(id) => (
-              <Select<NodeMode> id={id} label="Run the node" value={app.node} options={NODE_MODES} disabled={saving} onChange={(node) => void change({ node })} />
+              <Select<NodeMode>
+                id={id}
+                label="Run the node"
+                value={app.node}
+                options={NODE_MODES}
+                disabled={saving || !!app.node_from_env}
+                onChange={(node) => void change({ node })}
+              />
             )}
           </FieldRow>
           <SwitchRow
@@ -177,7 +205,7 @@ const draftOf = (s: LocalSettings): LocalDraft => ({
   isolate_network: s.isolate_network,
 });
 
-/** Only the fields the user changed. Empty string / `0` clears an override (daemon contract). */
+/** Only the fields the user changed. Empty string / `0` removes the key from `node.toml`. */
 function diffPatch(s: LocalSettings, d: LocalDraft): LocalSettingsPatch {
   const base = draftOf(s);
   const p: LocalSettingsPatch = {};
@@ -204,12 +232,15 @@ export function LocalNodeSettings() {
   const desktop = isTauri();
   const [settings, setSettings] = useState<LocalSettings | null>(null);
   const [draft, setDraft] = useState<LocalDraft | null>(null);
+  const [tomlDraft, setTomlDraft] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [tomlError, setTomlError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const apply = useCallback((s: LocalSettings) => {
     setSettings(s);
     setDraft(draftOf(s));
+    setTomlDraft(s.toml ?? "");
   }, []);
 
   useEffect(() => {
@@ -222,8 +253,23 @@ export function LocalNodeSettings() {
     return error ? <ErrorLine error={`Couldn't load local settings: ${error}`} /> : <LoadingGroup />;
   }
 
+  const readOnly = settings.allow_ui_config_edit === false;
+  const envSet = new Set(settings.env_overrides ?? []);
+  const fileSet = new Set(settings.file_keys ?? []);
+  const envLocked = (k: string) => envSet.has(k);
+  const locked = (k: string) => readOnly || envLocked(k);
+  const envHint = (k: string, base: React.ReactNode) =>
+    envLocked(k) ? (
+      <>
+        {base} <span className="font-mono text-fg">Pinned by {envVar(k)} (env/CLI wins over node.toml).</span>
+      </>
+    ) : (
+      base
+    );
+
   const patch = diffPatch(settings, draft);
   const dirty = Object.keys(patch).length > 0;
+  const tomlDirty = tomlDraft !== (settings.toml ?? "");
   const debounceBad = draft.cas_debounce_ms !== null && (!Number.isInteger(draft.cas_debounce_ms) || draft.cas_debounce_ms < 0);
   const set = <K extends keyof ValueDraft>(k: K) => (v: ValueDraft[K]) => setDraft((d) => (d ? { ...d, [k]: v } : d));
 
@@ -235,16 +281,32 @@ export function LocalNodeSettings() {
       if (resetKey) {
         // Keep the user's other unsaved edits when resetting a single field.
         setSettings(updated);
+        setTomlDraft(updated.toml ?? "");
         const next = draftOf(updated);
         setDraft((d) => (d ? { ...d, [resetKey]: next[resetKey] } : next));
       } else {
         apply(updated);
       }
       // The app talks to the Hub this computer is set up for.
-      if (p.hub_url !== undefined) void relocateHub();
+      if (p.hub_url !== undefined || p.toml !== undefined) void relocateHub();
       notify("info", msg);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveToml = async () => {
+    setSaving(true);
+    setTomlError(null);
+    try {
+      const updated = await updateLocalSettings({ toml: tomlDraft });
+      apply(updated);
+      void relocateHub();
+      notify("info", "node.toml saved");
+    } catch (e) {
+      setTomlError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -263,16 +325,16 @@ export function LocalNodeSettings() {
     <SwitchRow
       className="py-3.5"
       title={label}
-      description={hint}
+      description={envLocked(k) ? `${hint} Pinned by ${envVar(k)} (env/CLI wins).` : hint}
       checked={draft[k]}
-      disabled={saving || blocked}
+      disabled={saving || blocked || locked(k)}
       onChange={(v) => setDraft((d) => (d ? { ...d, [k]: v } : d))}
     />
   );
   const noNetwork = settings.isolate_network_unavailable;
 
   const reset = (k: keyof ValueDraft, label: string) =>
-    settings.saved[k] !== undefined ? (
+    fileSet.has(k) && !locked(k) ? (
       <Button
         size="sm"
         variant="ghost"
@@ -285,136 +347,252 @@ export function LocalNodeSettings() {
     ) : null;
 
   return (
-    <form
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (dirty && !debounceBad && !saving) void save(patch, "Local settings saved");
-      }}
-    >
-      {settings.restart_required ? (
-        <Notice>
-          Some changes take effect after restarting the daemon: quit Turnout from its tray icon and open it again, or restart turnoutd if you run it
-          yourself.
-        </Notice>
-      ) : null}
-
-      <Group
-        id="local.roles"
-        title="What this computer does"
-        description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Docker/Podman: add those on the Nodes page."
+    <>
+      <form
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!readOnly && dirty && !debounceBad && !saving) void save(patch, "Local settings saved");
+        }}
       >
-        {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
-        {role("host_sandboxes", "Run sandboxes", "Start built-in sandboxes on this computer for agents to work in: Firecracker microVMs (needs KVM) or containers with Podman or Docker.")}
-      </Group>
+        {readOnly ? (
+          <Notice tone="muted">
+            {settings.ui_edit_disabled_reason ?? "UI configuration editing is disabled on this node (allow_ui_config_edit = false)."}
+          </Notice>
+        ) : null}
+        {settings.restart_required ? (
+          <Notice>
+            Some changes take effect after restarting the daemon: quit Turnout from its tray icon and open it again, or restart turnoutd if you run it
+            yourself.
+          </Notice>
+        ) : null}
 
-      {isMac() ? null : (
-        <Group id="local.ports" title="Ports" description="Every chat gets its own block of ports ($PORT and the nine after it).">
+        <Group
+          id="local.roles"
+          title="What this computer does"
+          description="Two separate jobs; the Nodes page lists it under each one that is on. With both off it can still be the way the Hub reaches Incus or Docker/Podman: add those on the Nodes page."
+        >
+          {role("run_chats", "Run chats", "Agents work directly on this computer, next to your files.")}
           {role(
-            "isolate_network",
-            "A network of its own for each chat",
-            noNetwork
-              ? `Not available here: ${noNetwork} It needs bubblewrap, pasta (passt) and nsenter.`
-              : "Each chat gets its own localhost, so servers on hard-coded ports (3000, 5173) don't collide; one outside the block is reachable on a free port of it. Chats can't reach what you run on this computer's localhost. Applies to chats that start after the change.",
-            noNetwork !== null && !draft.isolate_network,
+            "host_sandboxes",
+            "Run sandboxes",
+            "Start built-in sandboxes on this computer for agents to work in: Firecracker microVMs (needs KVM), Tart macOS VMs, or containers with Podman or Docker.",
           )}
         </Group>
-      )}
 
-      <Group id="local.folders" title="Folders" description="Default folders for project checkouts and branch worktrees on this device.">
-        <FieldRow wide label="Projects folder" hint="Default location (<folder>/<repo>) for projects without a custom folder here. The default branch runs in this folder." action={reset("code_root", "Projects folder")}>
-          <PathInput value={draft.code_root} onValue={set("code_root")} onBrowse={() => void browse("code_root", "Choose projects folder")} />
-        </FieldRow>
-        <FieldRow wide label="Worktrees folder" hint="Leave empty to keep other branches' worktrees next to each project (<folder>-turnout/<branch>)." action={reset("worktree_root", "Worktrees folder")}>
-          {(id) => (
-            <>
-              <PathInput
-                id={id}
-                value={draft.worktree_root}
-                placeholder={`${draft.code_root.replace(/\/+$/, "") || "<code_root>"}/<repo>-turnout/`}
-                onValue={set("worktree_root")}
-                onBrowse={() => void browse("worktree_root", "Choose worktrees folder")}
-              />
-              <p className="mt-2 truncate font-mono text-2xs text-faint" data-testid="worktree-preview" title={worktreePreview(draft)}>
-                {worktreePreview(draft)}
-              </p>
-            </>
-          )}
-        </FieldRow>
-      </Group>
+        {isMac() ? null : (
+          <Group id="local.ports" title="Ports" description="Every chat gets its own block of ports ($PORT and the nine after it).">
+            {role(
+              "isolate_network",
+              "A network of its own for each chat",
+              noNetwork
+                ? `Not available here: ${noNetwork} It needs bubblewrap, pasta (passt) and nsenter.`
+                : "Each chat gets its own localhost, so servers on hard-coded ports (3000, 5173) don't collide; one outside the block is reachable on a free port of it. Chats can't reach what you run on this computer's localhost. Applies to chats that start after the change.",
+              noNetwork !== null && !draft.isolate_network,
+            )}
+          </Group>
+        )}
 
-      <Group id="local.identity" title="Name and Hub" description="How this device identifies itself and reaches the Hub.">
-        <FieldRow label="Node name" hint="Shown on the Nodes page." action={reset("node_name", "Node name")}>
-          <TextField value={draft.node_name} onValue={set("node_name")} maxLength={64} autoComplete="off" spellCheck={false} />
-        </FieldRow>
-        <FieldRow wide label="Hub URL" hint="The Hub this computer connects to." action={reset("hub_url", "Hub URL")}>
-          <TextField mono inputMode="url" value={draft.hub_url} placeholder="http://localhost:7878" onValue={set("hub_url")} />
-        </FieldRow>
-        <FieldRow
-          label="Sync delay"
-          hint="How long after a file change uncommitted work is copied to the Hub."
-          error={debounceBad ? "A whole number, 0 or more" : null}
-          action={reset("cas_debounce_ms", "Sync delay")}
-        >
-          <NumberInput label="sync delay" className="sm:max-w-44" unit="ms" min={0} step={500} value={draft.cas_debounce_ms} onValue={set("cas_debounce_ms")} />
-        </FieldRow>
-      </Group>
+        <Group id="local.folders" title="Folders" description="Default folders for project checkouts and branch worktrees on this device.">
+          <FieldRow
+            wide
+            label="Projects folder"
+            hint={envHint(
+              "code_root",
+              "Default location (<folder>/<repo>) for projects without a custom folder here. The default branch runs in this folder.",
+            )}
+            action={reset("code_root", "Projects folder")}
+          >
+            <PathInput
+              disabled={locked("code_root")}
+              value={draft.code_root}
+              onValue={set("code_root")}
+              onBrowse={() => void browse("code_root", "Choose projects folder")}
+            />
+          </FieldRow>
+          <FieldRow
+            wide
+            label="Worktrees folder"
+            hint={envHint(
+              "worktree_root",
+              "Leave empty to keep other branches' worktrees next to each project (<folder>-turnout/<branch>).",
+            )}
+            action={reset("worktree_root", "Worktrees folder")}
+          >
+            {(id) => (
+              <>
+                <PathInput
+                  id={id}
+                  disabled={locked("worktree_root")}
+                  value={draft.worktree_root}
+                  placeholder={`${draft.code_root.replace(/\/+$/, "") || "<code_root>"}/<repo>-turnout/`}
+                  onValue={set("worktree_root")}
+                  onBrowse={() => void browse("worktree_root", "Choose worktrees folder")}
+                />
+                <p className="mt-2 truncate font-mono text-2xs text-faint" data-testid="worktree-preview" title={worktreePreview(draft)}>
+                  {worktreePreview(draft)}
+                </p>
+              </>
+            )}
+          </FieldRow>
+        </Group>
 
-      <Group id="local.browser" title="Browser for agents" description="Agents use it to open and try the app they work on. Chrome, Chromium or chrome-headless-shell.">
-        <FieldRow
-          wide
-          label="Browser"
-          hint={
-            settings.browser
-              ? `Found: ${settings.browser}`
-              : settings.browser_path
-                ? `Not a file: ${settings.browser_path}. Agents have no browser tools here.`
-                : "None found on this computer, so agents have no browser tools here. Install one or set its path."
+        <Group id="local.identity" title="Name and Hub" description="How this device identifies itself and reaches the Hub.">
+          <FieldRow label="Node name" hint={envHint("node_name", "Shown on the Nodes page.")} action={reset("node_name", "Node name")}>
+            <TextField
+              disabled={locked("node_name")}
+              value={draft.node_name}
+              onValue={set("node_name")}
+              maxLength={64}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </FieldRow>
+          <FieldRow wide label="Hub URL" hint={envHint("hub_url", "The Hub this computer connects to.")} action={reset("hub_url", "Hub URL")}>
+            <TextField
+              mono
+              disabled={locked("hub_url")}
+              inputMode="url"
+              value={draft.hub_url}
+              placeholder="http://localhost:7878"
+              onValue={set("hub_url")}
+            />
+          </FieldRow>
+          <FieldRow
+            label="Sync delay"
+            hint={envHint("cas_debounce_ms", "How long after a file change uncommitted work is copied to the Hub.")}
+            error={debounceBad ? "A whole number, 0 or more" : null}
+            action={reset("cas_debounce_ms", "Sync delay")}
+          >
+            <NumberInput
+              label="sync delay"
+              className="sm:max-w-44"
+              unit="ms"
+              min={0}
+              step={500}
+              disabled={locked("cas_debounce_ms")}
+              value={draft.cas_debounce_ms}
+              onValue={set("cas_debounce_ms")}
+            />
+          </FieldRow>
+        </Group>
+
+        <Group id="local.browser" title="Browser for agents" description="Agents use it to open and try the app they work on. Chrome, Chromium or chrome-headless-shell.">
+          <FieldRow
+            wide
+            label="Browser"
+            hint={envHint(
+              "browser_path",
+              settings.browser
+                ? `Found: ${settings.browser}`
+                : settings.browser_path
+                  ? `Not a file: ${settings.browser_path}. Agents have no browser tools here.`
+                  : "None found on this computer, so agents have no browser tools here. Install one or set its path.",
+            )}
+            action={reset("browser_path", "Browser")}
+          >
+            <TextField
+              mono
+              disabled={locked("browser_path")}
+              value={draft.browser_path}
+              placeholder="Look for one on PATH"
+              onValue={set("browser_path")}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </FieldRow>
+        </Group>
+
+        <Group
+          id="local.desktop"
+          title="Virtual screen for agents"
+          description={
+            settings.desktop?.detail ??
+            "Opt-in isolated desktop per chat for GUI apps (Sway on Linux, Tart macOS VM or Podman/Docker sandbox on macOS)."
           }
-          action={reset("browser_path", "Browser")}
         >
-          <TextField mono value={draft.browser_path} placeholder="Look for one on PATH" onValue={set("browser_path")} autoComplete="off" spellCheck={false} />
-        </FieldRow>
-      </Group>
+          <InfoRow label="Status" value={settings.desktop?.summary ?? "Unknown"} mono={false} />
+          {settings.desktop?.available ? (
+            <InfoRow
+              label="Backend"
+              value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend}
+              mono={false}
+            />
+          ) : null}
+        </Group>
+
+        {!readOnly && (dirty || error) ? (
+          <FormActions
+            className="sticky bottom-0 z-10 mb-6 border-t border-line bg-bg py-3"
+            status={error ? <span role="alert" className="text-err">{error}</span> : "Unsaved changes"}
+          >
+            {dirty ? (
+              <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
+                Discard
+              </Button>
+            ) : null}
+            <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
+              Save local settings
+            </Button>
+          </FormActions>
+        ) : null}
+      </form>
 
       <Group
-        id="local.desktop"
-        title="Virtual screen for agents"
+        id="local.toml"
+        title="Daemon config (node.toml)"
         description={
-          settings.desktop?.detail ??
-          "Opt-in isolated desktop per chat for GUI apps (Sway on Linux, Tart macOS VM or Podman/Docker sandbox on macOS)."
+          <>
+            Full <span className="font-mono text-fg">{settings.config_path}</span> for every daemon option (sandboxes, LSPs, harness commands,
+            timeouts). Precedence is strictly <span className="font-mono text-fg">ENV &gt; node.toml &gt; defaults</span>.
+          </>
         }
       >
-        <InfoRow label="Status" value={settings.desktop?.summary ?? "Unknown"} mono={false} />
-        {settings.desktop?.available ? (
-          <InfoRow
-            label="Backend"
-            value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend}
-            mono={false}
+        <div className="py-3.5">
+          {settings.env_overrides.length ? (
+            <p className="mb-2.5 text-xs text-muted">
+              Active env/CLI overrides (take priority over <span className="font-mono">node.toml</span>):{" "}
+              <span className="font-mono text-fg">{settings.env_overrides.map(envVar).join(", ")}</span>
+            </p>
+          ) : null}
+          <TextArea
+            mono
+            aria-label="node.toml"
+            disabled={readOnly || saving}
+            rows={10}
+            value={tomlDraft}
+            onValue={(v) => {
+              setTomlDraft(v);
+              setTomlError(null);
+            }}
+            placeholder={'# Example:\n# oci_cpus = 4\n# lsp_idle_secs = 900\n# harness_cmd_codex = "codex-acp"'}
           />
-        ) : null}
+          {tomlError ? <ErrorLine error={tomlError} className="mt-2 mb-0" /> : null}
+          {!readOnly && tomlDirty ? (
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => {
+                  setTomlDraft(settings.toml ?? "");
+                  setTomlError(null);
+                }}
+              >
+                Discard
+              </Button>
+              <Button size="sm" variant="primary" busy={saving} onClick={() => void saveToml()}>
+                Save node.toml
+              </Button>
+            </div>
+          ) : null}
+        </div>
       </Group>
 
-      {dirty || error ? (
-        <FormActions
-          className="sticky bottom-0 z-10 mb-12 border-t border-line bg-bg py-3"
-          status={error ? <span role="alert" className="text-err">{error}</span> : "Unsaved changes"}
-        >
-          {dirty ? (
-            <Button variant="ghost" disabled={saving} onClick={() => setDraft(draftOf(settings))}>
-              Discard
-            </Button>
-          ) : null}
-          <Button variant="primary" type="submit" busy={saving} disabled={!dirty || debounceBad}>
-            Save local settings
-          </Button>
-        </FormActions>
-      ) : null}
-
       <p className="text-xs text-faint">
-        Stored locally in <span className="font-mono text-muted">{settings.settings_path}</span>.
+        Stored locally in <span className="font-mono text-muted">{settings.config_path}</span>.
       </p>
-    </form>
+    </>
   );
 }
 
@@ -424,9 +602,10 @@ function BrowserLocalCard() {
       title="These settings live on each computer"
       description={
         <>
-          Projects folder, worktrees folder, node name and Hub URL are stored on every device running the Turnout desktop
-          app or <span className="font-mono text-fg">turnoutd</span>, in <span className="font-mono text-fg">~/.config/turnout/settings.json</span>.
-          Open the desktop app to edit them.
+          Projects folder, worktrees folder, node name and daemon options are stored in{" "}
+          <span className="font-mono text-fg">~/.config/turnout/node.toml</span> on each computer. Open the desktop app to edit this computer locally,
+          or open <a href="#/nodes" className="text-fg underline underline-offset-2">Nodes</a> to edit any online node's{" "}
+          <span className="font-mono text-fg">node.toml</span> remotely.
         </>
       }
     />

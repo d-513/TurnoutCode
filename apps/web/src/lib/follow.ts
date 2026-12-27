@@ -39,6 +39,14 @@ export function intendUp(s: Follow, m: Metrics): Follow {
   return s.following ? { ...s, following: false } : s;
 }
 
+/** The user means to go down (wheel or touchpad down, a key down, a finger pushing up): if already at or near the end
+ *  (where the browser may not fire a `scroll` event because `scrollTop` is already clamped), follow again. */
+export function intendDown(s: Follow, m: Metrics): Follow {
+  if (s.held || s.following) return s;
+  if (distance(m) <= NEAR) return { ...s, following: true, unseen: false };
+  return s;
+}
+
 /** The scrollbar is grabbed or let go. On letting go, following is where it was dropped. */
 export function hold(s: Follow, held: boolean, m: Metrics): Follow {
   if (held) return { ...s, held: true };
@@ -94,3 +102,4 @@ export const showJump = (s: Follow, m: Metrics) => !s.following && distance(m) >
 
 /** Keys that move a scroller up (and those that move it down, which may bring the user back to the end). */
 export const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+export const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"]);

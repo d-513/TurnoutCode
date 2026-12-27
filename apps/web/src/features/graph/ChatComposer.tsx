@@ -30,7 +30,6 @@ import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts"
 import { StepPicker } from "../blocks/StepPicker";
 import { StepLine } from "../blocks/StepLine";
 import { ACCESS, RunSettings, type AccessChoice } from "../blocks/RunSettings";
-import { CapabilitiesButton } from "../blocks/Capabilities";
 import { projectCapabilityDefaults, type CapabilityValues } from "../../lib/capabilities";
 import { newestPlan, STEP_LABEL, stepRequest, stepSends } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
@@ -429,7 +428,15 @@ export function ChatComposer({
           maxHeight={page ? 360 : 200}
           rows={page ? 3 : 2}
           placeholder={
-            task ? "What the task is for" : step?.kind === "plan" ? "What the plan is for" : step ? "Anything to add (optional)" : "Ask for a change, a fix or an explanation, or type /plan"
+            task
+              ? "What the task is for"
+              : step?.kind === "plan"
+                ? "What the plan is for"
+                : step?.kind === "orchestrator"
+                  ? "What should be orchestrated"
+                  : step
+                    ? "Anything to add (optional)"
+                    : "Ask for a change, a fix or an explanation, or type /plan"
           }
           className={page ? "px-4 pt-2.5 pb-1.5 text-base" : "px-3.5 pt-2 pb-1 text-sm"}
         />
@@ -457,18 +464,6 @@ export function ChatComposer({
               on: !!task,
               set: (on) => setTask(on ? (task ?? { review: false, limit: DEFAULT_LIMIT }) : null),
             }}
-          />
-          <CapabilitiesButton
-            values={capabilities}
-            defaults={projectDefaults}
-            onChange={(cap, enabled) => setCapOverrides((prev) => ({ ...prev, [cap]: enabled }))}
-            onReset={() => setCapOverrides({})}
-            context={{
-              node: nodeId ? nodes.find((n) => n.id === nodeId) ?? null : null,
-              sandboxBackend: sandboxBackendId ? storeBackends.find((b) => b.id === sandboxBackendId) ?? null : null,
-              nodes,
-            }}
-            scopeNote={`Defaults from ${project.name}`}
           />
           <RunSettings
             harness={harness}
@@ -499,6 +494,18 @@ export function ChatComposer({
                   : target.kind === "any"
                     ? "Any node"
                     : targetSummary.label,
+            }}
+            capabilities={{
+              values: capabilities,
+              defaults: projectDefaults,
+              onChange: (cap, enabled) => setCapOverrides((prev) => ({ ...prev, [cap]: enabled })),
+              onReset: () => setCapOverrides({}),
+              context: {
+                node: nodeId ? nodes.find((n) => n.id === nodeId) ?? null : null,
+                sandboxBackend: sandboxBackendId ? storeBackends.find((b) => b.id === sandboxBackendId) ?? null : null,
+                nodes,
+              },
+              scopeNote: `Defaults from ${project.name}`,
             }}
           />
           <MicButton field={ref} value={prompt} onValue={setPrompt} />

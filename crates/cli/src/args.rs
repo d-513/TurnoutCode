@@ -352,11 +352,11 @@ pub struct CreateBlockArgs {
     /// Target node (default: scheduler picks).
     #[arg(long)]
     pub node: Option<NodeId>,
-    /// The step the initial prompt starts: plan, build or review. The Hub tells the agent what
-    /// the step is; the prompt is only your own words and may be left out.
+    /// The step the initial prompt starts: plan, build, review or orchestrator. The Hub tells the
+    /// agent what the step is; the prompt is only your own words and may be left out.
     #[arg(long)]
     pub step: Option<StepKind>,
-    /// With `--step build` or `review`: the plan to work from, a path in the artifacts.
+    /// With `--step build`, `review` or `orchestrator`: the plan to work from, a path in the artifacts.
     #[arg(long)]
     pub plan: Option<String>,
     /// Initial prompt.

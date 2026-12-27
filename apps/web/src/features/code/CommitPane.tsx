@@ -21,7 +21,7 @@ export function CommitPane({ projectId, sha }: { projectId: string; sha: string 
   return (
     <div className="h-full overflow-auto" data-testid="commit-pane">
       {c ? (
-        <header className="border-b border-line px-4 py-3">
+        <header className="border-b border-line-soft bg-pane/60 px-5 py-4">
           <h2 className="text-sm font-semibold text-pretty text-fg">{c.subject}</h2>
           <p className="mt-1 text-xs text-muted">
             {c.author}, {relativeTime(c.committed_at)}, <span className="font-mono">{c.sha.slice(0, 10)}</span>

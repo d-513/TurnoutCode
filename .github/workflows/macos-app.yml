@@ -1,0 +1,355 @@
+# Build and package the macOS Apple Silicon app (`Turnout Code.app` + `.dmg`) and publish rolling
+# GitHub Releases from `main` for Homebrew Cask installation.
+#
+# Pull requests: build, verify zero non-system dylibs, smoke-test the mounted DMG, upload CI artifact.
+# main (or workflow_dispatch with publish=true):
+#   1. Publish a versioned rolling GitHub Release (`macos-<version>`) and prune older rolling releases.
+#   2. Update `Casks/turnout-code.rb` in the Homebrew tap repo (`vars.HOMEBREW_TAP_REPO`, default
+#      `<owner>/homebrew-tap`) when `secrets.HOMEBREW_TAP_TOKEN` is configured.
+#
+# Optional secrets for Apple Developer ID signing & notarization (ad-hoc signed when omitted):
+#   Signing:      APPLE_SIGNING_CERTIFICATE_P12 (base64), APPLE_SIGNING_CERTIFICATE_PASSWORD,
+#                 APPLE_SIGNING_IDENTITY (optional: auto-detected from imported cert if omitted)
+#   Notarization: either App Store Connect API key:
+#                   APPLE_NOTARY_KEY_P8 (base64), APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID
+#                 or Apple ID app-specific password:
+#                   APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD, APPLE_NOTARY_TEAM_ID
+name: macOS app
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "nix/**"
+      - "flake.*"
+      - "Containerfile"
+      - "compose.yaml"
+      - "sandboxes/**"
+      - ".github/workflows/container.yml"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+      - "nix/**"
+      - "flake.*"
+      - "Containerfile"
+      - "compose.yaml"
+      - "sandboxes/**"
+      - ".github/workflows/container.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish GitHub Release and update Homebrew tap (main only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  KEEP_ROLLING_RELEASES: "10"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version metadata
+        id: meta
+        run: |
+          base="$(awk '/^\[workspace\.package\]/{s=1} s && /^version *=/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          short="${commit:0:7}"
+          date_utc="$(date -u +%Y%m%d)"
+          bundle_ver="${date_utc}.${GITHUB_RUN_NUMBER}"
+          version="${base}-${bundle_ver}-${short}"
+          tag="macos-${version}"
+
+          publish="false"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            publish="true"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publish }}" = "true" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            publish="true"
+          fi
+
+          {
+            echo "base=${base}"
+            echo "commit=${commit}"
+            echo "short=${short}"
+            echo "bundle_version=${bundle_ver}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "publish=${publish}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64
+
+      - name: Import Apple Developer ID certificate (optional)
+        id: signing
+        env:
+          CERT_P12_B64: ${{ secrets.APPLE_SIGNING_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$CERT_P12_B64" ]; then
+            echo "No APPLE_SIGNING_CERTIFICATE_P12 configured; building ad-hoc signed app."
+            echo "developer_id=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          keychain="${RUNNER_TEMP}/turnout-signing.keychain-db"
+          keychain_pw="$(openssl rand -hex 24)"
+          cert_path="${RUNNER_TEMP}/cert.p12"
+          echo "$CERT_P12_B64" | base64 --decode > "$cert_path"
+
+          security create-keychain -p "$keychain_pw" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pw" "$keychain"
+          security import "$cert_path" \
+            -P "$CERT_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pw" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$cert_path"
+
+          identity="$SIGN_IDENTITY"
+          if [ -z "$identity" ]; then
+            identity="$(security find-identity -v -p codesigning "$keychain" | awk -F'"' '/Developer ID Application:/{print $2; exit}')"
+          fi
+          if [ -z "$identity" ]; then
+            echo "Imported .p12 but found no Developer ID Application signing identity." >&2
+            exit 1
+          fi
+
+          echo "APPLE_SIGNING_IDENTITY=${identity}" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=${keychain}" >> "$GITHUB_ENV"
+          echo "developer_id=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package Turnout Code.app + DMG
+        run: |
+          bash packaging/macos/bundle.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --bundle-version "${{ steps.meta.outputs.bundle_version }}" \
+            --commit "${{ steps.meta.outputs.commit }}" \
+            --target aarch64-apple-darwin \
+            --out-dir dist/macos
+
+      - name: Notarize and staple DMG (optional)
+        id: notarize
+        env:
+          KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_PW: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+        run: |
+          source dist/macos/metadata.env
+          if [ "${{ steps.signing.outputs.developer_id }}" != "true" ]; then
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -n "$KEY_P8_B64" ] && [ -n "$KEY_ID" ] && [ -n "$ISSUER_ID" ]; then
+            key_file="${RUNNER_TEMP}/notary-key.p8"
+            echo "$KEY_P8_B64" | base64 --decode > "$key_file"
+            xcrun notarytool submit "$DMG_PATH" \
+              --key "$key_file" \
+              --key-id "$KEY_ID" \
+              --issuer "$ISSUER_ID" \
+              --wait
+            rm -f "$key_file"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PW" ] && [ -n "$TEAM_ID" ]; then
+            xcrun notarytool submit "$DMG_PATH" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_PW" \
+              --team-id "$TEAM_ID" \
+              --wait
+          else
+            echo "Developer ID signed, but no notarization secrets configured; skipping notarization."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          xcrun stapler staple "$DMG_PATH"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_PATH"
+
+          # Stapling modifies the DMG; recompute SHA256 and refresh metadata.env.
+          new_sha="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+          printf '%s  %s\n' "$new_sha" "$DMG_NAME" > "${DMG_PATH}.sha256"
+          sed -i '' -E "s|^SHA256=.*|SHA256=${new_sha}|" dist/macos/metadata.env
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+
+      - name: Remove temporary signing keychain
+        if: always() && env.SIGNING_KEYCHAIN != ''
+        run: |
+          security delete-keychain "$SIGNING_KEYCHAIN" || true
+          rm -f "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}/notary-key.p8"
+
+      - name: Smoke test mounted DMG
+        run: |
+          source dist/macos/metadata.env
+          mount_dir="${RUNNER_TEMP}/turnout-dmg-mount"
+          mkdir -p "$mount_dir"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$DMG_PATH"
+          trap 'hdiutil detach "$mount_dir" -force || true' EXIT
+
+          app="${mount_dir}/Turnout Code.app"
+          test -d "$app"
+          test -L "${mount_dir}/Applications"
+          plutil -lint "${app}/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          "${app}/Contents/MacOS/turnout" --version
+          "${app}/Contents/MacOS/turnoutd" --version
+          test -x "${app}/Contents/MacOS/turnout-desktop"
+
+      - name: Render and syntax-check Homebrew Cask
+        run: |
+          source dist/macos/metadata.env
+          bash packaging/macos/render-cask.sh \
+            --repo "${{ github.repository }}" \
+            --version "$VERSION" \
+            --sha256 "$SHA256" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --dmg-name "$DMG_NAME" \
+            --notarized "${{ steps.notarize.outputs.notarized }}" \
+            --output dist/macos/turnout-code.rb
+          ruby -c dist/macos/turnout-code.rb
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: turnout-macos-arm64-${{ steps.meta.outputs.short }}
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.dmg.sha256
+            dist/macos/turnout-code.rb
+          retention-days: 14
+
+      - name: Publish rolling GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source dist/macos/metadata.env
+          tag="${{ steps.meta.outputs.tag }}"
+          tap_repo="${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}"
+          tap_short="${tap_repo/\/homebrew-/\/}"
+          signing_note="Ad-hoc signed (not Apple-notarized)"
+          if [ "${{ steps.notarize.outputs.notarized }}" = "true" ]; then
+            signing_note="Apple Developer ID signed & notarized"
+          elif [ "${{ steps.signing.outputs.developer_id }}" = "true" ]; then
+            signing_note="Apple Developer ID signed (not notarized)"
+          fi
+
+          notes="$(cat <<EOF
+          Rolling macOS Apple Silicon (arm64) build from \`main\` commit \`${COMMIT}\`.
+
+          - **Signing:** ${signing_note}
+          - **Bundles:** \`Turnout Code.app\` + \`turnoutd\` + \`turnout\` CLI
+          - **SHA-256:** \`${SHA256}\`
+
+          ### Install / upgrade via Homebrew Cask
+          \`\`\`sh
+          brew tap ${tap_short}
+          brew install --cask turnout-code
+          \`\`\`
+          EOF
+          )"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$DMG_PATH" "${DMG_PATH}.sha256" dist/macos/turnout-code.rb --clobber
+          else
+            gh release create "$tag" \
+              "$DMG_PATH" "${DMG_PATH}.sha256" dist/macos/turnout-code.rb \
+              --target "${{ github.sha }}" \
+              --title "Turnout Code macOS ${VERSION}" \
+              --notes "$notes"
+          fi
+
+          # Prune older `macos-*` rolling releases beyond KEEP_ROLLING_RELEASES.
+          old_tags="$(gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("macos-"))] | sort_by(.createdAt) | reverse | .['"${KEEP_ROLLING_RELEASES}"':] | .[].tagName')"
+          for old in $old_tags; do
+            echo "Pruning old rolling release: ${old}"
+            gh release delete "$old" --yes --cleanup-tag || true
+          done
+
+      - name: Update Homebrew tap Cask
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+        run: |
+          source dist/macos/metadata.env
+          if [ -z "$TAP_TOKEN" ]; then
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Homebrew tap not updated (\`HOMEBREW_TAP_TOKEN\` unset)
+
+          Published release \`${{ steps.meta.outputs.tag }}\` with \`turnout-code.rb\` attached.
+          To let CI update \`${TAP_REPO}\` automatically on every \`main\` build:
+
+          1. Create the public GitHub repository \`${TAP_REPO}\`.
+          2. Add a fine-grained PAT with **Contents: Read and write** on \`${TAP_REPO}\` as repository secret \`HOMEBREW_TAP_TOKEN\`.
+          3. (Optional) Set repository variable \`HOMEBREW_TAP_REPO\` if using a different tap repo name.
+          EOF
+            exit 0
+          fi
+
+          tap_dir="${RUNNER_TEMP}/homebrew-tap"
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$tap_dir"
+          mkdir -p "${tap_dir}/Casks"
+          cp dist/macos/turnout-code.rb "${tap_dir}/Casks/turnout-code.rb"
+
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse --verify HEAD >/dev/null 2>&1 \
+            && git ls-files --error-unmatch Casks/turnout-code.rb >/dev/null 2>&1 \
+            && git diff --quiet -- Casks/turnout-code.rb; then
+            echo "Cask already up to date."
+            exit 0
+          fi
+          git add Casks/turnout-code.rb
+          git commit -m "turnout-code ${VERSION}"
+          if git rev-parse --verify origin/HEAD >/dev/null 2>&1; then
+            git push origin HEAD
+          else
+            git push -u origin HEAD:main
+          fi
+
+          tap_short="${TAP_REPO/\/homebrew-/\/}"
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### Updated Homebrew tap \`${TAP_REPO}\`
+
+          - **Version:** \`${VERSION}\`
+          - **SHA-256:** \`${SHA256}\`
+          - **Install:** \`brew install --cask ${tap_short}/turnout-code\`
+          EOF

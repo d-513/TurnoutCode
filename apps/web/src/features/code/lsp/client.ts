@@ -9,8 +9,12 @@ import {
   LSPClient,
   LSPPlugin,
   Workspace,
+  findReferences,
+  findReferencesKeymap,
   formatDocument,
   hoverTooltips,
+  renameKeymap,
+  renameSymbol,
   serverDiagnostics,
   signatureHelp,
   type WorkspaceFile,
@@ -35,6 +39,7 @@ type Open = WorkspaceFile & { view: EditorView };
 class BranchWorkspace extends Workspace {
   files: Open[] = [];
   private versions: Record<string, number> = Object.create(null);
+  private waiting = new Map<string, ((view: EditorView | null) => void)[]>();
 
   constructor(
     client: LSPClient,
@@ -66,12 +71,47 @@ class BranchWorkspace extends Workspace {
     const file: Open = { uri, languageId, version: this.next(uri), doc: view.state.doc, view, getView: () => view };
     this.files.push(file);
     this.client.didOpen(file);
+    const waiters = this.waiting.get(uri);
+    if (waiters) {
+      this.waiting.delete(uri);
+      waiters.forEach((resolve) => resolve(view));
+    }
   }
 
   closeFile(uri: string) {
     if (!this.getFile(uri)) return;
     this.files = this.files.filter((f) => f.uri !== uri);
     this.client.didClose(uri);
+  }
+
+  disconnected() {
+    for (const waiters of this.waiting.values()) waiters.forEach((resolve) => resolve(null));
+    this.waiting.clear();
+  }
+
+  /** Put `uri` in front of the user and return its active view, or `null` if it isn't in this branch. */
+  displayFile(uri: string): Promise<EditorView | null> {
+    const open = this.getFile(uri);
+    if (open) return Promise.resolve(open.getView());
+    const path = relativeTo(this.root, uri);
+    if (path === null) return Promise.resolve(null);
+    this.sessions.openFile(path);
+    return new Promise((resolve) => {
+      const done = (v: EditorView | null) => {
+        clearTimeout(timer);
+        const cur = this.waiting.get(uri);
+        if (cur) {
+          const rest = cur.filter((f) => f !== done);
+          if (rest.length) this.waiting.set(uri, rest);
+          else this.waiting.delete(uri);
+        }
+        resolve(v);
+      };
+      const timer = setTimeout(() => done(null), 5000);
+      const list = this.waiting.get(uri) ?? [];
+      list.push(done);
+      this.waiting.set(uri, list);
+    });
   }
 
   /** Another window closed what this one still shows: the server needs this one's text. */
@@ -155,41 +195,83 @@ function completion(built: Built, touch: boolean): Extension {
   return touch ? [] : autocompletion({ override: [richCompletionSource(built.client.completion)] });
 }
 
+type NavCapability = "definitionProvider" | "typeDefinitionProvider" | "implementationProvider";
+
+function goToLocation(method: string, capability: NavCapability, label: string): Command {
+  return (view) => {
+    const plugin = LSPPlugin.get(view);
+    const caps = plugin?.client.serverCapabilities;
+    if (!plugin || (caps && !caps[capability])) return false;
+    const workspace = plugin.client.workspace as BranchWorkspace;
+    plugin.client.sync();
+    void plugin.client.withMapping((mapping) =>
+      plugin.client
+        .request<unknown, Place | Place[] | null>(method, { textDocument: { uri: plugin.uri }, position: plugin.toPosition(view.state.selection.main.head) })
+        .then(
+          (found) => {
+            const place = Array.isArray(found) ? found[0] : found;
+            if (!place) return plugin.reportError("Nothing to go to", new Error(`The server knows no ${label} here`));
+            const uri = "targetUri" in place ? place.targetUri : place.uri;
+            const range = "targetSelectionRange" in place ? place.targetSelectionRange : place.range;
+            if (uri === plugin.uri) {
+              const at = mapping.mapPosition(uri, range.start);
+              view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }), userEvent: "select.definition" });
+            } else if (!workspace.show(uri, range)) {
+              plugin.reportError("Not in this branch", new Error(uri.replace(/^file:\/\//, "")));
+            }
+          },
+          (e) => plugin.reportError(`Go to ${label} failed`, e),
+        ),
+    );
+    return true;
+  };
+}
+
 /** F12: go to where the symbol is defined, in this file or another tab of the workbench. */
-export const goToDefinition: Command = (view) => {
-  const plugin = LSPPlugin.get(view);
-  const caps = plugin?.client.serverCapabilities;
-  if (!plugin || (caps && !caps.definitionProvider)) return false;
-  const workspace = plugin.client.workspace as BranchWorkspace;
-  plugin.client.sync();
-  void plugin.client.withMapping((mapping) =>
-    plugin.client
-      .request<unknown, Place | Place[] | null>("textDocument/definition", { textDocument: { uri: plugin.uri }, position: plugin.toPosition(view.state.selection.main.head) })
-      .then(
-        (found) => {
-          const place = Array.isArray(found) ? found[0] : found;
-          if (!place) return plugin.reportError("Nothing to go to", new Error("The server knows no definition here"));
-          const uri = "targetUri" in place ? place.targetUri : place.uri;
-          const range = "targetSelectionRange" in place ? place.targetSelectionRange : place.range;
-          if (uri === plugin.uri) {
-            const at = mapping.mapPosition(uri, range.start);
-            view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }), userEvent: "select.definition" });
-          } else if (!workspace.show(uri, range)) {
-            plugin.reportError("Not in this branch", new Error(uri.replace(/^file:\/\//, "")));
-          }
-        },
-        (e) => plugin.reportError("Go to definition failed", e),
-      ),
-  );
-  return true;
+export const goToDefinition: Command = goToLocation("textDocument/definition", "definitionProvider", "definition");
+export const runGoToDefinition = goToDefinition;
+export const runGoToTypeDefinition: Command = goToLocation("textDocument/typeDefinition", "typeDefinitionProvider", "type definition");
+export const runGoToImplementation: Command = goToLocation("textDocument/implementation", "implementationProvider", "implementation");
+export const runFindReferences: Command = (view) => findReferences(view);
+export const runRenameSymbol: Command = (view) => !view.state.readOnly && renameSymbol(view);
+export const runFormatDocument: Command = (view) => !view.state.readOnly && formatDocument(view);
+
+export type LspCapabilities = {
+  connected: boolean;
+  definition: boolean;
+  typeDefinition: boolean;
+  implementation: boolean;
+  references: boolean;
+  rename: boolean;
+  format: boolean;
 };
 
-const format: Command = (view) => !view.state.readOnly && formatDocument(view);
+/** What the connected language server supports for `view`, for context menus and commands. */
+export function lspCapabilities(view: EditorView): LspCapabilities {
+  const plugin = LSPPlugin.get(view);
+  const caps = plugin?.client.serverCapabilities;
+  if (!plugin || !caps) {
+    return { connected: false, definition: false, typeDefinition: false, implementation: false, references: false, rename: false, format: false };
+  }
+  return {
+    connected: true,
+    definition: !!caps.definitionProvider,
+    typeDefinition: !!caps.typeDefinitionProvider,
+    implementation: !!caps.implementationProvider,
+    references: !!caps.referencesProvider,
+    rename: !!caps.renameProvider,
+    format: !!caps.documentFormattingProvider,
+  };
+}
+
+const guardedRenameKeymap = renameKeymap.map((binding) => ({ ...binding, run: runRenameSymbol }));
 
 const places = (touch: boolean): Extension => [
   keymap.of([
     { key: "F12", run: goToDefinition, preventDefault: true },
-    { key: "Shift-Alt-f", run: format, preventDefault: true },
+    ...findReferencesKeymap,
+    ...guardedRenameKeymap,
+    { key: "Shift-Alt-f", run: runFormatDocument, preventDefault: true },
   ]),
   touch
     ? []

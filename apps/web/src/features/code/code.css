@@ -33,21 +33,6 @@
   }
 }
 
-/* Tabs stand on the line below them; the active one is part of the page under it. */
-.code-strip {
-  box-shadow: inset 0 -1px 0 var(--color-line);
-}
-.code-tab {
-  box-shadow:
-    inset -1px 0 0 var(--color-line),
-    inset 0 -1px 0 transparent;
-}
-.code-tab.is-on {
-  box-shadow:
-    inset -1px 0 0 var(--color-line),
-    inset 0 1px 0 var(--color-fg);
-}
-
 .code-editor {
   display: flex;
   min-height: 0;
@@ -66,10 +51,9 @@
 }
 .code-editor .cm-merge-revert {
   width: 24px;
-  background: var(--color-surface);
-  box-shadow:
-    inset 1px 0 0 var(--color-line),
-    inset -1px 0 0 var(--color-line);
+  background: var(--color-pane);
+  border-left: 1px solid var(--color-line-soft);
+  border-right: 1px solid var(--color-line-soft);
 }
 .code-revert {
   display: flex;
@@ -78,18 +62,20 @@
   width: 20px;
   height: 20px;
   margin: 0 2px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: var(--color-muted);
 }
 .code-revert:hover {
-  background: color-mix(in oklab, var(--color-fg) 10%, transparent);
+  background: color-mix(in oklab, var(--color-fg) 8%, transparent);
   color: var(--color-fg);
 }
 .code-undo {
-  height: 18px;
-  padding: 0 6px !important;
+  height: 22px;
+  padding: 0 8px !important;
+  border-radius: var(--radius-md);
   background: var(--color-overlay) !important;
-  box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  outline: 1px solid var(--color-line);
+  outline-offset: -1px;
   color: var(--color-fg) !important;
   font: 12px var(--font-sans);
   letter-spacing: 0;

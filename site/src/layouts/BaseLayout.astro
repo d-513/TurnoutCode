@@ -1,0 +1,260 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  title: string;
+  description?: string;
+  currentPath?: string;
+}
+
+const {
+  title,
+  description = "Turnout Code — a self-hosted control plane for coding agents that separates work state from compute.",
+  currentPath = Astro.url.pathname,
+} = Astro.props;
+
+const isDocs = currentPath.startsWith("/docs");
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem("turnout-theme");
+        if (stored === "light" || stored === "dark") {
+          document.documentElement.setAttribute("data-theme", stored);
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-bg text-fg antialiased">
+    <header class="sticky top-0 z-40 border-b border-line bg-bg/95">
+      <div class="mx-auto flex h-14 max-w-[76rem] items-center justify-between px-5 sm:px-8">
+        <div class="flex items-center gap-6">
+          <a
+            href="/"
+            class="flex items-center gap-2.5 text-fg no-underline hover:opacity-80"
+            aria-label="Turnout Code home"
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M8 21V3" />
+              <path d="M8 14.5c0-4.6 3.4-7.4 9.5-8.3" />
+              <circle cx="17.5" cy="6.2" r="1.9" fill="currentColor" stroke="none" />
+            </svg>
+            <span class="text-[0.9375rem] font-semibold tracking-[-0.01em]">Turnout Code</span>
+          </a>
+
+          <nav class="hidden items-center gap-1 md:flex" aria-label="Primary">
+            <a
+              href="/#signal-diagram"
+              class="btn-quiet"
+            >
+              Architecture
+            </a>
+            <a
+              href="/#timeline"
+              class="btn-quiet"
+            >
+              Timeline
+            </a>
+            <a
+              href="/docs/capabilities"
+              class:list={[
+                "btn-quiet",
+                currentPath.startsWith("/docs/capabilities") && "!text-fg !bg-surface",
+              ]}
+            >
+              Capabilities
+            </a>
+            <a
+              href="/docs/deployment"
+              class:list={[
+                "btn-quiet",
+                currentPath.startsWith("/docs/deployment") && "!text-fg !bg-surface",
+              ]}
+            >
+              Deploy
+            </a>
+            <a
+              href="/docs"
+              class:list={[
+                "btn-quiet",
+                isDocs &&
+                  !currentPath.startsWith("/docs/deployment") &&
+                  !currentPath.startsWith("/docs/capabilities") &&
+                  "!text-fg !bg-surface",
+              ]}
+            >
+              Docs
+            </a>
+          </nav>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <a
+            href="/docs"
+            class="btn-quiet md:hidden"
+          >
+            Docs
+          </a>
+          <button
+            type="button"
+            id="theme-toggle"
+            class="btn-quiet"
+            aria-label="Switch color theme"
+            title="Switch light / dark / system theme"
+          >
+            <svg
+              id="theme-icon-sun"
+              class="hidden"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+            </svg>
+            <svg
+              id="theme-icon-moon"
+              class="hidden"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+            <svg
+              id="theme-icon-sys"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" stroke="none" />
+            </svg>
+            <span id="theme-label" class="hidden text-xs sm:inline">System</span>
+          </button>
+          <a href="/docs/deployment" class="btn-primary !h-8 !px-3 !text-[0.8125rem] hidden sm:inline-flex">
+            Self-host
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="border-t border-line bg-pane">
+      <div class="mx-auto max-w-[76rem] px-5 py-10 sm:px-8">
+        <div class="flex flex-col justify-between gap-8 sm:flex-row sm:items-start">
+          <div class="space-y-2">
+            <div class="flex items-center gap-2 text-fg">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M8 21V3" />
+                <path d="M8 14.5c0-4.6 3.4-7.4 9.5-8.3" />
+                <circle cx="17.5" cy="6.2" r="1.9" fill="currentColor" stroke="none" />
+              </svg>
+              <span class="text-sm font-semibold">Turnout Code</span>
+            </div>
+            <p class="max-w-sm text-[0.8125rem] text-muted">
+              Self-hosted control plane for coding agents. State in your Hub; compute anywhere.
+            </p>
+          </div>
+
+          <div class="grid grid-cols-2 gap-x-12 gap-y-2 text-[0.8125rem]">
+            <a href="/docs" class="text-muted no-underline hover:text-fg">Overview</a>
+            <a href="/docs/deployment" class="text-muted no-underline hover:text-fg">Deployment</a>
+            <a href="/docs/capabilities" class="text-muted no-underline hover:text-fg">Capabilities</a>
+            <a href="/docs/configuration" class="text-muted no-underline hover:text-fg">Configuration</a>
+          </div>
+        </div>
+
+        <div class="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6 text-xs text-faint">
+          <span>Built from source · NixOS, Containers, Linux &amp; macOS</span>
+          <span>Ink on paper, and the reverse.</span>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline>
+      (() => {
+        const btn = document.getElementById("theme-toggle");
+        const label = document.getElementById("theme-label");
+        const sun = document.getElementById("theme-icon-sun");
+        const moon = document.getElementById("theme-icon-moon");
+        const sys = document.getElementById("theme-icon-sys");
+
+        const order = ["system", "light", "dark"];
+
+        function currentMode() {
+          const v = localStorage.getItem("turnout-theme");
+          return v === "light" || v === "dark" ? v : "system";
+        }
+
+        function apply(mode) {
+          if (mode === "system") {
+            localStorage.removeItem("turnout-theme");
+            document.documentElement.removeAttribute("data-theme");
+          } else {
+            localStorage.setItem("turnout-theme", mode);
+            document.documentElement.setAttribute("data-theme", mode);
+          }
+          if (label) label.textContent = mode[0].toUpperCase() + mode.slice(1);
+          sun?.classList.toggle("hidden", mode !== "light");
+          moon?.classList.toggle("hidden", mode !== "dark");
+          sys?.classList.toggle("hidden", mode !== "system");
+        }
+
+        apply(currentMode());
+
+        btn?.addEventListener("click", () => {
+          const idx = order.indexOf(currentMode());
+          apply(order[(idx + 1) % order.length]);
+        });
+      })();
+    </script>
+  </body>
+</html>

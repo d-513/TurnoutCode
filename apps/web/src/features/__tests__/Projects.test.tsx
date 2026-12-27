@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ProjectsView } from "../projects/ProjectsView";
+import { ProjectSettingsView } from "../projects/ProjectSettingsView";
 import { nameFromOrigin } from "../projects/CreateProjectModal";
 import { availablePrActions } from "../projects/PrActions";
 import { setToken } from "../../api/client";
@@ -43,61 +44,25 @@ describe("ProjectsView", () => {
     expect(within(rowB).getByRole("img", { name: "checks failed" })).toBeTruthy();
   });
 
-  it("renames and deletes a project from its menu", async () => {
+  it("opens project settings and deletes a project from its menu", async () => {
     const fetch = mockFetch({
       "GET /projects": () => [project()],
       "GET /projects/p1/graph": () => graph([]),
-      "PATCH /projects/p1": (b) => project({ name: (b as { name: string }).name }),
       "DELETE /projects/p1": () => project(),
     });
     render(<ProjectsView />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
-    const name = screen.getByLabelText("Project name");
-    await userEvent.clear(name);
-    await userEvent.type(name, "gateway{Enter}");
-    expect(await screen.findByText("gateway")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Actions for gateway" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Project settings" }));
+    expect(location.hash).toBe("#/projects/p1/settings");
+
+    await userEvent.click(screen.getByRole("button", { name: "Actions for api" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^Delete/ }));
     expect(await screen.findByText("No projects yet")).toBeTruthy();
     expect(fetch.mock.calls.some(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "DELETE")).toBe(true);
   });
 
-  it("changes the origin, says why the Hub refused one, and removes it", async () => {
-    let refuse = true;
-    const fetch = mockFetch({
-      "GET /projects": () => [project()],
-      "GET /projects/p1/graph": () => graph([]),
-      "PATCH /projects/p1": (b) => {
-        const url = (b as { origin_url: string | null }).origin_url;
-        if (url && refuse) {
-          refuse = false;
-          return new Response(JSON.stringify({ code: "bad_request", message: "can't reach it: Permission denied (publickey)" }), { status: 400 });
-        }
-        return project({ origin_url: url, repo: null, forge: null });
-      },
-    });
-    render(<ProjectsView />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Change origin…" }));
-    const field = screen.getByLabelText("Origin");
-    await userEvent.clear(field);
-    await userEvent.type(field, "git@github.com:acme/gateway.git{Enter}");
-    expect(await screen.findByText(/Permission denied/)).toBeTruthy();
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Change" }));
-    expect(await screen.findByText("git@github.com:acme/gateway.git")).toBeTruthy();
-    expect(callBody(fetch, "PATCH /projects/p1")).toEqual({ origin_url: "git@github.com:acme/gateway.git" });
-
-    await userEvent.click(screen.getByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Change origin…" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove origin" }));
-    expect(await screen.findByText("Only on the Hub, no origin")).toBeTruthy();
-    const patches = fetch.mock.calls.filter(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "PATCH");
-    expect(JSON.parse(String(patches.at(-1)![1]!.body))).toEqual({ origin_url: null });
-  });
-
-  it("creates a project, deriving the name from the origin", async () => {
+  it("creates a project, deriving the name from the origin, without capability switches", async () => {
     const fetch = mockFetch({
       "GET /projects": () => [],
       "POST /projects": (b) => project({ id: "p2", name: (b as { name: string }).name }),
@@ -106,6 +71,8 @@ describe("ProjectsView", () => {
     render(<ProjectsView />);
     await screen.findByText("No projects yet");
     await userEvent.click(screen.getAllByRole("button", { name: /New project/ })[0]);
+    expect(screen.queryByRole("switch", { name: "Headless browser" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Virtual screen" })).toBeNull();
     await userEvent.type(screen.getByLabelText("Origin URL"), "https://github.com/acme/web.git");
     expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("web");
     await userEvent.click(screen.getByRole("button", { name: "Create project" }));
@@ -114,34 +81,100 @@ describe("ProjectsView", () => {
       name: "web",
       origin_url: "https://github.com/acme/web.git",
       default_branch: null,
-      default_use_browser: true,
-      default_use_desktop: false,
     });
   });
+});
 
-  it("edits default project capabilities from the project menu", async () => {
+describe("ProjectSettingsView", () => {
+  it("renames a project, changes/removes origin, and toggles default capabilities", async () => {
+    let refuse = true;
     const fetch = mockFetch({
-      "GET /projects": () => [project()],
-      "GET /projects/p1/graph": () => graph([]),
       "PATCH /projects/p1": (b) => {
-        const patch = b as { default_use_browser?: boolean; default_use_desktop?: boolean };
-        return project({
-          default_use_browser: patch.default_use_browser ?? true,
-          default_use_desktop: patch.default_use_desktop ?? false,
-        });
+        const patch = b as { name?: string; origin_url?: string | null; default_use_browser?: boolean; default_use_desktop?: boolean };
+        if (patch.origin_url && refuse) {
+          refuse = false;
+          return new Response(JSON.stringify({ code: "bad_request", message: "can't reach it: Permission denied (publickey)" }), { status: 400 });
+        }
+        const cur = appStore.get().projects?.[0] ?? project();
+        return {
+          ...cur,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.origin_url !== undefined ? { origin_url: patch.origin_url, repo: null, forge: null } : {}),
+          ...(patch.default_use_browser !== undefined ? { default_use_browser: patch.default_use_browser } : {}),
+          ...(patch.default_use_desktop !== undefined ? { default_use_desktop: patch.default_use_desktop } : {}),
+        };
       },
     });
-    render(<ProjectsView />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Default capabilities…" }));
-    const dialog = screen.getByRole("dialog", { name: "Default capabilities" });
-    await userEvent.click(within(dialog).getByRole("switch", { name: "Virtual screen" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Save defaults" }));
-    expect(await screen.findByText(/virtual screen on by default/)).toBeTruthy();
-    expect(callBody(fetch, "PATCH /projects/p1")).toEqual({
+    appStore.set((s) => ({ ...s, projects: [project()] }));
+    render(<ProjectSettingsView projectId="p1" />);
+
+    const name = screen.getByLabelText("Project name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "gateway");
+    await userEvent.click(within(name.closest("form")!).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(appStore.get().projects?.[0].name).toBe("gateway"));
+
+    const origin = screen.getByLabelText("Origin");
+    await userEvent.clear(origin);
+    await userEvent.type(origin, "git@github.com:acme/gateway.git");
+    await userEvent.click(within(origin.closest("form")!).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Permission denied/)).toBeTruthy();
+    await userEvent.click(within(origin.closest("form")!).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(appStore.get().projects?.[0].origin_url).toBe("git@github.com:acme/gateway.git"));
+
+    await userEvent.click(within(origin.closest("form")!).getByRole("button", { name: "Remove origin" }));
+    await waitFor(() => expect(appStore.get().projects?.[0].origin_url).toBeNull());
+
+    await userEvent.click(screen.getByRole("switch", { name: "Virtual screen" }));
+    await waitFor(() => expect(appStore.get().projects?.[0].default_use_desktop).toBe(true));
+    const patches = fetch.mock.calls.filter(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "PATCH");
+    expect(JSON.parse(String(patches.at(-1)![1]!.body))).toEqual({
       default_use_browser: true,
       default_use_desktop: true,
     });
+  });
+
+  it("remembers and resets a per-project folder on this computer (desktop)", async () => {
+    let saved: string | null = null;
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_project_folders") return saved ? { p1: saved } : {};
+      if (cmd === "pick_folder") return "/Users/me/work/api";
+      if (cmd === "set_project_folder") {
+        saved = (args?.path as string | null) ?? null;
+        return saved;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    appStore.set((s) => ({ ...s, projects: [project()] }));
+    render(<ProjectSettingsView projectId="p1" />);
+
+    const folderForm = screen.getByLabelText("Folder on this computer").closest("form")!;
+    await userEvent.click(within(folderForm).getByRole("button", { name: /Browse/ }));
+    await userEvent.click(within(folderForm).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_project_folder", {
+        projectId: "p1",
+        path: "/Users/me/work/api",
+        seedHub: false,
+      }),
+    );
+
+    await userEvent.click(await within(folderForm).findByRole("button", { name: "Use default" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_project_folder", {
+        projectId: "p1",
+        path: null,
+        seedHub: false,
+      }),
+    );
+  });
+
+  it("switches to the Code Graph tab inside project settings", async () => {
+    appStore.set((s) => ({ ...s, projects: [project()] }));
+    render(<ProjectSettingsView projectId="p1" />);
+    await userEvent.click(screen.getByRole("tab", { name: "Code Graph" }));
+    expect(location.hash).toBe("#/projects/p1/settings/codegraph");
   });
 });
 
@@ -194,52 +227,11 @@ describe("CreateProjectModal local folder (desktop)", () => {
       name: "shop",
       origin_url: "git@github.com:acme/shop.git",
       default_branch: "trunk",
-      default_use_browser: true,
-      default_use_desktop: false,
     });
     expect(invoke).toHaveBeenCalledWith("set_project_folder", {
       projectId: "p3",
       path: repo,
       seedHub: true,
-    });
-  });
-
-  it("remembers and resets a per-project folder on this computer", async () => {
-    let saved: string | null = null;
-    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "get_project_folders") return saved ? { p1: saved } : {};
-      if (cmd === "pick_folder") return "/Users/me/work/api";
-      if (cmd === "set_project_folder") {
-        saved = (args?.path as string | null) ?? null;
-        return saved;
-      }
-      throw new Error(`unexpected ${cmd}`);
-    });
-    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
-    mockFetch({
-      "GET /projects": () => [project()],
-      "GET /projects/p1/graph": () => graph([]),
-    });
-    render(<ProjectsView />);
-    await userEvent.click(await screen.findByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Folder on this computer…" }));
-    await userEvent.click(screen.getByRole("button", { name: /Browse/ }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
-    expect(await screen.findByText(/\/Users\/me\/work\/api/)).toBeTruthy();
-    expect(invoke).toHaveBeenCalledWith("set_project_folder", {
-      projectId: "p1",
-      path: "/Users/me/work/api",
-      seedHub: false,
-    });
-
-    await userEvent.click(screen.getByRole("button", { name: "Actions for api" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Folder on this computer…" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Use default" }));
-    await waitFor(() => expect(screen.queryByText(/\/Users\/me\/work\/api/)).toBeNull());
-    expect(invoke).toHaveBeenCalledWith("set_project_folder", {
-      projectId: "p1",
-      path: null,
-      seedHub: false,
     });
   });
 });

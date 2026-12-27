@@ -550,7 +550,7 @@ export function BranchGraph({
                 l.chats.map((i) => {
                   const c = layout.chats[i];
                   if (!c.sheet || !inView({ left: c.x, right: c.x + c.w }, view) || !nearY(c.y - 20, c.y + 20)) {
-                    return on(i) ? <span key={c.block.id} className="absolute z-20 outline-2 outline-fg" style={{ left: c.x - 3, width: c.w + 6, top: c.y - layout.chatH / 2 - 3, height: layout.chatH + 6 }} /> : null;
+                    return on(i) ? <span key={c.block.id} className="absolute z-20 rounded-md outline-2 outline-fg" style={{ left: c.x - 3, width: c.w + 6, top: c.y - layout.chatH / 2 - 3, height: layout.chatH + 6 }} /> : null;
                   }
                   return c.compact ? (
                     <SettledChat key={c.block.id} chat={c} focused={on(i)} onUnsettle={unsettle} />
@@ -643,7 +643,7 @@ export function BranchGraph({
           <button
             type="button"
             onClick={toNow}
-            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-md bg-overlay px-3 text-xs font-medium text-fg shadow-pop hover:bg-hover pointer-coarse:h-11"
+            className="absolute right-4 bottom-13 z-40 inline-flex h-8 animate-pop-in items-center gap-1.5 rounded-full bg-overlay px-3.5 text-xs font-medium text-fg shadow-pop hover:bg-hover pointer-coarse:h-11"
           >
             Now
             <IconArrowRight size={13} />
@@ -652,7 +652,7 @@ export function BranchGraph({
       </div>
 
       {panel ? (
-        <div className="max-lg:absolute max-lg:inset-0 max-lg:z-50 lg:w-[380px] lg:shrink-0 lg:border-l lg:border-line">
+        <div className="max-lg:absolute max-lg:inset-0 max-lg:z-50 lg:w-[380px] lg:shrink-0 lg:border-l lg:border-line-soft">
           <BranchPanel
             project={project}
             graph={graph}
@@ -708,7 +708,7 @@ function Mark({ mark: m, now, onOpen }: { mark: MarkLayout; now: number; onOpen:
         className="grid h-7 min-w-6 shrink-0 place-items-center text-2xs text-muted tabular-nums hover:text-fg"
         style={{ maxHeight: MARK_BAND }}
       >
-        <span className={cx("grid place-items-center rounded-sm bg-bg border border-ghost", n === 1 ? "size-2" : "h-4 min-w-4 px-1")}>{n === 1 ? null : n}</span>
+        <span className={cx("grid place-items-center border bg-overlay shadow-sheet", n === 1 ? "size-2 rounded-[3px] border-ghost" : "h-4.5 min-w-4.5 rounded-md border-line-strong px-1.5")}>{n === 1 ? null : n}</span>
       </button>
     </div>
   );
@@ -761,11 +761,11 @@ function Tip({
         aria-expanded={active || open}
         onClick={() => (active ? onClose() : setOpen((o) => !o))}
         {...drag}
-        className={cx("grid shrink-0 touch-none place-items-center rounded-md select-none", coarse ? "size-11" : "size-7")}
+        className={cx("grid shrink-0 touch-none place-items-center rounded-lg select-none", coarse ? "size-11" : "size-7")}
         style={{ color }}
       >
         <span
-          className={cx("grid size-[18px] place-items-center border-2", active ? "" : "bg-bg group-hover/tip:bg-hover")}
+          className={cx("grid size-5 place-items-center rounded-[6px] border-[1.75px]", active ? "" : "bg-overlay shadow-sheet group-hover/tip:bg-hover")}
           style={{ borderColor: color, background: active ? color : undefined, color: active ? "var(--color-bg)" : undefined }}
         >
           <IconPlus size={11} />
@@ -804,12 +804,12 @@ function Carried({ layout, carry }: { layout: { lanes: LaneLayout[] }; carry: Ca
         className="pointer-events-none absolute z-30 overflow-visible"
         style={{ left, top, width: Math.abs(carry.x - carry.x0) + 12, height: Math.abs(y1 - from.railY) + 12 }}
       >
-        <line x1={carry.x0 - left} y1={from.railY - top} x2={carry.x - left} y2={y1 - top} stroke={color} strokeWidth={2} />
-        {over ? <rect x={carry.x - left - 5} y={y1 - top - 5} width={10} height={10} fill={laneColor(over)} /> : null}
+        <line x1={carry.x0 - left} y1={from.railY - top} x2={carry.x - left} y2={y1 - top} stroke={color} strokeWidth={2} strokeLinecap="round" />
+        {over ? <rect x={carry.x - left - 5} y={y1 - top - 5} width={10} height={10} rx={2.5} fill={laneColor(over)} /> : null}
       </svg>
       <div
         role="status"
-        className="pointer-events-none absolute z-40 rounded-md bg-overlay px-2 py-1 text-xs whitespace-nowrap text-fg shadow-pop"
+        className="pointer-events-none absolute z-40 rounded-lg bg-overlay px-2.5 py-1.5 text-xs whitespace-nowrap text-fg shadow-pop"
         style={{ left: carry.x + 12, top: y1 - (carry.touch ? 64 : 34) }}
       >
         {over ? (
@@ -883,7 +883,7 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
       className="group/end absolute z-20 grid cursor-grab touch-none place-items-center select-none"
       style={{ left: l.spanEnd - size / 2, top: l.railY - size / 2, width: size, height: size }}
     >
-      <span className="size-2 border-2 bg-bg opacity-0 transition-opacity group-hover/end:opacity-100 group-focus-visible/end:opacity-100" style={{ borderColor: laneColor(l) }} />
+      <span className="size-2.5 rounded-[3px] border-[1.75px] bg-overlay opacity-0 transition-opacity group-hover/end:opacity-100 group-focus-visible/end:opacity-100" style={{ borderColor: laneColor(l) }} />
     </button>
   );
 }
@@ -930,7 +930,7 @@ function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HT
       <div ref={menu} role="menu" aria-label={label} onKeyDown={onKey}>
         {items.map((it, i) =>
           it === "separator" ? (
-            <div key={i} className="my-1 border-t border-line" />
+            <div key={i} className="my-1 border-t border-line-soft" />
           ) : (
             <button
               key={i}
@@ -938,7 +938,7 @@ function TipMenu({ anchor, items, label, onClose }: { anchor: React.RefObject<HT
               role="menuitem"
               disabled={it.disabled}
               onClick={() => pick(it)}
-              className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11"
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06] focus-visible:shadow-none disabled:opacity-40 pointer-coarse:h-11"
             >
               {it.icon ? <span className="text-muted">{it.icon}</span> : null}
               <span className="flex-1 truncate">{it.label}</span>

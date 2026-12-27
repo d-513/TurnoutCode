@@ -1,5 +1,5 @@
 //! `turnoutd join` against a real Hub: the join token or API token enrolls the computer, the Hub's
-//! address lands in `settings.json`, the node key stays, and the background service is registered
+//! address lands in `node.toml`, the node key stays, and the background service is registered
 //! (here through a recording stand-in for `systemctl`; nothing real is started). All folders are
 //! temporary: this never touches the developer's own `~/.config`.
 
@@ -7,7 +7,7 @@ use crate::real::{self, TOKEN, hub};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use turnout_daemon::config::{DaemonConfig, SavedSettings};
+use turnout_daemon::config::{DaemonConfig, read_node_toml};
 use turnout_daemon::join::{self, JoinOptions, LeaveService, ServiceStep};
 use turnout_daemon::service::{Ctl, CtlOutput, Kind, Service, Spec};
 
@@ -140,11 +140,20 @@ fn join_with_a_token_enrolls_registers_and_leave_undoes_it() {
 
         // What a later `turnoutd run` needs, and nothing secret.
         let cfg = pc.cfg();
-        let saved = SavedSettings::load(&cfg.config_dir()).unwrap();
-        assert_eq!(saved.hub_url.as_deref(), Some(address(&hub).as_str()));
-        assert_eq!(saved.node_name.as_deref(), Some("laptop"));
-        assert_eq!(saved.host_sandboxes, Some(false));
-        assert_eq!(saved.run_chats, None);
+        let saved = read_node_toml(&cfg.config_path()).unwrap();
+        assert_eq!(
+            saved.get("hub_url").and_then(|v| v.as_str()),
+            Some(address(&hub).as_str())
+        );
+        assert_eq!(
+            saved.get("node_name").and_then(|v| v.as_str()),
+            Some("laptop")
+        );
+        assert_eq!(
+            saved.get("host_sandboxes").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert!(!saved.contains_key("run_chats"));
         assert!(cfg.node_key_path().exists());
         let everything = all_text(pc.dir.path());
         assert!(
@@ -180,7 +189,7 @@ fn join_with_a_token_enrolls_registers_and_leave_undoes_it() {
         assert!(text.contains("journalctl --user -u turnoutd"), "{text}");
 
         // Status: registered, has a node id, no daemon here.
-        let status = join::status(&pc.cfg().with_saved_settings(), Ok(&pc.service(&ctl))).await;
+        let status = join::status(&pc.cfg().with_node_toml(), Ok(&pc.service(&ctl))).await;
         let text = status.render();
         assert!(text.contains(&address(&hub)), "{text}");
         assert!(text.contains("registered by turnoutd join"), "{text}");
@@ -204,7 +213,7 @@ fn join_with_a_token_enrolls_registers_and_leave_undoes_it() {
 
         // Joining again needs no token: the Hub knows the key.
         let again = join::join(
-            pc.cfg().with_saved_settings(),
+            pc.cfg().with_node_toml(),
             JoinOptions {
                 hub_url: address(&hub),
                 ..Default::default()
@@ -220,8 +229,8 @@ fn join_with_a_token_enrolls_registers_and_leave_undoes_it() {
         join::leave(&pc.cfg(), true, Some(&pc.service(&ctl)))
             .await
             .unwrap();
-        let saved = SavedSettings::load(&pc.cfg().config_dir()).unwrap();
-        assert_eq!(saved.hub_url, None);
+        let saved = read_node_toml(&pc.cfg().config_path()).unwrap();
+        assert!(!saved.contains_key("hub_url"));
         assert!(!pc.cfg().node_key_path().exists());
     });
 }
@@ -249,8 +258,11 @@ fn join_with_the_api_token_and_without_a_service() {
         assert_eq!(joined.service, ServiceStep::Skipped);
         assert!(!pc.unit().exists());
         assert!(!all_text(pc.dir.path()).contains(TOKEN));
-        let saved = SavedSettings::load(&pc.cfg().config_dir()).unwrap();
-        assert_eq!(saved.run_chats, Some(false));
+        let saved = read_node_toml(&pc.cfg().config_path()).unwrap();
+        assert_eq!(
+            saved.get("run_chats").and_then(|v| v.as_bool()),
+            Some(false)
+        );
         let nodes = hub.get("/nodes").await;
         assert!(
             nodes
@@ -301,7 +313,7 @@ fn join_errors_say_what_to_do() {
         assert!(e.contains("refused"), "{e}");
         assert!(e.contains("new one"), "{e}");
         // Failed joins leave nothing registered.
-        assert!(!other.cfg().settings_path().exists());
+        assert!(!other.cfg().config_path().exists());
 
         // A wrong API token.
         let e = join::join(
@@ -345,11 +357,135 @@ fn a_unit_from_a_module_is_left_alone() {
         assert!(!pc.unit().exists());
         assert!(ctl.0.lock().unwrap().is_empty());
         assert!(
-            SavedSettings::load(&pc.cfg().config_dir())
+            read_node_toml(&pc.cfg().config_path())
                 .unwrap()
-                .hub_url
-                .is_some()
+                .contains_key("hub_url")
         );
         assert!(joined.render().contains("only the settings were written"));
+    });
+}
+
+#[test]
+fn remote_node_config_reads_edits_and_honors_ui_lock() {
+    real::run(None, async {
+        let hub = real::hub_with(|cfg| {
+            cfg.default_branch = "trunk".into();
+            cfg.preview_domain = "pinned.example".into();
+            cfg.env_overrides = vec!["preview_domain".into()];
+        })
+        .await;
+
+        // Hub strict precedence: env-locked preview_domain cannot be patched; non-locked default_branch can.
+        let s = hub.get("/settings").await;
+        assert_eq!(s["preview_domain"], "pinned.example");
+        assert_eq!(s["default_branch"], "trunk");
+        assert_eq!(s["allow_ui_config_edit"], true);
+        assert_eq!(s["env_overrides"], serde_json::json!(["preview_domain"]));
+        let (st, _) = hub
+            .call(
+                "PATCH",
+                "/settings",
+                Some(serde_json::json!({"preview_domain": "other.example"})),
+            )
+            .await;
+        assert_eq!(st, 409);
+        let (st, updated) = hub
+            .call(
+                "PATCH",
+                "/settings",
+                Some(serde_json::json!({"default_branch": "develop"})),
+            )
+            .await;
+        assert_eq!(st, 200, "{updated}");
+        assert_eq!(updated["default_branch"], "develop");
+
+        // Start a real daemon connected to the Hub and edit its node.toml remotely over Hub->Daemon RPC.
+        let node = real::node_from_block(&hub, "remote-box", 0).await;
+        let nodes = hub.get("/nodes").await;
+        let node_id = nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "remote-box")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/nodes/{node_id}/config");
+        let cfg = hub.get(&path).await;
+        assert_eq!(cfg["node_name"], "remote-box");
+        assert_eq!(cfg["allow_ui_config_edit"], true);
+
+        // Structured patch updates node.toml.
+        let (st, patched) = hub
+            .call(
+                "PATCH",
+                &path,
+                Some(serde_json::json!({"cas_debounce_ms": 750})),
+            )
+            .await;
+        assert_eq!(st, 200, "{patched}");
+        assert_eq!(patched["cas_debounce_ms"], 750);
+        assert!(
+            patched["toml"]
+                .as_str()
+                .unwrap()
+                .contains("cas_debounce_ms = 750")
+        );
+
+        // Raw TOML patch validates keys and updates node.toml.
+        let (st, _) = hub
+            .call(
+                "PATCH",
+                &path,
+                Some(serde_json::json!({"toml": "unknown_bad_key = 1\n"})),
+            )
+            .await;
+        assert_ne!(st, 200, "unknown TOML key must be rejected");
+
+        let (st, locked) = hub
+            .call(
+                "PATCH",
+                &path,
+                Some(serde_json::json!({
+                    "toml": "cas_debounce_ms = 500\noci_cpus = 4\nallow_ui_config_edit = false\n"
+                })),
+            )
+            .await;
+        assert_eq!(st, 200, "{locked}");
+        assert_eq!(locked["cas_debounce_ms"], 500);
+        assert_eq!(locked["allow_ui_config_edit"], false);
+
+        // Once allow_ui_config_edit = false is set, further UI edits are refused.
+        let (st, _) = hub
+            .call(
+                "PATCH",
+                &path,
+                Some(serde_json::json!({"cas_debounce_ms": 1000})),
+            )
+            .await;
+        assert_ne!(st, 200, "locked node must reject UI edits");
+
+        node.stop(&hub).await;
+    });
+}
+
+#[test]
+fn hub_ui_config_edit_can_be_disabled() {
+    real::run(None, async {
+        let hub = real::hub_with(|cfg| {
+            cfg.allow_ui_config_edit = false;
+        })
+        .await;
+        let s = hub.get("/settings").await;
+        assert_eq!(s["allow_ui_config_edit"], false);
+        let (st, _) = hub
+            .call(
+                "PATCH",
+                "/settings",
+                Some(serde_json::json!({"default_branch": "develop"})),
+            )
+            .await;
+        assert_eq!(st, 403);
     });
 }

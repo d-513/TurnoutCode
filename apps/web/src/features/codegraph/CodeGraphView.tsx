@@ -25,7 +25,15 @@ const QUERY_MODES: { kind: CodeGraphQueryKind; label: string; placeholder: strin
   { kind: "search", label: "Search", placeholder: "Symbol name or prefix" },
 ];
 
-export function CodeGraphView({ projectId, initialBranch }: { projectId: ProjectId; initialBranch?: string }) {
+export function CodeGraphView({
+  projectId,
+  initialBranch,
+  embedded = false,
+}: {
+  projectId: ProjectId;
+  initialBranch?: string;
+  embedded?: boolean;
+}) {
   const offline = useHubLink().state === "offline";
   const project = useApp((s) => s.projects?.find((p) => p.id === projectId) ?? null);
   const graph = useApp((s) => s.graphs[projectId]);
@@ -180,7 +188,7 @@ export function CodeGraphView({ projectId, initialBranch }: { projectId: Project
         }
       />
 
-      <div className="mx-auto w-full max-w-4xl px-4 py-5 md:px-8 md:py-7">
+      <div className={embedded ? "w-full" : "mx-auto w-full max-w-4xl px-4 py-5 md:px-8 md:py-7"}>
         <ErrorLine error={loadError} />
 
         {loading && !status ? (

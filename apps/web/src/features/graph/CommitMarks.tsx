@@ -112,12 +112,12 @@ export const CommitMarkButton = memo(function CommitMarkButton({
       >
         {n === 1 ? (
           <span
-            className={cx("block size-1.5 border group-hover/commit:border-fg group-hover/commit:bg-fg group-focus-visible/commit:bg-fg", m.merge && "bg-bg")}
+            className={cx("block size-[7px] rounded-[2px] border group-hover/commit:border-fg group-hover/commit:bg-fg group-focus-visible/commit:bg-fg", m.merge && "bg-bg")}
             style={{ borderColor: color, background: m.merge ? undefined : color, opacity: lit || lane.state === "spine" || lane.state === "current" ? 1 : 0.7 }}
           />
         ) : (
           <span
-            className="flex items-center justify-center rounded-sm border bg-bg font-mono text-[10px] leading-none text-muted tabular-nums group-hover/commit:border-fg group-hover/commit:text-fg"
+            className="flex items-center justify-center rounded-sm border bg-overlay font-mono text-[10px] leading-none text-muted tabular-nums shadow-sheet group-hover/commit:border-fg group-hover/commit:text-fg"
             style={{ width: m.w, height: h, borderColor: color }}
           >
             {m.w >= String(n).length * 7 + 4 ? n : null}
@@ -138,7 +138,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
                   setOpen(false);
                   show(c);
                 }}
-                className="flex min-h-8 w-full items-baseline gap-2 rounded-md px-2 py-1 text-left text-sm outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
+                className="flex min-h-8 w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
               >
                 <span className="shrink-0 font-mono text-2xs text-faint">{short(c.sha)}</span>
                 <span className="min-w-0 flex-1 truncate text-fg">{c.subject || "(no message)"}</span>
@@ -149,7 +149,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
             ))}
             {m.commits[n - 1].at > m.commits[0].at ? (
               <>
-                <div className="my-1 border-t border-line" />
+                <div className="my-1 border-t border-line-soft" />
                 <button
                   type="button"
                   role="menuitem"
@@ -157,7 +157,7 @@ export const CommitMarkButton = memo(function CommitMarkButton({
                     setOpen(false);
                     onZoom(m.x, m.x + m.w);
                   }}
-                  className="flex h-8 w-full items-center rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
+                  className="flex h-8 w-full items-center rounded-lg px-2.5 text-left text-sm text-fg outline-none hover:bg-fg/[0.06] focus-visible:bg-fg/[0.06]"
                 >
                   Zoom in on them
                 </button>

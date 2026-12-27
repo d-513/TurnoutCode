@@ -204,9 +204,10 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 .and_then(Weak::upgrade)
                 .is_some_and(|r| r.chat_codegraph_enabled(chat));
             let mut instr = format!(
-                "{INSTRUCTIONS} {} {} {} {}",
+                "{INSTRUCTIONS} {} {} {} {} {}",
                 super::agents::INSTRUCTIONS,
                 super::apps::INSTRUCTIONS,
+                super::bg::INSTRUCTIONS,
                 super::credentials::INSTRUCTIONS,
                 dashboards::INSTRUCTIONS
             );
@@ -292,6 +293,7 @@ fn tools(ask: bool, browser: bool, desktop: bool, codegraph: bool) -> Value {
         list.extend(super::credentials::definitions());
         list.extend(super::agents::definitions());
         list.extend(super::apps::definitions());
+        list.extend(super::bg::definitions());
         list.extend(dashboards::definitions());
         if codegraph {
             list.extend(super::codegraph::definitions());
@@ -506,7 +508,13 @@ async fn call_text(
             } else {
                 "Screen: disabled for this chat.".into()
             };
-            Ok(format!("{s}{browser}\n{desktop}\n{ports}\n"))
+            let bg = r.bg.describe_active(chat);
+            let mut out = format!("{s}{browser}\n{desktop}\n{ports}\n");
+            if !bg.is_empty() {
+                out.push_str(&bg);
+                out.push('\n');
+            }
+            Ok(out)
         }
         "open_branch" | "switch_branch" => {
             let (branch, create) = (need("branch")?, args["create"] == true);
@@ -525,6 +533,7 @@ async fn call_text(
         n if super::credentials::is_tool(n) => r.credential_tool(chat, n, args).await,
         n if super::agents::is_tool(n) => r.agent_tool(chat, call_id, n, args).await,
         n if super::apps::is_tool(n) => r.app_tool(chat, n, args).await,
+        n if super::bg::is_tool(n) => r.bg_tool(chat, n, args).await,
         n if dashboards::is_tool(n) => r.dashboard_tool(chat, n, args).await,
         n if super::codegraph::is_tool(n) => {
             anyhow::ensure!(
@@ -588,13 +597,19 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         // No runner here, so no browser tools.
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 29);
         assert!(!names.iter().any(|n| n.starts_with("browser_")));
         assert!(names.contains(&"spawn"));
         assert!(names.contains(&"verdict"));
         assert!(names.contains(&"archive_branch") && names.contains(&"unarchive_branch"));
         assert!(names.contains(&"ask"));
         assert!(names.contains(&"app_start") && names.contains(&"app_logs"));
+        assert!(
+            names.contains(&"bg_start")
+                && names.contains(&"bg_output")
+                && names.contains(&"bg_input")
+                && names.contains(&"bg_stop")
+        );
         assert!(names.contains(&"dashboard_post") && names.contains(&"dashboard_info"));
         let other = s.grant(BlockId::new(), false);
         let v: Value = ask(&other.token, "tools/list")
@@ -606,7 +621,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             v["result"]["tools"].as_array().unwrap().len(),
-            24,
+            28,
             "no ask for agents that ask themselves"
         );
         // What clients try first these days; they go on with `initialize`.

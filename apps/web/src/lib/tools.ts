@@ -151,39 +151,84 @@ const firstLine = (s: string) => {
 
 // --- many calls in a row ----------------------------------------------------------------
 
-const COUNTED: Partial<Record<ToolSort, (n: number) => string>> = {
+type SummaryKey = "read" | "write" | "edit" | "delete" | "move" | "search" | "execute" | "fetch" | "think" | "other";
+
+const COUNTED: Record<SummaryKey, (n: number) => string> = {
   read: (n) => `read ${n === 1 ? "1 file" : `${n} files`}`,
+  write: (n) => `wrote ${n === 1 ? "1 file" : `${n} files`}`,
+  edit: (n) => `edited ${n === 1 ? "1 file" : `${n} files`}`,
+  delete: (n) => `deleted ${n === 1 ? "1 file" : `${n} files`}`,
+  move: (n) => `moved ${n === 1 ? "1 file" : `${n} files`}`,
   search: (n) => `searched ${n === 1 ? "once" : `${n} times`}`,
   execute: (n) => `ran ${n === 1 ? "1 command" : `${n} commands`}`,
   fetch: (n) => `fetched ${n === 1 ? "1 page" : `${n} pages`}`,
-  edit: (n) => `edited ${n === 1 ? "1 file" : `${n} files`}`,
   think: (n) => `thought ${n === 1 ? "once" : `${n} times`}`,
+  other: (n) => `used ${n === 1 ? "1 tool" : `${n} tools`}`,
 };
 
-/** "Read 5 files, ran 2 commands": what a run of calls did, in the order it first did each. */
-export function summarize(items: ItemOf<"tool">[]): string {
-  const counts = new Map<string, number>();
-  for (const it of items) {
-    const sort = toolSort(it);
-    const key = COUNTED[sort] ? sort : "other";
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+function summaryBucket(it: ItemOf<"tool">): { key: SummaryKey; files?: string[] } {
+  const sort = toolSort(it);
+  const edits = toolEdits(it.payload.raw);
+  const title = (it.payload.title || it.live?.input || "").trim();
+  if (sort === "edit" || edits.length > 0) {
+    const isCreate = edits.length > 0 ? edits.every((e) => e.old === null) : /^(write|create)\b/i.test(title);
+    const files = edits.length > 0 ? [...new Set(edits.map((e) => e.path).filter(Boolean))] : undefined;
+    return { key: isCreate ? "write" : "edit", files };
   }
-  const parts = [...counts].map(([sort, n]) => COUNTED[sort as ToolSort]?.(n) ?? `used ${n === 1 ? "1 tool" : `${n} tools`}`);
+  return { key: sort };
+}
+
+/** "Read 5 files, edited 3 files, ran 2 commands": what a run of calls did, in the order it first did each. */
+export function summarize(items: ItemOf<"tool">[]): string {
+  const order: SummaryKey[] = [];
+  const counts = new Map<SummaryKey, number>();
+  const paths = new Map<SummaryKey, Set<string>>();
+  for (const it of items) {
+    const { key, files } = summaryBucket(it);
+    if (!counts.has(key) && !paths.has(key)) order.push(key);
+    if (files && files.length > 0) {
+      let set = paths.get(key);
+      if (!set) {
+        set = new Set<string>();
+        paths.set(key, set);
+      }
+      for (const f of files) set.add(f);
+    } else {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  const parts = order.map((key) => {
+    const n = (paths.get(key)?.size ?? 0) + (counts.get(key) ?? 0);
+    return COUNTED[key](n);
+  });
   const text = parts.join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Total added and deleted lines across a group of tool calls. */
+export function groupStats(items: ItemOf<"tool">[]): { added: number; deleted: number } {
+  let added = 0;
+  let deleted = 0;
+  for (const it of items) {
+    for (const e of toolEdits(it.payload.raw)) {
+      for (const r of diffLines(e.old ?? "", e.new)) {
+        if (r.kind === "add") added++;
+        else if (r.kind === "del") deleted++;
+      }
+    }
+  }
+  return { added, deleted };
+}
+
 /**
- * Whether a call may be folded into a run with its neighbours: finished, fine, and not something to look at by itself
- * (file changes, Turnout's own notes).
+ * Whether a call may be folded into a run with its neighbours: finished, succeeded, and not a Turnout note.
+ * Failed calls, in-progress/pending/background calls, and non-zero exits stay visible on their own.
  */
 export function foldable(it: TimelineItem): it is ItemOf<"tool"> {
   if (it.kind !== "tool" || it.payload.status !== "completed") return false;
   if (isObject(it.payload.raw) && typeof it.payload.raw.turnout === "string") return false;
-  const sort = toolSort(it);
-  if (sort === "edit" || sort === "delete" || sort === "move") return false;
   if (typeof (it.payload.raw as { exitCode?: unknown })?.exitCode === "number" && (it.payload.raw as { exitCode: number }).exitCode !== 0) return false;
-  return toolEdits(it.payload.raw).length === 0;
+  return true;
 }
 
 // --- diffs ------------------------------------------------------------------------------

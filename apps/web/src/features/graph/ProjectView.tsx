@@ -179,7 +179,7 @@ export function ProjectView({ projectId, branch }: { projectId: string; branch?:
 function TimelineSkeleton() {
   return (
     <div className="h-full overflow-hidden" aria-busy="true" aria-label="Loading branches">
-      <div className="h-9 border-b border-line" />
+      <div className="h-9 border-b border-line-soft" />
       {[
         [0, 100],
         [12, 38],

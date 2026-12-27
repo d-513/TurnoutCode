@@ -1,7 +1,11 @@
 // Sizes and choices of the Code page that hold for every project on this device.
 import { createStore, useStore } from "../../store/store";
 
-type Layout = { side: boolean; width: number; diff: "split" | "inline" };
+export type Layout = { side: boolean; width: number; diff: "split" | "inline"; wrap?: boolean };
+
+const PROSE = /\.(md|mdx|markdown|txt|rst|adoc)$|(^|\/)(README|LICENSE|CHANGELOG|COPYING)$/i;
+export const isProsePath = (path: string) => PROSE.test(path);
+export const effectiveWrap = (wrap: boolean | undefined, path: string) => (wrap !== undefined ? wrap : isProsePath(path));
 
 const KEY = "turnout.code.layout.v1";
 export const MIN_SIDE = 180;

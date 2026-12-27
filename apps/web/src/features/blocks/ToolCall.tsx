@@ -7,7 +7,7 @@ import { cx, Spinner } from "../../components/ui";
 import { IconChevron } from "../../components/icons";
 import { toolOutput, type ItemOf } from "../../lib/timeline";
 import { elapsed } from "../../lib/format";
-import { ansi, commandOutput, describeTool, editRows, readContent, shortPath, summarize, type AnsiSpan } from "../../lib/tools";
+import { ansi, commandOutput, describeTool, editRows, groupStats, readContent, shortPath, summarize, type AnsiSpan } from "../../lib/tools";
 import { highlight, paint, TOKEN } from "../code/highlight";
 import type { DiffRow } from "../code/parsePatch";
 import "../code/code.css";
@@ -148,11 +148,20 @@ export function Elapsed({ since }: { since: number }) {
 export const ToolGroup = memo(
   function ToolGroup({ items }: { items: ItemOf<"tool">[] }) {
     const [open, setOpen] = useState(false);
+    const summary = useMemo(() => summarize(items), [items]);
+    const stats = useMemo(() => groupStats(items), [items]);
     return (
       <>
         <Tick>{DASH}</Tick>
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className={LINE}>
-          <span className="min-w-0 truncate">{summarize(items)}</span>
+          <span className="min-w-0 truncate">{summary}</span>
+          {stats.added || stats.deleted ? (
+            <span className="shrink-0 font-mono text-xs tabular-nums">
+              {stats.added ? <span className="text-ok">+{stats.added}</span> : null}
+              {stats.added && stats.deleted ? " " : null}
+              {stats.deleted ? <span className="text-err">−{stats.deleted}</span> : null}
+            </span>
+          ) : null}
           <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
         </button>
         {open

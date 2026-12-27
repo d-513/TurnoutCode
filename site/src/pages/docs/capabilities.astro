@@ -1,0 +1,175 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+
+const toc = [
+  { id: "agents", label: "Coding agents (ACP)" },
+  { id: "sync", label: "Two-layer sync & Git" },
+  { id: "sandboxes", label: "Sandboxes & isolation" },
+  { id: "browser-desktop", label: "Browser & Computer Use" },
+  { id: "code", label: "Code, LSPs & Code Graph" },
+  { id: "ports", label: "Ports, terminals & apps" },
+  { id: "subagents", label: "Subagents, dashboards & artifacts" },
+  { id: "credentials", label: "Credentials & offline" },
+];
+---
+
+<DocsLayout
+  title="Capabilities"
+  description="Concise technical reference for Turnout Code capabilities: ACP agents, Git+BLAKE3 sync, sandboxes, browser/desktop tools, LSPs, Code Graph, and security."
+  toc={toc}
+>
+  <h1>Capabilities</h1>
+  <p class="doc-lead">
+    What Turnout runs, how each capability is isolated, and where platform limits apply.
+  </p>
+
+  <h2 id="agents">Coding agents (ACP)</h2>
+  <p>
+    Turnout drives native CLI agents over <strong>ACP (Agent Client Protocol)</strong>—no screen-scraping or wrapper hacks. Override any command via <code>TURNOUT_HARNESS_CMD_&lt;KIND&gt;</code>.
+  </p>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Agent</th>
+          <th>Command</th>
+          <th>Capabilities &amp; notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Claude Code</strong></td>
+          <td><code>claude-agent-acp</code> / <code>npx</code></td>
+          <td>External ACP adapter (falls back to <code>npx -y @agentclientprotocol/claude-agent-acp</code>); resume, steering, effort, MCP tools.</td>
+        </tr>
+        <tr>
+          <td><strong>Codex</strong></td>
+          <td><code>codex-acp</code> / <code>npx</code></td>
+          <td>External ACP adapter (falls back to <code>npx -y @agentclientprotocol/codex-acp</code>); resume, steering, effort, MCP tools.</td>
+        </tr>
+        <tr>
+          <td><strong>Antigravity</strong></td>
+          <td><code>agy acp</code></td>
+          <td>Uses <code>~/.gemini/</code>; resume, Turnout MCP tools.</td>
+        </tr>
+        <tr>
+          <td><strong>OpenCode</strong></td>
+          <td><code>opencode acp</code></td>
+          <td>Uses <code>~/.config/opencode/</code>; resume, steering, effort, <code>build</code>/<code>plan</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Kimi Code</strong></td>
+          <td><code>kimi acp</code></td>
+          <td>Resume + fork, <code>default</code>/<code>auto</code>/<code>yolo</code>/<code>plan</code>.*</td>
+        </tr>
+        <tr>
+          <td><strong>GitHub Copilot</strong></td>
+          <td><code>copilot --acp</code></td>
+          <td>Steering; <strong>no session resume</strong> (no Turnout MCP tool server).*</td>
+        </tr>
+        <tr>
+          <td><strong>Grok Build</strong></td>
+          <td><code>grok agent stdio</code></td>
+          <td>Resume, <code>reasoning_effort</code>.*</td>
+        </tr>
+        <tr>
+          <td><strong>Qwen Code</strong></td>
+          <td><code>qwen --acp</code></td>
+          <td>Resume; no effort or steering.*</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="text-xs text-faint">
+    * Kimi, Copilot, Grok, and Qwen have been probed over ACP but not driven end-to-end with live accounts.
+  </p>
+  <ul>
+    <li><strong>Cross-harness handoff:</strong> Switching agents mid-chat synthesizes a compact handoff summary (goal, decisions, <code>git diff --stat</code>, recent turns) from Hub events.</li>
+    <li><strong>Permission defaults:</strong> Computers default to <strong>Auto</strong> (Full access is explicit); sandboxes default to <strong>Full access</strong> (bypass). Moving sandbox → computer automatically drops back to Auto.</li>
+    <li><strong>Steps:</strong> Messages can carry structured steps (<code>plan</code>, <code>build</code>, <code>review</code>, <code>reconcile</code>) without mutating your prompt text.</li>
+  </ul>
+
+  <h2 id="sync">Two-layer sync &amp; Git hosts</h2>
+  <ul>
+    <li><strong>Layer 1 — Bare Git mirrors:</strong> Commits push over <code>iroh</code> to the Hub's <code>turnout</code> remote. Workstations keep anchor repos clean and create sibling worktrees at <code>~/code/&lt;repo&gt;-turnout/&lt;branch&gt;</code>.</li>
+    <li><strong>Layer 2 — BLAKE3 CAS vault:</strong> Uncommitted and untracked files (via <code>git status -z</code>, respecting <code>.gitignore</code>) plus <code>.turnout.toml</code> <code>include_ignored</code> files (e.g. <code>.env.local</code>) sync as content-addressed manifests (<code>seq: N</code>).</li>
+    <li><strong>Git hosts:</strong> Hub polls GitHub, GitLab, and Gitea/Forgejo for PR/MR status and CI checks using per-user encrypted tokens or per-user SSH keys. Nothing reaches <code>origin</code> until you explicitly push.</li>
+    <li><strong>Lease epochs:</strong> A branch lives on one node at a time. Force-unlocking an unreachable node increments <code>lease_epoch</code>; when the old node reconnects, its offline commits and dirty files are quarantined into <code>&lt;branch&gt;-offline-&lt;node&gt;</code> rather than overwritten.</li>
+  </ul>
+
+  <h2 id="sandboxes">Sandboxes &amp; isolation</h2>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Family</th>
+          <th>Backend</th>
+          <th>Where it runs &amp; notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Built-in</strong></td>
+          <td>Podman / Docker (OCI)</td>
+          <td>On any node with executor enabled. Rootless Podman preferred; own network per container, no host mounts. Shares host kernel.</td>
+        </tr>
+        <tr>
+          <td><strong>Built-in</strong></td>
+          <td>Firecracker microVMs</td>
+          <td>Linux node with <code>/dev/kvm</code> (optional Jailer). Requires <code>fc_kernel</code> + <code>fc_rootfs</code>. <em>Not yet field-tested.</em></td>
+        </tr>
+        <tr>
+          <td><strong>Built-in</strong></td>
+          <td>Tart macOS VMs</td>
+          <td>Apple Silicon Macs. APFS CoW clones of macOS base image, headless boot, VirtioFS <code>turnoutd</code> bootstrap over SSH.</td>
+        </tr>
+        <tr>
+          <td><strong>Connected</strong></td>
+          <td>Incus (VMs &amp; containers)</td>
+          <td>Driven by the Hub directly or via a route node. Defaults to Fedora bootc VMs (4 vCPU, 4 GiB RAM).</td>
+        </tr>
+        <tr>
+          <td><strong>Connected</strong></td>
+          <td>Remote Docker / Podman API</td>
+          <td>Driven by the Hub directly or via a route node over Unix socket or HTTPS Engine API.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    <strong>Trust model:</strong> Sandboxes are treated as untrusted (agents are root inside them). The Hub enforces that sandboxed chats only access projects assigned to them, only push to branches they hold, only receive allowed credentials, and only message chats in their own family.
+  </p>
+
+  <h2 id="browser-desktop">Browser &amp; Computer Use</h2>
+  <ul>
+    <li><strong>Headless Browser (<code>browser_*</code>, on by default):</strong> One headless Chromium per chat over CDP pipe (no TCP port). Returns accessibility-tree <strong>diffs</strong> against what the agent last saw to save tokens. Proxy restricts access to the chat's port block, same-project ports, or public hosts. Watch live beside the chat or take over input.</li>
+    <li><strong>Virtual Screen (<code>desktop_*</code>, opt-in per project/chat):</strong> On Linux, launches a private headless <code>sway</code> + <code>Xwayland</code> + <code>wayvnc</code> + AT-SPI2 session per chat (1280×800), streamed via noVNC with click-and-drag region screenshot capture. Host display variables are always stripped so agents never open windows on your real desktop. On macOS, use Linux sandboxes or Tart VMs.</li>
+  </ul>
+
+  <h2 id="code">Code, LSPs &amp; Code Graph</h2>
+  <ul>
+    <li><strong>Code page &amp; LSPs:</strong> Shared per-folder language servers proxied over WebSocket (15 kinds: Rust, TypeScript, Go, Python, C/C++, Nix, Zig, Lua, Bash, JSON, CSS, HTML, YAML, TOML, Markdown). Resolution order: repo Nix env → node <code>PATH</code> → shipped <code>TURNOUT_LSP_PATH</code>. Supports completion with auto-imports, hover docs, go-to-definition (<code>F12</code>), and diagnostics (<code>F8</code>).</li>
+    <li><strong>Native Code Graph (opt-in per project):</strong> Zero disk or token overhead when off. Builds a per-project SQLite + FTS5 graph using native Rust tree-sitter extractors (11 languages) with base+diff branch overlays (including uncommitted edits) and optional compiler-grade <strong>SCIP</strong> upgrades (<code>rust-analyzer</code>, <code>scip-typescript</code>, <code>scip-go</code>, <code>scip-python</code>). Exposes <code>code_explore</code>, <code>code_impact</code>, <code>code_callers</code>, and <code>code_search</code> MCP tools.</li>
+  </ul>
+
+  <h2 id="ports">Ports, terminals &amp; apps</h2>
+  <ul>
+    <li><strong>Port blocks:</strong> Every chat, terminal, and app run receives a 10-port block from <code>20000–32759</code> injected as <code>PORT</code>, <code>API_PORT</code>, <code>DB_PORT</code>, and <code>TURNOUT_PORT_OFFSET</code>.</li>
+    <li><strong>Previews &amp; forwards:</strong> Open web ports at <code>&lt;port&gt;-&lt;branch&gt;.&lt;project&gt;.&lt;domain&gt;</code> (WebSockets supported) or forward raw TCP via <code>turnout forward &lt;chat&gt; &lt;port&gt;</code>.</li>
+    <li><strong>Network isolation (opt-in, Linux):</strong> <code>isolate_network = true</code> puts each chat in its own <code>bwrap</code> + <code>pasta</code> user/network namespace so processes cannot reach host loopback services.</li>
+    <li><strong>Branch terminals &amp; App runs:</strong> Multiple PTY shells per branch (64 KiB replay ring) and declarative <code>[[commands]]</code> services/tasks from <code>.turnout.toml</code> with live logs.</li>
+  </ul>
+
+  <h2 id="subagents">Subagents, dashboards &amp; artifacts</h2>
+  <ul>
+    <li><strong>Subagents:</strong> Just chats started by another chat via MCP (<code>spawn</code>, <code>wait</code>, <code>message</code>, <code>read</code>, <code>report</code>). One-shots tidy up automatically; held reports deliver when the parent is idle. Guarded by depth and family turn limits; subagents can never approve user gates.</li>
+    <li><strong>Dashboards:</strong> Agent-authored interactive UIs in <code>dashboards/&lt;name&gt;/</code> with a small JS backend running in a locked-down QuickJS helper (rlimits + Linux seccomp), per-dashboard SQLite, and sandboxed iframes without <code>allow-same-origin</code>.</li>
+    <li><strong>Artifacts &amp; Voice:</strong> Per-project synced <code>.artifacts</code> folder (never in Git, conflict-safe, holds <code>plans/*.md</code>). Optional cloud voice transcription (OpenAI, xAI, OpenRouter) configured once on the Hub.</li>
+  </ul>
+
+  <h2 id="credentials">Credentials &amp; offline mode</h2>
+  <ul>
+    <li><strong>Credentials:</strong> Stored encrypted on the Hub; API returns names only. Injected into a RAM-only <code>$TURNOUT_CREDENTIALS</code> directory per chat, never written to host <code>$HOME</code> dotfiles (Nix Home Manager safe), and masked in live output. Agents can request additional credentials via an approval card.</li>
+    <li><strong>Offline mode:</strong> The Hub is never a gate. Desktop bundles its UI, reads local folders via <code>daemon.sock</code>, and overlays cached Hub snapshots from IndexedDB / <code>local_cache.db</code>. Hub-dependent controls disable honestly instead of blocking the app.</li>
+  </ul>
+</DocsLayout>

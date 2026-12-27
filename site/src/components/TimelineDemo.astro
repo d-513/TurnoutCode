@@ -1,0 +1,342 @@
+---
+// Interactive miniature Turnout Branch Timeline + Place Switch.
+// Faithful to DESIGN.md: quarter-circle bends, rail-1/rail-2 colours, amber Needs you,
+// shunting busy bar, and the 4 fixed branch places (Chat · Code · Terminal · App).
+---
+
+<section id="timeline" class="scroll-mt-20 border-t border-line py-16 sm:py-24">
+  <div class="mx-auto max-w-[76rem] px-5 sm:px-8">
+    <div class="mb-8 max-w-2xl">
+      <h2 class="text-2xl font-semibold tracking-[-0.02em] text-fg sm:text-[1.75rem]">
+        Every branch on one timeline, four fixed places inside
+      </h2>
+      <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted">
+        What needs you stands out in amber. Everything else stays quiet ink. Click a chat on the timeline or switch between Chat, Code, Terminal, and App below.
+      </p>
+    </div>
+
+    <div class="rounded-2xl border border-line bg-surface p-2 sm:p-3">
+      <div
+        class="overflow-hidden rounded-[14px] bg-bg"
+        style="box-shadow: var(--shadow-canvas);"
+      >
+        <!-- Top bar mimicking Turnout's real header -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-pane px-4 py-2.5 text-[0.8125rem]">
+          <div class="flex items-center gap-2 font-medium text-fg">
+            <span
+              class="inline-flex h-5 w-5 items-center justify-center rounded-[5px] text-xs font-semibold"
+              style="background: color-mix(in oklch, var(--rail-1) 16%, transparent); color: var(--rail-1);"
+            >
+              A
+            </span>
+            <span>api</span>
+            <span class="text-faint">›</span>
+            <span class="inline-flex items-center gap-1.5 font-mono text-xs text-fg" id="tl-breadcrumb-branch">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--rail-1)" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="6" cy="6" r="2.5" />
+                <circle cx="18" cy="6" r="2.5" />
+                <circle cx="6" cy="18" r="2.5" />
+                <path d="M6 8.5v7M18 8.5c0 4-3 5.5-12 5.5" />
+              </svg>
+              feat/oidc-pkce
+            </span>
+          </div>
+
+          <div class="flex items-center gap-4 text-xs">
+            <span id="tl-needs-pill" class="inline-flex items-center gap-1.5 font-medium" style="color: var(--warn);">
+              <span class="inline-block h-2 w-2 rounded-[2px]" style="background: var(--warn);"></span>
+              <span id="tl-needs-count">1 needs you</span>
+            </span>
+            <span class="hidden font-mono text-faint sm:inline">Synced 4s ago</span>
+          </div>
+        </div>
+
+        <!-- Miniature Branch Timeline (Fan-out Rule: quarter-circle bends, parallel tracks) -->
+        <div class="border-b border-line bg-bg px-4 py-5 sm:px-6">
+          <div class="relative overflow-x-auto">
+            <div class="min-w-[620px]">
+              <svg viewBox="0 0 760 156" class="block h-auto w-full" aria-hidden="true">
+                <!-- main lane (ink) -->
+                <line x1="16" y1="30" x2="736" y2="30" stroke="var(--fg)" stroke-width="2" />
+                <circle cx="88" cy="30" r="3.5" fill="var(--fg)" />
+                <circle cx="164" cy="30" r="3.5" fill="var(--fg)" />
+                <circle cx="688" cy="30" r="3.5" fill="var(--fg)" />
+
+                <!-- feat/oidc-pkce forks from main at x=164 with quarter-circle bends -->
+                <path
+                  d="M 164 30 L 174 30 Q 186 30 186 42 L 186 70 Q 186 82 198 82 L 736 82"
+                  fill="none"
+                  stroke="var(--rail-1)"
+                  stroke-width="2"
+                />
+
+                <!-- fix/cas-debounce forks from main at x=88 -->
+                <path
+                  d="M 88 30 L 98 30 Q 110 30 110 42 L 110 120 Q 110 132 122 132 L 548 132 Q 560 132 560 120 L 560 42 Q 560 30 572 30"
+                  fill="none"
+                  stroke="var(--rail-2)"
+                  stroke-width="2"
+                />
+
+                <!-- Now marker -->
+                <line x1="736" y1="12" x2="736" y2="146" stroke="var(--line-strong)" stroke-width="1" stroke-dasharray="3 3" />
+                <text x="736" y="10" text-anchor="end" fill="var(--faint)" font-size="10" font-family="var(--font-mono)">Now</text>
+
+                <!-- Lane labels -->
+                <text x="16" y="20" fill="var(--fg)" font-size="11" font-family="var(--font-mono)">main</text>
+                <text x="200" y="72" fill="var(--rail-1)" font-size="11" font-family="var(--font-mono)">feat/oidc-pkce</text>
+                <text x="124" y="122" fill="var(--rail-2)" font-size="11" font-family="var(--font-mono)">fix/cas-debounce (merged)</text>
+              </svg>
+
+              <!-- Interactive chat sheets overlaid cleanly beneath/alongside lanes -->
+              <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <button
+                  type="button"
+                  data-chat="pkce"
+                  class="tl-chat-btn flex items-center justify-between gap-2 rounded-lg border border-line-strong bg-overlay px-3 py-2 text-left cursor-pointer"
+                  style="box-shadow: var(--shadow-sheet);"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 text-[0.8125rem] font-medium text-fg">
+                      <span class="shunt-bar text-fg" aria-hidden="true"></span>
+                      <span class="truncate">Implement PKCE callback</span>
+                    </div>
+                    <div class="mt-0.5 font-mono text-xs text-faint">feat/oidc-pkce · workstation</div>
+                  </div>
+                  <span class="shrink-0 font-mono text-xs text-muted">+148 −12</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-chat="approval"
+                  id="tl-approval-card"
+                  class="tl-chat-btn flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-left cursor-pointer"
+                  style="background: var(--warn-tint);"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 text-[0.8125rem] font-medium text-fg">
+                      <span id="tl-approval-mark" class="inline-block h-2.5 w-2.5 shrink-0 rounded-[2px]" style="background: var(--warn);"></span>
+                      <span class="truncate">Run SQLite migration check</span>
+                    </div>
+                    <div class="mt-0.5 font-mono text-xs text-muted" id="tl-approval-sub">Needs you · incus/api</div>
+                  </div>
+                  <span class="shrink-0 font-mono text-xs" id="tl-approval-state" style="color: var(--warn);">Wait</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-chat="debounce"
+                  class="tl-chat-btn flex items-center justify-between gap-2 rounded-lg border border-line bg-pane px-3 py-2 text-left cursor-pointer hover:bg-hover"
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2 text-[0.8125rem] font-medium text-muted">
+                      <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-faint"></span>
+                      <span class="truncate">Fix CAS debounce race</span>
+                    </div>
+                    <div class="mt-0.5 font-mono text-xs text-faint">fix/cas-debounce · merged</div>
+                  </div>
+                  <span class="shrink-0 font-mono text-xs text-ok">CI pass</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Place Switch row (The Place Switch from DESIGN.md) -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-pane px-4 py-2">
+          <div class="place-track" role="tablist" aria-label="Branch places" id="tl-places">
+            <button type="button" role="tab" aria-selected="true" class="place-seg" data-place="chat">
+              Chat
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="place-seg" data-place="code">
+              Code
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="place-seg" data-place="terminal">
+              Terminal
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="place-seg" data-place="app">
+              App
+            </button>
+          </div>
+
+          <span class="font-mono text-xs text-faint">Cmd/Ctrl + 1…4</span>
+        </div>
+
+        <!-- Place View Panel -->
+        <div class="bg-bg p-5 sm:p-6">
+          <!-- CHAT PLACE -->
+          <div data-place-panel="chat" class="space-y-4">
+            <div class="rounded-[14px] bg-raised px-4 py-2.5 text-[0.875rem] text-fg max-w-2xl">
+              Add PKCE S256 verification and bind the state cookie to HttpOnly on the OIDC callback.
+            </div>
+
+            <div class="space-y-1.5 border-l border-line-strong pl-4 text-[0.8125rem]">
+              <div class="text-muted">Read 3 files, ran 1 command</div>
+              <div class="flex items-center justify-between gap-2 text-fg">
+                <span>Edited <code class="font-mono text-xs">crates/hub/src/oidc.rs</code></span>
+                <span class="font-mono text-xs"><span class="text-ok">+148</span> <span class="text-err">−12</span></span>
+              </div>
+              <div class="flex items-center gap-2 text-fg" id="tl-live-call">
+                <span class="shunt-bar text-fg" aria-hidden="true"></span>
+                <span>Running <code class="font-mono text-xs">cargo nextest run oidc</code> · 14s</span>
+              </div>
+            </div>
+
+            <!-- Interactive approval card shown when approval chat is selected -->
+            <div
+              id="tl-approval-box"
+              class="hidden rounded-xl border p-4"
+              style="background: var(--warn-tint); border-color: color-mix(in oklch, var(--warn) 35%, transparent);"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div class="flex items-center gap-2 text-sm font-semibold text-fg">
+                    <span class="inline-block h-2.5 w-2.5 rounded-[2px]" style="background: var(--warn);"></span>
+                    Needs you — approval requested on <span class="font-mono text-xs">incus/api</span>
+                  </div>
+                  <p class="mt-1 font-mono text-xs text-muted">
+                    sqlx migrate run --source migrations/hub
+                  </p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button type="button" id="tl-approve-btn" class="btn-primary !h-8 !px-3 !text-xs">
+                    Approve once
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- CODE PLACE -->
+          <div data-place-panel="code" class="hidden">
+            <div class="overflow-hidden rounded-xl border border-line bg-pane">
+              <div class="flex items-center justify-between border-b border-line px-3.5 py-2 text-xs">
+                <span class="font-mono text-fg">crates/hub/src/oidc.rs</span>
+                <span class="text-muted">rust-analyzer · 0 errors</span>
+              </div>
+              <pre class="m-0 overflow-x-auto bg-bg p-4 font-code text-xs leading-6 text-fg"><code>pub async fn callback(State(state): State&lt;AppState&gt;, jar: CookieJar, Query(q): Query&lt;Callback&gt;) -&gt; Result&lt;Response, ApiError&gt; &#123;
+    let cookie = jar.get(OIDC_STATE_COOKIE).ok_or(ApiError::unauthorized("missing oidc state"))?;
+    let pending = state.oidc.consume_state(&amp;q.state, cookie.value())?;
+    let claims = state.oidc.exchange_pkce(&amp;q.code, &amp;pending.verifier).await?;
+    ensure_email_verified(&amp;claims)?;
+    state.sessions.issue_for_oidc(&amp;claims).await
+&#125;</code></pre>
+            </div>
+          </div>
+
+          <!-- TERMINAL PLACE -->
+          <div data-place-panel="terminal" class="hidden">
+            <div class="overflow-hidden rounded-xl border border-line bg-surface">
+              <div class="flex items-center justify-between border-b border-line bg-pane px-3.5 py-2 text-xs">
+                <div class="flex items-center gap-2">
+                  <span class="font-mono font-medium text-fg">Shell 1</span>
+                  <span class="text-faint">·</span>
+                  <span class="font-mono text-muted">~/code/api-turnout/feat-oidc-pkce</span>
+                </div>
+                <span class="font-mono text-faint">Ports :20010–20019</span>
+              </div>
+              <pre class="m-0 overflow-x-auto p-4 font-code text-xs leading-6 text-fg"><code>$ env | grep PORT
+PORT=20010
+API_PORT=20011
+DB_PORT=20012
+$ curl -s localhost:20010/api/v1/health
+&#123;"ok":true,"version":"0.1.0"&#125;</code></pre>
+            </div>
+          </div>
+
+          <!-- APP PLACE -->
+          <div data-place-panel="app" class="hidden">
+            <div class="divide-y divide-line rounded-xl border border-line bg-pane">
+              <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[0.8125rem]">
+                <div>
+                  <div class="font-mono font-medium text-fg">api-server</div>
+                  <div class="text-xs text-muted">Open :20010 · <span class="font-mono">20010-feat-oidc-pkce.api.turnout.dev</span></div>
+                </div>
+                <div class="flex items-center gap-2 text-xs text-fg">
+                  <span class="shunt-bar text-fg" aria-hidden="true"></span>
+                  <span class="tabular-nums">Running for 18m</span>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[0.8125rem]">
+                <div>
+                  <div class="font-mono font-medium text-fg">unit-tests</div>
+                  <div class="text-xs text-muted">cargo nextest run</div>
+                </div>
+                <div class="flex items-center gap-1.5 text-xs text-ok">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                  </svg>
+                  <span>Done · 42 passed</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const placeBtns = document.querySelectorAll<HTMLButtonElement>("#tl-places [data-place]");
+  const placePanels = document.querySelectorAll<HTMLElement>("[data-place-panel]");
+  const chatBtns = document.querySelectorAll<HTMLButtonElement>(".tl-chat-btn");
+  const approvalBox = document.getElementById("tl-approval-box");
+  const approveBtn = document.getElementById("tl-approve-btn");
+  const approvalMark = document.getElementById("tl-approval-mark");
+  const approvalSub = document.getElementById("tl-approval-sub");
+  const approvalState = document.getElementById("tl-approval-state");
+  const approvalCard = document.getElementById("tl-approval-card");
+  const needsPill = document.getElementById("tl-needs-pill");
+  const needsCount = document.getElementById("tl-needs-count");
+  const breadcrumbBranch = document.getElementById("tl-breadcrumb-branch");
+
+  let approved = false;
+
+  function showPlace(name: string) {
+    placeBtns.forEach((b) => b.setAttribute("aria-selected", String(b.dataset.place === name)));
+    placePanels.forEach((p) => p.classList.toggle("hidden", p.dataset.placePanel !== name));
+  }
+
+  placeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.place) showPlace(btn.dataset.place);
+    });
+  });
+
+  chatBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const chat = btn.dataset.chat;
+      showPlace("chat");
+      if (chat === "approval" && !approved) {
+        approvalBox?.classList.remove("hidden");
+      } else {
+        approvalBox?.classList.add("hidden");
+      }
+      if (breadcrumbBranch) {
+        const branchName = chat === "debounce" ? "fix/cas-debounce" : "feat/oidc-pkce";
+        const lastNode = breadcrumbBranch.lastChild;
+        if (lastNode) lastNode.textContent = ` ${branchName}`;
+      }
+    });
+  });
+
+  approveBtn?.addEventListener("click", () => {
+    approved = true;
+    approvalBox?.classList.add("hidden");
+    if (approvalMark) {
+      approvalMark.className = "shunt-bar text-fg";
+      approvalMark.style.background = "";
+    }
+    if (approvalSub) approvalSub.textContent = "Running · incus/api";
+    if (approvalState) {
+      approvalState.textContent = "Running";
+      approvalState.style.color = "var(--fg)";
+    }
+    if (approvalCard) {
+      approvalCard.style.background = "var(--overlay)";
+    }
+    if (needsCount) needsCount.textContent = "0 need you";
+    if (needsPill) needsPill.style.color = "var(--muted)";
+  });
+</script>

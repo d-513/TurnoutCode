@@ -41,6 +41,18 @@ describe("StatusMark", () => {
     expect(shape("completed")).toBe("dot");
     expect(container.querySelector("[title]")).toBeNull();
   });
+
+  it("softens the needs-you mark with rounded corners and tints labelled loud states", () => {
+    const { container: markWrap } = render(<StatusMark status="needs_approval" />);
+    const mark = markWrap.firstElementChild!.firstElementChild!;
+    expect(mark.className).toContain("rounded-[2.5px]");
+    expect(mark.className).toContain("bg-warn");
+
+    const { container: dotWrap } = render(<StatusDot status="needs_approval" showLabel />);
+    expect(dotWrap.firstElementChild!.className).toContain("rounded-full");
+    expect(dotWrap.firstElementChild!.className).toContain("bg-warn/10");
+    expect(dotWrap.textContent).toBe("Needs you");
+  });
 });
 
 describe("inInk", () => {

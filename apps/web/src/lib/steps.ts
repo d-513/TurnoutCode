@@ -6,7 +6,7 @@ import type { Artifact, SessionEvent, SessionEventId, StepInput, StepKind } from
 import type { ItemOf, TimelineItem } from "./timeline";
 
 /** Steps the user can choose. `fix` is a Build of a review's problems; `reconcile` is started by merges. */
-export type UserStep = "plan" | "build" | "review" | "fix";
+export type UserStep = "plan" | "build" | "review" | "orchestrator" | "fix";
 
 /**
  * A step as chosen in a message bar. `plan`: `undefined` = the newest plan (`newestPlan`), `null` = none.
@@ -18,14 +18,22 @@ export const STEPS: { kind: UserStep; label: string; hint: string }[] = [
   { kind: "plan", label: "Plan", hint: "Looks, asks what it needs and waits, changes no code, writes a plan" },
   { kind: "build", label: "Build", hint: "Carries out a plan and ticks its points, without stopping to ask" },
   { kind: "review", label: "Review", hint: "Judges the changes against the plan, changes nothing, gives a verdict" },
+  { kind: "orchestrator", label: "Orchestrator", hint: "Delegates heavy work to subagents and stays fast for your questions" },
   { kind: "fix", label: "Fix", hint: "Builds again to fix the problems the last review found" },
 ];
 
-export const STEP_LABEL: Record<StepKind | "fix", string> = { plan: "Plan", build: "Build", review: "Review", reconcile: "Reconcile", fix: "Fix" };
+export const STEP_LABEL: Record<StepKind | "fix", string> = {
+  plan: "Plan",
+  build: "Build",
+  review: "Review",
+  orchestrator: "Orchestrator",
+  reconcile: "Reconcile",
+  fix: "Fix",
+};
 
 /** `/plan …` typed at the start of a message chooses that step; what follows is the message. */
 export function typedStep(text: string): { step: UserStep; rest: string } | null {
-  const m = /^\/(plan|build|review)\s/i.exec(text);
+  const m = /^\/(plan|build|review|orchestrator)\s/i.exec(text);
   return m ? { step: m[1].toLowerCase() as UserStep, rest: text.slice(m[0].length) } : null;
 }
 
@@ -34,15 +42,15 @@ export const planOf = (c: Chosen, newest: string | null): string | null => (c.pl
 
 /** What goes to the Hub for a chosen step. */
 export function stepRequest(c: Chosen, newest: string | null): { step: StepKind; step_input: StepInput } {
-  const plan = c.kind === "plan" ? null : planOf(c, newest);
+  const plan = c.kind === "plan" ? null : c.kind === "orchestrator" ? (c.plan ?? null) : planOf(c, newest);
   return {
     step: c.kind === "fix" ? "build" : c.kind,
     step_input: { plan, base: c.kind === "review" ? (c.base ?? null) : null, problems: c.kind === "fix" ? (c.problems ?? []) : [] },
   };
 }
 
-/** A message may be empty when it starts a step: the brief says what to do. Plan wants a goal, or a chat to plan from. */
-export const stepSends = (c: Chosen | null, hasChat: boolean) => !!c && (c.kind !== "plan" || hasChat);
+/** A message may be empty when it starts a step: the brief says what to do. Plan and Orchestrator want a goal, or a chat to work from. */
+export const stepSends = (c: Chosen | null, hasChat: boolean) => !!c && ((c.kind !== "plan" && c.kind !== "orchestrator") || hasChat);
 
 /** What a message with a step is called on its head: Fix is a Build with problems. */
 export function stepName(step: StepKind, input: StepInput | undefined): string {
@@ -94,7 +102,7 @@ export function stepOutcomes(items: TimelineItem[], working: boolean): Outcome[]
   starts.forEach((start, n) => {
     const user = items[start] as ItemOf<"user">;
     const step = user.payload.step;
-    if (!step || step === "reconcile") return;
+    if (!step || step === "reconcile" || step === "orchestrator") return;
     const end = n + 1 < starts.length ? starts[n + 1] : items.length;
     const latest = n + 1 === starts.length;
     if (latest && working) return;
@@ -143,5 +151,7 @@ export function moveLabel(c: Chosen): string {
     }
     case "plan":
       return "Plan";
+    case "orchestrator":
+      return "Orchestrate";
   }
 }

@@ -8,6 +8,7 @@ import { useRoute } from "../../lib/router";
 import { appStore, resetAppStore } from "../../store/app";
 import { block, callBody, graph, lane, mockFetch, pick, project } from "../../test/fixtures";
 import { CodeView } from "../code/CodeView";
+import { setLayout } from "../code/layout";
 import { parsePatch } from "../code/parsePatch";
 import { resetWorkspaces } from "../code/workspace";
 
@@ -15,6 +16,8 @@ beforeEach(() => {
   setToken("t");
   resetAppStore();
   resetWorkspaces();
+  localStorage.removeItem("turnout.code.layout.v1");
+  setLayout({ side: true, width: 264, diff: "split", wrap: undefined });
 });
 
 const commit = (o: Partial<CommitInfo> = {}): CommitInfo => ({
@@ -183,13 +186,68 @@ describe("code page: editing", () => {
     await shown("const a");
     expect(fetch.mock.calls.some(([, i]) => i?.method === "POST")).toBe(false);
     type(await editor(), "// hi\n");
-    expect(await screen.findByText("Editing on laptop. Chats on this branch wait")).toBeTruthy();
+    expect(await screen.findByText("Editing on laptop")).toBeTruthy();
+    expect(screen.queryByText(/Chats on this branch wait/)).toBeNull();
     expect(callBody(fetch, "POST /projects/p1/code/edit")).toEqual({ branch: "main" });
     await userEvent.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(callBody(fetch, "POST /projects/p1/code/edit/s1")).toEqual({ edits: [{ op: "write", path: "src/app.ts", text: `// hi\n${APP}`, base: "h1" }] }));
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(screen.queryByText(/Chats on this branch wait/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Editing on laptop/)).toBeNull());
     expect(fetch.mock.calls.at(-1)?.[1]?.method).not.toBe("POST");
+  });
+
+  it("says chats wait only during Hub-only editing", async () => {
+    mount("?path=src/app.ts", tree(), {
+      "POST /projects/p1/code/edit": () => ({ ...session, node_id: null, node_name: null }),
+    });
+    await shown("const a");
+    type(await editor(), "// hub\n");
+    expect(await screen.findByText("Editing. Chats on this branch wait")).toBeTruthy();
+  });
+
+  it("persists word wrap toggle from the status bar across tabs", async () => {
+    mount("?path=src/app.ts");
+    await shown("const a");
+    const wrapBtn = await screen.findByTestId("word-wrap");
+    expect(wrapBtn.textContent).toBe("No wrap");
+    await userEvent.click(wrapBtn);
+    expect(wrapBtn.textContent).toBe("Wrap");
+    expect(JSON.parse(localStorage.getItem("turnout.code.layout.v1") ?? "{}").wrap).toBe(true);
+
+    // Switching tabs preserves the user's choice.
+    await userEvent.click(files().getByRole("treeitem", { name: "util.ts" }));
+    await shown("const a");
+    expect(screen.getByTestId("word-wrap").textContent).toBe("Wrap");
+  });
+
+  it("opens a custom context menu on right-click in the editor", async () => {
+    mount("?path=src/app.ts");
+    await shown("const a");
+    const ed = await screen.findByTestId("editor");
+    fireEvent.contextMenu(ed.querySelector(".cm-content")!, { clientX: 40, clientY: 40 });
+    const menu = await screen.findByRole("menu", { name: "Editor actions" });
+    expect(within(menu).getByRole("menuitem", { name: /Cut/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Copy/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Paste/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Select All/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Find…/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Toggle Word Wrap/ })).toBeTruthy();
+
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /Select All/ }));
+    const v = await editor();
+    expect(v.state.selection.main.from).toBe(0);
+    expect(v.state.selection.main.to).toBe(v.state.doc.length);
+  });
+
+  it("disables mutating context menu actions when read-only", async () => {
+    mount("?path=src/app.ts", tree({ locked: "Claude is working on “Login”." }));
+    await shown("const a");
+    const ed = await screen.findByTestId("editor");
+    fireEvent.contextMenu(ed.querySelector(".cm-content")!, { clientX: 40, clientY: 40 });
+    const menu = await screen.findByRole("menu", { name: "Editor actions" });
+    expect((within(menu).getByRole("menuitem", { name: /Cut/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: /Paste/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole("menuitem", { name: /Copy/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("only reads while a chat works there, and links to it", async () => {

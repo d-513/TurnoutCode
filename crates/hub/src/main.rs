@@ -22,10 +22,5 @@ async fn hub() -> anyhow::Result<()> {
 }
 
 fn dotenv_disabled() -> bool {
-    std::env::var("TURNOUT_NO_DOTENV").ok().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    turnout_protocol::layered::env_switch("no_dotenv").unwrap_or(false)
 }

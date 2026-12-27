@@ -4,6 +4,7 @@
 use crate::{
     agent_config,
     capabilities::HostInfo,
+    config::SettingsStore,
     executor::{Executor, ProvisionSpec, forward::ForwardTargets},
     hub_client::{HubHandler, HubLink, rpc_err},
     ipc::IpcHandler,
@@ -15,8 +16,8 @@ use turnout_protocol::{
     ids::BlockId,
     model::{NodeCapabilities, NodeStatus},
     rpc::{
-        DaemonEvent, DaemonResponse, HubRequest, InstanceOp, RpcResult, SecretFiles, StreamHeader,
-        Welcome, rpc_error_codes as codes,
+        DaemonEvent, DaemonResponse, HubRequest, InstanceOp, Json, RpcResult, SecretFiles,
+        StreamHeader, Welcome, rpc_error_codes as codes,
     },
     sandboxes::SandboxBackendKind,
 };
@@ -32,6 +33,7 @@ pub struct Node {
     pub name: String,
     pub capabilities: NodeCapabilities,
     pub host: HostInfo,
+    pub settings: Arc<SettingsStore>,
 }
 
 impl Node {
@@ -195,6 +197,12 @@ impl HubHandler for Node {
                 .and_then(|h| agent_config::read_entry(&h, harness, kind, &name))
                 .map(DaemonResponse::AgentEntry)
                 .map_err(|e| rpc_err(codes::NOT_FOUND, e)),
+            HubRequest::GetNodeConfig => Ok(DaemonResponse::NodeConfig(Json(self.settings.get()))),
+            HubRequest::UpdateNodeConfig { req: Json(req) } => self
+                .settings
+                .update(&req)
+                .map(|v| DaemonResponse::NodeConfig(Json(v)))
+                .map_err(|e| rpc_err(codes::REJECTED, e)),
             other => match &self.runner {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(

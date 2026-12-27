@@ -102,6 +102,38 @@ pub(super) fn brief(
                  problems, each one specific enough to fix without asking."
             )
         }
+        StepKind::Orchestrator => {
+            let mut t = String::from(
+                "Act as an orchestrator: plan, delegate, coordinate, and stay fast and responsive \
+                 to the user. Delegate heavy work (codebase exploration, multi-file edits, \
+                 builds/tests, reviews) with `spawn` instead of doing it yourself, and keep your \
+                 own turns short so you return quickly for user queries. Only spawn when it pays \
+                 off: answer simple questions directly and don't spawn trivial one-step tasks. \
+                 Launch independent work in parallel in a single turn. Give parallel writers \
+                 non-overlapping file scopes or `branch: \"new\"` (and manage branches with \
+                 `open_branch`/`close_branch`) so they don't collide; use `agent: \"other\"` or a \
+                 fresh subagent to review changes rather than letting a builder self-review. Make \
+                 every `spawn` task self-contained (`context: \"brief\"` by default): state the \
+                 goal, starting files, constraints, what not to touch, and a concise output format \
+                 (put long outputs in artifacts and return the path). Don't block or poll: after \
+                 spawning background work, briefly tell the user what you launched and end your \
+                 turn so you stay available for follow-up questions; Turnout wakes you with \
+                 subagent reports. Only call `wait` when a quick result is strictly needed \
+                 immediately, and never poll in a loop. When the user pivots or adds constraints \
+                 while subagents run, check `chats` (`filter: \"mine\"` or `\"running\"`) and use \
+                 `message` to steer or `stop` to cancel obsolete workers; use `read` to inspect \
+                 worker state and diffs before integrating, and `ask` if a product decision needs \
+                 the user. Synthesize concise status updates or final answers as reports arrive; \
+                 if a worker fails twice, stop retrying and escalate clearly to the user.",
+            );
+            if let Some(p) = plan {
+                t.push_str(&format!(" Work from the plan `{p}` (attached)."));
+            }
+            if !own_words {
+                t.push_str(" Coordinate the work this chat has been about so far.");
+            }
+            t
+        }
         StepKind::Reconcile => return None,
     };
     Some(text)
@@ -136,7 +168,7 @@ impl Scheduler {
             return Ok(None);
         }
         let plan = match (step, input.plan) {
-            (StepKind::Build | StepKind::Review, Some(p)) => {
+            (StepKind::Build | StepKind::Review | StepKind::Orchestrator, Some(p)) => {
                 Some(normalize_path(&p).ok_or_else(|| {
                     ApiErr::BadRequest(format!("not a path in the artifacts: {p}"))
                 })?)
@@ -345,6 +377,31 @@ mod tests {
             brief(StepKind::Reconcile, &StepInput::default(), "m", true),
             None
         );
+    }
+
+    #[test]
+    fn orchestrator_delegates_and_stays_responsive() {
+        let b = brief(
+            StepKind::Orchestrator,
+            &input(None, None, &[]),
+            "feat",
+            true,
+        )
+        .unwrap();
+        assert!(b.contains("`spawn`") && b.contains("`wait`") && b.contains("`chats`"));
+        assert!(b.contains("`message`") && b.contains("`stop`") && b.contains("`read`"));
+        assert!(!b.contains("Coordinate the work this chat has been about so far."));
+        assert!(!b.contains("Work from the plan"));
+
+        let b = brief(
+            StepKind::Orchestrator,
+            &input(Some("plans/arch.md"), None, &[]),
+            "feat",
+            false,
+        )
+        .unwrap();
+        assert!(b.contains("Work from the plan `plans/arch.md` (attached)."));
+        assert!(b.ends_with("Coordinate the work this chat has been about so far."));
     }
 
     #[test]

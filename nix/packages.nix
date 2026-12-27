@@ -37,7 +37,7 @@ let
       src = webDepsSrc;
       pnpm = pkgs.pnpm_11;
       fetcherVersion = 3;
-      hash = "sha256-8ihjzoe7z4bKvEolqB+b3L16a5k7CwzKILZN7gHZ2QM=";
+      hash = "sha256-QIUMPxhKCLG0Hgm2c7JK07mxxWBF7vnGuJXxtAEpW18=";
     };
     nativeBuildInputs = [
       pkgs.nodejs

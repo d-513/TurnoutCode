@@ -1,16 +1,30 @@
 // One CodeMirror for all file tabs: switching tabs swaps its state, so undo, cursor and scroll
 // position stay with the file. Loaded only when the first file is opened.
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { indentLess, indentMore, redo, undo } from "@codemirror/commands";
-import { openLintPanel, setDiagnosticsEffect } from "@codemirror/lint";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { indentLess, indentMore, redo, selectAll, undo } from "@codemirror/commands";
+import { diagnosticCount, openLintPanel, setDiagnosticsEffect } from "@codemirror/lint";
 import { closeSearchPanel, openSearchPanel } from "@codemirror/search";
 import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, scrollPastEnd } from "@codemirror/view";
-import { conflictView, nextConflict } from "./conflictView";
+import { copyText } from "../../../lib/clipboard";
+import { notify } from "../../../store/app";
+import { keys } from "../keys";
+import { effectiveWrap, setLayout, useCodeLayout } from "../layout";
+import { ContextMenu, useContextMenu, type Action } from "../parts";
+import {
+  lspCapabilities,
+  runFindReferences,
+  runFormatDocument,
+  runGoToDefinition,
+  runGoToImplementation,
+  runGoToTypeDefinition,
+  runRenameSymbol,
+} from "../lsp/client";
 import { follow, lspLook, lspSlot, withoutServer } from "../lsp/extension";
 import type { LspSessions } from "../lsp/sessions";
+import { conflictView, nextConflict } from "./conflictView";
 import { changeMarks, setCommitted } from "./marks";
-import { baseSetup, cursorOf, External, fitTo, setAccess, textChange, type Cursor, type Fit } from "./setup";
+import { baseSetup, cursorOf, External, fitTo, isWrapped, setAccess, setWrapping, textChange, type Cursor, type Fit } from "./setup";
 
 export type EditorCommand = "undo" | "redo" | "indent" | "outdent" | "find" | "nextConflict" | "problems";
 
@@ -24,6 +38,9 @@ export type EditorProps = {
   /** Phones read first: no keyboard until Edit is pressed. */
   typing: boolean;
   touch: boolean;
+  /** Explicit word-wrap override; `undefined` follows the persisted code layout (auto: prose wraps, code doesn't). */
+  wrap?: boolean;
+  onToggleWrap?: (next: boolean) => void;
   /** The committed text, to mark what differs. `null`: nothing to compare with. */
   committed: string | null;
   reveal: { line: number; from?: number; to?: number; n: number } | null;
@@ -40,7 +57,7 @@ export type EditorProps = {
 
 type Kept = { state: EditorState; scroll: StateEffect<unknown>; fit: Fit };
 /** What the extensions call. Shared by all kept states, so it lives with them. */
-type Handlers = Pick<EditorProps, "onChange" | "onCursor" | "onShowDiff">;
+type Handlers = Pick<EditorProps, "onChange" | "onCursor" | "onShowDiff"> & { onToggleWrap: (next: boolean) => void };
 
 /** The place a search result or link pointed at, until the next key. */
 const setFound = StateEffect.define<{ from: number; to: number } | null>();
@@ -55,18 +72,141 @@ const found = StateField.define({
 
 const COMMANDS: Record<EditorCommand, (v: EditorView) => unknown> = { undo, redo, indent: indentMore, outdent: indentLess, find: openSearchPanel, nextConflict, problems: openLintPanel };
 
+function selectedText(state: EditorState): string {
+  return state.selection.ranges
+    .filter((r) => !r.empty)
+    .map((r) => state.sliceDoc(r.from, r.to))
+    .join("\n");
+}
+
+function buildMenuActions(v: EditorView, readOnly: boolean, onToggleWrap: (next: boolean) => void): Action[] {
+  const actions: Action[] = [];
+  const caps = lspCapabilities(v);
+  if (caps.connected) {
+    const lsp: Action[] = [];
+    if (caps.definition) lsp.push({ label: "Go to Definition", shortcut: "F12", onSelect: () => { v.focus(); runGoToDefinition(v); } });
+    if (caps.typeDefinition) lsp.push({ label: "Go to Type Definition", onSelect: () => { v.focus(); runGoToTypeDefinition(v); } });
+    if (caps.implementation) lsp.push({ label: "Go to Implementation", onSelect: () => { v.focus(); runGoToImplementation(v); } });
+    if (caps.references) lsp.push({ label: "Find All References", shortcut: keys("Shift+F12"), onSelect: () => { v.focus(); runFindReferences(v); } });
+    if (caps.rename) lsp.push({ label: "Rename Symbol", shortcut: "F2", disabled: readOnly, onSelect: () => { v.focus(); runRenameSymbol(v); } });
+    if (caps.format) lsp.push({ label: "Format Document", shortcut: keys("Shift+Alt+F"), disabled: readOnly, onSelect: () => { v.focus(); runFormatDocument(v); } });
+    if (lsp.length) actions.push(...lsp, "separator");
+  }
+
+  actions.push(
+    {
+      label: "Cut",
+      shortcut: keys("Mod+X"),
+      disabled: readOnly,
+      onSelect: () => {
+        if (v.state.readOnly) return;
+        const hasSelection = v.state.selection.ranges.some((r) => !r.empty);
+        const content = hasSelection ? selectedText(v.state) : `${v.state.doc.lineAt(v.state.selection.main.head).text}\n`;
+        void copyText(content).then((ok) => {
+          if (!ok) return notify("error", "This browser doesn't allow copying here");
+          if (hasSelection) {
+            v.dispatch(v.state.replaceSelection(""), { userEvent: "delete.cut" });
+          } else {
+            const line = v.state.doc.lineAt(v.state.selection.main.head);
+            const to = line.number < v.state.doc.lines ? line.to + 1 : line.to;
+            const from = line.number === v.state.doc.lines && line.from > 0 ? line.from - 1 : line.from;
+            v.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+          }
+          v.focus();
+        });
+      },
+    },
+    {
+      label: "Copy",
+      shortcut: keys("Mod+C"),
+      onSelect: () => {
+        const content = selectedText(v.state) || v.state.doc.lineAt(v.state.selection.main.head).text;
+        void copyText(content).then((ok) => ok || notify("error", "This browser doesn't allow copying here"));
+        v.focus();
+      },
+    },
+    {
+      label: "Paste",
+      shortcut: keys("Mod+V"),
+      disabled: readOnly,
+      onSelect: () => {
+        if (v.state.readOnly) return;
+        if (!navigator.clipboard?.readText) {
+          notify("warn", `Use ${keys("Mod+V")} to paste in this browser`);
+          v.focus();
+          return;
+        }
+        void navigator.clipboard.readText().then(
+          (clip) => {
+            if (!v.state.readOnly && clip) v.dispatch(v.state.replaceSelection(clip), { scrollIntoView: true, userEvent: "input.paste" });
+            v.focus();
+          },
+          () => {
+            notify("warn", `Use ${keys("Mod+V")} to paste in this browser`);
+            v.focus();
+          },
+        );
+      },
+    },
+    {
+      label: "Select All",
+      shortcut: keys("Mod+A"),
+      onSelect: () => {
+        selectAll(v);
+        v.focus();
+      },
+    },
+    "separator",
+    {
+      label: "Find…",
+      shortcut: keys("Mod+F"),
+      onSelect: () => {
+        v.focus();
+        openSearchPanel(v);
+      },
+    },
+    {
+      label: "Toggle Word Wrap",
+      shortcut: keys("Alt+Z"),
+      onSelect: () => {
+        const next = !isWrapped(v.state);
+        v.dispatch({ effects: setWrapping(next) });
+        onToggleWrap(next);
+        v.focus();
+      },
+    },
+  );
+
+  if (diagnosticCount(v.state) > 0) {
+    actions.push({
+      label: "Show Problems",
+      shortcut: keys("Mod+Shift+M"),
+      onSelect: () => {
+        v.focus();
+        openLintPanel(v);
+      },
+    });
+  }
+
+  return actions;
+}
+
 export default function Editor(p: EditorProps) {
   const { views, id, path, text, touch } = p;
+  const layout = useCodeLayout();
+  const wrap = p.wrap !== undefined ? p.wrap : layout.wrap;
+  const onToggleWrap = p.onToggleWrap ?? ((next: boolean) => setLayout({ wrap: next }));
   const parent = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const shown = useRef<{ id: string; fit: Fit } | null>(null);
-  const handlers = (views.get(":handlers") ?? views.set(":handlers", { current: p }).get(":handlers")) as { current: Handlers };
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; actions: Action[] } | null>(null);
+  const handlers = (views.get(":handlers") ?? views.set(":handlers", { current: { ...p, onToggleWrap } }).get(":handlers")) as { current: Handlers };
   useLayoutEffect(() => {
-    handlers.current = p;
+    handlers.current = { ...p, onToggleWrap };
   });
 
   const extensions = () => [
-    baseSetup(touch),
+    baseSetup(touch, true, (next) => handlers.current.onToggleWrap(next)),
     touch ? [] : scrollPastEnd(),
     changeMarks(() => handlers.current.onShowDiff()),
     conflictView,
@@ -103,18 +243,25 @@ export default function Editor(p: EditorProps) {
   useLayoutEffect(() => {
     const v = view.current!;
     put();
+    setMenu(null);
     const kept = views.get(id) as Kept | undefined;
     const late = (effect: StateEffect<unknown> | null) => {
       if (effect && shown.current?.id === id) view.current?.dispatch({ effects: effect });
     };
     v.setState(kept?.state ?? EditorState.create({ doc: text, extensions: extensions() }));
-    const { fit, effects } = fitTo(path, v.state.doc.toString(), late);
+    const { fit, effects } = fitTo(path, v.state.doc.toString(), late, wrap);
     shown.current = { id, fit: kept?.fit ?? fit };
     v.dispatch({ effects: [...effects, setAccess(p.readOnly, p.typing)] });
     if (kept) v.dispatch({ effects: kept.scroll });
     p.onFit(shown.current.fit);
     p.onCursor(cursorOf(v.state));
   }, [id]);
+
+  useLayoutEffect(() => {
+    const v = view.current!;
+    const shouldWrap = effectiveWrap(wrap, path);
+    if (isWrapped(v.state) !== shouldWrap) v.dispatch({ effects: setWrapping(shouldWrap) });
+  }, [id, path, wrap]);
 
   useLayoutEffect(() => {
     const v = view.current!;
@@ -161,5 +308,31 @@ export default function Editor(p: EditorProps) {
     return () => clearTimeout(timer);
   }, [id, p.focus]);
 
-  return <div ref={parent} className="code-editor min-h-0 flex-1" data-testid="editor" />;
+  const contextBind = useContextMenu((at) => {
+    const v = view.current;
+    if (!v) return;
+    const pos = v.posAtCoords({ x: at.x, y: at.y });
+    if (pos !== null) {
+      const inside = v.state.selection.ranges.some((r) => pos >= r.from && pos <= r.to);
+      if (!inside) v.dispatch({ selection: EditorSelection.cursor(pos) });
+    }
+    setMenu({ at, actions: buildMenuActions(v, p.readOnly, handlers.current.onToggleWrap) });
+  });
+
+  const editorEvents = touch
+    ? {}
+    : {
+        ...contextBind,
+        onContextMenu: (e: React.MouseEvent) => {
+          if (e.target instanceof Element && e.target.closest(".cm-panels, .cm-tooltip")) return;
+          contextBind.onContextMenu(e);
+        },
+      };
+
+  return (
+    <>
+      <div ref={parent} className="code-editor min-h-0 flex-1" data-testid="editor" {...editorEvents} />
+      {menu ? <ContextMenu at={menu.at} label="Editor actions" actions={menu.actions} onClose={() => setMenu(null)} /> : null}
+    </>
+  );
 }

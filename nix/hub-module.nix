@@ -23,6 +23,7 @@ let
       preview_domain = cfg.previewDomain;
       origin_poll_secs = cfg.originPollSeconds;
       admin_user = cfg.adminUser;
+      allow_ui_config_edit = cfg.allowUiConfigEdit;
     }
     // lib.optionalAttrs (cfg.corsOrigins != [ ]) { cors_origins = cfg.corsOrigins; }
     // lib.optionalAttrs (cfg.irohAdvertiseAddrs != [ ]) {
@@ -187,6 +188,15 @@ in
       type = types.str;
       default = "admin";
       description = "Bootstrap admin username. The password is TURNOUT_ADMIN_PASSWORD in `environmentFile`.";
+    };
+
+    allowUiConfigEdit = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Allow administrators to edit global Hub settings from the UI (`PATCH /api/v1/settings`).
+        Set to `false` to keep Hub configuration strictly declarative via NixOS / `hub.toml` / env vars.
+      '';
     };
 
     disablePasswordLogin = mkOption {

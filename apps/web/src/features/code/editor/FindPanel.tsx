@@ -64,8 +64,8 @@ function Find({ view, version }: { view: EditorView; version: number }) {
       role="search"
       aria-label="Find in this file"
       onKeyDown={onKey}
-      style={{ "--control-h": "26px" } as React.CSSProperties}
-      className="flex w-[min(27rem,calc(100vw-28px))] items-start gap-1 rounded-b-lg bg-overlay py-1 pr-1 pl-0.5 font-sans text-sm tracking-normal shadow-pop pointer-coarse:[--control-h:36px]!"
+      style={{ "--control-h": "28px" } as React.CSSProperties}
+      className="flex w-[min(27rem,calc(100vw-28px))] items-start gap-1.5 rounded-xl bg-overlay p-1.5 font-sans text-sm tracking-normal shadow-pop pointer-coarse:[--control-h:36px]!"
     >
       <button
         type="button"
@@ -74,7 +74,7 @@ function Find({ view, version }: { view: EditorView; version: number }) {
         title="Replace"
         disabled={readOnly}
         onClick={() => setReplacing((r) => !r)}
-        className={cx("flex w-[18px] shrink-0 items-center justify-center self-stretch rounded-sm text-faint hover:bg-fg/[0.06] hover:text-fg", readOnly && "invisible")}
+        className={cx("flex w-5 shrink-0 items-center justify-center self-stretch rounded-md text-faint hover:bg-fg/[0.06] hover:text-fg", readOnly && "invisible")}
       >
         <IconChevron size={12} className={cx(replacing && "rotate-90")} />
       </button>
@@ -135,10 +135,10 @@ function Find({ view, version }: { view: EditorView; version: number }) {
               }}
               inputClassName="px-2!"
             />
-            <button type="button" disabled={!total} onClick={() => replaceNext(view)} className="h-6 shrink-0 rounded-sm px-2 text-xs text-fg hover:bg-fg/[0.06] disabled:text-faint">
+            <button type="button" disabled={!total} onClick={() => replaceNext(view)} className="h-6 shrink-0 rounded-md px-2 text-xs text-fg hover:bg-fg/[0.06] disabled:text-faint">
               Replace
             </button>
-            <button type="button" disabled={!total} onClick={() => replaceAll(view)} className="h-6 shrink-0 rounded-sm px-2 text-xs text-fg hover:bg-fg/[0.06] disabled:text-faint">
+            <button type="button" disabled={!total} onClick={() => replaceAll(view)} className="h-6 shrink-0 rounded-md px-2 text-xs text-fg hover:bg-fg/[0.06] disabled:text-faint">
               All
             </button>
           </div>

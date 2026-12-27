@@ -4,6 +4,7 @@ import { loadMe, startRealtime, useApp } from "./store/app";
 import { ping, useHubLink } from "./api/hub";
 import { onThisComputer } from "./components/Offline";
 import { useRoute } from "./lib/router";
+import { useDesktopMenu } from "./lib/desktopMenu";
 import { Layout } from "./components/Layout";
 import { Toasts } from "./components/Toasts";
 import { BareTitleBar } from "./components/WindowChrome";
@@ -16,13 +17,14 @@ import { RenameHost } from "./features/blocks/RenameChat";
 import { CodeView } from "./features/code/CodeView";
 import { ArtifactsView } from "./features/artifacts/ArtifactsView";
 import { DashboardsView } from "./features/dashboards/DashboardsView";
-import { CodeGraphView } from "./features/codegraph/CodeGraphView";
+import { ProjectSettingsView } from "./features/projects/ProjectSettingsView";
 import { AppsView } from "./features/apps/AppsView";
 import { TerminalView } from "./features/terminal/TerminalView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
 
 export function App() {
+  useDesktopMenu();
   const token = useApp((s) => s.token);
   const currentUser = useApp((s) => s.currentUser);
   const hub = useHubLink().state;
@@ -70,8 +72,8 @@ function Authed() {
         <ArtifactsView key={route.projectId} projectId={route.projectId} path={route.path} />
       ) : route.name === "dashboards" ? (
         <DashboardsView key={route.projectId} projectId={route.projectId} dashboard={route.dashboard} />
-      ) : route.name === "codegraph" ? (
-        <CodeGraphView key={route.projectId} projectId={route.projectId} initialBranch={route.branch} />
+      ) : route.name === "project-settings" ? (
+        <ProjectSettingsView key={route.projectId} projectId={route.projectId} tab={route.tab} branch={route.branch} />
       ) : route.name === "app" ? (
         <AppsView key={route.projectId} projectId={route.projectId} branch={route.branch} />
       ) : route.name === "terminal" ? (

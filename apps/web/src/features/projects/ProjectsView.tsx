@@ -1,22 +1,20 @@
 // Projects command center: repositories, sync state, active sessions, PRs + CI, and branch
 // quick actions. OWNER: W5 (Team C).
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import type { BranchLane, ForgeKind, Project } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { deleteProject, loadGraph, loadProjects, notify, renameProject, setProjectOrigin, updateProjectCapabilities, useApp } from "../../store/app";
+import { loadGraph, loadProjects, notify, useApp } from "../../store/app";
 import { href, navigate } from "../../lib/router";
 import { isQuarantineBranch } from "../../lib/format";
 import { unarchived } from "../../lib/graph";
 import { PageHeader } from "../../components/Layout";
-import { Button, EmptyState, ErrorLine, IconButton, Menu, Modal, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
-import { Field, PathInput, TextField } from "../../components/form";
+import { Button, EmptyState, ErrorLine, IconButton, Menu, ProjectLogo, Skeleton, Spinner } from "../../components/ui";
 import { BehindBadge, PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
-import { IconCodeGraph, IconPlus, IconRefresh, IconSettings, IconTool, IconTrash } from "../../components/icons";
-import { getProjectFolders, isTauri, pickFolder, setProjectFolder } from "../../lib/tauri";
-import { CapabilityList } from "../blocks/Capabilities";
-import { projectCapabilityDefaults, type CapabilityValues } from "../../lib/capabilities";
+import { IconPlus, IconRefresh, IconSettings, IconTrash } from "../../components/icons";
+import { getProjectFolders, isTauri } from "../../lib/tauri";
 import { CreateProjectModal } from "./CreateProjectModal";
+import { DeleteProjectModal } from "./ProjectSettingsView";
 import { PrActions } from "./PrActions";
 import { BranchName } from "../../components/BranchName";
 
@@ -46,15 +44,6 @@ export function ProjectsView() {
       .finally(() => setRefreshing(false));
   };
   useEffect(refresh, []);
-
-  const onFolderChange = (projectId: string, path: string | null) => {
-    setFolders((prev) => {
-      const next = { ...prev };
-      if (path) next[projectId] = path;
-      else delete next[projectId];
-      return next;
-    });
-  };
 
   const offline = useHubLink().state === "offline";
   const newProject = (
@@ -97,7 +86,6 @@ export function ProjectsView() {
                 key={p.id}
                 project={p}
                 folder={desktop ? (folders[p.id] ?? null) : null}
-                onFolderChange={desktop ? (path) => onFolderChange(p.id, path) : undefined}
               />
             ))}
           </div>
@@ -111,16 +99,14 @@ export function ProjectsView() {
 function ProjectCard({
   project,
   folder,
-  onFolderChange,
 }: {
   project: Project;
   folder: string | null;
-  onFolderChange?: (path: string | null) => void;
 }) {
   const graph = useApp((s) => s.graphs[project.id]);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
-  const [dialog, setDialog] = useState<"rename" | "origin" | "folder" | "capabilities" | "delete" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
     loadGraph(project.id).catch((e) => setError(errorMessage(e)));
   }, [project.id]);
@@ -173,15 +159,9 @@ function ProjectCard({
           label={`Actions for ${project.name}`}
           items={[
             { label: "New chat", icon: <IconPlus size={14} />, onSelect: () => navigate({ name: "new-chat", projectId: project.id }) },
-            { label: "Default capabilities…", icon: <IconSettings size={14} />, onSelect: () => setDialog("capabilities") },
-            { label: "Code Graph…", icon: <IconCodeGraph size={14} />, onSelect: () => navigate({ name: "codegraph", projectId: project.id }) },
-            { label: "Rename…", icon: <IconTool size={14} />, onSelect: () => setDialog("rename") },
-            { label: project.origin_url ? "Change origin…" : "Set origin…", icon: <IconTool size={14} />, onSelect: () => setDialog("origin") },
-            ...(onFolderChange
-              ? [{ label: "Folder on this computer…", icon: <IconTool size={14} />, onSelect: () => setDialog("folder") }]
-              : []),
+            { label: "Project settings", icon: <IconSettings size={14} />, onSelect: () => navigate({ name: "project-settings", projectId: project.id }) },
             "separator",
-            { label: "Delete…", icon: <IconTrash size={14} />, danger: true, onSelect: () => setDialog("delete") },
+            { label: "Delete…", icon: <IconTrash size={14} />, danger: true, onSelect: () => setConfirmDelete(true) },
           ]}
         />
       </div>
@@ -234,306 +214,8 @@ function ProjectCard({
           <Skeleton className="h-3 w-2/3" />
         </div>
       )}
-      {dialog === "capabilities" ? <CapabilitiesModal project={project} onClose={() => setDialog(null)} /> : null}
-      {dialog === "rename" ? <RenameModal project={project} onClose={() => setDialog(null)} /> : null}
-      {dialog === "origin" ? <OriginModal project={project} onClose={() => setDialog(null)} /> : null}
-      {dialog === "folder" && onFolderChange ? (
-        <FolderModal project={project} folder={folder} onChange={onFolderChange} onClose={() => setDialog(null)} />
-      ) : null}
-      {dialog === "delete" ? <DeleteModal project={project} chats={sessions.length} onClose={() => setDialog(null)} /> : null}
+      {confirmDelete ? <DeleteProjectModal project={project} chats={sessions.length} onClose={() => setConfirmDelete(false)} /> : null}
     </section>
-  );
-}
-
-function CapabilitiesModal({ project, onClose }: { project: Project; onClose: () => void }) {
-  const initial = projectCapabilityDefaults(project);
-  const [values, setValues] = useState<CapabilityValues>(initial);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const dirty = values.browser !== initial.browser || values.desktop !== initial.desktop;
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await updateProjectCapabilities(project.id, {
-        default_use_browser: values.browser,
-        default_use_desktop: values.desktop,
-      });
-      notify("info", `Updated default capabilities for ${project.name}`);
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      title="Default capabilities"
-      description={`Applied to new chats in ${project.name}. Individual chats can still change these at any time.`}
-      size="sm"
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" type="submit" form="project-capabilities" busy={busy} disabled={!dirty || busy}>
-            Save defaults
-          </Button>
-        </>
-      }
-    >
-      <form id="project-capabilities" onSubmit={submit} className="pt-1">
-        <ErrorLine error={error} />
-        <CapabilityList
-          values={values}
-          onChange={(k, enabled) => setValues((v) => ({ ...v, [k]: enabled }))}
-          disabled={busy}
-        />
-      </form>
-    </Modal>
-  );
-}
-
-function RenameModal({ project, onClose }: { project: Project; onClose: () => void }) {
-  const [name, setName] = useState(project.name);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await renameProject(project.id, name.trim());
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title="Rename project"
-      size="sm"
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" type="submit" form="rename-project" busy={busy} disabled={!name.trim() || name.trim() === project.name}>
-            Rename
-          </Button>
-        </>
-      }
-    >
-      <form id="rename-project" onSubmit={submit} className="pt-1">
-        <Field label="Project name" error={error} className="mb-0">
-          <TextField value={name} onValue={setName} onFocus={(e) => e.target.select()} autoComplete="off" spellCheck={false} />
-        </Field>
-      </form>
-    </Modal>
-  );
-}
-
-function OriginModal({ project, onClose }: { project: Project; onClose: () => void }) {
-  const [url, setUrl] = useState(project.origin_url ?? "");
-  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const trimmed = url.trim();
-  const apply = async (to: string | null) => {
-    setBusy(to === null ? "remove" : "save");
-    setError(null);
-    try {
-      await setProjectOrigin(project.id, to);
-      notify("info", to ? `${project.name} now follows ${to}` : `${project.name} has no origin now`);
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-      setBusy(null);
-    }
-  };
-  return (
-    <Modal
-      title={project.origin_url ? "Change origin" : "Set origin"}
-      onClose={onClose}
-      footer={
-        <>
-          {project.origin_url ? (
-            <Button variant="ghost" className="mr-auto" busy={busy === "remove"} disabled={busy !== null} onClick={() => void apply(null)}>
-              Remove origin
-            </Button>
-          ) : null}
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" type="submit" form="project-origin" busy={busy === "save"} disabled={!trimmed || trimmed === project.origin_url || busy !== null}>
-            {project.origin_url ? "Change" : "Set origin"}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="project-origin"
-        className="pt-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (trimmed && trimmed !== project.origin_url) void apply(trimmed);
-        }}
-      >
-        <Field
-          label="Origin"
-          hint="A Git address (https://… or git@…), or a folder on the Hub's computer. The Hub checks that it can reach it first. The branches in Turnout stay; node folders get the new origin when a chat next starts there."
-          error={error}
-          className="mb-0"
-        >
-          <TextField mono value={url} onValue={setUrl} placeholder="git@github.com:acme/api.git" autoComplete="off" spellCheck={false} />
-        </Field>
-      </form>
-    </Modal>
-  );
-}
-
-function FolderModal({
-  project,
-  folder,
-  onChange,
-  onClose,
-}: {
-  project: Project;
-  folder: string | null;
-  onChange: (path: string | null) => void;
-  onClose: () => void;
-}) {
-  const [path, setPath] = useState(folder ?? "");
-  const [busy, setBusy] = useState<"save" | "reset" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const trimmed = path.trim();
-
-  const browse = async () => {
-    try {
-      const picked = await pickFolder(`Choose folder for ${project.name}`);
-      if (picked) setPath(picked);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
-
-  const apply = async (to: string | null) => {
-    setBusy(to === null ? "reset" : "save");
-    setError(null);
-    try {
-      const saved = await setProjectFolder(project.id, to);
-      onChange(saved);
-      notify(
-        "info",
-        saved
-          ? `${project.name} will use ${saved} on this computer`
-          : `${project.name} will use the default projects folder on this computer`,
-      );
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err));
-      setBusy(null);
-    }
-  };
-
-  return (
-    <Modal
-      title="Folder on this computer"
-      onClose={onClose}
-      footer={
-        <>
-          {folder ? (
-            <Button variant="ghost" className="mr-auto" busy={busy === "reset"} disabled={busy !== null} onClick={() => void apply(null)}>
-              Use default
-            </Button>
-          ) : null}
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" type="submit" form="project-folder" busy={busy === "save"} disabled={!trimmed || trimmed === folder || busy !== null}>
-            Save
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="project-folder"
-        className="pt-1"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (trimmed && trimmed !== folder) void apply(trimmed);
-        }}
-      >
-        <Field
-          label="Project folder"
-          hint={`An existing clone or where to clone ${project.name} on this computer. ${project.default_branch} runs here; other branches use worktrees next to it. Other computers keep using their own default folder.`}
-          error={error}
-          className="mb-0"
-        >
-          {(id) => (
-            <PathInput
-              id={id}
-              value={path}
-              placeholder="Default projects folder"
-              onValue={setPath}
-              onBrowse={() => void browse()}
-            />
-          )}
-        </Field>
-      </form>
-    </Modal>
-  );
-}
-
-function DeleteModal({ project, chats, onClose }: { project: Project; chats: number; onClose: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <Modal
-      title={`Delete ${project.name}?`}
-      size="sm"
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            busy={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await deleteProject(project.id);
-                notify("info", `Deleted ${project.name}`);
-              } catch (e) {
-                setError(errorMessage(e));
-                setBusy(false);
-              }
-            }}
-          >
-            Delete project
-          </Button>
-        </>
-      }
-    >
-      <ErrorLine error={error} />
-      <p className="text-sm leading-relaxed text-muted">
-        This removes {chats ? `its ${chats} ${chats === 1 ? "chat" : "chats"} and ` : ""}Turnout's copy of the repository, including branches that were
-        never pushed.{" "}
-        {project.origin_url ? (
-          <>
-            <span className="font-mono text-xs break-all text-fg">{project.origin_url}</span> stays as it is.
-          </>
-        ) : (
-          "It has no origin, so there is no other copy on the Hub."
-        )}
-      </p>
-    </Modal>
   );
 }
 

@@ -136,6 +136,10 @@ web-dist:
 build-desktop: doctor-desktop build-web ## Build the desktop app (release; the web UI is bundled into it)
 	$(CARGO) build -p turnout-desktop -p turnout-daemon --features turnout-desktop/custom-protocol --release
 
+.PHONY: macos-app
+macos-app: ## Package macOS Turnout Code.app + DMG (dist/macos/; pass MACOS_BUNDLE_ARGS for flags)
+	bash packaging/macos/bundle.sh $(MACOS_BUNDLE_ARGS)
+
 .PHONY: release
 release: db build-web ## Release build of hub/daemon/cli
 	$(CARGO) build --release

@@ -7,7 +7,8 @@ import { copyText } from "../../lib/clipboard";
 import { href, navigate } from "../../lib/router";
 import { notify } from "../../store/app";
 import { PageHeader } from "../../components/Layout";
-import { Button, cx, EmptyState, IconButton, Menu, Segmented, type MenuItem } from "../../components/ui";
+import { Button, cx, EmptyState, IconButton, Menu, Segmented, Tooltip, type MenuItem } from "../../components/ui";
+import { IconSidebar } from "../../components/icons";
 import { SearchInput } from "../../components/form";
 import { addFolder, deleteArtifact, downloadArtifact, moveArtifact, useArtifacts, useOpenFolders, writeArtifact } from "./data";
 import { Confirm, NameDialog, SendToChat, upload, UploadDialog } from "./dialogs";
@@ -26,6 +27,28 @@ type Dialog =
   | { kind: "send"; path: string };
 
 const at = (projectId: ProjectId, path?: string) => href({ name: "artifacts", projectId, ...(path ? { path } : {}) });
+const SIDEBAR_KEY = "turnout.artifacts.sidebar.open";
+
+function useArtifactsSidebar(): [boolean, () => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggle = () =>
+    setOpen((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next ? "1" : "0");
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  return [open, toggle];
+}
 
 /** What the page's frame needs besides the file: its menu. */
 const PageContext = createContext<{ menu: (path: string) => MenuItem[] }>({ menu: () => [] });
@@ -38,6 +61,7 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
   const [phoneTab, setPhoneTab] = useState<"recent" | "folders">("recent");
   const [dragging, setDragging] = useState(false);
   const phone = useMedia("(width < 48rem)");
+  const [treeOpen, toggleTree] = useArtifactsSidebar();
   const [open, toggle, reveal] = useOpenFolders(projectId);
 
   const found = useMemo(() => (query.trim() ? files.filter((a) => matches(a, query)) : files), [files, query]);
@@ -123,7 +147,7 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
   );
 
   const tree = (
-    <aside aria-label="Folders" className={cx("flex min-h-0 flex-col md:w-72 md:shrink-0 md:border-r md:border-line", phone ? "flex-1" : "")}>
+    <aside aria-label="Folders" className={cx("flex min-h-0 flex-col md:w-72 md:shrink-0 md:border-r md:border-line-soft md:bg-pane", phone ? "flex-1" : "")}>
       <div className="flex h-11 shrink-0 items-center gap-1 pr-2 pl-4">
         <h2 className="min-w-0 flex-1 truncate text-xs font-semibold text-fg">Folders</h2>
         <IconButton label="New file" size="xs" onClick={() => setDialog({ kind: "new-file", dir: here })}>
@@ -134,6 +158,9 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
         </IconButton>
         <IconButton label="Upload files" size="xs" onClick={() => setDialog({ kind: "upload", dir: folder?.path ?? UPLOADS_DIR })}>
           <IconUpload size={14} />
+        </IconButton>
+        <IconButton label="Hide folders" size="xs" className="max-md:hidden" onClick={toggleTree}>
+          <IconSidebar size={14} />
         </IconButton>
       </div>
       <div className="shrink-0 px-3 pb-2">
@@ -214,7 +241,7 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
       </Pad>
     );
 
-  const showTree = !phone || (!path && phoneTab === "folders");
+  const showTree = phone ? !path && phoneTab === "folders" : treeOpen;
   const showMain = !phone || !!path || phoneTab === "recent";
 
   return (
@@ -223,6 +250,13 @@ export function ArtifactsView({ projectId, path }: { projectId: ProjectId; path?
         title="Artifacts"
         actions={
           <>
+            {!treeOpen ? (
+              <Tooltip content="Show folders" side="bottom" className="max-md:hidden">
+                <IconButton label="Show folders" tooltip={false} size="sm" onClick={toggleTree}>
+                  <IconSidebar size={15} />
+                </IconButton>
+              </Tooltip>
+            ) : null}
             <Button size="sm" className="max-md:hidden" onClick={() => setDialog({ kind: "upload", dir: folder?.path ?? UPLOADS_DIR })}>
               Upload
             </Button>
@@ -267,7 +301,7 @@ function folderPaths(f: Folder): string[] {
 function Pad({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-4xl px-4 py-5 md:px-8 md:py-7">{children}</div>
+      <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8 md:py-7">{children}</div>
     </div>
   );
 }
