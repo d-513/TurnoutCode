@@ -6,17 +6,17 @@ Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md); eve
 ## Rules
 
 1. **Keep this file current.** Update it when you add or change a core module, API route, RPC message, DB migration, env var or
-   `make` command. Keep entries short: say where things are and what must stay true, link to files, don't retell the code.
+   `just` recipe. Keep entries short: say where things are and what must stay true, link to files, don't retell the code.
    Add a line to `docs/History.md` for larger work (what it did, what was not tested).
 2. **No backward compatibility.** One user, in development. Rename, remove and reshape APIs, RPC, schema, config and UI freely. No
    fallbacks, version checks, shims, aliases or deprecated fields; delete those you find. Hub, daemons, desktop and web are always built
-   and restarted together. If you break `.dev/` state, fix it yourself (`make db`, `make db-reset`).
+   and restarted together. If you break `.dev/` state, fix it yourself (`just db`, `just db-reset`).
 3. **Fix what you find broken.** A failing, flaky or hanging test, a warning or a broken command is yours, even if you didn't cause it.
    Never skip, `#[ignore]` or filter it out. Only when a fix needs the user (credentials, hardware, a product decision) say so with what you found.
 4. **Offline first: the Hub is never a gate.** Without the Hub the app still opens and shows what this computer has (projects, folders,
    files, git, artifacts, cached chats), degraded and honest about it. The desktop app bundles its own UI. No blocking "can't reach the
    Hub" screens. Every feature must say what it does offline (see [Offline](#offline)).
-5. **Gate before committing:** `make lint test`. Commit straight to `main`.
+5. **Gate before committing:** `just lint test`. Commit straight to `main`.
 
 ## 1. What it is
 
@@ -64,16 +64,16 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 ## 3. Layout
 
 ```text
-Makefile, flake.nix          all commands; Linux dev shell for the desktop app and language servers for the Code page
+justfile, flake.nix          all commands; Linux dev shell for the desktop app and language servers for the Code page
 .env.example / .env          dev config (see §8)
 nix/, Containerfile         packages + NixOS/home-manager modules (flake.nix), Hub image (§4 Packaging)
 packaging/macos/            macOS `.app` + `.dmg` bundler (`bundle.sh`), Homebrew Cask renderer (`render-cask.sh`), Hardened Runtime `entitlements.plist`
-brand/                       logo source; `make icons` makes every icon from brand/mark.svg
+brand/                       logo source; `just icons` makes every icon from brand/mark.svg
 docs/                        V1_Blueprint (spec), CONFIG (every option), Install, History, plans: Applications, Dashboards, Browser, Computer_Use, Subagents, Environments, Git, Artifacts, Credentials, Modes, Turnout_MCP
 migrations/hub/NNNN_*.sql    Hub schema, one numbered file per change (names say what they do)
 migrations/daemon/NNNN_*.sql the node's <state_dir>/local_cache.db
 crates/
-  protocol/   shared contracts (§5.1); examples/export_bindings.rs = `make bindings`
+  protocol/   shared contracts (§5.1); examples/export_bindings.rs = `just bindings`
   cas/        BlobStore (<root>/<hex[0..2]>/<hex>), walker (git status -z), snapshot, hydrate, unfinished (merges in progress)
   codegraph/  native Rust Code Graph engine: tree-sitter (11 langs), SCIP wire/JSON decoder, content-addressed per-project SQLite+FTS5 store, resolution, dirty overlay, query engine (§5.22)
   hub/        src/{api,db,scheduler}/ = HTTP handlers / queries / rules; transport/ (iroh), git/ (mirrors), forge/ (git hosts),
@@ -93,27 +93,27 @@ apps/web/src/
 
 ## 4. Build, run, test
 
-Always through `make` (`make help`).
+Always through `just` (`just` or `just help`).
 
 | Command | What it does |
 |---|---|
-| `make setup` | first run: `env` + `doctor` + `install` + `db` |
-| `make env` | create `.env` from `.env.example` with random secrets (no-op if present) |
-| `make doctor` / `doctor-desktop` | check the tools / the desktop's native libs (Linux) |
-| `make db` / `db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!`) |
-| `make bindings` / `check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
-| `make build` / `build-desktop` | default members + web / release desktop app + `turnoutd` |
-| `make macos-app` | package macOS `Turnout Code.app` + `.dmg` into `dist/macos/` (`packaging/macos/bundle.sh`) |
-| `make app` | Hub + desktop app as a user runs it, no Vite (Linux: inside `nix develop`) |
-| `make dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
-| `make watch` | Vite (HMR) + Hub + desktop app, rebuilding and restarting Rust on change via `watchexec` (Linux: inside `nix develop`) |
-| `make dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | one component (`dev-desktop` shows Vite, so it needs `make dev`) |
-| `make cli ARGS="status"` | the `turnout` CLI |
-| `make test` | Rust with cargo-nextest (`make test-rust T=<filter>`) and vitest (`make test-web`), both at once |
-| `make lint` | `cargo fmt --check`, clippy `-D warnings`, `tsc`, bindings freshness |
-| `make fmt` / `clean` / `clean-dev` | format / remove build output / wipe `.dev/` |
-| `make icons` | every icon file from `brand/mark.svg` |
-| `make nix-build` / `container` | Nix packages + `nix flake check` / the Hub image `localhost/turnout-hub` (podman or docker) |
+| `just setup` | first run: `env` + `doctor` + `install` + `db` |
+| `just env` | create `.env` from `.env.example` with random secrets (no-op if present) |
+| `just doctor` / `doctor-desktop` | check the tools / the desktop's native libs (Linux) |
+| `just db` / `db-reset` | create + migrate `.dev/hub/hub.db` (needed by sqlx `query!`) |
+| `just bindings` / `check-bindings` | regenerate / verify `apps/web/src/bindings.ts` |
+| `just build` / `build-desktop` | default members + web / release desktop app + `turnoutd` |
+| `just macos-app` | package macOS `Turnout Code.app` + `.dmg` into `dist/macos/` (`packaging/macos/bundle.sh`) |
+| `just app` | Hub + desktop app as a user runs it, no Vite (Linux: inside `nix develop`) |
+| `just dev` | Hub on `:7878` + Vite on `:5173` (proxies `/api`, incl. WS) |
+| `just watch` | Vite (HMR) + Hub + desktop app, rebuilding and restarting Rust on change via `watchexec` (Linux: inside `nix develop`) |
+| `just dev-hub` / `dev-daemon` / `dev-web` / `dev-desktop` | one component (`dev-desktop` shows Vite, so it needs `just dev`) |
+| `just cli status` | the `turnout` CLI |
+| `just test` | Rust with cargo-nextest (`just test-rust <filter>`) and vitest (`just test-web`), both at once |
+| `just lint` | `cargo fmt --check`, clippy `-D warnings`, `tsc`, bindings freshness |
+| `just fmt` / `clean` / `clean-dev` | format / remove build output / wipe `.dev/` |
+| `just icons` | every icon file from `brand/mark.svg` |
+| `just nix-build` / `container` / `container-node` | Nix packages + `nix flake check` / Hub image `localhost/turnout-hub` / Node image `localhost/turnout-node` |
 
 * **Packaging** ([`docs/Install.md`](docs/Install.md)): no releases, everything builds from the checkout. `flake.nix` exports packages
   `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout`, `turnout-desktop`,
@@ -123,16 +123,16 @@ Always through `make` (`make help`).
   or daemon/hub setting worth setting at install goes into those option sets too.** Nix and the Containerfile build sqlx's macros against a
   database made from `migrations/hub/*.sql`, so `.sqlx/` is not needed. A changed `apps/web/pnpm-lock.yaml` needs the `pnpmDeps` hash in
   `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
-  `Containerfile` = multi-stage Hub image (non-root uid 10001, tini, `/var/lib/turnout`, healthcheck); `compose.yaml` runs it.
-  CI: `.github/workflows/container.yml` builds it with podman (amd64 + arm64), smoke-tests `/health`, pushes `ghcr.io/<owner>/turnout-hub` from `main`.
-  **macOS app & Homebrew Cask:** `packaging/macos/bundle.sh` builds `Turnout Code.app` (`turnout-desktop` + sibling `turnoutd` + `turnout` CLI), verifies Apple-only dylibs via `otool -L`, signs (Developer ID + `entitlements.plist` when `APPLE_SIGNING_IDENTITY` is set, else ad-hoc), and creates a compressed `.dmg`. `.github/workflows/macos-app.yml` runs on `macos-15` (arm64), optionally notarizes + staples, publishes versioned rolling GitHub Releases (`macos-*`, keeping last 10), and pushes the rendered `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) to `HOMEBREW_TAP_REPO` (`<owner>/homebrew-tap`) when `HOMEBREW_TAP_TOKEN` is set. `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
-* Smoke test: `make dev-hub`, then `curl localhost:7878/api/v1/health` or `make cli ARGS=status`.
+  `Containerfile` = multi-stage Hub (`--target hub`, default) and Node (`--target node`) images (non-root uid 10001, tini, `/var/lib/turnout`); `compose.yaml` runs Hub (+ optional Node with socket passthrough).
+  CI: `.github/workflows/container.yml` builds both `turnout-hub` and `turnout-node` with podman (amd64 + arm64), smoke-tests both, and pushes `ghcr.io/<owner>/{turnout-hub,turnout-node}` from `main`.
+  **Rolling releases & macOS Homebrew Cask:** `.github/workflows/release.yml` publishes one unified rolling GitHub Release (`rolling-<version>`, keeping last 10) from `main` with macOS Apple Silicon `Turnout Code.app` + `.dmg` (`packaging/macos/bundle.sh`, `otool -L` Apple-only check, optional Developer ID signing + notarization), Linux `amd64`/`arm64` standalone `turnoutd` + `turnout` CLI + `turnout-hub` tarballs, `SHA256SUMS.txt`, and updates `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) in `HOMEBREW_TAP_REPO` when `HOMEBREW_TAP_TOKEN` is set. `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
+* Smoke test: `just dev-hub`, then `curl localhost:7878/api/v1/health` or `just cli status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).
 * Tools come from the host (Nix). Missing one: `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` is not installed.
-* **Desktop on Linux**: build and run inside `nix develop` (`nix develop -c make dev-desktop`). `flake.nix` gives GTK 3, WebKitGTK 4.1,
+* **Desktop on Linux**: build and run inside `nix develop` (`nix develop -c just dev-desktop`). `flake.nix` gives GTK 3, WebKitGTK 4.1,
   libsoup 3, the tray library, GStreamer plugins (microphone) and Nix's *wrapped* `ld.lld` first on PATH (an unwrapped one leaves no
-  RUNPATH: `libwayland-client.so.0: cannot open shared object file`). A new native dependency goes in the flake and the Makefile's
-  `DESKTOP_LIBS`. macOS needs no shell. No Windows build (the daemon needs Unix sockets).
+  RUNPATH: `libwayland-client.so.0: cannot open shared object file`). A new native dependency goes in the flake and the `justfile`'s
+  `desktop_libs`. macOS needs no shell. No Windows build (the daemon needs Unix sockets).
 
 **Build speed** (cold `cargo build --all-targets` ≈ 58 s, edit + test build 3–7 s; keep it):
 * Dev builds: line tables only; dependencies unoptimized and without debug info, except `blake3`; `strip = "none"` (Nix's `strip` breaks macOS dylibs).
@@ -149,7 +149,7 @@ Always through `make` (`make help`).
   they change, which rebuilt rustls/reqwest/iroh/axum/sqlx and everything above on every switch. A rebuild you don't expect: find the
   cause with `CARGO_LOG=cargo::core::compiler::fingerprint=info cargo build 2>&1 | grep dirty:`.
 * nextest runs every test in its own process and kills one after 3 min (`.config/nextest.toml`).
-* Makefile cargo commands never use `-p` (features unify per selection, so it recompiles half the dependencies); name `--bin`/`--example`, or `--workspace`.
+* `justfile` cargo commands never use `-p` (features unify per selection, so it recompiles half the dependencies); name `--bin`/`--example`, or `--workspace`.
 * Scripts in tests must work with BSD tools too (macOS `sed` has no `\|`: use `sed -E`).
 
 ## 5. Architecture
@@ -170,7 +170,7 @@ Always through `make` (`make help`).
 | `bg` | chat-scoped ad-hoc background commands (`BgCommand`, `BgStatus`, `BgOutputResponse`) |
 | others | `users`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
-**Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
+**Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `just bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
 `serde_json::Value` needs `#[specta(type = specta_typescript::Unknown)]`.
 
@@ -259,7 +259,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 * Shows the web UI **bundled into the app** (`frontendDist` = `apps/web/dist`, origin `tauri://localhost`), never the Hub's; opens with
   or without a Hub. The UI calls the Hub at `hub_address` cross-origin (Bearer from localStorage, WebSockets with `?token=`).
-  Doesn't compile without `apps/web/dist` (`make web-dist`). Loads `.env` like the others; debug builds print the page's console.
+  Doesn't compile without `apps/web/dist` (`just build-web`). Loads `.env` like the others; debug builds print the page's console.
 * **Which node** (`daemon.rs::DaemonState::tick`, every 5 s, 1 s while something changes): `attach::look` + `decide` with the app's `node`
   setting: `auto` (a running `turnoutd`, else the node in-process; takes over when that one stops), `external` (only a `turnoutd` that runs on its own: the service
   `turnoutd join` registers, a module's, one by hand; waited for, used again after a restart), `off` (viewer only; one that runs anyway is used). A failing in-app node is retried
@@ -562,7 +562,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 ### 5.13 Sandboxes
 
-`protocol/src/sandboxes.rs`, Hub `sandboxes/` (`incus.rs`, `docker.rs`, `route.rs`, `guest.rs`) + `scheduler|api|db/sandboxes.rs`, daemon `executor/` (`oci.rs`, `tart.rs`), `sandboxes/` (optional Fedora 45 dev OCI `Containerfile` + `build.sh`; `make sandbox-image`).
+`protocol/src/sandboxes.rs`, Hub `sandboxes/` (`incus.rs`, `docker.rs`, `route.rs`, `guest.rs`) + `scheduler|api|db/sandboxes.rs`, daemon `executor/` (`oci.rs`, `tart.rs`), `sandboxes/` (optional Fedora 45 dev OCI `Containerfile` + `build.sh`; `just sandbox-image`).
 * Every way to get one is a `SandboxBackend` (`GET /sandbox-backends`) behind one trait (probe, create, start, stop, destroy, status). Two families
   (`BackendFamily`, `SandboxBackend.family`): built-in = Turnout runs them itself on one of your computers (`oci` for containers and Linux KVM microVMs via `--runtime krun`/`kata-runtime`, `tart` on Apple Silicon macOS); connected = a system the Hub drives through its API (`incus`, `oci` Docker/Podman Engine API).
 * **Connected** (`incus`, `oci`) are rows in `sandbox_backends` configured on the Hub; secrets sealed (AAD
@@ -573,7 +573,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 * **Image & config layering**: request `template`/`vm` > `.turnout.toml` `[sandbox.{incus,oci,tart}]` > `.turnout.toml` `[sandbox]` > backend settings > Hub global `sandbox_default_*` (`hub.toml` / `TURNOUT_SANDBOX_DEFAULT_*` / Settings → Hub) > built-in pullable defaults (`DEFAULT_SANDBOX_OCI_IMAGE`, `DEFAULT_INCUS_VM_IMAGE`, `DEFAULT_INCUS_CONTAINER_IMAGE`, `DEFAULT_TART_IMAGE`).
 * **Opinionated project scoping**: `nodes.project_id` scopes sandboxes to a project. Selecting a sandbox provider (`CreateBlockRequest.sandbox_backend_id` or `MoveChat.sandbox_backend_id`) resolves to that project's sandbox on the provider (reusing online/provisioning, restarting stopped, or auto-provisioning a fresh `<project-slug>` sandbox in the background). Additional sandboxes for the same project auto-name `<project-slug>-2`, etc. `POST /nodes/{id}/{start,stop}` manage sandbox power state.
 * **Guest Hub URL**: precedence is per-backend `hub_url` > global Hub setting `hub_guest_url` (`PATCH /settings`, Settings → Hub) > `TURNOUT_HUB_GUEST_URL` > `hub_http_addr` (loopback allowed for local OCI containers, rewritten to `host.containers.internal` for Podman and `host.docker.internal` for Docker).
-* **Transparent `turnoutd`-only injection & baked-daemon detection** (`protocol/src/sandboxes.rs::RESOLVE_DAEMON_SNIPPET`, `bootstrap_script`): guests check `/etc/turnout/baked-daemon` (optional marker file naming an executable path, even outside `$PATH`), `$PATH`, `/opt/turnout/turnoutd`, and `/opt/turnout-injected/turnoutd`. If `turnoutd` is baked in, Turnout skips daemon download/injection and only supplies `/etc/turnout/turnoutd.env`; otherwise it transparently injects only `turnoutd` (pushed by the backend or fetched from `GET /api/v1/guest/turnoutd?arch=`) and never runs `dnf`/`apt`. Optional Fedora 45 dev image: `sandboxes/Containerfile` + `make sandbox-image` (supports `--with-turnoutd <path>`).
+* **Transparent `turnoutd`-only injection & baked-daemon detection** (`protocol/src/sandboxes.rs::RESOLVE_DAEMON_SNIPPET`, `bootstrap_script`): guests check `/etc/turnout/baked-daemon` (optional marker file naming an executable path, even outside `$PATH`), `$PATH`, `/opt/turnout/turnoutd`, and `/opt/turnout-injected/turnoutd`. If `turnoutd` is baked in, Turnout skips daemon download/injection and only supplies `/etc/turnout/turnoutd.env`; otherwise it transparently injects only `turnoutd` (pushed by the backend or fetched from `GET /api/v1/guest/turnoutd?arch=`) and never runs `dnf`/`apt`. Optional Fedora 45 dev image: `sandboxes/Containerfile` + `just sandbox-image` (supports `--with-turnoutd <path>`).
 * **Sandboxes are not trusted** (agents are root there and can speak as their node). The Hub enforces: `sandbox_only` chats are placed
   only in sandboxes; Git only for projects with a chat there, pushes only to branches it holds and its own side refs
   (`git_stream.rs::sandbox_may_push`); only allowed credentials; chats reach only their own family. **New node-facing requests need the same thought.**
@@ -640,7 +640,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
   (`setup.ts::cursorOf`) → status bar count; F8 / Shift-F8 / Mod-Shift-M (lint panel).
 * **Shipped set** (`nix/packages.nix::defaultLanguageServers`): rust-analyzer (its wrapper sets `RUST_SRC_PATH`), typescript-language-server
   + typescript (5.x: the repo's TypeScript 7 has no tsserver), pyright, gopls, nil, vscode-langservers-extracted (json/css/html), yaml, taplo,
-  bash, lua, zls; not clangd (~2 GB) or marksman (.NET). `flake.nix`'s dev shell has the same list on PATH, so `make dev`/`dev-desktop` nodes
+  bash, lua, zls; not clangd (~2 GB) or marksman (.NET). `flake.nix`'s dev shell has the same list on PATH, so `just dev`/`dev-desktop` nodes
   find them for every project. No download yet for non-Nix installs (macOS later). Without a node that holds the branch the status bar says "Language server unavailable", not "No
   language server" (the Hub routes only to a node with the branch's folder, `proxy.rs::route_branch`).
 * **Trust**: opening a file can run what the server runs (rust-analyzer's build scripts and proc macros), like a terminal in that folder; on a
@@ -760,7 +760,7 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
 * The only message: `components/Offline.tsx::OfflineNote` in the top bar. This computer's node counts as online meanwhile.
 * `public/sw.js` caches the app shell (network first), never `/api` or `/artifacts/view/`; a new start page drops the old build's
   `/assets/`. `lib/freshness.ts` reloads an open app onto a new build when it comes back to the front (the Hub serves `index.html` and
-  `sw.js` with `no-cache`). The manifest needs PNG icons (`make icons`) as well as SVG.
+  `sw.js` with `no-cache`). The manifest needs PNG icons (`just icons`) as well as SVG.
 
 ## 6. Web UI
 
@@ -923,7 +923,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
 
 ## 7. Conventions
 
-* **SQLite**: the Hub prefers `sqlx::query!`/`query_as!` (compile-time checked against `.dev/hub/hub.db`: `make db` first; no `.sqlx/` cache), runtime
+* **SQLite**: the Hub prefers `sqlx::query!`/`query_as!` (compile-time checked against `.dev/hub/hub.db`: `just db` first; no `.sqlx/` cache), runtime
   `sqlx::query` where a query is built dynamically; the daemon uses runtime queries (other schema). New tables → a new numbered migration; never edit an applied one. PRAGMAs
   in connect options.
 * **Errors**: `anyhow` in binaries/glue, `thiserror` in libraries; the API returns `ApiErr` → `ApiError` JSON. **Logging**: `tracing`.
@@ -945,8 +945,8 @@ Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespac
 * **A new option**: a field (or `EXTRA` name) whose env is `TURNOUT_<FIELD>` (`names_follow_the_rule` tests check it), a row in
   `docs/CONFIG.md` and `site/src/pages/docs/configuration.astro`, a line in `.env.example`, and a Nix option where worth setting at install (§4 Packaging).
 * `.env` at the repo root (gitignored, `chmod 600`; quote values with spaces, or dotenvy silently drops that line and the rest): template
-  `.env.example`, regenerate with `rm .env && make env`. Dev: Hub data in `.dev/hub`, node `TURNOUT_HOME=.dev/daemon`. `DATABASE_URL` is
-  only sqlx's compile-time database (the Makefile sets it); the Hub reads `TURNOUT_DATABASE_URL`.
+  `.env.example`, regenerate with `rm .env && just env`. Dev: Hub data in `.dev/hub`, node `TURNOUT_HOME=.dev/daemon`. `DATABASE_URL` is
+  only sqlx's compile-time database (the `justfile` sets it); the Hub reads `TURNOUT_DATABASE_URL`.
 
 | Variable | Purpose |
 |---|---|

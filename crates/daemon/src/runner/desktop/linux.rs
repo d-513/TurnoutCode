@@ -1,8 +1,7 @@
 //! Linux virtual screen backend: private headless sway + wayvnc + D-Bus + AT-SPI2.
 
 use super::{
-    CAP, DesktopStatusInfo, HEADER, IDLE, SIZE, WAIT, atspi, session, snapshot, sway, tools,
-    turned_off, wl,
+    CAP, DesktopStatusInfo, IDLE, SIZE, WAIT, atspi, session, snapshot, sway, tools, turned_off, wl,
 };
 use crate::hub_client::HubLink;
 use session::{Paths, Programs};
@@ -317,7 +316,7 @@ fn stop_leftovers(state_root: &Path) {
 
 pub struct Desktop {
     pub chat: BlockId,
-    paths: Paths,
+    pub(super) paths: Paths,
     programs: Programs,
     /// The process group of every program of the screen.
     pub pgid: i32,
@@ -330,7 +329,7 @@ pub struct Desktop {
     /// The accessibility registry runs.
     pub a11y: bool,
     /// The daemon's connection to the screen's bus ([`atspi`]).
-    bus: tokio::sync::Mutex<Option<atspi::A11y>>,
+    pub(super) bus: tokio::sync::Mutex<Option<atspi::A11y>>,
     /// The chat's variables the programs were started with.
     env: Vec<(String, String)>,
     vnc: tokio::sync::Mutex<Option<tokio::process::Child>>,
@@ -849,3 +848,7 @@ fn kill_group(pgid: i32) {
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

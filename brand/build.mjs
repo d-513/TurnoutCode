@@ -1,4 +1,4 @@
-// Makes every icon file from mark.svg (`make icons`). Needs rsvg-convert, which the make target brings.
+// Makes every icon file from mark.svg (`just icons`). Needs rsvg-convert, which the recipe brings.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 

@@ -50,7 +50,7 @@ pub fn hydrate_macos_path() {
 pub fn hydrate_macos_path() {}
 
 /// Only probe when launched outside a shell (`!in_terminal`) or when `PATH` has nothing beyond
-/// Apple's bare system directories. Keeps `nix develop` / `make app` / terminal launches intact.
+/// Apple's bare system directories. Keeps `nix develop` / `just app` / terminal launches intact.
 fn needs_login_path(in_terminal: bool, current: &[PathBuf]) -> bool {
     if !in_terminal {
         return true;

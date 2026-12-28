@@ -27,5 +27,26 @@ services:
     stop_grace_period: 20s
     restart: unless-stopped
 
+  # Optional: headless turnoutd node for forwarding a host Docker/Podman/Incus socket to the Hub
+  # (or running containerized chats). Set TURNOUT_HUB_URL + TURNOUT_JOIN_TOKEN (or TURNOUT_API_TOKEN)
+  # for first enrollment; node identity persists in the `turnout-node-data` volume.
+  # node:
+  #   build:
+  #     context: .
+  #     dockerfile: Containerfile
+  #     target: node
+  #   image: localhost/turnout-node:latest
+  #   command: ["run", "--run-chats", "off", "--host-sandboxes", "off"]
+  #   environment:
+  #     TURNOUT_HUB_URL: http://hub:7878
+  #     # TURNOUT_API_TOKEN: ...          # or TURNOUT_JOIN_TOKEN (only needed on first start)
+  #     # TURNOUT_NODE_NAME: docker-host
+  #   # group_add: ["999"]                # host `docker` group GID if mounting /var/run/docker.sock
+  #   volumes:
+  #     - turnout-node-data:/var/lib/turnout
+  #     - /var/run/docker.sock:/var/run/docker.sock
+  #   restart: unless-stopped
+
 volumes:
   turnout-data:
+  # turnout-node-data:

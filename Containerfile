@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
-# Turnout Hub image: `make container` (podman or docker). Rolling, no releases: the tag is `latest` plus the commit.
-# No secrets are baked in: pass TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN and TURNOUT_SECRET_KEY at run time.
+# Turnout Code images:
+#   - default / `--target hub`:  `just container`      -> localhost/turnout-hub:latest
+#   - `--target node`:           `just container-node` -> localhost/turnout-node:latest
+# Rolling: tagged `latest` and the short commit on ghcr.io/<owner>/{turnout-hub,turnout-node}.
+# No secrets are baked in: pass TURNOUT_* environment variables (or mount config) at run time.
 
 # ---- Web UI -----------------------------------------------------------------------------------------------------
 FROM docker.io/library/node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0 AS web
@@ -36,18 +39,50 @@ COPY migrations migrations
 RUN for f in migrations/hub/*.sql; do sqlite3 /schema.db < "$f"; done
 ENV DATABASE_URL=sqlite:/schema.db SQLX_OFFLINE=false
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release --locked --bin turnout-hub --bin turnoutd
+    cargo build --release --locked --bin turnout-hub --bin turnoutd --bin turnout
 COPY crates crates
 ARG REVISION=unknown
 ENV TURNOUT_COMMIT=${REVISION}
 # Real sources are newer than the stub build, so cargo rebuilds the workspace crates only.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     touch crates/*/src/*.rs \
- && cargo build --release --locked --bin turnout-hub --bin turnoutd \
- && strip target/release/turnout-hub target/release/turnoutd
+ && cargo build --release --locked --bin turnout-hub --bin turnoutd --bin turnout \
+ && strip target/release/turnout-hub target/release/turnoutd target/release/turnout
 
-# ---- Runtime ----------------------------------------------------------------------------------------------------
-FROM docker.io/library/debian:bookworm-slim@sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b
+# ---- Node daemon runtime (`--target node`) ----------------------------------------------------------------------
+# Headless `turnoutd` node for Docker/Podman/Incus route forwarding (mount `/var/run/docker.sock`,
+# rootless `podman.sock`, or Incus unix socket + `--group-add` as needed) or containerized chat runner.
+FROM docker.io/library/debian:bookworm-slim@sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b AS node
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="Turnout Code Node" \
+      org.opencontainers.image.description="Headless turnoutd node daemon (route for Docker/Podman/Incus sockets or containerized runner)" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.licenses="UNLICENSED" \
+      org.opencontainers.image.base.name="docker.io/library/debian:bookworm-slim"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git openssh-client ca-certificates curl tini gzip \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --home-dir /var/lib/turnout --shell /usr/sbin/nologin turnout \
+ && install -d -o turnout -g turnout -m 0700 /var/lib/turnout /var/lib/turnout/code \
+ && install -d /etc/turnout && touch /etc/turnout/node.toml
+COPY --from=rust /w/target/release/turnoutd /w/target/release/turnout /usr/local/bin/
+# Options (docs/CONFIG.md): mount /etc/turnout/node.toml, or pass TURNOUT_HUB_URL + TURNOUT_JOIN_TOKEN / TURNOUT_API_TOKEN.
+# For route-only Docker/Podman/Incus socket forwarding: pass `run --run-chats off --host-sandboxes off`.
+ENV TURNOUT_NODE_CONFIG=/etc/turnout/node.toml \
+    TURNOUT_HOME=/var/lib/turnout \
+    TURNOUT_CODE_ROOT=/var/lib/turnout/code \
+    TURNOUT_NO_DOTENV=1 \
+    RUST_LOG=info \
+    HOME=/var/lib/turnout
+USER turnout
+WORKDIR /var/lib/turnout
+VOLUME /var/lib/turnout
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini", "--", "turnoutd"]
+CMD ["run"]
+
+# ---- Hub runtime (default target / `--target hub`) --------------------------------------------------------------
+FROM docker.io/library/debian:bookworm-slim@sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b AS hub
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="Turnout Code Hub" \
       org.opencontainers.image.description="Control plane for coding agents: HTTP/WS API, scheduler, Git mirrors, web UI" \

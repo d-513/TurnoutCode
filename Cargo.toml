@@ -10,7 +10,7 @@ members = [
     "crates/cli",
     "crates/desktop",
 ]
-# `crates/desktop` (Tauri v2) is excluded from default builds; use `make build-desktop`.
+# `crates/desktop` (Tauri v2) is excluded from default builds; use `just build-desktop`.
 default-members = [
     "crates/protocol",
     "crates/cas",

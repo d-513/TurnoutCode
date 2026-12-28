@@ -93,7 +93,7 @@ cask "turnout-code" do
 
   livecheck do
     url "https://github.com/${REPO}/releases"
-    regex(/^macos-(\d+(?:\.\d+)+-\d+\.\d+-[0-9a-f]+)$/i)
+    regex(/^rolling-(\d+(?:\.\d+)+-\d+\.\d+-[0-9a-f]+)$/i)
     strategy :github_releases
   end
 

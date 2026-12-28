@@ -63,7 +63,7 @@ Nothing else is fixed. The present colours, typeface, components, wording and ra
 
 ## Evidence on Hand
 
-- The working product, run locally with `make dev` or `make app`.
+- The working product, run locally with `just dev` or `just app`.
 - The logo and app icons in `brand/`.
 - No testimonials, outside users, benchmarks, pricing, press or product screenshots exist. Do not invent any.
 - Not yet tested, so not to be claimed as proven: Firecracker, real GitHub remotes, and recent UI on macOS (`AGENTS.md` §9).

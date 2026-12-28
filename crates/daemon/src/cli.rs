@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn join_needs_an_address() {
-        // `make test` exports the checkout's .env, which may name a Hub; nextest runs each test in its own process.
+        // `just test` exports the checkout's .env, which may name a Hub; nextest runs each test in its own process.
         // SAFETY: no other thread of this test process reads the environment.
         unsafe { std::env::remove_var("TURNOUT_HUB_URL") };
         let e = parse_from(["turnoutd", "join", "--join-token", "x"], Path::new("/")).unwrap_err();

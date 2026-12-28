@@ -1,6 +1,7 @@
 //! With a real screen (sway, wayvnc, dbus-daemon, at-spi2-registryd) and a real GTK app (`yad`),
-//! if this computer has them (`make test` brings them from nixpkgs).
+//! if this computer has them (`just test` brings them from nixpkgs).
 
+use super::super::HEADER;
 use super::*;
 use crate::local_cache::LocalCache;
 use crate::runner::tools::Content;

@@ -1,11 +1,13 @@
-# Build and package the macOS Apple Silicon app (`Turnout Code.app` + `.dmg`) and publish rolling
-# GitHub Releases from `main` for Homebrew Cask installation.
+# Unified rolling GitHub Releases from `main`:
+#   - macOS Apple Silicon (arm64): `TurnoutCode-<version>-arm64.dmg` (`Turnout Code.app` + `turnoutd` + `turnout`)
+#     and Homebrew Cask update (`Casks/turnout-code.rb` in `vars.HOMEBREW_TAP_REPO`).
+#   - Linux (amd64 + arm64): standalone `turnoutd-linux-<arch>` (also usable as Hub guest daemon),
+#     `turnout-linux-<arch>` CLI, and `turnout-hub-linux-<arch>.tar.gz` (Hub + `turnoutd` + web UI).
+#   - Unified `SHA256SUMS.txt` across all assets.
 #
-# Pull requests: build, verify zero non-system dylibs, smoke-test the mounted DMG, upload CI artifact.
-# main (or workflow_dispatch with publish=true):
-#   1. Publish a versioned rolling GitHub Release (`macos-<version>`) and prune older rolling releases.
-#   2. Update `Casks/turnout-code.rb` in the Homebrew tap repo (`vars.HOMEBREW_TAP_REPO`, default
-#      `<owner>/homebrew-tap`) when `secrets.HOMEBREW_TAP_TOKEN` is configured.
+# Pull requests: build, verify, smoke-test, and upload CI artifacts without publishing.
+# main (or workflow_dispatch with publish=true): publish `rolling-<version>`, prune older rolling
+# releases beyond KEEP_ROLLING_RELEASES, and update the Homebrew tap when HOMEBREW_TAP_TOKEN is set.
 #
 # Optional secrets for Apple Developer ID signing & notarization (ad-hoc signed when omitted):
 #   Signing:      APPLE_SIGNING_CERTIFICATE_P12 (base64), APPLE_SIGNING_CERTIFICATE_PASSWORD,
@@ -14,7 +16,7 @@
 #                   APPLE_NOTARY_KEY_P8 (base64), APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID
 #                 or Apple ID app-specific password:
 #                   APPLE_NOTARY_APPLE_ID, APPLE_NOTARY_PASSWORD, APPLE_NOTARY_TEAM_ID
-name: macOS app
+name: Rolling release
 
 on:
   push:
@@ -22,6 +24,7 @@ on:
     paths-ignore:
       - "docs/**"
       - "**.md"
+      - "site/**"
       - "nix/**"
       - "flake.*"
       - "Containerfile"
@@ -32,6 +35,7 @@ on:
     paths-ignore:
       - "docs/**"
       - "**.md"
+      - "site/**"
       - "nix/**"
       - "flake.*"
       - "Containerfile"
@@ -49,7 +53,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: macos-app-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -57,9 +61,16 @@ env:
   KEEP_ROLLING_RELEASES: "10"
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 60
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.meta.outputs.base }}
+      commit: ${{ steps.meta.outputs.commit }}
+      short: ${{ steps.meta.outputs.short }}
+      bundle_version: ${{ steps.meta.outputs.bundle_version }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
 
@@ -72,7 +83,7 @@ jobs:
           date_utc="$(date -u +%Y%m%d)"
           bundle_ver="${date_utc}.${GITHUB_RUN_NUMBER}"
           version="${base}-${bundle_ver}-${short}"
-          tag="macos-${version}"
+          tag="rolling-${version}"
 
           publish="false"
           if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
@@ -90,6 +101,13 @@ jobs:
             echo "tag=${tag}"
             echo "publish=${publish}"
           } >> "$GITHUB_OUTPUT"
+
+  macos-arm64:
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
         with:
@@ -155,9 +173,9 @@ jobs:
       - name: Build and package Turnout Code.app + DMG
         run: |
           bash packaging/macos/bundle.sh \
-            --version "${{ steps.meta.outputs.version }}" \
-            --bundle-version "${{ steps.meta.outputs.bundle_version }}" \
-            --commit "${{ steps.meta.outputs.commit }}" \
+            --version "${{ needs.meta.outputs.version }}" \
+            --bundle-version "${{ needs.meta.outputs.bundle_version }}" \
+            --commit "${{ needs.meta.outputs.commit }}" \
             --target aarch64-apple-darwin \
             --out-dir dist/macos
 
@@ -237,83 +255,212 @@ jobs:
             --repo "${{ github.repository }}" \
             --version "$VERSION" \
             --sha256 "$SHA256" \
-            --tag "${{ steps.meta.outputs.tag }}" \
+            --tag "${{ needs.meta.outputs.tag }}" \
             --dmg-name "$DMG_NAME" \
             --notarized "${{ steps.notarize.outputs.notarized }}" \
             --output dist/macos/turnout-code.rb
           ruby -c dist/macos/turnout-code.rb
 
-      - name: Upload CI artifacts
+          cat > dist/macos/signing.env <<EOF
+          DEVELOPER_ID=${{ steps.signing.outputs.developer_id }}
+          NOTARIZED=${{ steps.notarize.outputs.notarized }}
+          EOF
+
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: turnout-macos-arm64-${{ steps.meta.outputs.short }}
+          name: release-macos-arm64
           path: |
             dist/macos/*.dmg
             dist/macos/*.dmg.sha256
             dist/macos/turnout-code.rb
+            dist/macos/metadata.env
+            dist/macos/signing.env
           retention-days: 14
 
+  linux:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sqlite3 pkg-config lld
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+
+      - name: Build web UI
+        run: |
+          cd apps/web
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Build Linux release binaries
+        env:
+          TURNOUT_COMMIT: ${{ needs.meta.outputs.commit }}
+          DATABASE_URL: sqlite:/tmp/turnout-schema.db
+          SQLX_OFFLINE: "false"
+        run: |
+          rm -f /tmp/turnout-schema.db
+          for f in migrations/hub/*.sql; do sqlite3 /tmp/turnout-schema.db < "$f"; done
+          cargo build --release --locked --bin turnout-hub --bin turnoutd --bin turnout
+          strip target/release/turnout-hub target/release/turnoutd target/release/turnout
+
+      - name: Smoke test binaries
+        run: |
+          ./target/release/turnout-hub --version
+          ./target/release/turnoutd --version
+          ./target/release/turnout --version
+
+      - name: Package Linux assets
+        run: |
+          arch="${{ matrix.arch }}"
+          out="dist/linux"
+          mkdir -p "$out"
+
+          # Standalone binaries (also directly usable for TURNOUT_GUEST_DAEMON_DIR on NixOS Hubs).
+          install -m 0755 target/release/turnoutd "${out}/turnoutd-linux-${arch}"
+          install -m 0755 target/release/turnout "${out}/turnout-linux-${arch}"
+
+          # Hub tarball (turnout-hub + sibling turnoutd + web UI).
+          stage="${RUNNER_TEMP}/turnout-hub-linux-${arch}"
+          rm -rf "$stage"
+          mkdir -p "${stage}/web"
+          install -m 0755 target/release/turnout-hub "${stage}/turnout-hub"
+          install -m 0755 target/release/turnoutd "${stage}/turnoutd"
+          cp -R apps/web/dist/. "${stage}/web/"
+          tar -C "$RUNNER_TEMP" -czf "${out}/turnout-hub-linux-${arch}.tar.gz" "turnout-hub-linux-${arch}"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/linux/*
+          retention-days: 14
+
+  publish:
+    needs: [meta, macos-arm64, linux]
+    if: needs.meta.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Assemble release assets and SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          cp dist/release-macos-arm64/*.dmg release-assets/
+          cp dist/release-macos-arm64/turnout-code.rb release-assets/
+          cp dist/release-linux-amd64/* release-assets/
+          cp dist/release-linux-arm64/* release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
       - name: Publish rolling GitHub Release
-        if: steps.meta.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          source dist/macos/metadata.env
-          tag="${{ steps.meta.outputs.tag }}"
+          source dist/release-macos-arm64/metadata.env
+          source dist/release-macos-arm64/signing.env
+          tag="${{ needs.meta.outputs.tag }}"
+          version="${{ needs.meta.outputs.version }}"
+          commit="${{ needs.meta.outputs.commit }}"
+          short="${{ needs.meta.outputs.short }}"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
           tap_repo="${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}"
           tap_short="${tap_repo/\/homebrew-/\/}"
+
           signing_note="Ad-hoc signed (not Apple-notarized)"
-          if [ "${{ steps.notarize.outputs.notarized }}" = "true" ]; then
+          if [ "${NOTARIZED:-false}" = "true" ]; then
             signing_note="Apple Developer ID signed & notarized"
-          elif [ "${{ steps.signing.outputs.developer_id }}" = "true" ]; then
+          elif [ "${DEVELOPER_ID:-false}" = "true" ]; then
             signing_note="Apple Developer ID signed (not notarized)"
           fi
 
           notes="$(cat <<EOF
-          Rolling macOS Apple Silicon (arm64) build from \`main\` commit \`${COMMIT}\`.
+          Rolling build from \`main\` commit \`${commit}\`.
 
+          ### macOS (Apple Silicon / arm64)
           - **Signing:** ${signing_note}
-          - **Bundles:** \`Turnout Code.app\` + \`turnoutd\` + \`turnout\` CLI
-          - **SHA-256:** \`${SHA256}\`
-
-          ### Install / upgrade via Homebrew Cask
+          - **Bundles:** \`Turnout Code.app\` + \`turnoutd\` + \`turnout\` CLI (\`${DMG_NAME}\`)
           \`\`\`sh
           brew tap ${tap_short}
           brew install --cask turnout-code
           \`\`\`
+
+          ### Linux (amd64 & arm64)
+          - \`turnoutd-linux-{amd64,arm64}\` — standalone node daemon (also usable as guest binary in \`TURNOUT_GUEST_DAEMON_DIR\`)
+          - \`turnout-linux-{amd64,arm64}\` — standalone CLI
+          - \`turnout-hub-linux-{amd64,arm64}.tar.gz\` — \`turnout-hub\` + \`turnoutd\` + web UI
+
+          ### Containers (GHCR, amd64 & arm64)
+          - \`ghcr.io/${owner}/turnout-hub:${short}\` / \`:latest\`
+          - \`ghcr.io/${owner}/turnout-node:${short}\` / \`:latest\`
+
+          Checksums for every file are in \`SHA256SUMS.txt\`.
           EOF
           )"
 
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$DMG_PATH" "${DMG_PATH}.sha256" dist/macos/turnout-code.rb --clobber
+            gh release upload "$tag" release-assets/* --clobber
           else
             gh release create "$tag" \
-              "$DMG_PATH" "${DMG_PATH}.sha256" dist/macos/turnout-code.rb \
+              release-assets/* \
               --target "${{ github.sha }}" \
-              --title "Turnout Code macOS ${VERSION}" \
+              --title "Turnout Code ${version}" \
               --notes "$notes"
           fi
 
-          # Prune older `macos-*` rolling releases beyond KEEP_ROLLING_RELEASES.
+          # Prune older rolling releases (`rolling-*` and legacy `macos-*`) beyond KEEP_ROLLING_RELEASES.
           old_tags="$(gh release list --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("macos-"))] | sort_by(.createdAt) | reverse | .['"${KEEP_ROLLING_RELEASES}"':] | .[].tagName')"
+            --jq '[.[] | select((.tagName | startswith("rolling-")) or (.tagName | startswith("macos-")))] | sort_by(.createdAt) | reverse | .['"${KEEP_ROLLING_RELEASES}"':] | .[].tagName')"
           for old in $old_tags; do
             echo "Pruning old rolling release: ${old}"
             gh release delete "$old" --yes --cleanup-tag || true
           done
 
       - name: Update Homebrew tap Cask
-        if: steps.meta.outputs.publish == 'true'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
         run: |
-          source dist/macos/metadata.env
+          source dist/release-macos-arm64/metadata.env
           if [ -z "$TAP_TOKEN" ]; then
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ### Homebrew tap not updated (\`HOMEBREW_TAP_TOKEN\` unset)
 
-          Published release \`${{ steps.meta.outputs.tag }}\` with \`turnout-code.rb\` attached.
+          Published release \`${{ needs.meta.outputs.tag }}\` with \`turnout-code.rb\` attached.
           To let CI update \`${TAP_REPO}\` automatically on every \`main\` build:
 
           1. Create the public GitHub repository \`${TAP_REPO}\`.
@@ -326,7 +473,7 @@ jobs:
           tap_dir="${RUNNER_TEMP}/homebrew-tap"
           git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$tap_dir"
           mkdir -p "${tap_dir}/Casks"
-          cp dist/macos/turnout-code.rb "${tap_dir}/Casks/turnout-code.rb"
+          cp dist/release-macos-arm64/turnout-code.rb "${tap_dir}/Casks/turnout-code.rb"
 
           cd "$tap_dir"
           git config user.name "github-actions[bot]"

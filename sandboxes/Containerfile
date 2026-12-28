@@ -14,8 +14,8 @@
 #   image = "localhost/turnout-sandbox:latest"
 #
 # Build:
-#   make sandbox-image
-#   make sandbox-image SANDBOX_IMAGE_ARGS="--with-turnoutd target/release/turnoutd"
+#   just sandbox-image
+#   just sandbox-image --with-turnoutd target/release/turnoutd
 #
 # ---- Baking `turnoutd` into custom dev images ------------------------------------------------
 # At sandbox start, Turnout checks for a pre-installed `turnoutd` in this order:

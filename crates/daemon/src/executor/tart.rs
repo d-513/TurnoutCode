@@ -803,9 +803,10 @@ mod tests {
                     "SANDBOX_HOME={}\n{RESOLVE_BAKED_DAEMON_SNIPPET}\nprintf '%s' \"$TURNOUTD_BIN\"\n",
                     shell_quote(&sandbox_home.display().to_string()),
                 );
+                let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
                 let out = std::process::Command::new("sh")
                     .args(["-c", &probe])
-                    .env("PATH", format!("{}:/usr/bin:/bin", extra_path.display()))
+                    .env("PATH", format!("{}:{base_path}", extra_path.display()))
                     .output()
                     .unwrap();
                 assert!(

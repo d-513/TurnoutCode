@@ -120,9 +120,12 @@ Same options as the NixOS module; it installs into the user profile and writes `
 agent CLIs it finds. The Hub gives sandboxes the `turnoutd` that sits next to it; that one is built for NixOS, so a sandbox without
 Nix needs `TURNOUT_GUEST_DAEMON_DIR` pointed at a generic Linux build.
 
-## macOS (Homebrew Cask, Apple Silicon)
+## Rolling releases (macOS Homebrew Cask & Linux binaries)
 
-Rolling Apple Silicon (`arm64`, macOS 13+) builds are packaged from `main` by `.github/workflows/macos-app.yml` as versioned GitHub Releases (`macos-<version>`) and pushed to a Homebrew tap repository (`<owner>/homebrew-tap` by default):
+Unified rolling builds from `main` are published by `.github/workflows/release.yml` as versioned GitHub Releases (`rolling-<version>`, pruning past the latest 10) with `SHA256SUMS.txt`:
+
+- **Linux (`amd64` & `arm64`):** standalone `turnoutd-linux-<arch>` (also directly usable as the generic Linux guest binary for a NixOS Hub's `TURNOUT_GUEST_DAEMON_DIR`), `turnout-linux-<arch>` CLI, and `turnout-hub-linux-<arch>.tar.gz` (`turnout-hub` + `turnoutd` + web UI).
+- **macOS Apple Silicon (`arm64`, macOS 13+):** `TurnoutCode-<version>-arm64.dmg` plus automatic updates to a Homebrew tap repository (`<owner>/homebrew-tap` by default):
 
 ```sh
 brew tap d-513/tap
@@ -140,7 +143,7 @@ What it installs and how collisions are avoided:
 - **`/Applications/Turnout Code.app`** bundles `turnout-desktop` (with the web UI embedded), `turnoutd`, and `turnout` together inside `Contents/MacOS/` from the same commit (`TURNOUT_COMMIT`), so the app, daemon, CLI, and Tart VM guest staging never drift out of sync.
 - **No dependency collisions:** CI builds against Apple's system SDK only and verifies via `otool -L` that only `/System/Library/` and `/usr/lib/` are linked. The Cask links `turnout` and `turnoutd` onto `PATH` and declares no Homebrew formula dependencies (your Nix/Homebrew toolchain, agent CLIs, and language servers stay untouched).
 - **GUI `PATH`:** launching `Turnout Code.app` from Finder/Spotlight/Dock hydrates `PATH` from your login shell (plus Nix, Homebrew, `~/.local/bin`, and `~/.cargo/bin`) so agent CLIs, `tart`, `podman`, and language servers are found automatically.
-- **Upgrades:** every `main` build produces a monotonically ordered version (`0.1.0-<YYYYMMDD>.<run>-<sha>`) with a verified SHA-256, so plain `brew upgrade` (no `--greedy`) picks up new builds cleanly. Older `macos-*` rolling releases beyond the latest 10 are pruned automatically.
+- **Upgrades:** every `main` build produces a monotonically ordered version (`0.1.0-<YYYYMMDD>.<run>-<sha>`) with a verified SHA-256, so plain `brew upgrade` (no `--greedy`) picks up new builds cleanly. Older rolling releases beyond the latest 10 are pruned automatically.
 
 **One-time GitHub tap setup:**
 1. Create a public tap repository (default `<owner>/homebrew-tap`, or set repo variable `HOMEBREW_TAP_REPO`).
@@ -150,12 +153,13 @@ What it installs and how collisions are avoided:
 - Signing: `APPLE_SIGNING_CERTIFICATE_P12` (base64 `.p12`), `APPLE_SIGNING_CERTIFICATE_PASSWORD`, and optionally `APPLE_SIGNING_IDENTITY`.
 - Notarization: either App Store Connect API key (`APPLE_NOTARY_KEY_P8` base64, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`) or Apple ID (`APPLE_NOTARY_APPLE_ID`, `APPLE_NOTARY_PASSWORD`, `APPLE_NOTARY_TEAM_ID`).
 
-**Local macOS bundle build:** `make macos-app` builds `dist/macos/Turnout Code.app` and `dist/macos/TurnoutCode-*.dmg` (inside a Nix shell on macOS where Nix's `libiconv` is linked, pass `MACOS_BUNDLE_ARGS=--allow-non-system-dylibs`).
+**Local macOS bundle build:** `just macos-app` builds `dist/macos/Turnout Code.app` and `dist/macos/TurnoutCode-*.dmg` (inside a Nix shell on macOS where Nix's `libiconv` is linked, pass `just macos-app --allow-non-system-dylibs`).
 
-## Container (podman or docker)
+## Containers (podman or docker)
 
 ```
-make container                     # builds localhost/turnout-hub:latest from the Containerfile
+just container                     # builds localhost/turnout-hub:latest (Containerfile --target hub)
+just container-node                # builds localhost/turnout-node:latest (Containerfile --target node)
 # hub.env: TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN, TURNOUT_SECRET_KEY (and TURNOUT_GITHUB_TOKEN)
 podman run -d --name turnout-hub --env-file hub.env \
   -p 7878:7878 -p 7879:7879/udp -v turnout-data:/var/lib/turnout \
@@ -163,14 +167,22 @@ podman run -d --name turnout-hub --env-file hub.env \
 curl http://127.0.0.1:7878/api/v1/health
 ```
 
-or `podman-compose up -d` with `compose.yaml`. The image runs as uid 10001 under `tini`, stops on SIGTERM, keeps everything in the
-`/var/lib/turnout` volume and has a health check. Rootless podman: the volume is owned by the container user automatically; for a bind
-mount use `:U`. Nodes reach the Hub's iroh UDP port directly on a LAN; with only the TCP port forwarded they go through a relay.
+or `podman-compose up -d` with `compose.yaml`. Both images run as uid 10001 under `tini`, stop on SIGTERM, and keep state in `/var/lib/turnout`. Rootless podman: the volume is owned by the container user automatically; for a bind mount use `:U`. Nodes reach the Hub's iroh UDP port directly on a LAN; with only the TCP port forwarded they go through a relay.
 
-Instead of building it: `.github/workflows/container.yml` builds the same image with podman for every push and pull request, starts it
-once and checks `/health`, and from `main` pushes it to `ghcr.io/<owner>/turnout-hub` (`latest` and the short commit, amd64 + arm64).
-Use that name in place of `localhost/turnout-hub:latest` (`podman login ghcr.io` first while the package is private).
+To plug a Docker/Podman/Incus server into the Hub as a route node (forwarding its socket to the Hub via `StreamHeader::Forward`, zero host-path mismatch):
+
+```sh
+docker run -d --name turnout-node --restart unless-stopped \
+  -e TURNOUT_HUB_URL=https://turnout.example.com \
+  -e TURNOUT_JOIN_TOKEN=<token> \
+  --group-add $(stat -c '%g' /var/run/docker.sock) \
+  -v turnout-node-data:/var/lib/turnout \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  ghcr.io/<owner>/turnout-node:latest run --run-chats off --host-sandboxes off
+```
+
+CI (`.github/workflows/container.yml`) builds and smoke-tests both `turnout-hub` and `turnout-node` with podman on every push/PR, and from `main` pushes multi-arch (`amd64` + `arm64`) images to `ghcr.io/<owner>/turnout-hub` and `ghcr.io/<owner>/turnout-node` (`latest` and the short commit).
 
 ## From source
 
-`make setup`, then `make dev` (Hub + web) and `make app` (Hub + desktop). See AGENTS.md section 4.
+`just setup`, then `just dev` (Hub + web) and `just app` (Hub + desktop). See AGENTS.md section 4.

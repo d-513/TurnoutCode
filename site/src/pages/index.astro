@@ -254,7 +254,7 @@ services.turnout-hub = &#123;
   environmentFile = "/run/secrets/turnout-hub.env";
 &#125;;</code></pre>
 
-            <pre data-deploy-panel="container" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code>make container   # builds localhost/turnout-hub:latest
+            <pre data-deploy-panel="container" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code>just container   # builds localhost/turnout-hub:latest
 
 podman run -d --name turnout-hub --env-file hub.env \
   -p 127.0.0.1:7878:7878 -p 7879:7879/udp \

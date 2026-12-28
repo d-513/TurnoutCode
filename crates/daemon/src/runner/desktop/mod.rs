@@ -55,6 +55,3 @@ pub use linux::{Desktop, Desktops, desktop_status, programs};
 
 #[cfg(not(target_os = "linux"))]
 pub use stub::{Desktop, Desktops, desktop_status, programs, tools};
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests;

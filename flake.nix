@@ -83,17 +83,18 @@
                 pkgs.nodejs
                 pkgs.pnpm_11
                 pkgs.git
+                pkgs.just
                 pkgs.sqlite
                 pkgs.openssl
                 pkgs.pkg-config
               ]
               # The language servers the packages ship (`nix/packages.nix`), on PATH: a node run from this shell
-              # (`make dev`, `make dev-desktop`) finds them for every project, and so does one on a branch of Turnout itself.
+              # (`just dev`, `just dev-desktop`) finds them for every project, and so does one on a branch of Turnout itself.
               ++ self.packages.${system}.turnout-language-servers.servers
               ++ lib.optionals isLinux (
                 [
                   wrappedLld
-                  # A screen per chat (computer use): `make dev` nodes give agents one.
+                  # A screen per chat (computer use): `just dev` nodes give agents one.
                   self.packages.${system}.turnout-desktop-tools
                   # Linux test tools: per-chat network namespaces (`isolate_network`) and a GTK app for screen tests.
                   pkgs.passt

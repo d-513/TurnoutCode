@@ -1,13 +1,15 @@
-# The Hub image (Containerfile), built with podman like `make container`.
-# Pull requests: built only. main: pushed to ghcr.io/<owner>/turnout-hub as `latest` and the short commit, for amd64 and arm64.
-name: Hub container
+# Hub and Node container images (Containerfile targets `hub` and `node`), built with podman like
+# `just container` / `just container-node`.
+# Pull requests: built and smoke-tested only.
+# main: pushed to ghcr.io/<owner>/{turnout-hub,turnout-node} as `latest` and the short commit, for amd64 and arm64.
+name: Containers
 
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*"]
+    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*", "site/**", "sandboxes/**", "packaging/**"]
   pull_request:
-    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*"]
+    paths-ignore: ["docs/**", "**.md", "brand/**", "nix/**", "flake.*", "site/**", "sandboxes/**", "packaging/**"]
   workflow_dispatch:
 
 permissions:
@@ -40,7 +42,8 @@ jobs:
         id: names
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          echo "image=ghcr.io/${owner}/turnout-hub" >> "$GITHUB_OUTPUT"
+          echo "hub_image=ghcr.io/${owner}/turnout-hub" >> "$GITHUB_OUTPUT"
+          echo "node_image=ghcr.io/${owner}/turnout-node" >> "$GITHUB_OUTPUT"
           echo "rev=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
@@ -48,27 +51,39 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       # Layers of earlier main builds come from the registry, so a change to the web or one crate rebuilds only that part.
-      - name: Build
+      # `node` reuses the `rust` stage compiled by `hub` in the same local layer cache.
+      - name: Build Hub and Node images
         run: |
-          image="${{ steps.names.outputs.image }}"
+          hub_image="${{ steps.names.outputs.hub_image }}"
+          node_image="${{ steps.names.outputs.node_image }}"
+          rev="${{ steps.names.outputs.rev }}"
           cache=()
           if [ "$PUSH" = true ]; then
-            cache=(--cache-from "${image}-cache" --cache-to "${image}-cache")
+            cache=(--cache-from "${hub_image}-cache" --cache-to "${hub_image}-cache")
           fi
           podman build --format docker --layers "${cache[@]}" \
-            -f Containerfile \
-            --build-arg REVISION="${{ steps.names.outputs.rev }}" \
-            -t "${image}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}" .
+            -f Containerfile --target hub \
+            --build-arg REVISION="${rev}" \
+            -t "${hub_image}:${rev}-${{ matrix.arch }}" .
+          podman build --format docker --layers "${cache[@]}" \
+            -f Containerfile --target node \
+            --build-arg REVISION="${rev}" \
+            -t "${node_image}:${rev}-${{ matrix.arch }}" .
 
-      # The image starts and answers /health; it needs only its three secrets.
-      - name: Smoke test
+      # Hub starts and answers /health; Node binaries execute cleanly.
+      - name: Smoke test Hub and Node
         run: |
-          image="${{ steps.names.outputs.image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+          hub_ref="${{ steps.names.outputs.hub_image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+          node_ref="${{ steps.names.outputs.node_image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+
+          podman run --rm "$node_ref" --version
+          podman run --rm --entrypoint turnout "$node_ref" --version
+
           podman run -d --name hub -p 7878:7878 \
             -e TURNOUT_ADMIN_PASSWORD="$(openssl rand -hex 16)" \
             -e TURNOUT_API_TOKEN="$(openssl rand -hex 16)" \
             -e TURNOUT_SECRET_KEY="$(openssl rand -hex 32)" \
-            "$image"
+            "$hub_ref"
           for _ in $(seq 60); do
             if curl -fsS http://127.0.0.1:7878/api/v1/health 2>/dev/null; then echo; exit 0; fi
             sleep 1
@@ -82,23 +97,29 @@ jobs:
 
       - name: Push
         if: env.PUSH == 'true'
-        run: podman push "${{ steps.names.outputs.image }}:${{ steps.names.outputs.rev }}-${{ matrix.arch }}"
+        run: |
+          rev="${{ steps.names.outputs.rev }}"
+          podman push "${{ steps.names.outputs.hub_image }}:${rev}-${{ matrix.arch }}"
+          podman push "${{ steps.names.outputs.node_image }}:${rev}-${{ matrix.arch }}"
 
-  # One name for both architectures: `latest` and the short commit.
+  # One name for both architectures: `latest` and the short commit, for both Hub and Node.
   manifest:
     needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Push the manifest
+      - name: Push manifests
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/turnout-hub"
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
           rev="$(git rev-parse --short HEAD)"
           echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          podman manifest create "turnout-hub:${rev}"
-          for arch in amd64 arm64; do
-            podman manifest add "turnout-hub:${rev}" "docker://${image}:${rev}-${arch}"
+          for name in turnout-hub turnout-node; do
+            image="ghcr.io/${owner}/${name}"
+            podman manifest create "${name}:${rev}"
+            for arch in amd64 arm64; do
+              podman manifest add "${name}:${rev}" "docker://${image}:${rev}-${arch}"
+            done
+            podman manifest push --all "${name}:${rev}" "docker://${image}:${rev}"
+            podman manifest push --all "${name}:${rev}" "docker://${image}:latest"
           done
-          podman manifest push --all "turnout-hub:${rev}" "docker://${image}:${rev}"
-          podman manifest push --all "turnout-hub:${rev}" "docker://${image}:latest"

@@ -188,7 +188,7 @@ What differs from the plan below, and why:
   (default true), which sets `TURNOUT_DESKTOP_TOOLS` to the package `turnout-desktop-tools`; the desktop app's wrapper sets it too.
 * **Take over** is `POST /blocks/{id}/desktop/take {taken, focus?}` (answer `DesktopState`); focusing a window from the panel goes the same way.
   When the last viewer leaves, the screen is given back and wayvnc stops 30 s later.
-* **Tested live** (`runner/desktop/tests.rs`, programs from nixpkgs via `make test`): start (~120 ms), screenshot, clipboard, RFB handshake through the
+* **Tested live** (`runner/desktop/tests.rs`, programs from nixpkgs via `just test`): start (~120 ms), screenshot, clipboard, RFB handshake through the
   relay, a GTK3 app (`yad`) found by `desktop_wait`, its AT-SPI tree, `desktop_type` into a ref (Unicode), `desktop_set`, a semantic press that
   closes the app, a stale ref refused, close leaves no process. **Not tested live**: noVNC through a real Hub in a browser, take-over input from a
   real viewer, Qt / GTK4 / Electron / Tauri trees, Xwayland apps, `isolate_network` with a screen, a sandbox guest with the packages, the Nix modules

@@ -43,7 +43,7 @@ services.turnout-hub = &#123;
   </p>
 
   <h3>Container (Podman or Docker)</h3>
-  <pre><code># Build locally (`make container`) or pull ghcr.io/&lt;owner&gt;/turnout-hub:latest (amd64 + arm64)
+  <pre><code># Build locally (`just container`) or pull ghcr.io/&lt;owner&gt;/turnout-hub:latest (amd64 + arm64)
 podman run -d --name turnout-hub --env-file hub.env \
   -p 127.0.0.1:7878:7878 -p 7879:7879/udp \
   -v turnout-data:/var/lib/turnout \
@@ -146,6 +146,6 @@ programs.turnout-desktop = &#123;
   <h2 id="sandboxes">4. Sandbox guest binary &amp; images</h2>
   <ul>
     <li><strong>Guest binary:</strong> Sandboxes download <code>turnoutd</code> from <code>GET /api/v1/guest/turnoutd?arch=</code>. Container Hub images already ship a generic Linux binary; a <strong>NixOS</strong> Hub ships a Nix-linked binary, so non-Nix sandboxes (e.g. Fedora/Debian) need <code>TURNOUT_GUEST_DAEMON_DIR</code> pointed at a folder containing <code>&lt;arch&gt;/turnoutd</code> or <code>turnoutd-&lt;arch&gt;</code>.</li>
-    <li><strong>Pre-baked sandbox image:</strong> Build the shared Fedora bootc image (<code>make sandbox-image</code> / <code>make sandbox-vm-image</code>) to pre-install Node, Rust, Nix, Chromium, Sway/WayVNC, and ACP agents so cold sandboxes boot without package installs.</li>
+    <li><strong>Pre-baked sandbox image:</strong> Build the optional Fedora 45 dev image (<code>just sandbox-image</code>) if you want common dev tools or a baked <code>turnoutd</code> pre-installed.</li>
   </ul>
 </DocsLayout>
